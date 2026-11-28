@@ -653,7 +653,8 @@ app does not wait for voice.
   line below reports what voice still needs, such as microphone permission,
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
-- In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear only published summaries. If the recipient uses the original wording or publishes nothing, automatic playback stays silent. Input keeps eligible completion auto-listen. The device remembers both choices when you change audio modes.
+- In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear only published summaries. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.
+- In **Summaries**, enable **Read recipient’s direct replies** to hear the final answer to a turn your message starts in the notification recipient thread. The switch defaults to off on each device. If the recipient is already handling a notification, choose **Queue** to start a new turn afterward. Choosing **Steer** adds your message to the existing turn, which follows its usual notification voice settings.
 
 - **Speech provider** selects OpenAI or **Own speech server**.
   OpenAI connects directly to its hosted speech API. For local model setup, see

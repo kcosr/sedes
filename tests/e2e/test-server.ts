@@ -5329,7 +5329,7 @@ async function main(): Promise<void> {
     }
     if (input.outcome !== "failed" || !automaticModelRetries?.isPending(eventScope, applicationThreadId)) {
       resolveVoice(() => notificationLifecycle.completion(eventScope, observed, input.provenance,
-        input.voiceSubscriberWatermark, input.responseVoice));
+        input.voiceSubscriberWatermark, input.responseVoice, input.backendCorrelations));
     } else resolveVoice();
     authoritativeCompletionFollowUp.defer(() => performCompletionFollowUp({
       deliverCallbacks: () => completionCallbackDispatcher.deliverReady(eventScope),

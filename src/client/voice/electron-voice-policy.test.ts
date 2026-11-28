@@ -87,6 +87,44 @@ describe("desktop voice notification policy", () => {
     expect(notificationListens(summary, { ...selected, audioMode: "input" })).toBe(false);
   });
 
+  it("reads a marked direct recipient's final reply in Summaries with the device preference enabled", () => {
+    const normal = item();
+    const marked = notice("marked", { directRecipientReply: true, payload: { ...normal.notification!.payload, turn: { id: "turn-1" },
+      assistantResult: { provisional: { text: "Thinking" }, partial: { text: "Working" }, unclassified: { text: "Fallback" },
+        final: { text: "**Done**", truncation: { truncated: true, retainedBytes: 8, reason: "byte_limit" } } } } });
+    const direct = { ...normal, notification: marked };
+    const configured = settings({ announceEvents: false, readAloud: "summaries", readRecipientDirectReplies: true });
+    expect(voiceItemText(direct, configured)).toBe("Done\n\nThe remaining response was truncated.");
+    expect(notificationListens(marked, configured)).toBe(true);
+    expect(notificationListens(marked, { ...configured, autoListen: false })).toBe(false);
+    expect(voiceItemText(direct, { ...configured, announceEvents: true })).toBe("Thread finished\n\nRelease review\n\nDone\n\nThe remaining response was truncated.");
+    expect(voiceItemText(direct, { ...configured, readAloud: "messages" })).toBe("Thinking\n\nWorking\n\nFallback\n\nDone\n\nThe remaining response was truncated.");
+    expect(voiceItemText(direct, { ...configured, readAloud: "none" })).toBe("");
+    expect(voiceItemText(direct, { ...configured, audioMode: "input" })).toBe("");
+    expect(voiceItemText(normal, configured)).toBe("");
+    expect(notificationListens(normal.notification!, configured)).toBe(false);
+
+    const queue = new ElectronVoiceQueue();
+    expect(queue.add(direct, configured)).toBe(true);
+    const disabled = { ...configured, readRecipientDirectReplies: false };
+    expect(queue.reconfigure(disabled)).toEqual([direct]);
+    expect(voiceItemText(direct, disabled)).toBe("");
+    expect(notificationListens(marked, disabled)).toBe(false);
+  });
+
+  it("falls back to speakable unclassified recipient text and never reads only a partial result or truncation notice", () => {
+    const source = item(), configured = settings({ announceEvents: false, readAloud: "summaries", readRecipientDirectReplies: true });
+    const base = { ...source.notification!.payload, turn: { id: "turn-1" } };
+    for (const fallback of ["**Fallback**", "---"]) {
+      const marked = notice("direct", { directRecipientReply: true, payload: { ...base, assistantResult: {
+        provisional: { text: "Provisional" }, partial: { text: "Partial" }, unclassified: { text: fallback },
+        final: { text: "[a]: https://example.test", truncation: { truncated: true, reason: "byte_limit", retainedBytes: 24 } },
+      } } });
+      expect(voiceItemText({ ...source, notification: marked }, configured)).toBe(fallback === "---" ? "" : "Fallback");
+      expect(notificationListens(marked, configured)).toBe(fallback !== "---");
+    }
+  });
+
   it("keeps Full and different summary revisions distinct in the manual queue", () => {
     const queue = new ElectronVoiceQueue();
     const full = replay();

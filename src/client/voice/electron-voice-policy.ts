@@ -89,6 +89,31 @@ export function notificationMessageParts(payload: VoiceNotification["payload"]):
   return payload.event === "turn.completed" ? resultParts(payload.assistantResult) : [];
 }
 
+export function readsDirectRecipientReply(notice: VoiceNotification, settings: NativeVoiceSettings): boolean {
+  return notice.directRecipientReply === true && notice.payload.event === "turn.completed" && settings.audioMode === "speak" &&
+    settings.readAloud === "summaries" && settings.readRecipientDirectReplies;
+}
+
+/** Only the server-marked direct recipient reply can supply a message body in Summaries. */
+interface DirectReplyBody { raw: string; speech: string; final: boolean; truncated: boolean }
+const directReplyBodies = new WeakMap<VoiceNotification, { clean: boolean; body?: DirectReplyBody }>();
+export function directReplyBody(notice: VoiceNotification, clean: boolean): DirectReplyBody | undefined {
+  if (!notice.directRecipientReply || notice.payload.event !== "turn.completed") return;
+  const cached = directReplyBodies.get(notice);
+  if (cached?.clean === clean) return cached.body;
+  for (const phase of ["final", "unclassified"] as const) {
+    const section = notice.payload.assistantResult?.[phase];
+    if (!section?.text) continue;
+    const speech = electronSpeechText(section.text, clean);
+    if (speech) {
+      const body = { raw: section.text, speech, final: phase === "final", truncated: !!section.truncation };
+      directReplyBodies.set(notice, { clean, body });
+      return body;
+    }
+  }
+  directReplyBodies.set(notice, { clean });
+}
+
 export interface ElectronVoiceQueueItem {
   readonly id: string;
   readonly threadId: string | null;
@@ -116,6 +141,11 @@ function renderVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSett
   if (!notice || settings.audioMode !== "speak" || notice.voice === "none") return "";
   const payload = notice.payload;
   const parts = settings.announceEvents ? [payload.title, payload.message] : [];
+  if (readsDirectRecipientReply(notice, settings)) {
+    const body = directReplyBody(notice, settings.cleanSpeechText);
+    return [prepareSpeechParts(parts, settings), body?.speech, body?.truncated && "The remaining response was truncated."]
+      .filter(Boolean).join(settings.cleanSpeechText ? "\n\n" : "\n");
+  }
   if (payload.event === "turn.summary_published") {
     if (settings.readAloud === "summaries" && payload.summaryText) parts.push(payload.summaryText);
   } else if (settings.readAloud === "messages") parts.push(...notificationMessageParts(payload));
@@ -129,7 +159,7 @@ const VOICE_QUEUE_BYTES = 256 * 1024;
 function preparedVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSettings): PreparedVoiceItem {
   if (item.early && item.notification) settings = item.early.presentationSettings(settings);
   const presentation = item.replay ? `replay:${settings.cleanSpeechText}`
-    : `${settings.audioMode}:${settings.announceEvents}:${settings.readAloud}:${settings.cleanSpeechText}`;
+    : `${settings.audioMode}:${settings.announceEvents}:${settings.readAloud}:${settings.readRecipientDirectReplies}:${settings.cleanSpeechText}`;
   if (item.early && !item.notification) return { presentation, text: item.early.raw, bytes: item.early.rawBytes + encoder.encode(item.threadTitle ?? "").length };
   const cached = preparedItems.get(item);
   if (cached?.presentation === presentation) return cached;
@@ -180,6 +210,7 @@ export function notificationListens(notice: VoiceNotification, settings: NativeV
   if (settings.audioMode !== "speak") return settings.audioMode === "input" && event === "turn.completed";
   if (event === "turn.summary_published")
     return settings.readAloud === "summaries" && !!electronSpeechText(notice.payload.summaryText ?? "", settings.cleanSpeechText);
+  if (readsDirectRecipientReply(notice, settings)) return !!directReplyBody(notice, settings.cleanSpeechText);
   return settings.readAloud !== "summaries" || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event);
 }
 export function summarySourceCurrent(notice: VoiceNotification, context: ThreadInputContext): boolean {

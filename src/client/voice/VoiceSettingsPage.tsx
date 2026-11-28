@@ -116,6 +116,9 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
         <SwitchField label="Announce events" checked={settings.announceEvents} disabled={state.pending}
           onCheckedChange={announceEvents => update({ announceEvents })} />
         <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
+        {settings.readAloud === "summaries" && <SwitchField label="Read recipient’s direct replies"
+          checked={settings.readRecipientDirectReplies} disabled={state.pending}
+          onCheckedChange={readRecipientDirectReplies => update({ readRecipientDirectReplies })} />}
       </> : null}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
         description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">

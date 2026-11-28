@@ -569,6 +569,59 @@ describe("Electron app-session voice", () => {
     expect(h.audio.startCapture).toHaveBeenCalledOnce();
   });
 
+  it.each(["direct", "summary"] as const)("opens the mic once for a direct reply and its summary when %s drains first", async first => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false, readRecipientDirectReplies: true });
+    h.window(false); h.emitPolicy();
+    h.request(async () => Response.json({ ...context(), runState: "idle" }));
+    const stream = h.current().voiceStreamId!;
+    const completion = notification("direct");
+    const marked = { ...completion, directRecipientReply: true, payload: { ...completion.payload,
+      assistantResult: { partial: { text: "Draft." }, final: { text: "Direct **answer**." } } } };
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    h.current().callbacks.frame("notification", notification("ordinary"), stream);
+    const summary = summaryNotification("publication");
+    const notices = first === "direct" ? [marked, summary] : [summary, marked];
+    h.current().callbacks.frame("notification", notices[0], stream);
+    h.current().callbacks.frame("notification", notices[0], stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    const expectedTexts = first === "direct" ? ["Direct answer.", "Condensed reply."] : ["Condensed reply.", "Direct answer."];
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual([expectedTexts[0]]);
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+    drained.resolve(); await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledOnce());
+    await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: (await h.runtime.getState()).active!.id });
+    h.current().callbacks.frame("notification", notices[1], stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(expectedTexts);
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("requires both the drained body and the live recipient preference after switching from %s", async initial => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: true, readRecipientDirectReplies: initial });
+    h.emitPolicy();
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    h.current().callbacks.frame("notification", { ...notification("marked"), directRecipientReply: true }, h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual([initial ? "Done\n\nThe reply." : "Done"]);
+    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
+      patch: { readRecipientDirectReplies: !initial } });
+    drained.resolve(); await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("does not arm for a recipient body enabled during the start cue after only an announcement drained", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "none", announceEvents: true, recognitionCues: true });
+    h.emitPolicy();
+    const cue = deferred<void>(); h.audio.playCue.mockImplementationOnce(() => cue.promise);
+    h.current().callbacks.frame("notification", { ...notification("marked"), directRecipientReply: true }, h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.audio.playCue).toHaveBeenCalledOnce());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["Done"]);
+    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
+      patch: { readAloud: "summaries", readRecipientDirectReplies: true } });
+    cue.resolve(); await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
   it("speaks the exact settled failed turn but requires separate input authority to open its microphone", async () => {
     const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false }); h.emitPolicy();
     let sourceTurnId = "turn-1";

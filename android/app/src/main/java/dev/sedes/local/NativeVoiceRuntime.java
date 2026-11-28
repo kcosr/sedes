@@ -164,7 +164,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         NativeSpeechTransport.Request speechRequest, stagedRequest;
         String stagedId;
         NativeEarlyReply.Part earlyPart, stagedPart;
-        boolean terminalPrepared, terminalValidationNeeded, releaseAfterDrain, outputSubmitted, summaryAudioDrained;
+        boolean terminalPrepared, terminalValidationNeeded, releaseAfterDrain, outputSubmitted, responseBodyDrained;
+        int listenBodyChunk = -1;
         String failureAfterDrain;
         int speechLimit;
         Runnable speechTimeout, stagedTimeout;
@@ -208,6 +209,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             automatic = item.automatic; followUp = item.followUp;
             notification = item.isReplay() ? null : item; replay = item.isReplay() ? item : null;
             speechLimit = limit; chunks = item.early == null ? NativeVoiceQueue.chunks(item.speech, limit) : new ArrayList<>();
+            listenBodyChunk = item.listenBodyChunk(chunks);
             playbackOrigin = item.opening() || !item.speech.isEmpty();
             playbackTargetAccepted = playbackOrigin && !item.hasInputRevision();
         }
@@ -612,7 +614,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private boolean clientSuppressesFollowup(NativeVoiceQueue.Item item) {
         if (item == null) return false;
         String turn = clientTurn(item);
-        return item.summary() && closedSummaryListens.contains(item.threadId + "\n" + turn) ||
+        return (item.summary() || item.directRecipientReply() && item.requiresBodyDrain()) && closedSummaryListens.contains(item.threadId + "\n" + turn) ||
             clientActions.suppresses(item.threadId, turn, System.currentTimeMillis());
     }
     /** Explicit user controls supersede a pending agent start, including its asynchronous target validation. */
@@ -1420,6 +1422,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 item.chunks.clear(); item.chunk = 0;
                 try { item.chunks.addAll(NativeVoiceQueue.chunks(reply.terminal(notice, settings, lastOutputOwner), item.speechLimit)); }
                 catch (IllegalArgumentException unsplittable) { failActive("speech_invalid_input"); return; }
+                item.listenBodyChunk = notice.listenBodyChunk(item.chunks);
+                item.responseBodyDrained = notice.bodyAlreadyDrained();
                 item.terminalPrepared = true;
             }
             while (item.chunk < item.chunks.size() && blank(item.chunks.get(item.chunk))) item.chunk++;
@@ -1495,10 +1499,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         clearSpeechTimeout(item); noteSubmitted(item);
         NativeVoiceQueue.Item notice = item.notification;
         if (item.earlyPart != null && notice != null) {
-            notice.early.drained(item.earlyPart); item.earlyPart = null;
+            notice.early.drained(item.earlyPart, item.outputSubmitted); item.earlyPart = null;
         }
-        if (notice != null && notice.summary() && item.outputSubmitted && item.chunk + 1 == item.chunks.size())
-            item.summaryAudioDrained = true;
+        if (item.outputSubmitted && item.chunk == item.listenBodyChunk) item.responseBodyDrained = true;
         item.ttsId = null; item.chunk++; item.outputSubmitted = false;
         if (item.failureAfterDrain != null) {
             String failure = item.failureAfterDrain; item.failureAfterDrain = null;
@@ -1534,7 +1537,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         if (clientSuppressesFollowup(item.notification)) { finishItem(item); return; }
         if (!item.followUp || !settings.flag("autoListen") || item.notification == null || !eligible(item.notification) ||
-            !item.notification.followupModePermits(settings) || item.notification.summary() && !item.summaryAudioDrained ||
+            !item.notification.followupModePermits(settings) || item.notification.requiresBodyDrain() && !item.responseBodyDrained ||
             (settings.mode().equals("input") && !item.event.equals("turn.completed"))) { finishItem(item); return; }
         validateTarget(item, true);
     }
@@ -3729,7 +3732,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "recognitionThreadTitle", active.targetTitle, "automatic", active.automatic, "recording", recording);
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 18, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 19, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready,
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,

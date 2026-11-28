@@ -274,12 +274,17 @@ export const voiceNotificationSchema = z.strictObject({
   generation: z.number().int().nonnegative(),
   userInputRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   progressParkRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  /** The configured recipient completed a turn started by a direct user input. */
+  directRecipientReply: z.literal(true).optional(),
   origin: z.strictObject({ clientId: identity }).optional(),
   recognitionTarget: voiceRecognitionTargetSchema.optional(),
   /** Only state-attention events with the same explicit subject may coalesce. */
   subjectId: identity.optional(),
 }).superRefine((value, context) => {
   const turnEvent = value.payload.event.startsWith("turn.");
+  if (value.directRecipientReply && (value.payload.event !== "turn.completed" || !value.payload.turn)) {
+    context.addIssue({ code: "custom", path: ["directRecipientReply"], message: "A direct recipient reply requires a completed source turn." });
+  }
   if ((value.payload.event === "turn.progress") !== (value.progressParkRevision !== undefined)) {
     context.addIssue({ code: "custom", path: ["progressParkRevision"], message: "Park revision is required exactly for provisional progress." });
   }

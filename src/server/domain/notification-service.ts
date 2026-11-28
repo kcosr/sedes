@@ -2,6 +2,7 @@ import type { RoutedTurnPolicy } from "../db/repositories/notification-turn-poli
 import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { EarlyReplyFrame, EarlyReplyInterest } from "../../shared/protocol/early-reply.js";
+import { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import { readProgressParkState } from "../db/repositories/progress-park-state.js";
 import { EarlyReplyDelivery } from "./early-reply-delivery.js";
 import { EarlyReplyPublication, type EarlyReplyAuthority } from "./early-reply-publication.js";
@@ -422,7 +423,15 @@ export class NotificationService {
       }
       decision(suppressionReason, recipients.length, voice);
       if (recipients.length) {
-        return this.#voice(scope, sourceEventId, payload, voice, dispatch.generation, recipients, voiceContext, responseVoice);
+        let directRecipientReply = false;
+        if (event.event === "turn.completed" && event.thread && event.turn && event.thread.id === dispatch.settings.recipientThreadId) {
+          try {
+            directRecipientReply = new SubmissionCompletionRepository(this.input.repository.database)
+              .hasHumanRootSubmit(scope, event.thread.id, event.turn.id, correlations ?? []);
+          } catch { /* Missing attribution leaves ordinary voice delivery available. */ }
+        }
+        return this.#voice(scope, sourceEventId, payload, voice, dispatch.generation, recipients, voiceContext,
+          responseVoice, directRecipientReply);
       }
     } catch {
       decision("processing_failed");
@@ -455,12 +464,14 @@ export class NotificationService {
     recipients: readonly Subscriber[],
     voiceContext: (() => VoiceNotificationContext) | undefined,
     responseVoice: ResponseVoiceFreshness | undefined,
+    directRecipientReply: boolean,
   ): Promise<VoiceNotificationPublication | undefined> {
     try {
       const { settlement, ...context } = voiceContext?.() ?? {};
       const envelope = {
         payload, sourceEventId,
         voice, generation, ...context,
+        ...(directRecipientReply ? { directRecipientReply: true } : {}),
         ...(payload.event === "turn.progress" ? {progressParkRevision: responseVoice?.progressParkRevision} : {}),
         ...(payload.event.startsWith("turn.") && responseVoice ? { userInputRevision: responseVoice.userInputRevision } : {}),
       };

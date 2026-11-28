@@ -4,6 +4,23 @@ import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voi
 
 test.use({ hasTouch: true });
 
+test("summary playback offers direct recipient replies on the mobile Voice settings page", async ({ page }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/settings/voice");
+  const readAloud = page.getByRole("combobox", { name: "Read aloud" });
+  const directReplies = page.getByRole("switch", { name: "Read recipient’s direct replies" });
+  await expect(readAloud).toContainText("Messages");
+  await expect(directReplies).toHaveCount(0);
+  await readAloud.click();
+  await page.getByRole("option", { name: "Summaries" }).click();
+  await expect(directReplies).not.toBeChecked();
+  await directReplies.click();
+  await expect(directReplies).toBeChecked();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-settings-direct-recipient-replies.png");
+});
+
 test("Android upload quality follows optional model capabilities and preserves an unsupported selection until changed", async ({ page }, testInfo) => {
   await installVoiceFixture(page);
   await page.setViewportSize({ width: 360, height: 800 });

@@ -174,6 +174,8 @@ The quick sheet and Voice settings both offer **Off**, **Input**, and **Speak**.
 
 For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it speaks only the summary. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
+To chat with the recipient by voice, enable **Read recipient’s direct replies** under **Read aloud** in Voice settings, and allow voice for **Turn completed**. Your device reads the selected final or unclassified answer to a turn your own message starts. If the recipient is handling a notification, **Queue** starts that conversation after the current turn. **Steer** adds input to the notification turn and follows its regular voice policy.
+
 ### Early reply playback
 
 In **Settings → Voice**, choose **Speak** and select **Read aloud → Messages** to

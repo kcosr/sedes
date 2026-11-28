@@ -21,6 +21,7 @@ export interface NativeVoiceInputDevices { devices: NativeVoiceInputDevice[] }
 export const nativeVoiceSettingsSchema = z.strictObject({
   audioMode: z.enum(["off", "input", "speak"]),
   announceEvents: z.boolean(), readAloud: z.enum(["none", "messages", "summaries"]),
+  readRecipientDirectReplies: z.boolean(),
   autoListen: z.boolean(), keepListeningByDefault: z.boolean(), announceRecordingThread: z.boolean(), ignoreOtherDevices: z.boolean(), cleanSpeechText: z.boolean(),
   speechProvider: z.enum(["openai", "server"]), speechEndpoint: z.string(),
   sttModel: z.string().max(160), ttsModel: z.string().max(160), ttsVoice: z.string().max(160),
@@ -61,7 +62,7 @@ export const nativeRecordingTextSchema = z.strictObject({
 });
 export type NativeRecordingText = z.infer<typeof nativeRecordingTextSchema>;
 export const nativeVoiceStateSchema = z.strictObject({
-  version: z.literal(18), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
+  version: z.literal(19), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
   speech: z.strictObject({ earlyReplyPlayback: nativeEarlyReplyPlaybackModeSchema, earlyReplyRevision: z.number().int().nonnegative(),

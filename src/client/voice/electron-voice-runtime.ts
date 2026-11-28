@@ -10,7 +10,7 @@ import { configuredSedesServer } from "../app/server-endpoint.js";
 import { ElectronVoiceAudio, type ElectronVoiceCaptureOptions, type ElectronVoicePlayback, type ElectronVoicePlaybackOptions } from "./electron-voice-audio.js";
 import { ElectronVoiceConnection, type ElectronVoiceConnectionCallbacks, type ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
 import { electronSpeech, type ElectronSpeechCatalog } from "./electron-speech-plugin.js";
-import { automaticTargetCurrent, ElectronVoiceQueue, notificationEligible, notificationListens, sameReplay, summarySourceCurrent, stopCommand, voiceChunks, voiceItemText, type ElectronVoiceQueueItem } from "./electron-voice-policy.js";
+import { automaticTargetCurrent, directReplyBody, ElectronVoiceQueue, notificationEligible, notificationListens, readsDirectRecipientReply, sameReplay, summarySourceCurrent, stopCommand, voiceChunks, voiceItemText, type ElectronVoiceQueueItem } from "./electron-voice-policy.js";
 import { base64Pcm, MemoryVoiceRecording } from "./electron-voice-recording.js";
 import { desktopVoiceSettings, ElectronVoicePreferences, emptyElectronVoiceState, type ElectronVoiceBinding, type VoicePreferenceStorage } from "./electron-voice-state.js";
 import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
@@ -42,6 +42,7 @@ interface ActiveInteraction {
   recordingId?: string;
   recording?: MemoryVoiceRecording;
   recordingSettings?: NativeVoiceSettings;
+  followupBodyDrained?: boolean;
   held: boolean;
   finishing: boolean;
   retargeting: boolean;
@@ -617,7 +618,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (!this.#sessionReady()) return false;
     if (active.automatic && active.item?.notification) {
       const notice = active.item.notification;
-      return this.#eligible(active.item) && this.#mayListen(notice) && automaticTargetCurrent(notice, context) &&
+      return this.#eligible(active.item) && this.#mayListen(notice, active.followupBodyDrained) && automaticTargetCurrent(notice, context) &&
         (notice.payload.event !== "turn.summary_published" || summarySourceCurrent(notice, context));
     }
     return context.manualListenEligible && (!previous || context.activityToken === previous.activityToken);
@@ -1079,8 +1080,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       const fresh = await validateSeal();
       this.#assertCurrent(active);
       if (!fresh || !this.#eligible(item)) { this.#finish(active); return; }
-      const { audioMode, readAloud, announceEvents, cleanSpeechText } = item.early.presentationSettings(this.#state.settings);
-      Object.assign(settings, { audioMode, readAloud, announceEvents, cleanSpeechText });
+      const { audioMode, readAloud, announceEvents, readRecipientDirectReplies, cleanSpeechText } = item.early.presentationSettings(this.#state.settings);
+      Object.assign(settings, { audioMode, readAloud, announceEvents, readRecipientDirectReplies, cleanSpeechText });
       const parts = this.#sealedSpeechParts(item, settings);
       chunks = parts.flatMap(part => voiceChunks(part, Math.min(settings.speechTextLimit, modelLimit)));
       item.early.detach();
@@ -1107,8 +1108,11 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const listenReserved = [...this.#controls.values()].some(action => action.command.listen && action.command.expiresAt > this.#now());
     const endingSource = [...this.#controls.values()].some(action => action.command.action === "end_interaction" &&
       action.command.sourceThreadId === item.threadId && action.command.sourceTurnId === item.notification?.payload.turn?.id && action.command.expiresAt > this.#now());
-    const listens = !listenReserved && !endingSource && (item.replay ? this.#state.settings.autoListen : item.notification && this.#eligible(item) && this.#mayListen(item.notification) &&
-      (item.event !== "turn.summary_published" || notificationListens(item.notification, settings)));
+    const notice = item.notification;
+    if (notice) active.followupBodyDrained = item.event === "turn.summary_published" ? notificationListens(notice, settings)
+      : readsDirectRecipientReply(notice, settings) && !!directReplyBody(notice, settings.cleanSpeechText);
+    const listens = !listenReserved && !endingSource && (item.replay ? this.#state.settings.autoListen
+      : notice && this.#eligible(item) && this.#mayListen(notice, active.followupBodyDrained));
     if (listens && active.target && this.#sessionReady()) await this.#listen(active);
     else this.#finish(active);
   }
@@ -1369,10 +1373,13 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       }
     } catch { return result("failed", "voice_action_unavailable"); }
   }
-  #mayListen(notice: VoiceNotification): boolean {
+  #mayListen(notice: VoiceNotification, bodyDrained = false): boolean {
+    const current = this.#state.settings;
+    if (!notificationListens(notice, current)) return false;
     const { thread, turn, event } = notice.payload;
-    return notificationListens(notice, this.#state.settings) &&
-      (event !== "turn.summary_published" || !!thread && !!turn && !this.#closedSummaryFollowups.has(JSON.stringify([thread.id, turn.id])));
+    // A setting changed during playback or arming cannot retroactively supply an audible recipient or summary body.
+    if (!bodyDrained) return event !== "turn.summary_published" && !readsDirectRecipientReply(notice, current);
+    return !!thread && !!turn && !this.#closedSummaryFollowups.has(JSON.stringify([thread.id, turn.id]));
   }
   #closeSummaryFollowup(threadId: string, turnId: string): void {
     this.#closedSummaryFollowups.add(JSON.stringify([threadId, turnId]));

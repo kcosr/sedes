@@ -340,6 +340,17 @@ describe("notification settings and passive hooks", () => {
     expect(voiceNotificationSchema.safeParse({ ...turn, recognitionTarget: { ...recognitionTarget, threadId: "foreign-thread" } }).success).toBe(false);
   });
 
+  it("allows the direct recipient marker only on a completed turn's voice envelope", () => {
+    const payload = { ...event(), schemaVersion: 6, notificationId: "notification" };
+    const envelope = { payload, sourceEventId: "source", generation: 1, voice: "speak", userInputRevision: 0 };
+    expect(voiceNotificationSchema.safeParse({ ...envelope, directRecipientReply: true }).success).toBe(true);
+    expect(voiceNotificationSchema.safeParse({ ...envelope, directRecipientReply: false }).success).toBe(false);
+    for (const invalid of [{ ...payload, event: "turn.failed" }, { ...payload, turn: undefined }]) {
+      expect(voiceNotificationSchema.safeParse({ ...envelope, payload: invalid, directRecipientReply: true }).success).toBe(false);
+    }
+    expect(notificationPayloadSchema.safeParse({ ...payload, directRecipientReply: true }).success).toBe(false);
+  });
+
   it("migrates script selections without changing existing phases, silence or event consumption", () => {
     const { service, database, repository } = fixture();
     enable(service);

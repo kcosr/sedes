@@ -40,6 +40,22 @@ function fixture(version?: number) {
   return { database, scope, environment, threadId, createThread, queue, revisions, revision, enqueue };
 }
 
+function completeAndCheckHumanRoot(f: ReturnType<typeof fixture>, queuedInputId: string): boolean {
+  const input = f.queue.claimHead(f.scope, f.threadId, "submit-anchor", 210);
+  expect(input?.id).toBe(queuedInputId);
+  const operation = input!.mutationId;
+  f.queue.markAccepted(f.scope, f.threadId, queuedInputId, {
+    expectedState: "dispatching", acceptedAt: 211, backendCorrelation: operation,
+  });
+  const completions = new SubmissionCompletionRepository(f.database);
+  const turnId = randomUUID();
+  completions.observeBackendCompletion(f.scope, f.threadId, {
+    backendCorrelation: operation, applicationTurnId: turnId, completionIdentity: randomUUID(),
+    outcome: "completed", result: { text: "Reply" }, classifiedResult: null, observedAt: 212,
+  });
+  return completions.hasHumanRootSubmit(f.scope, f.threadId, turnId, []);
+}
+
 describe("user input admission revision", () => {
   it.each(["composer", "direct_input", "question_response", "page_response"] as const)("counts a fresh %s input once and rolls back with its admission", kind => {
     const f = fixture();
@@ -154,6 +170,7 @@ describe("user input admission revision", () => {
       const item = f.enqueue({ mutationId, source }).item;
       expect(item.isUserInput).toBe(0);
       expect(f.revisions.capture(f.scope, f.threadId, [])).toEqual({ userInputRevision: 0, superseded: false });
+      expect(completeAndCheckHumanRoot(f, item.id)).toBe(false);
     } finally { f.database.close(); }
   });
 
@@ -182,6 +199,7 @@ describe("user input admission revision", () => {
       const retried = f.queue.retryFailed(f.scope, f.threadId, item.id, { mutationId: randomUUID(), now: 207 });
       expect(retried.item.isUserInput).toBe(1);
       expect(f.revisions.capture(f.scope, f.threadId, [])).toEqual({ userInputRevision: 1, superseded: true });
+      expect(completeAndCheckHumanRoot(f, retried.item.id)).toBe(true);
     } finally { f.database.close(); }
   });
 
@@ -196,6 +214,7 @@ describe("user input admission revision", () => {
         expect(() => f.revisions.capture(scope, f.threadId, [])).toThrow("unavailable");
       }
       expect(() => f.revisions.advance(f.scope, f.threadId)).toThrow("admission_transaction");
+      expect(completeAndCheckHumanRoot(f, item.id)).toBe(false);
     } finally { f.database.close(); }
   });
 
@@ -213,6 +232,7 @@ describe("user input admission revision", () => {
       expect(f.revisions.capture(f.scope, f.threadId, [])).toEqual({ userInputRevision: 0, superseded: true });
       expect(() => f.database.prepare("UPDATE queued_inputs SET is_user_input = 0 WHERE id = ?").run(id)).toThrow("immutable");
       expect(f.database.pragma("foreign_key_check")).toEqual([]);
+      expect(completeAndCheckHumanRoot(f, id)).toBe(true);
     } finally { f.database.close(); }
   });
 });

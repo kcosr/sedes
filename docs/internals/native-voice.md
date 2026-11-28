@@ -7,9 +7,9 @@ recording recovery.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
-Android settings v10 and Electron preferences v2 store `announceEvents` and `readAloud` (none, messages, summaries) for each device connection and principal. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.
+Android settings v11 and Electron preferences v3 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.
 
-Client protocol 189 and native bridge v18 carry these settings. Notification payload v6 adds `turn.summary_published` with plain-text `summaryText`. Its source turn and input revision must still match before playback and before listening. A manual result updates the view quietly.
+Client protocol 190 and native bridge v19 carry these settings. Both platforms store the playback preference `readRecipientDirectReplies`, initially off. For eligible completions on the configured recipient, the server adds `directRecipientReply: true` to the voice envelope when the source turn began with direct user input. An automatic model retry traces its recorded failure back to that input. In Speak/Summaries mode the device can read the selected final text or fall back to unclassified text. Notification-started work, progress and partial replies do not qualify. Notification payload v6 adds `turn.summary_published` with plain-text `summaryText`. Its source turn and input revision must still match before playback and before listening. A manual result updates the view quietly.
 
 The native snapshot includes the device preference `speech.earlyReplyPlayback`
 and its independent `speech.earlyReplyRevision`. The setter checks the expected

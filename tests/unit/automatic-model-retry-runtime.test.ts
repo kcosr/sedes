@@ -15,9 +15,14 @@ import { AutomationRepository } from "../../src/server/db/repositories/automatio
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { ConversationCreationRepository } from "../../src/server/db/repositories/conversation-creation-repository.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
+import { defaultNotificationDelivery, voiceNotificationSchema } from "../../src/shared/protocol/notification.js";
+import { NotificationLifecycleObserver } from "../../src/server/domain/notification-lifecycle-observer.js";
+import { NotificationService } from "../../src/server/domain/notification-service.js";
+import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { QueuedInputRepository, type QueuedInputRecord } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
+import { UserInputRevisionRepository } from "../../src/server/db/repositories/user-input-revision-repository.js";
 import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 import type { BackendCapabilityDocument } from "../../src/shared/protocol/backend.js";
@@ -25,7 +30,7 @@ import { insertPreProjectWorkspace, savedAgentDatabase } from "../support/saved-
 
 const fixtures: { close(): Promise<void> }[] = [];
 
-function fixture(options: { source?: "user" | "automation" | "agent_control"; firstSend?: boolean; callback?: boolean } = {}) {
+function fixture(options: { source?: "user" | "automation" | "agent_control" | "thread_notification"; firstSend?: boolean; callback?: boolean } = {}) {
   const current = savedAgentDatabase(125);
   const inventory = new InventoryRepository(current.database);
   const environment = inventory.getLocalEnvironment(current.scope);
@@ -101,10 +106,14 @@ function fixture(options: { source?: "user" | "automation" | "agent_control"; fi
     });
   }
 
-  function seedFailed(firstSend = false, source: "user" | "automation" | "agent_control" = "user", callback = false) {
+  function seedFailed(firstSend = false, source: "user" | "automation" | "agent_control" | "thread_notification" = "user", callback = false) {
     const threadId = createThread();
     const operationId = randomUUID();
     const automation = source === "automation" ? automationSource(threadId, operationId) : undefined;
+    const notificationOrigin = source === "thread_notification" ? {
+      kind: "thread_notification" as const, deliveryId: operationId, sourceThreadId: createThread(),
+      sourceThreadLabel: { text: "Source" }, event: "turn.completed" as const, automatic: true, allowRecipientVoice: true,
+    } : undefined;
     const callerThreadId = source === "agent_control" ? createThread() : undefined;
     if (callerThreadId) bindings.bindDiscoveredConversation(current.scope, callerThreadId, { backendConversationId: randomUUID(), now: Date.now() });
     const completionCallback = callback && callerThreadId ? { id: randomUUID(), callerThreadId } : undefined;
@@ -122,7 +131,7 @@ function fixture(options: { source?: "user" | "automation" | "agent_control"; fi
         ? { ...base, sourceKind: "automation", sourceAutomationId: automation.automationId, sourceAutomationRunId: automation.automationRunId }
         : callerThreadId ? { ...base, sourceKind: "agent_control", initiatingAgentThreadId: callerThreadId,
           ...(completionCallback ? { completionCallback } : {}) }
-          : { ...base, sourceKind: "direct_input" });
+          : { ...base, sourceKind: "direct_input", notificationOrigin });
       creation.markExternalCallStarted(current.scope, threadId, attemptId, Date.now());
       creation.recordConversationIdentified(current.scope, threadId, attemptId, {
         backendConversationId: nativeId, opaqueBindingDetail: "native-fixture", now: Date.now(),
@@ -141,6 +150,8 @@ function fixture(options: { source?: "user" | "automation" | "agent_control"; fi
         mutationId: operationId, text: "Original request", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: Date.now(),
         source: automation ?? (callerThreadId ? { kind: "agent_control", resolvedDeliveryMode: "queue", expectedThreadRevision: revision(threadId), initiatingAgentThreadId: callerThreadId,
           ...(completionCallback ? { completionCallback } : {}) }
+          : notificationOrigin ? { kind: "thread_notification", inputOrigin: notificationOrigin,
+            expectedThreadRevision: revision(threadId), resolvedDeliveryMode: "submit" }
           : { kind: "direct_input", expectedThreadRevision: revision(threadId), resolvedDeliveryMode: "submit" }),
       }).item;
       acceptQueued(threadId, item);
@@ -218,6 +229,67 @@ describe("automatic retry runtime admission", () => {
     await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
     expect(f.queue.list(f.scope, f.threadId)).toHaveLength(2);
     expect(f.release).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { source: "user", firstSend: true, retries: 1 },
+    { source: "user", firstSend: false, retries: 2 },
+    { source: "thread_notification", firstSend: true, retries: 2 },
+    { source: "agent_control", firstSend: false, retries: 1 },
+  ] as const)("attributes the reply after $retries automatic retries to its $source root", async options => {
+    const f = fixture(options);
+    const notifications = new NotificationService({ repository: new NotificationRepository(f.database) });
+    try {
+      const delivery = defaultNotificationDelivery();
+      delivery["turn.completed"].voice = "speak";
+      notifications.update(f.scope, { enabled: true, recipientThreadId: f.threadId, allowRecipientVoice: true,
+        defaultReplyView: "full", assistantResultPhases: [], scriptPath: "", arguments: [],
+        timeoutSeconds: 10, delivery, expectedRevision: 0 });
+      const frames: string[] = [];
+      notifications.subscribe(f.scope, frame => { if (frame.startsWith("event: notification\n")) frames.push(frame); });
+      const lifecycle = new NotificationLifecycleObserver(f.inventory, (scope, payload, key, provenance, result, _thread, watermark, freshness) =>
+        notifications.emit(scope, payload, key, provenance, result, undefined, watermark, freshness));
+      let failed = f.completion;
+      let operationId: string = f.operationId;
+      for (let attempt = 1; attempt <= options.retries; attempt++) {
+        f.service.onCompletion(f.scope, f.threadId, failed);
+        await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+        const retry = f.queue.list(f.scope, f.threadId).at(-1)!;
+        expect(retry).toMatchObject({ isUserInput: 0, inputOrigin: { kind: "automatic_retry" },
+          sourceFailureIdentity: failed.completionIdentity });
+        f.acceptQueued(f.threadId, retry);
+        operationId = retry.mutationId;
+        if (attempt < options.retries) {
+          f.service.onModelFeedback(f.scope, f.threadId, randomUUID(), false);
+          failed = f.failAccepted(f.threadId, operationId);
+        }
+      }
+      const turnId = randomUUID();
+      const completed = f.completions.observeCompletion(f.scope, f.threadId, operationId, {
+        completionIdentity: randomUUID(), observedAt: Date.now(), createAttention: true,
+        finalized: { applicationTurnId: turnId, outcome: "completed", result: { text: "Recovered answer" }, classifiedResult: null },
+      });
+      const freshness = new UserInputRevisionRepository(f.database).capture(f.scope, f.threadId, [operationId]);
+      expect(freshness).toEqual({ userInputRevision: options.source === "user" ? 1 : 0, superseded: false });
+      await lifecycle.completion(f.scope, completed, "live", undefined, freshness);
+      expect(frames).toHaveLength(1);
+      const envelope = voiceNotificationSchema.parse(JSON.parse(frames[0]!.split("\n")[1]!.slice("data: ".length)));
+      expect(envelope.directRecipientReply).toBe(options.source === "user" ? true : undefined);
+      expect(envelope.payload).not.toHaveProperty("directRecipientReply");
+
+      // An unresolved duplicate, then its conflicting finalized turn, cannot authorize the link.
+      const duplicate = randomUUID();
+      f.completions.recordAccepted(f.scope, f.threadId, { operationId: duplicate, backendCorrelation: duplicate, acceptedAt: Date.now() });
+      f.completions.observeCompletion(f.scope, f.threadId, duplicate, {
+        completionIdentity: failed.completionIdentity, observedAt: Date.now(), createAttention: false,
+      });
+      expect(f.completions.hasHumanRootSubmit(f.scope, f.threadId, turnId, [])).toBe(false);
+      f.completions.observeCompletion(f.scope, f.threadId, duplicate, {
+        completionIdentity: failed.completionIdentity, observedAt: Date.now(), createAttention: true,
+        finalized: { applicationTurnId: randomUUID(), outcome: "failed", result: { text: "Conflicting turn" }, classifiedResult: null },
+      });
+      expect(f.completions.hasHumanRootSubmit(f.scope, f.threadId, turnId, [])).toBe(false);
+    } finally { await notifications.close(); }
   });
 
   it.each(["submitted", "autonomous"] as const)("resumes a native goal after a failed %s turn without sending a follow-up", async source => {

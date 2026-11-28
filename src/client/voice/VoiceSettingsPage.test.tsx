@@ -65,6 +65,26 @@ describe("voice settings page", () => {
     }
     store.dispose();
   });
+  it.each(["Android", "Electron"])("saves the recipient's direct-reply switch only in Speak and Summaries on %s", async client => {
+    platform.electron = client === "Electron";
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", readAloud: "summaries" }) });
+    const changed = { ...native, stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, readRecipientDirectReplies: true } };
+    const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue(changed));
+    const control = () => screen.queryByRole("switch", { name: "Read recipient’s direct replies" });
+    expect(control()).not.toBeChecked();
+    fireEvent.click(control()!);
+    await waitFor(() => expect(control()).toBeChecked());
+    expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      expectedRevision: 0, patch: { readRecipientDirectReplies: true } });
+    let stateRevision = 2;
+    for (const [audioMode, readAloud] of [["speak", "messages"], ["speak", "none"], ["input", "summaries"], ["off", "summaries"]] as const) {
+      act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision, settings: { ...changed.settings, audioMode, readAloud } }));
+      expect(control()).toBeNull();
+    }
+    act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision }));
+    expect(control()).toBeChecked();
+    store.dispose();
+  });
   it.each(["Android", "Electron"])("saves Early reply playback on %s and retains the choice while hidden", async client => {
     platform.electron = client === "Electron";
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", announceEvents: false, readAloud: "messages" }), speech: { earlyReplyRevision: 7 } });

@@ -75,6 +75,68 @@ public class NativeVoiceQueueTest {
         }
     }
 
+    @Test public void markedDirectCompletionsSpeakOnlyAnEligibleFinalBodyInSummariesMode() {
+        NativeVoiceSettings optOut = settings("speak").patch(1, NativeVoiceJson.object("readAloud", "summaries", "announceEvents", false));
+        NativeVoiceSettings optIn = optOut.patch(2, NativeVoiceJson.object("readRecipientDirectReplies", true));
+        JSONObject source = envelope("direct", "turn.completed", "", null), payload = source.optJSONObject("payload");
+        NativeVoiceJson.put(payload, "turn", NativeVoiceJson.object("id", "direct-turn"));
+        JSONObject result = NativeVoiceJson.object("provisional", text("Progress"), "partial", text("Partial"),
+            "unclassified", text("Fallback"), "final", text("**Final**"));
+        NativeVoiceJson.put(payload, "assistantResult", result);
+        assertEquals("", new NativeVoiceQueue.Item(source, optIn).speech);
+        NativeVoiceJson.put(source, "directRecipientReply", true);
+        NativeVoiceQueue.Item excluded = new NativeVoiceQueue.Item(source, optOut);
+        assertEquals("", excluded.speech); assertFalse(excluded.followUp); assertFalse(excluded.followupModePermits(optIn));
+        NativeVoiceQueue.Item included = new NativeVoiceQueue.Item(source, optIn);
+        assertEquals("Final", included.speech); assertTrue(included.followUp); assertFalse(included.followupModePermits(optOut));
+        NativeVoiceJson.put(result.optJSONObject("final"), "truncation", NativeVoiceJson.object("truncated", true, "retainedBytes", 9, "reason", "byte_limit"));
+        NativeVoiceSettings announced = optIn.patch(3, NativeVoiceJson.object("announceEvents", true));
+        NativeVoiceQueue.Item limited = new NativeVoiceQueue.Item(source, announced);
+        assertEquals("Completed\n\nWorkspace: Example\n\nFinal\n\nThe remaining response was truncated.", limited.speech);
+        List<String> chunks = NativeVoiceQueue.chunks(limited.speech, 10);
+        assertTrue("A tail truncation notice cannot arm listening by itself", limited.listenBodyChunk(chunks) < chunks.size() - 1);
+        NativeVoiceJson.put(result, "final", text("---")); assertEquals("Fallback", new NativeVoiceQueue.Item(source, optIn).speech);
+        result.remove("final"); assertEquals("Fallback", new NativeVoiceQueue.Item(source, optIn).speech);
+        result.remove("unclassified");
+        NativeVoiceQueue.Item onlyProgress = new NativeVoiceQueue.Item(source, announced);
+        assertEquals("Completed\n\nWorkspace: Example", onlyProgress.speech); assertFalse(onlyProgress.followUp);
+        NativeVoiceQueue.Item messages = new NativeVoiceQueue.Item(source, optIn.patch(3, NativeVoiceJson.object("readAloud", "messages")));
+        assertEquals("Progress\n\nPartial", messages.speech); assertTrue(messages.followUp);
+        NativeVoiceQueue.Item input = new NativeVoiceQueue.Item(source, optIn.patch(3, NativeVoiceJson.object("audioMode", "input")));
+        assertEquals("", input.speech); assertTrue(input.followUp);
+        NativeVoiceJson.put(result, "final", text("Latest")); NativeVoiceJson.put(source, "voice", "speak");
+        assertFalse(new NativeVoiceQueue.Item(source, optIn).followUp);
+        NativeVoiceJson.put(source, "voice", "none");
+        assertEquals("", new NativeVoiceQueue.Item(source, announced).speech);
+    }
+
+    @Test public void validatesDirectRecipientReplyMarkerAndRebuildsEligibleQueuedSpeech() {
+        NativeVoiceSettings settings = settings("speak").patch(1, NativeVoiceJson.object("readAloud", "summaries", "announceEvents", true));
+        JSONObject source = envelope("direct", "turn.completed", "Body", null);
+        NativeVoiceJson.put(source, "directRecipientReply", true);
+        assertThrows(IllegalArgumentException.class, () -> new NativeVoiceQueue.Item(source, settings));
+        NativeVoiceJson.put(source.optJSONObject("payload"), "turn", NativeVoiceJson.object("id", "direct-turn"));
+        for (Object invalid : new Object[]{false, "true", 1, JSONObject.NULL}) {
+            NativeVoiceJson.put(source, "directRecipientReply", invalid);
+            assertThrows(IllegalArgumentException.class, () -> new NativeVoiceQueue.Item(source, settings));
+        }
+        NativeVoiceJson.put(source, "directRecipientReply", true);
+        for (String wrongEvent : new String[]{"turn.interrupted", "turn.failed", "turn.progress", "turn.partial", "turn.summary_published", "automation.started"}) {
+            NativeVoiceJson.put(source.optJSONObject("payload"), "event", wrongEvent);
+            assertThrows(IllegalArgumentException.class, () -> new NativeVoiceQueue.Item(source, settings));
+        }
+        NativeVoiceJson.put(source.optJSONObject("payload"), "event", "turn.completed");
+        NativeVoiceQueue queue = new NativeVoiceQueue(); assertTrue(queue.add(new NativeVoiceQueue.Item(source, settings)));
+        NativeVoiceSettings optIn = settings.patch(2, NativeVoiceJson.object("readRecipientDirectReplies", true));
+        queue.reconfigure(optIn);
+        NativeVoiceQueue.Item enabled = queue.take(); assertTrue(enabled.speech.endsWith("Body")); assertTrue(enabled.followUp);
+        NativeVoiceJson.put(source, "sourceEventId", "direct-second"); assertTrue(queue.add(new NativeVoiceQueue.Item(source, optIn)));
+        queue.reconfigure(settings);
+        NativeVoiceQueue.Item disabled = queue.take(); assertFalse(disabled.speech.contains("Body")); assertFalse(disabled.followUp);
+        source.optJSONObject("payload").remove("thread");
+        assertThrows(IllegalArgumentException.class, () -> new NativeVoiceQueue.Item(source, optIn));
+    }
+
     @Test public void deferredSourceControlRemovesOnlyMatchingAutomaticSummaries() {
         NativeVoiceSettings prefs = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "summaries"));
         NativeVoiceQueue queue = new NativeVoiceQueue();
