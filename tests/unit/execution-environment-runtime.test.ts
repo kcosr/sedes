@@ -385,7 +385,7 @@ describe("execution environment runtime composition", () => {
       authorizedRuntimeCapabilities: [
         {
           capabilityId: "codex_runtime",
-          majorVersion: 1,
+          majorVersion: 2,
           operations: ["runtime.ensure", "runtime.execute"],
         },
       ] as const,

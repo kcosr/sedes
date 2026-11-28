@@ -724,6 +724,10 @@ provider can be skipped for dormant inventory only if Sedes has no evidence
 of an outstanding obligation. A probe failure after observing an owner, an
 unconfirmed acknowledgment, or an ambiguous operation keeps the thread
 unarchived. An active turn, permission or managed terminal reports busy.
+A persistent sidecar can lend a recovery-only view of an otherwise normal
+connection. Test archive preparation over both that view and a reconnected
+recovery controller. Scope native inspection and subscription release to the
+installed backend and target grants. New work still requires normal admission.
 Preparation has a 15-second per-target and 45-second aggregate budget. Fenced
 cleanup can finish after a timeout, but that request cannot commit later.
 

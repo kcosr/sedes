@@ -59,7 +59,7 @@ import {
   type CodexThread,
   type CodexTurn,
 } from "./codex-c1-protocol.js";
-import { codexThreadGoalGetMethod } from "./codex-goal-protocol.js";
+import { hasActiveCodexGoal } from "./codex-goal-activity.js";
 import {
   CODEX_C2_MAX_CATALOG_ITEMS,
   codexModelListMethod,
@@ -1191,13 +1191,32 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
       return { state: "busy", changed: false };
     }
     let mutationDispatched = false;
+    let archiveLease: { release(): Promise<void> } | undefined;
+    let archiveGeneration: number | undefined;
     try {
-      const inspected = await this.#client.requestWithReceipt(
+      let client: Pick<CodexSharedClientFacade, "requestWithReceipt"> = this.#client;
+      if (input.action === "archive") {
+        let ready = this.#client.currentReadyGeneration();
+        if (!ready && this.#client.lifecycleSnapshot().state !== "idle") {
+          const pending = this.#client.pendingInitialization?.({ includeScheduledReconnect: true });
+          if (pending) {
+            await withAbort(pending, signal);
+            signal.throwIfAborted();
+            ready = this.#client.currentReadyGeneration();
+          }
+        }
+        if (!ready) throw codexError("unavailable", "Codex has no ready connection for native archive synchronization.", "codex_daemon_not_ready", true);
+        if (ready.recoveryOnly) throw codexError("unavailable", "Codex has only a recovery connection for this thread.", "codex_native_archive_recovery_only", true);
+        archiveLease = this.#client.residency?.retain();
+        archiveGeneration = ready.generation;
+        client = ready;
+      }
+      const inspected = await client.requestWithReceipt(
         codexThreadReadMethod, { threadId, includeTurns: false },
         { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal },
       );
       assertThreadBinding(inspected.result.thread, threadId, input.workspace.canonicalPath);
-      const generation = inspected.generation;
+      const generation = archiveGeneration ?? inspected.generation;
       const assertGeneration = (received: number) => {
         const current = this.#client.lifecycleSnapshot();
         if (received !== generation || current.generation !== generation || current.state !== "ready") {
@@ -1205,7 +1224,7 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
             "codex_native_archive_generation_changed", !mutationDispatched);
         }
       };
-      assertGeneration(generation);
+      assertGeneration(inspected.generation);
       const state = isCodexThreadArchived(inspected.result.thread) ? "archived" : "active";
       if (input.action === "restore") {
         if (state === "active") return { state, changed: false };
@@ -1232,30 +1251,25 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
       // Sedes's root work/terminal checks even when no local actor is retained.
       if (this.#managedTui) {
         await waitForCodexArchiveInspection(this.#managedTui.consumeLifecycle(), signal);
-        const lifecycle = this.#managedTui.registry.projection(input.scope, input.binding.applicationThreadId).state.lifecycle;
-        if (["starting", "running", "stopping"].includes(lifecycle) ||
-            this.#managedTui.registry.runningAuthority(input.scope, input.binding.applicationThreadId)) {
-          return { state: "busy", changed: false };
-        }
+        if (this.#managedTerminalActive(input)) return { state: "busy", changed: false };
       }
       signal.throwIfAborted();
       assertGeneration(generation);
-      const goal = await this.#client.requestWithReceipt(codexThreadGoalGetMethod, { threadId },
-        { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal });
-      assertGeneration(goal.generation);
-      if (goal.result.goal && goal.result.goal.threadId !== threadId) throw bindingMismatch();
-      if (goal.result.goal?.status === "active") return { state: "busy", changed: false };
+      if (await hasActiveCodexGoal(client, threadId,
+        { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal }, assertGeneration)) return { state: "busy", changed: false };
       if (input.action === "inspect") return { state, changed: false };
       signal.throwIfAborted();
       assertGeneration(generation);
+      if (this.#ownership.current(threadId) || this.#managedTerminalActive(input)) return { state: "busy", changed: false };
       mutationDispatched = true;
-      const archived = await this.#client.requestWithReceipt(codexThreadArchiveMethod, { threadId },
+      const archived = await client.requestWithReceipt(codexThreadArchiveMethod, { threadId },
         { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal });
       assertGeneration(archived.generation);
       return { state: "archived", changed: true };
     } catch (error) {
       if (!mutationDispatched && isCodexNativeArchiveThreadMissing(error, threadId) &&
           this.#client.lifecycleSnapshot().state === "ready" &&
+          (archiveGeneration === undefined || codexRpcErrorGeneration(error) === archiveGeneration) &&
           codexRpcErrorGeneration(error) === this.#client.lifecycleSnapshot().generation) {
         return { state: "missing", changed: false };
       }
@@ -1272,6 +1286,10 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
           "codex_native_archive_cancelled", true, error);
       }
       throw mapCodexReadError(error);
+    } finally {
+      try { await archiveLease?.release(); } catch (error) {
+        try { this.#onError(error); } catch { /* Retirement cannot replace the authoritative outcome. */ }
+      }
     }
   }
 
@@ -1323,7 +1341,7 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
     return this.#releaseResidency(input, this.#client);
   }
 
-  #managedTerminalActive(input: ReleaseConversationResidencyInput): boolean {
+  #managedTerminalActive(input: Pick<ReleaseConversationResidencyInput, "scope" | "binding">): boolean {
     if (!this.#managedTui) return false;
     const { registry } = this.#managedTui;
     const threadId = input.binding.applicationThreadId;

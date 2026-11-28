@@ -288,6 +288,7 @@ export class CodexDaemonSupervisor {
       }),
       current: () =>
         this.#active?.phase === "ready" ? this.#active : undefined,
+      pendingInitialization: () => this.#state === "starting" ? this.#startPromise : undefined,
       latestGeneration: () => this.#generation,
       retireGeneration: (generation, reason) =>
         this.#retireGeneration(generation, reason),

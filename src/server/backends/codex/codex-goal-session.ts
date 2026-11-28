@@ -1,4 +1,5 @@
 import type { RequestScope } from "../../identity/identity-provider.js";
+import { isCodexGoalReadDisabled } from "./codex-goal-activity.js";
 import type { CodexGoalRecoveryReceipts } from "./codex-goal-recovery-receipts.js";
 import {
   availableCodexGoalActionIds,
@@ -121,7 +122,7 @@ export class CodexGoalSessionRegistry {
         nativeThreadId: input.nativeThreadId,
         connectionGeneration: input.connectionGeneration,
         reason: withdrawReason(error),
-        ...(error instanceof CodexRpcRemoteError && error.code === -32600 && error.message === "goals feature is disabled" ? { disabled: true as const } : {}),
+        ...(isCodexGoalReadDisabled(error) && error.generation === input.connectionGeneration ? { disabled: true as const } : {}),
         now: this.#now(),
       });
     }

@@ -1,4 +1,4 @@
-import { launchAdmission, currentBackendGrant, type ProviderPolicyAttachment } from "../../provider-policy-admission.js";
+import { existingTargetInspection, launchAdmission, currentBackendGrant, type ProviderPolicyAttachment } from "../../provider-policy-admission.js";
 import { runtimeLaunchDigest } from "../../provider-launch-digest.js";
 import { environmentVariableOverridesSchema } from "../../../../shared/protocol/environment-variables.js";
 import { sidecarUpgradeBlockerSchema } from "../../../../internal/sidecar-protocol/service-management-v1.js";
@@ -20,7 +20,7 @@ import type { CodexRuntimeConfiguration, CodexRuntimeHostRegistry } from "./code
 import { CodexRuntimeEventOrder } from "./codex-runtime-event-order.js";
 import { attachmentDiagnostic, type AttachmentDiagnosticFields } from "../../../diagnostics/attachment-diagnostics.js";
 
-const capability = { capabilityId: "codex_runtime", majorVersion: 1 } as const;
+const capability = { capabilityId: "codex_runtime", majorVersion: 2 } as const;
 const stopRefusals = new Map<string, BackendRuntimeControlRejectedError["reason"]>([
   ["codex_runtime_confirmation_stale", "confirmation_stale"],
   ["codex_runtime_restart_blocked", "blocked"],
@@ -49,7 +49,7 @@ export const codexRuntimeLookupOperation: SidecarOperationDefinition<{ configura
 };
 const archiveInputSchema = z.strictObject({ authority: codexRuntimeAuthoritySchema, applicationThreadId: id, threadId: id,
   targetId: id, workspace: z.string().min(1).max(16384) });
-const archiveResultSchema = z.enum(["busy", "inconclusive", "released"]);
+const archiveResultSchema = z.enum(["busy", "inconclusive", "released", "offline"]);
 export const codexRuntimePrepareArchiveOperation = {
   ...capability, operation: "runtime.prepare_thread_archive", requestSchema: archiveInputSchema,
   responseSchema: archiveResultSchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
@@ -58,7 +58,7 @@ const externalArchiveInput = z.strictObject({ configuration: configurationSchema
   workspace: z.string().min(1).max(16384) });
 export const codexRuntimeInspectExternalArchiveOperation = {
   ...capability, operation: "runtime.inspect_external_archive", requestSchema: externalArchiveInput,
-  responseSchema: z.enum(["busy", "inconclusive", "released", "offline"]), lane: "operation", maximumDeadlineMilliseconds: 120_000,
+  responseSchema: archiveResultSchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
 } satisfies SidecarOperationDefinition<z.infer<typeof externalArchiveInput>, "busy" | "inconclusive" | "released" | "offline">;
 export const codexRuntimeExecuteOperation = {
   ...capability, operation: "runtime.execute", requestSchema: sidecarRuntimeBodySchema,
@@ -163,19 +163,20 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
     const host = input.hosts.get(runtimeId);
     if (!claimed.has(host)) throw new SidecarOperationError("codex_runtime_not_attached");
     host.assertScope(authority);
-    let targetGeneration: number | undefined;
+    const runtime = input.hosts.getRuntime(runtimeId);
+    const parked = runtime.supervisor.snapshot();
+    const externalConnection = parked.state === "idle" && runtime.configuration.connection.ownership === "external"
+      ? runtime.configuration.connection : undefined;
+    const assertGrant = existingTargetInspection(input.services, input.controllerEpoch, "codex_app_server", authority.scope.backendInstanceId,
+      targetId, { host, opensAdmittedEndpoint: externalConnection !== undefined });
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (detached || authority.controllerId !== String(input.controllerEpoch) || input.hosts.get(runtimeId) !== host) {
         throw new Error("codex_runtime_controller_stale");
       }
-      input.services.assertAdmission(input.controllerEpoch);
-      const grant = currentBackendGrant(input, host).targets.find(target => target.id === targetId);
-      if (!grant || (targetGeneration !== undefined && grant.generation !== targetGeneration)) throw new SidecarOperationError("backend_policy_denied");
-      targetGeneration = grant.generation;
+      assertGrant();
     };
     assertCurrent();
-    const runtime = input.hosts.getRuntime(runtimeId);
     const blocked = () => input.hosts.managedTui.threadBlocksArchive(runtimeId, applicationThreadId, threadId);
     const assertCanRelease = () => {
       assertCurrent();
@@ -183,8 +184,7 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
     };
     if (blocked()) return "busy";
     if (runtime.supervisor.snapshot().cleanupUncertainty) return "inconclusive";
-    const parked = runtime.supervisor.snapshot();
-    if (parked.state === "idle" && runtime.configuration.connection.ownership === "external") {
+    if (externalConnection) {
       const assertParked = () => {
         assertCanRelease();
         const current = runtime.supervisor.snapshot();
@@ -192,10 +192,10 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
           throw new Error("codex_runtime_archive_evidence_changed");
       };
       assertParked();
-      const outcome = await inspectExternalCodexThread(authority.scope, runtime.environmentChannel, runtime.configuration.connection,
+      const outcome = await inspectExternalCodexThread(authority.scope, runtime.environmentChannel, externalConnection,
         { threadId, workspace }, signal, assertParked);
       assertParked();
-      return outcome === "offline" ? "inconclusive" : outcome;
+      return outcome;
     }
     const outcome = input.hosts.canReplaceParkedLaunch(runtime) ? "released" :
       await host.prepareThreadArchive(threadId, workspace, signal, assertCanRelease);
@@ -205,16 +205,11 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
   input.registry.register(codexRuntimeInspectExternalArchiveOperation, async ({ configuration, connectionProfileId, threadId, workspace }, { signal }) => {
     const target = configuration.connections.find(connection => connection.enabled && connection.id === connectionProfileId);
     if (!target || configuration.connection.ownership !== "external") throw new SidecarOperationError("backend_policy_denied");
-    const admission = launchAdmission(input, "codex_app_server", configuration.instance.id,
-      runtimeLaunchDigest.codex_app_server(configuration, configuration.startupEnvironmentVariables), configuration.connections);
-    let generation: number | undefined;
+    const assertGrant = existingTargetInspection(input.services, input.controllerEpoch, "codex_app_server", configuration.instance.id,
+      target.templateId, { launchDigest: runtimeLaunchDigest.codex_app_server(configuration, configuration.startupEnvironmentVariables) });
     const assertPolicy = () => {
       if (detached) throw new Error("codex_runtime_attachment_detached");
-      admission.assertCurrent();
-      const grant = input.getExecutionPolicy().backends.find(backend => backend.id === configuration.instance.id && backend.kind === "codex_app_server");
-      const current = grant?.targets.find(item => item.id === target.templateId);
-      if (!current || (generation !== undefined && current.generation !== generation)) throw new SidecarOperationError("backend_policy_denied");
-      generation = current.generation;
+      assertGrant();
     };
     assertPolicy();
     return input.hosts.inspectUnregisteredExternalArchive(configuration, { threadId, workspace }, input.controllerEpoch, signal, assertPolicy);

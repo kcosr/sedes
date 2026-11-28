@@ -160,6 +160,7 @@ const ALLOWED_REPOSITORY_SOURCES = new Set([
   "src/server/backends/codex/codex-native-archive.ts",
   "src/server/backends/codex/codex-c1-protocol.ts",
   "src/server/conversations/payload-policy.ts",
+  "src/server/backends/codex/codex-goal-activity.ts",
   "src/server/backends/codex/codex-goal-feature.ts",
   "src/server/backends/codex/codex-goal-protocol.ts",
   "src/server/backends/codex/codex-c2-protocol.ts",

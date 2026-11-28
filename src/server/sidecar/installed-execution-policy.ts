@@ -42,6 +42,12 @@ export class InstalledExecutionPolicyStore {
     ) ?? false;
   }
 
+  installedBackendTarget(id: string, kind: string, targetId: string) {
+    const backend = this.#installed?.snapshot.backends.find(grant => grant.id === id && grant.kind === kind);
+    const target = backend?.targets.find(grant => grant.id === targetId);
+    return backend && target ? { generation: backend.generation, launchDigest: backend.launchDigest, targetGeneration: target.generation } : undefined;
+  }
+
   discardStaging(): void {
     this.#discard();
   }

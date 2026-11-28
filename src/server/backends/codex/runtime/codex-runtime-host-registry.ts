@@ -112,7 +112,7 @@ export class CodexRuntimeHostRegistry {
     controllerEpoch: number, signal: AbortSignal, assertPolicy: () => void) {
     const assertCurrent = () => {
       signal.throwIfAborted();
-      this.input.services.assertAdmission(controllerEpoch);
+      this.input.services.assertController(controllerEpoch);
       assertPolicy();
       if (this.#starting.has(configuration.instance.id) || this.#runtimes.has(configuration.instance.id)) {
         throw new Error("codex_runtime_archive_registration_changed");

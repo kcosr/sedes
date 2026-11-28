@@ -54,11 +54,11 @@ User-facing changes are collected here before release. See the
 
 - Upgrade the server and browser/packaged clients together for client protocol
   **188**. Upgrade Claude, Antigravity, and Codex sidecars with the server
-  for `claude_persistent_runtime@8`, `antigravity_runtime@7`, and the Codex
-  check for an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
+  for `claude_persistent_runtime@8`, `antigravity_runtime@7`, and `codex_runtime@2`
+  to check an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
   and the early reply subscription for progress updates and final answers. See
   [early reply playback](docs/operator/clients/voice.md#early-reply-playback).
-  ([#165](https://github.com/kcosr/sedes/pull/165), [#169](https://github.com/kcosr/sedes/pull/169))
+  ([#165](https://github.com/kcosr/sedes/pull/165), [#169](https://github.com/kcosr/sedes/pull/169), [#178](https://github.com/kcosr/sedes/pull/178))
   Migration 175 preserves inline thread mentions in delivery snapshots.
   Thread inventory uses `parked` with `park` and `unpark` actions.
   Existing parked threads and saved sidebar visibility preferences carry over.
@@ -512,9 +512,10 @@ User-facing changes are collected here before release. See the
 
 - Archive and Rename now finish from the sidebar even when a different chat is
   open. Archive saves retained backend updates first, and Rename keeps an
-  unconfirmed edit available to check after a lost reply.
+  unconfirmed edit available to check after a lost reply. Codex Archive can
+  verify an idle thread on its existing remote connection or with Goals disabled.
   See [organizing threads](docs/user/organize-work.md#archive-finished-work).
-  ([#177](https://github.com/kcosr/sedes/pull/177))
+  ([#177](https://github.com/kcosr/sedes/pull/177), [#178](https://github.com/kcosr/sedes/pull/178))
 
 - OpenCode threads can stream replies and reopen saved history when OpenCode
   reports the first-token timestamp. See [OpenCode compatibility](docs/operator/backends/opencode.md).

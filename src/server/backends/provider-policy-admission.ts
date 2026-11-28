@@ -19,7 +19,7 @@ export interface ProviderPolicyAttachment {
   readonly isRecoveryController?: () => boolean;
 }
 
-type Stamp = { id: string; kind: string; generation: number; launchDigest: string };
+type Stamp = Pick<BackendGrant, "id" | "kind" | "generation" | "launchDigest">;
 /** Runtime objects survive controller detach. Their admitted generation cannot
  * be renewed by another lookup, even if the saved ID has since been re-added. */
 const admitted = new WeakMap<object, Stamp>();
@@ -60,6 +60,29 @@ export function launchAdmission(attachment: ProviderPolicyAttachment, kind: stri
 /** A status read reports the resident launch contract even after desired policy changes. */
 export function observedLaunchDigest(host?: object): string | undefined {
   return host && admitted.get(host)?.launchDigest;
+}
+
+/** Pin one installed target strictly for inspecting an existing resource.
+ * It grants neither a launch nor a policy write on a recovery attachment. */
+export function existingTargetInspection(services: PersistentSidecarServiceRegistry, epoch: number,
+  kind: string, id: string, targetId: string, source: { host: object; opensAdmittedEndpoint: boolean } | { launchDigest: string }): () => void {
+  const read = () => services.inspectInstalledBackendTarget(epoch, id, kind, targetId);
+  const initial = read();
+  if (!initial) throw denied();
+  let requiredDigest: string | undefined;
+  if ("host" in source) {
+    const original = admitted.get(source.host);
+    if (!original || original.id !== id || original.kind !== kind || original.generation !== initial.generation) throw denied();
+    // Existing work belongs to this admitted backend generation. Opening a
+    // new transport additionally needs the originally admitted endpoint.
+    if (source.opensAdmittedEndpoint) requiredDigest = original.launchDigest;
+  } else requiredDigest = source.launchDigest;
+  if (requiredDigest !== undefined && initial.launchDigest !== requiredDigest) throw denied();
+  return () => {
+    const current = read();
+    if (!current || current.generation !== initial.generation || current.targetGeneration !== initial.targetGeneration ||
+        (requiredDigest !== undefined && current.launchDigest !== requiredDigest)) throw new SidecarOperationError("backend_inspection_authority_changed");
+  };
 }
 
 export function currentBackendGrant(attachment: ProviderPolicyAttachment, host: object): BackendGrant {

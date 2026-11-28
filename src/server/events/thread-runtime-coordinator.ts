@@ -25,6 +25,7 @@ import type { ThreadApplicationActorTargetResolver } from "../conversations/thre
 import { DomainError } from "../domain/errors.js";
 import { BackendError, type PrepareConversationArchiveInput } from "../backends/contracts.js";
 import type { BackendConversationSnapshot } from "../../shared/protocol/backend.js";
+import { attachmentDiagnostic } from "../diagnostics/attachment-diagnostics.js";
 import { reportBackgroundError } from "../report-background-error.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type {
@@ -600,11 +601,14 @@ export class ThreadRuntimeCoordinator {
       evidenceToken = obligations?.remember(scope, threadId);
       observed = true;
     };
-    const inconclusive = (reason?: string, cause?: unknown) => new DomainError(
-      "invalid_transition",
-      (reason ?? "Sedes could not verify that the thread's agent work and retained output have settled. Try archiving again.") +
-        (observed ? " If the original agent is permanently unavailable, review Force reset to discard its recovery record." : ""),
-      true, { cause });
+    const inconclusive = (stage: string, reason?: string, cause?: unknown) => {
+      attachmentDiagnostic("archive_preparation_refused", { applicationThreadId: threadId, stage }, cause);
+      return new DomainError(
+        "invalid_transition",
+        (reason ?? "Sedes could not verify that the thread's agent work and retained output have settled. Try archiving again.") +
+          (observed ? " If the original agent is permanently unavailable, review Force reset to discard its recovery record." : ""),
+        true, { cause });
+    };
     signal.throwIfAborted();
     let target: Awaited<ReturnType<ThreadApplicationActorTargetResolver["resolve"]>>;
     try {
@@ -615,12 +619,12 @@ export class ThreadRuntimeCoordinator {
       // that requires its original provider to establish release.
       if (!observed && !obligations?.read(scope, threadId) && !hasDurableWork() && error instanceof DomainError &&
           ["not_found", "runtime_unavailable", "workspace_missing", "invalid_transition"].includes(error.code)) return;
-      throw inconclusive(undefined, error);
+      throw inconclusive("resolve_target", undefined, error);
     }
     signal.throwIfAborted();
     const prepare = target.driver.prepareArchive;
     if (!prepare) {
-      if (observed || obligations?.read(scope, threadId) || hasDurableWork()) throw inconclusive();
+      if (observed || obligations?.read(scope, threadId) || hasDurableWork()) throw inconclusive("provider_unavailable");
       return;
     }
     const settle: PrepareConversationArchiveInput["settle"] = async (snapshot, turns) => {
@@ -637,39 +641,40 @@ export class ThreadRuntimeCoordinator {
         signal, markObserved, settle,
         get retainedOwner() { return retainedOwner; },
         markRetained(owner) {
-          if (!owner || (retainedOwner !== undefined && retainedOwner !== owner)) throw inconclusive();
+          if (!owner || (retainedOwner !== undefined && retainedOwner !== owner)) throw new Error("archive_retained_owner_changed");
           evidenceToken = obligations?.markRetained(scope, threadId, owner);
           observed = true;
           retainedOwner = owner;
         },
         markSettled(owner) {
-          if (owner !== retainedOwner) throw inconclusive();
+          if (owner !== retainedOwner) throw new Error("archive_retained_owner_changed");
           evidenceToken = obligations?.markSettled(scope, threadId, owner);
           retainedOwner = undefined;
         },
       });
     } catch (error) {
       signal.throwIfAborted();
-      throw inconclusive(undefined, error);
+      const stage = error instanceof Error && error.message === "archive_retained_owner_changed" ? "retained_owner_changed" : "provider_check";
+      throw inconclusive(stage, undefined, error);
     }
     signal.throwIfAborted();
     switch (result.outcome) {
       case "released":
-        if (hasDurableWork()) throw inconclusive();
-        if (retainedOwner !== undefined) throw inconclusive("Sedes still needs confirmation from the original session that its retained output was saved.");
+        if (hasDurableWork()) throw inconclusive("durable_work");
+        if (retainedOwner !== undefined) throw inconclusive("retained_output", "Sedes still needs confirmation from the original session that its retained output was saved.");
         if (obligations?.read(scope, threadId) && (!evidenceToken || !obligations.clear(scope, threadId, evidenceToken))) {
-          throw inconclusive("New evidence of work appeared while Sedes was preparing this archive. Try archiving again.");
+          throw inconclusive("evidence_changed", "New evidence of work appeared while Sedes was preparing this archive. Try archiving again.");
         }
         return;
       case "offline":
-        if (observed || obligations?.read(scope, threadId) || hasDurableWork()) throw inconclusive("The agent is offline and Sedes still needs to verify previously observed work. Reconnect it and try again.");
+        if (observed || obligations?.read(scope, threadId) || hasDurableWork()) throw inconclusive("offline_with_work", "The agent is offline and Sedes still needs to verify previously observed work. Reconnect it and try again.");
         return;
       case "busy":
         markObserved();
         if (result.reason) throw new DomainError("invalid_transition", result.reason);
         throw new ThreadRuntimeNotIdleError();
       case "inconclusive":
-        throw inconclusive(result.reason);
+        throw inconclusive("provider_inconclusive", result.reason);
     }
   }
 

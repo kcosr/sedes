@@ -1,9 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { SidecarOperationError } from "../../src/internal/sidecar-protocol/operation-registry.js";
 import { CodexRemoteRuntimeSupervisor } from "../../src/server/backends/codex/runtime/codex-remote-runtime-supervisor.js";
 import { CodexServerRequestRouter } from "../../src/server/backends/codex/codex-server-request-router.js";
 import type { CodexRuntimeConfiguration } from "../../src/server/backends/codex/runtime/codex-runtime-host-registry.js";
 
 const configuration = { connection: { ownership: "owned" } } as CodexRuntimeConfiguration;
+const archiveProfile = { id: "cp", enabled: true, templateId: "target", kind: "codex_app_server", label: "Codex", configurationRevision: 1,
+  tenantId: "tenant", ownerPrincipalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "remote" } as const;
 
 it("publishes reconciling and returns startup while the remote host is unreachable", async () => {
   const acquire = vi.fn((signal?: AbortSignal) => new Promise<never>((_resolve, reject) => {
@@ -27,10 +30,11 @@ import { CodexRuntimeClient } from "../../src/server/backends/codex/runtime/code
 import { CODEX_RUNTIME_PROTOCOL_VERSION } from "../../src/server/backends/codex/runtime/codex-runtime-protocol.js";
 import type { SidecarRuntimeChannel } from "../../src/server/sidecar/runtime-channel.js";
 
-it.each(["offline", "missing", "ready", "policy denied", "carrier lost after lookup"] as const)(
+it.each(["offline", "missing", "ready", "released", "policy denied", "target grant denied", "target grant changed", "carrier lost after lookup"] as const)(
   "checks a cold target using existing-only host evidence: %s", async condition => {
     const acquire = vi.fn();
     const release = vi.fn();
+    const reconcile = vi.fn(() => 0);
     const acquireExisting = vi.fn(async () => {
       if (condition === "offline") throw new Error("outbound_connector_offline");
       if (condition === "policy denied") throw new Error("backend_policy_denied");
@@ -40,28 +44,31 @@ it.each(["offline", "missing", "ready", "policy denied", "carrier lost after loo
     const lookup = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "lookup").mockResolvedValue(condition === "missing" ? undefined : "retained");
     const inspect = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "prepareThreadArchive").mockImplementation(async () => {
       if (condition === "carrier lost after lookup") throw new Error("outbound_disconnected");
-      return "busy";
+      if (condition === "target grant denied") throw new SidecarOperationError("backend_policy_denied");
+      if (condition === "target grant changed") throw new SidecarOperationError("backend_inspection_authority_changed");
+      return condition === "released" ? "released" : "busy";
     });
     const ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure"), wake = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "wake");
     const supervisor = new CodexRemoteRuntimeSupervisor({
       scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" },
-      provider: { acquire, acquireExisting }, configuration: { ...configuration, connections: [
-        { id: "cp", enabled: true, templateId: "target" } as CodexRuntimeConfiguration["connections"][number],
-      ] }, serverRequests: new CodexServerRequestRouter(), receipts: {
+      provider: { acquire, acquireExisting }, configuration: { ...configuration, connections: [archiveProfile] },
+      serverRequests: new CodexServerRequestRouter(), receipts: {
         reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
-        reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false,
+        reconcileRecordedApplicationState: reconcile, compactRetiredRuntime: () => 0, releaseRejected: () => false,
       },
     });
     const markObserved = vi.fn(), signal = AbortSignal.timeout(1000);
     try {
       const result = supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "cp",
         threadId: "native", workspace: "/workspace", signal, markObserved });
-      if (condition === "carrier lost after lookup" || condition === "policy denied") await expect(result).rejects.toThrow();
-      else await expect(result).resolves.toEqual({ outcome: condition === "ready" ? "busy" : "offline" });
-      expect(markObserved).toHaveBeenCalledTimes(condition === "ready" || condition === "carrier lost after lookup" ? 1 : 0);
+      if (["carrier lost after lookup", "policy denied", "target grant denied", "target grant changed"].includes(condition)) await expect(result).rejects.toThrow();
+      else await expect(result).resolves.toEqual({ outcome: condition === "released" ? "released" : condition === "ready" ? "busy" : "offline" });
+      expect(markObserved).toHaveBeenCalledTimes(["ready", "carrier lost after lookup", "target grant changed"].includes(condition) ? 1 : 0);
       expect(lookup).toHaveBeenCalledTimes(condition === "offline" || condition === "policy denied" ? 0 : 1);
       if (condition === "ready") expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "retained" }),
         { applicationThreadId: "app", threadId: "native", targetId: "target", workspace: "/workspace" }, signal);
+      if (condition === "released") expect(reconcile).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "retained" }), "app");
+      else expect(reconcile).not.toHaveBeenCalled();
       expect(acquire).not.toHaveBeenCalled();
       expect(ensure).not.toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
@@ -69,7 +76,7 @@ it.each(["offline", "missing", "ready", "policy denied", "carrier lost after loo
   },
 );
 
-it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as const)(
+it.each(["carrier offline", "reconfigured before probe", "reconfigured during probe", "busy", "released", "offline", "inconclusive"] as const)(
   "checks the operator-owned native endpoint when no external host is registered: %s", async condition => {
     const acquire = vi.fn(), ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure");
     const acquireExisting = vi.fn(async () => {
@@ -78,14 +85,22 @@ it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as co
         closed: new Promise<void>(() => {}), release: vi.fn() };
     });
     vi.spyOn(CodexSidecarRuntimeConnection.prototype, "lookup").mockResolvedValue(undefined);
+    let replaced = condition === "reconfigured before probe";
     const inspect = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "inspectUnregisteredExternalArchive")
-      .mockResolvedValue(condition === "carrier offline" ? "inconclusive" : condition);
+      .mockImplementation(async () => {
+        if (condition === "reconfigured during probe") { replaced = true; return "released"; }
+        if (condition === "carrier offline" || condition === "reconfigured before probe") throw new Error("unexpected_native_probe");
+        return condition;
+      });
     const external = { ...configuration, connection: { ownership: "external", channel: { type: "unix_websocket", socketPath: "/configured/codex.sock" } },
       connections: [{ id: "cp", enabled: true, templateId: "target", kind: "codex_app_server", label: "Codex", configurationRevision: 1,
         tenantId: "tenant", ownerPrincipalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "remote" }] } satisfies CodexRuntimeConfiguration;
     const supervisor = new CodexRemoteRuntimeSupervisor({
       scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" },
-      provider: { acquire, acquireExisting }, configuration: external, serverRequests: new CodexServerRequestRouter(), receipts: {
+      provider: { acquire, acquireExisting }, configuration: external,
+      readCurrentLaunchConfiguration: () => replaced ? { ...external, connection: { ownership: "external",
+        channel: { type: "unix_websocket", socketPath: "/replaced/codex.sock" } } } : external,
+      serverRequests: new CodexServerRequestRouter(), receipts: {
         reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
         reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false,
       },
@@ -94,8 +109,8 @@ it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as co
     try {
       await expect(supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "cp",
         threadId: "native", workspace: "/workspace", signal, markObserved }))
-        .resolves.toEqual({ outcome: condition === "carrier offline" ? "inconclusive" : condition });
-      if (condition !== "carrier offline") expect(inspect).toHaveBeenCalledWith(external, "cp", "native", "/workspace", signal);
+        .resolves.toEqual({ outcome: ["carrier offline", "reconfigured before probe", "reconfigured during probe"].includes(condition) ? "inconclusive" : condition });
+      if (condition !== "carrier offline" && condition !== "reconfigured before probe") expect(inspect).toHaveBeenCalledWith(external, "cp", "native", "/workspace", signal);
       else expect(inspect).not.toHaveBeenCalled();
       expect(markObserved).toHaveBeenCalledTimes(condition === "busy" || condition === "inconclusive" ? 1 : 0);
       expect(acquire).not.toHaveBeenCalled();
@@ -106,7 +121,75 @@ it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as co
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-it("exposes only the in-flight initialization until the ready lifecycle is published", async () => {
+it("uses newly installed scoped profiles for the original registered archive owner", async () => {
+  let profiles: CodexRuntimeConfiguration["connections"] = [archiveProfile];
+  const current = { ...configuration, get connections() { return profiles; } };
+  const lookup = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "lookup").mockResolvedValue("runtime").mockResolvedValueOnce(undefined);
+  const ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure").mockResolvedValue("runtime");
+  vi.spyOn(CodexSidecarRuntimeConnection.prototype, "attach").mockResolvedValue({ protocolVersion: CODEX_RUNTIME_PROTOCOL_VERSION,
+    runtimeId: "runtime", lifecycle: { state: "ready", generation: 1 }, runtimeAssessment: null, outcomes: [], pendingRequests: [] });
+  vi.spyOn(CodexSidecarRuntimeConnection.prototype, "detach").mockResolvedValue();
+  const inspect = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "prepareThreadArchive").mockResolvedValue("released");
+  const acquire = vi.fn(async () => ({ channel: { supportsOperation: () => false } as unknown as SidecarRuntimeChannel,
+    serviceIncarnation: "service", controllerEpoch: 1, closed: new Promise<void>(() => {}), release: vi.fn() }));
+  const supervisor = new CodexRemoteRuntimeSupervisor({
+    scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" },
+    provider: { acquire, acquireExisting: acquire }, configuration: current,
+    readCurrentLaunchConfiguration: () => ({ ...current, connections: [...profiles] }), serverRequests: new CodexServerRequestRouter(),
+    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
+      reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false },
+  });
+  try {
+    await supervisor.attachment();
+    const newProfile = { ...archiveProfile, id: "added", templateId: "new-template" };
+    profiles = [archiveProfile, newProfile];
+    const signal = AbortSignal.timeout(5_000), markObserved = vi.fn();
+    const check = () => supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "added",
+      threadId: "native", workspace: "/workspace", signal, markObserved });
+    await expect(check()).resolves.toEqual({ outcome: "released" });
+    expect(lookup.mock.calls.at(-1)?.[0].connections).toEqual([archiveProfile]);
+    expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "runtime" }),
+      { applicationThreadId: "app", targetId: "new-template", threadId: "native", workspace: "/workspace" }, signal);
+    profiles = [archiveProfile, { ...newProfile, executionEnvironmentId: "other" }];
+    await expect(check()).resolves.toEqual({ outcome: "inconclusive" });
+    expect(inspect).toHaveBeenCalledOnce();
+    profiles = [newProfile];
+    inspect.mockImplementationOnce(async () => { profiles = []; return "released"; });
+    await expect(check()).resolves.toEqual({ outcome: "inconclusive" });
+    expect(markObserved).toHaveBeenCalledOnce();
+    expect(ensure).toHaveBeenCalledOnce();
+  } finally { await supervisor.close(); }
+});
+
+it("settles a scheduled archive wait after one failed reconnect and clears the next one on close", async () => {
+  vi.useFakeTimers();
+  const acquire = vi.fn(async () => { throw new Error("offline"); });
+  const supervisor = new CodexRemoteRuntimeSupervisor({
+    scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" },
+    provider: { acquire, acquireExisting: acquire }, configuration, serverRequests: new CodexServerRequestRouter(),
+    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
+      reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false },
+  });
+  try {
+    await supervisor.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = () => supervisor.client.pendingInitialization?.({ includeScheduledReconnect: true });
+    const first = pending();
+    expect(first).toBeInstanceOf(Promise);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(first).resolves.toBeUndefined();
+    expect(acquire).toHaveBeenCalledTimes(2);
+    const next = pending();
+    expect(next).toBeInstanceOf(Promise);
+    expect(next).not.toBe(first);
+    await supervisor.close();
+    await expect(next).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(acquire).toHaveBeenCalledTimes(2);
+  } finally { await supervisor.close(); vi.useRealTimers(); }
+});
+
+it("lets an archive join the scheduled reconnect without advancing it and publishes normal readiness on completion", async () => {
   vi.useFakeTimers();
   let finishAttach!: () => void;
   const delayedAttach = new Promise<void>(resolve => { finishAttach = resolve; });
@@ -137,6 +220,10 @@ it("exposes only the in-flight initialization until the ready lifecycle is publi
     await vi.advanceTimersByTimeAsync(0);
     expect(client.lifecycleSnapshot()).toEqual({ state: "reconciling", generation: 0 });
     expect(client.pendingInitialization?.()).toBeUndefined();
+    const scheduled = client.pendingInitialization?.({ includeScheduledReconnect: true });
+    expect(scheduled).toBeInstanceOf(Promise);
+    const completed = vi.fn();
+    const observedRetry = scheduled?.then(completed);
     await vi.advanceTimersByTimeAsync(999);
     expect(client.pendingInitialization?.()).toBeUndefined();
     expect(acquire).toHaveBeenCalledOnce();
@@ -153,8 +240,11 @@ it("exposes only the in-flight initialization until the ready lifecycle is publi
     const settledSnapshot = initialization?.then(settled);
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
     finishAttach();
     await expect(settledSnapshot).resolves.toEqual({ state: "ready", generation: 1 });
+    await observedRetry;
+    expect(completed).toHaveBeenCalledOnce();
     expect(observedAtReady).toHaveBeenCalledExactlyOnceWith(initialization);
     expect(client.lifecycleSnapshot()).toEqual({ state: "ready", generation: 1 });
     expect(client.pendingInitialization?.()).toBeUndefined();
@@ -343,7 +433,7 @@ it.each(["retained", "missing", "replaced_service"] as const)("recovers only the
     expect(lookup).toHaveBeenCalledTimes(2);
     if (disposition === "retained") {
       expect((await supervisor.attachment()).runtimeId).toBe("runtime");
-      expect(supervisor.client.lifecycleSnapshot().state).toBe("ready");
+      expect(supervisor.client.currentReadyGeneration()).toMatchObject({ recoveryOnly: true });
     } else {
       expect(supervisor.client.lifecycleSnapshot()).toMatchObject({ state: "unavailable", unavailableReason: "runtime_configuration_unavailable" });
       const calls = acquire.mock.calls.length;

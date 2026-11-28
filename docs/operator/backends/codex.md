@@ -496,6 +496,11 @@ The following boundaries are intentionally unsupported:
 
 ## Archiving conversations
 
+For remote Codex, update the server and execution sidecars together to
+`codex_runtime` capability **2**. Archive uses the existing execution host
+to check the selected thread even when another chat is open. A daemon with
+Goals disabled can still confirm that an idle thread can be archived.
+
 Archiving a Codex thread in Sedes also archives its native Codex conversation
 by default, including Codex-owned subagents. Ordinary Sedes forks are separate
 threads. Codex retains archived history; Sedes reads it by the saved native ID

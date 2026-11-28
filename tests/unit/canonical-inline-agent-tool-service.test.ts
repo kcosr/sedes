@@ -922,6 +922,11 @@ describe("CanonicalInlineAgentToolService", () => {
         new DomainError("workspace_file_download_too_large", "secret"),
       ),
     ).toMatchObject({ code: "conflict", retryable: false });
+    for (const retryable of [false, true]) {
+      const error = mapAgentToolDomainError(new DomainError("invalid_transition", "private details", retryable));
+      expect(error).toMatchObject({ code: "conflict", retryable });
+      expect(error.message).not.toContain("private details");
+    }
     expect(
       mapAgentToolDomainError(new DomainError("cursor_invalid", "secret")),
     ).toMatchObject({ code: "invalid_input", retryable: false });

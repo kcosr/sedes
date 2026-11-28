@@ -7,6 +7,7 @@ import type {
   ConversationBackendDriver,
   CreateConversationResult,
   AttachConversationInput,
+  NativeConversationArchiveInput,
 } from "../contracts.js";
 import { PROVIDER_ASSIGNED_CREATION_IDENTITY } from "../contracts.js";
 import type { BackendDriverFactory } from "../registry.js";
@@ -214,6 +215,8 @@ export class CodexBackendDriverFactory implements BackendDriverFactory {
         // Archive borrows or inspects an existing owner and manages its own
         // lease. The generic activity wrapper wakes parked provider processes.
         if (property === "health" || property === "prepareArchive") return value.bind(target);
+        if (property === "nativeArchive") return (input: NativeConversationArchiveInput) => input.action === "archive"
+          ? target.nativeArchive(input) : residency.run(() => target.nativeArchive(input));
         return (...args: unknown[]) => residency.run(async () => {
           const result: unknown = await Reflect.apply(value, target, args);
           if (property === "create") {

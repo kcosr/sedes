@@ -121,6 +121,13 @@ export class PersistentSidecarServiceRegistry {
     return this.#policy.hasInstalledBackend(id, kind, generation, launchDigest);
   }
 
+  /** Inspection of an existing native target can use its installed grant across a controller detach. */
+  inspectInstalledBackendTarget(epoch: number, id: string, kind: string, targetId: string) {
+    this.assertController(epoch);
+    if (this.#state !== "ready") throw new SidecarOperationError("sidecar_service_not_accepting_work");
+    return this.#policy.installedBackendTarget(id, kind, targetId);
+  }
+
   executionPolicy(epoch: number): ExecutionPolicySnapshot {
     this.assertAdmission(epoch);
     return this.#policy.current(epoch);

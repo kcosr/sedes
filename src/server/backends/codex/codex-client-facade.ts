@@ -15,6 +15,8 @@ export interface CodexPersistentSessionAccess {
 
 export interface CodexReadyClientGeneration {
   readonly generation: number;
+  /** The sidecar admitted only recovery of work already retained on this connection. */
+  readonly recoveryOnly?: boolean;
   readonly dispatchContinuity?: string;
   request<Params, Result>(
     specification: CodexRpcMethod<Params, Result>,
@@ -72,8 +74,8 @@ export class CodexSharedClientFacade {
   readonly persistentSessions: CodexPersistentSessionAccess | undefined;
   readonly residency: RetainedRuntimeLifecycle | undefined;
   readonly #current: () => CodexReadyClientGeneration | undefined;
-  /** A remote supervisor exposes its current attempt without launching a new one. */
-  readonly pendingInitialization: (() => Promise<void> | undefined) | undefined;
+  /** Observe one normal initialization attempt without starting it or advancing its retry timer. */
+  readonly pendingInitialization: ((options?: { includeScheduledReconnect: true }) => Promise<void> | undefined) | undefined;
   /** Durable runtime receipts a replaced service can no longer settle for one thread. */
   readonly replacedServiceReceiptsPending: (applicationThreadId: string) => boolean;
   readonly #latestGeneration: () => number;
@@ -94,7 +96,7 @@ export class CodexSharedClientFacade {
     readonly persistentSessions?: CodexPersistentSessionAccess;
     readonly inspectExistingArchive?: ExistingArchiveInspection;
     readonly current: () => CodexReadyClientGeneration | undefined;
-    readonly pendingInitialization?: () => Promise<void> | undefined;
+    readonly pendingInitialization?: CodexSharedClientFacade["pendingInitialization"];
     readonly replacedServiceReceiptsPending?: (applicationThreadId: string) => boolean;
     readonly latestGeneration: () => number;
     readonly retireGeneration: (

@@ -64,7 +64,7 @@ export interface CodexRuntimeReceiptSink {
   releaseRejected(authority: CodexRuntimeReceiptAuthority, operationId: string): boolean;
   compactRetiredRuntime(authority: CodexRuntimeReceiptAuthority, proof: CodexRuntimeReceiptRetirementProof): number;
   pending(authority: CodexRuntimeReceiptAuthority): readonly CodexRuntimeReceipt[];
-  reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority): number;
+  reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority, archiveThreadId?: string): number;
 }
 
 const authoritySchema = z.strictObject({
@@ -224,22 +224,24 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
       .get(scope.tenantId, scope.principalId, threadId) !== undefined;
   }
 
-  pending(authority: CodexRuntimeReceiptAuthority): readonly CodexRuntimeReceipt[] {
+  pending(authority: CodexRuntimeReceiptAuthority, threadId?: string): readonly CodexRuntimeReceipt[] {
+    const target = threadId === undefined ? [] : [id.parse(threadId)];
     return (this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts WHERE ${where}
-      AND state != 'reconciled' ORDER BY operation_id`).all(...key(authority)) as Row[]).map(receipt);
+      ${target.length ? "AND application_thread_id = ?" : ""} AND state != 'reconciled' ORDER BY operation_id`)
+      .all(...key(authority), ...target) as Row[]).map(receipt);
   }
 
   /** Observe committed application acceptance; never synthesize it from provider
    * success. Native history can still be unavailable while a receipt is pending.
    * Codex completionCorrelation is the exact application operation identity. */
-  reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority): number {
+  reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority, archiveThreadId?: string): number {
     key(authority);
     return this.database.transaction(() => {
       let reconciled = 0;
-      for (const value of this.pending(authority)) {
+      for (const value of this.pending(authority, archiveThreadId)) {
         if (value.correlation.kind === "speed") {
           const row = this.#row(key(authority), value.operationId);
-          if (row && this.#refineSpeed(authority, row)) { this.reconcile(authority, value.operationId, () => {}); reconciled++; }
+          if (row && this.#refineSpeed(authority, row, archiveThreadId === undefined)) { this.reconcile(authority, value.operationId, () => {}); reconciled++; }
           continue;
         }
         if (value.outcome?.status !== "completed") continue;
@@ -270,7 +272,7 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         this.reconcile(authority, value.operationId, () => {});
         reconciled++;
       }
-      this.#compactApplicationReceipts(authority);
+      this.#compactApplicationReceipts(authority, archiveThreadId);
       return reconciled;
     }).immediate();
   }
@@ -342,7 +344,7 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     }).immediate();
   }
 
-  #refineSpeed(authority: CodexRuntimeReceiptAuthority, row: Row): boolean {
+  #refineSpeed(authority: CodexRuntimeReceiptAuthority, row: Row, publish = true): boolean {
     if (row.kind !== "speed" || !row.outcomeJson) return false;
     const value = outcomeSchema.parse(JSON.parse(row.outcomeJson));
     const stored = this.database.prepare(`SELECT runtime_correlation_json AS correlation FROM codex_speed_publications
@@ -361,7 +363,9 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     const previous = child.result.currentRun;
     if (!("target" in previous)) return false;
     const attempt = { target: previous.target, selection: previous.selection };
-    const changed = () => queueMicrotask(() => { try { this.onSpeedChanged?.(scope, row.applicationThreadId); } catch { /* Durable receipt remains authoritative if publication fails. */ } });
+    const changed = () => {
+      if (publish) queueMicrotask(() => { try { this.onSpeedChanged?.(scope, row.applicationThreadId); } catch { /* Durable receipt remains authoritative if publication fails. */ } });
+    };
     if (value.status === "completed" && value.speedStatus) {
       publications.refineRemote(scope, row.applicationOperationId, {
         status: value.speedStatus === "applied" ? "published" : "target_finished", ...attempt });
@@ -429,10 +433,12 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
   /** Move only settled dedup evidence onto its existing final application
    * operation, in the same transaction as removing the transport ledger row.
    * Unresolved rows and rows without an authoritative application owner stay. */
-  #compactApplicationReceipts(authority: CodexRuntimeReceiptAuthority): void {
+  #compactApplicationReceipts(authority: CodexRuntimeReceiptAuthority, threadId?: string): void {
+    const target = threadId === undefined ? [] : [id.parse(threadId)];
     const rows = this.database.prepare(`SELECT ${columns}, tenant_id AS tenantId, principal_id AS principalId,
       execution_environment_id AS executionEnvironmentId, backend_instance_id AS backendInstanceId,
-      runtime_id AS runtimeId FROM codex_runtime_receipts WHERE ${where} AND state = 'reconciled'`).all(...key(authority)) as
+      runtime_id AS runtimeId FROM codex_runtime_receipts WHERE ${where} ${target.length ? "AND application_thread_id = ?" : ""}
+      AND state = 'reconciled'`).all(...key(authority), ...target) as
       (Row & { tenantId: string; principalId: string; executionEnvironmentId: string; backendInstanceId: string; runtimeId: string })[];
     for (const row of rows) {
       const creation = row.kind === "create" || row.kind === "fork";

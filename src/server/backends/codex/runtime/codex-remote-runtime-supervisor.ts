@@ -1,3 +1,4 @@
+import { runtimeLaunchDigest } from "../../provider-launch-digest.js";
 import { SidecarOperationError } from "../../../../internal/sidecar-protocol/operation-registry.js";
 import { RetainedRuntimeLifecycle } from "../../retained-runtime-lifecycle.js";
 import { codexManagedTuiOperations } from "./codex-runtime-managed-tui.js";
@@ -37,7 +38,7 @@ export class CodexRemoteRuntimeSupervisor {
   #serviceReplaced = false;
   #idleRequested = false;
   #connecting: Promise<void> | undefined;
-  #retry: ReturnType<typeof setTimeout> | undefined;
+  #retry: { timer: ReturnType<typeof setTimeout>; completion: Promise<void>; settle(): void } | undefined;
   #subscriptions: (() => void)[] = [];
   #attachmentAttempt = 0;
   constructor(readonly input: {
@@ -106,18 +107,41 @@ export class CodexRemoteRuntimeSupervisor {
       }),
       inspectExistingArchive: async ({ applicationThreadId, connectionProfileId, threadId, workspace, signal, markObserved }) => {
         signal.throwIfAborted();
-        const target = this.#lookupConfiguration.connections.find(connection => connection.id === connectionProfileId && connection.enabled);
+        const lookupConfiguration = this.#lookupConfiguration;
+        // The registered owner's launch configuration may predate newly
+        // installed profiles. The module exposes the current scoped roster.
+        const findTarget = (profiles: CodexRuntimeConfiguration["connections"]) => profiles.find(profile =>
+          profile.id === connectionProfileId && profile.enabled && profile.kind === "codex_app_server" &&
+          profile.tenantId === this.#scope.tenantId && profile.ownerPrincipalId === this.#scope.principalId &&
+          profile.backendInstanceId === this.#scope.backendInstanceId && profile.executionEnvironmentId === this.#scope.executionEnvironmentId);
+        const target = findTarget(this.input.configuration.connections);
         if (!target) return { outcome: "inconclusive" };
+        const targetIsCurrent = () => findTarget(this.input.configuration.connections)?.templateId === target.templateId;
         let lease: SidecarRuntimeLease;
         try { lease = await this.input.provider.acquireExisting(signal); }
         catch (error) {
           signal.throwIfAborted();
-          if (existingSidecarIsOffline(error)) return { outcome: this.#lookupConfiguration.connection.ownership === "external" ? "inconclusive" : "offline" };
+          if (existingSidecarIsOffline(error)) return { outcome: !targetIsCurrent() || lookupConfiguration.connection.ownership === "external" ? "inconclusive" : "offline" };
           throw error;
         }
         const connection = new CodexSidecarRuntimeConnection(lease.channel);
         try {
-          const runtimeId = await connection.lookup(this.#lookupConfiguration, signal);
+          const runtimeId = await connection.lookup(lookupConfiguration, signal);
+          if (!targetIsCurrent()) return { outcome: "inconclusive" };
+          const verifyTarget = async (inspection: Promise<"busy" | "inconclusive" | "offline" | "released">) => {
+            let outcome: Awaited<typeof inspection>;
+            try { outcome = await inspection; }
+            catch (error) {
+              // An initial policy denial precedes any native read. A lost response or
+              // an authority change during inspection can conceal target-specific work.
+              if (!(error instanceof SidecarOperationError && error.code === "backend_policy_denied")) markObserved();
+              throw error;
+            }
+            if (!targetIsCurrent()) outcome = "inconclusive";
+            if (outcome === "busy" || outcome === "inconclusive") markObserved();
+            signal.throwIfAborted();
+            return { outcome };
+          };
           if (!runtimeId) {
             const previous = this.#retainedIdentity;
             if (previous && this.input.receipts.pending({ scope: this.#scope, runtimeId: previous.runtimeId })
@@ -125,25 +149,36 @@ export class CodexRemoteRuntimeSupervisor {
               markObserved();
               return { outcome: "inconclusive" };
             }
-            if (this.#lookupConfiguration.connection.ownership === "owned") return { outcome: "offline" };
-            const outcome = await connection.inspectUnregisteredExternalArchive(this.#lookupConfiguration, connectionProfileId, threadId, workspace, signal)
-              .catch(error => { markObserved(); throw error; });
-            signal.throwIfAborted();
-            if (outcome === "busy" || outcome === "inconclusive") markObserved();
-            return { outcome };
+            if (lookupConfiguration.connection.ownership === "owned") return { outcome: "offline" };
+            // A missing thread on a newly configured endpoint cannot release the old binding.
+            const endpoint = runtimeLaunchDigest.codex_app_server(lookupConfiguration, lookupConfiguration.startupEnvironmentVariables);
+            const currentSource = () => {
+              const desired = this.#desiredLaunchConfiguration();
+              return desired.connection.ownership === "external" &&
+                runtimeLaunchDigest.codex_app_server(desired, desired.startupEnvironmentVariables) === endpoint &&
+                findTarget(desired.connections)?.templateId === target.templateId
+                ? desired : undefined;
+            };
+            const source = currentSource();
+            if (!source) return { outcome: "inconclusive" };
+            const result = await verifyTarget(connection.inspectUnregisteredExternalArchive(source, connectionProfileId, threadId, workspace, signal));
+            return currentSource() ? result : { outcome: "inconclusive" };
           }
-          markObserved();
           const previous = this.#retainedIdentity;
           if (previous && (runtimeId !== previous.runtimeId || lease.serviceIncarnation !== previous.serviceIncarnation)) {
             return { outcome: "inconclusive" };
           }
           const authority = { scope: this.#scope, runtimeId, controllerId: String(lease.controllerEpoch) };
-          const outcome = await connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal);
-          signal.throwIfAborted();
-          return { outcome };
+          const result = await verifyTarget(connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal));
+          if (result.outcome === "released") {
+            // A cold main may already hold both a native success receipt and durable
+            // application acceptance even before the normal controller reconnects.
+            this.input.receipts.reconcileRecordedApplicationState(authority, applicationThreadId);
+          }
+          return result;
         } finally { connection.close(); lease.release(); }
       },
-      pendingInitialization: () => this.#connecting,
+      pendingInitialization: options => this.#connecting ?? (options?.includeScheduledReconnect ? this.#retry?.completion : undefined),
       replacedServiceReceiptsPending: applicationThreadId => this.#replacedServiceReceiptsPending(applicationThreadId),
       current: () => this.#current, latestGeneration: () => this.#generation,
       retireGeneration: async (generation, reason) => { await this.#remote?.client.retireGeneration(generation, reason); },
@@ -232,7 +267,11 @@ export class CodexRemoteRuntimeSupervisor {
   async close(): Promise<void> {
     this.#closed = true;
     this.#controller.abort();
-    if (this.#retry) clearTimeout(this.#retry);
+    if (this.#retry) {
+      clearTimeout(this.#retry.timer);
+      this.#retry.settle();
+      this.#retry = undefined;
+    }
     await this.#connecting?.catch(() => undefined);
     const remote = this.#remote;
     this.#discardAttachment("supervisor_close");
@@ -240,9 +279,12 @@ export class CodexRemoteRuntimeSupervisor {
     this.client.updateLifecycle({ state: "closed", generation: this.#generation });
   }
   async #connect(): Promise<void> {
-    if (this.#connecting) return this.#connecting;
-    if (this.#retry) { clearTimeout(this.#retry); this.#retry = undefined; }
-    this.#connecting = this.#performConnect().finally(() => { this.#connecting = undefined; });
+    const scheduled = this.#retry;
+    if (scheduled) { clearTimeout(scheduled.timer); this.#retry = undefined; }
+    this.#connecting ??= this.#performConnect().finally(() => { this.#connecting = undefined; });
+    // A waiter joins just this authorized attempt, including when another
+    // normal caller consumes the scheduled reconnect before its timer fires.
+    if (scheduled) void this.#connecting.then(scheduled.settle, scheduled.settle);
     return this.#connecting;
   }
   async #performConnect(): Promise<void> {
@@ -310,7 +352,7 @@ export class CodexRemoteRuntimeSupervisor {
         remote.client.subscribeLifecycle(lifecycle => {
           this.#generation = Math.max(this.#generation, lifecycle.generation);
           this.#current = lifecycle.state === "ready" ? {
-            generation: lifecycle.generation, request: remote.client.request.bind(remote.client), requestWithReceipt: remote.client.requestWithReceipt.bind(remote.client),
+            generation: lifecycle.generation, recoveryOnly: existingOnly, request: remote.client.request.bind(remote.client), requestWithReceipt: remote.client.requestWithReceipt.bind(remote.client),
           } : undefined;
           this.client.updateLifecycle({ ...lifecycle, generation: this.#generation });
         }),
@@ -377,11 +419,13 @@ export class CodexRemoteRuntimeSupervisor {
   }
   #scheduleRetry(): void {
     if (this.#closed || this.#retainedUnavailable || this.#serviceReplaced || this.#retry) return;
-    this.client.updateLifecycle({ state: "reconciling", generation: this.#generation });
-    this.#retry = setTimeout(() => {
-      this.#retry = undefined;
+    let settle!: () => void;
+    const completion = new Promise<void>(resolve => { settle = () => resolve(); });
+    const timer = setTimeout(() => {
       void this.#connect().catch(() => this.#scheduleRetry());
     }, 1000);
-    this.#retry.unref();
+    timer.unref();
+    this.#retry = { timer, completion, settle };
+    this.client.updateLifecycle({ state: "reconciling", generation: this.#generation });
   }
 }
