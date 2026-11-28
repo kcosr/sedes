@@ -130,7 +130,7 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
-- Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Android and Electron can announce events and read only summaries, including in the background. See [Notifications](docs/user/settings.md#notifications).
+- Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read only summaries, including in the background. See [Notifications](docs/user/settings.md#notifications).
   ([#179](https://github.com/kcosr/sedes/pull/179))
 
 - Claude threads show remaining subscription quota under the composer. Fable

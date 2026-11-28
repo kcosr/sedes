@@ -5769,11 +5769,18 @@ textarea:disabled {
     background var(--motion-fast);
 }
 
-.turn-fork-action:hover:not([aria-disabled="true"]),
 .turn-fork-action:focus-visible {
   border-color: var(--border);
   background: var(--muted);
   color: var(--foreground);
+}
+
+@media (hover: hover) {
+  .turn-fork-action:hover:not([aria-disabled="true"]) {
+    border-color: var(--border);
+    background: var(--muted);
+    color: var(--foreground);
+  }
 }
 
 .turn-fork-action[aria-disabled="true"] {
@@ -5875,7 +5882,6 @@ textarea:disabled {
 
 .turn-summary-toggle[aria-pressed="true"],
 .turn-bookmark-toggle[aria-pressed="true"] {
-  background: color-mix(in oklch, var(--primary), var(--background) 88%);
   color: var(--primary);
 }
 
