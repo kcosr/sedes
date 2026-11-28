@@ -58,7 +58,7 @@ User-facing changes are collected here before release. See the
   to check an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
   and the early reply subscription for progress updates and final answers. See
   [early reply playback](docs/operator/clients/voice.md#early-reply-playback).
-  ([#165](https://github.com/kcosr/sedes/pull/165), [#169](https://github.com/kcosr/sedes/pull/169))
+  ([#165](https://github.com/kcosr/sedes/pull/165), [#169](https://github.com/kcosr/sedes/pull/169), [#178](https://github.com/kcosr/sedes/pull/178))
   Migration 175 preserves inline thread mentions in delivery snapshots.
   Thread inventory uses `parked` with `park` and `unpark` actions.
   Existing parked threads and saved sidebar visibility preferences carry over.
@@ -515,7 +515,7 @@ User-facing changes are collected here before release. See the
   unconfirmed edit available to check after a lost reply. Codex Archive can
   verify an idle thread on its existing remote connection or with Goals disabled.
   See [organizing threads](docs/user/organize-work.md#archive-finished-work).
-  ([#177](https://github.com/kcosr/sedes/pull/177))
+  ([#177](https://github.com/kcosr/sedes/pull/177), [#178](https://github.com/kcosr/sedes/pull/178))
 
 - OpenCode threads can stream replies and reopen saved history when OpenCode
   reports the first-token timestamp. See [OpenCode compatibility](docs/operator/backends/opencode.md).
