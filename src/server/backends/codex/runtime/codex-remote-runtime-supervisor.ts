@@ -108,18 +108,26 @@ export class CodexRemoteRuntimeSupervisor {
       inspectExistingArchive: async ({ applicationThreadId, connectionProfileId, threadId, workspace, signal, markObserved }) => {
         signal.throwIfAborted();
         const lookupConfiguration = this.#lookupConfiguration;
-        const target = lookupConfiguration.connections.find(connection => connection.id === connectionProfileId && connection.enabled);
+        // The registered owner's launch configuration may predate newly
+        // installed profiles. The module exposes the current scoped roster.
+        const findTarget = (profiles: CodexRuntimeConfiguration["connections"]) => profiles.find(profile =>
+          profile.id === connectionProfileId && profile.enabled && profile.kind === "codex_app_server" &&
+          profile.tenantId === this.#scope.tenantId && profile.ownerPrincipalId === this.#scope.principalId &&
+          profile.backendInstanceId === this.#scope.backendInstanceId && profile.executionEnvironmentId === this.#scope.executionEnvironmentId);
+        const target = findTarget(this.input.configuration.connections);
         if (!target) return { outcome: "inconclusive" };
+        const targetIsCurrent = () => findTarget(this.input.configuration.connections)?.templateId === target.templateId;
         let lease: SidecarRuntimeLease;
         try { lease = await this.input.provider.acquireExisting(signal); }
         catch (error) {
           signal.throwIfAborted();
-          if (existingSidecarIsOffline(error)) return { outcome: lookupConfiguration.connection.ownership === "external" ? "inconclusive" : "offline" };
+          if (existingSidecarIsOffline(error)) return { outcome: !targetIsCurrent() || lookupConfiguration.connection.ownership === "external" ? "inconclusive" : "offline" };
           throw error;
         }
         const connection = new CodexSidecarRuntimeConnection(lease.channel);
         try {
           const runtimeId = await connection.lookup(lookupConfiguration, signal);
+          if (!targetIsCurrent()) return { outcome: "inconclusive" };
           const verifyTarget = async (inspection: Promise<"busy" | "inconclusive" | "offline" | "released">) => {
             let outcome: Awaited<typeof inspection>;
             try { outcome = await inspection; }
@@ -129,6 +137,7 @@ export class CodexRemoteRuntimeSupervisor {
               if (!(error instanceof SidecarOperationError && error.code === "backend_policy_denied")) markObserved();
               throw error;
             }
+            if (!targetIsCurrent()) outcome = "inconclusive";
             if (outcome === "busy" || outcome === "inconclusive") markObserved();
             signal.throwIfAborted();
             return { outcome };
@@ -147,7 +156,7 @@ export class CodexRemoteRuntimeSupervisor {
               const desired = this.#desiredLaunchConfiguration();
               return desired.connection.ownership === "external" &&
                 runtimeLaunchDigest.codex_app_server(desired, desired.startupEnvironmentVariables) === endpoint &&
-                desired.connections.some(profile => profile.enabled && profile.id === connectionProfileId && profile.templateId === target.templateId)
+                findTarget(desired.connections)?.templateId === target.templateId
                 ? desired : undefined;
             };
             const source = currentSource();

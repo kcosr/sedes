@@ -871,7 +871,7 @@ it("reports a parked external daemon offline only with both exact endpoint refus
     supervisor: { snapshot: () => ({ state: "idle", generation: 3, cleanupUncertainty: false }) },
     configuration: runtimeConfiguration, environmentChannel: { openPrivateUnixStream },
   }), managedTui: { threadBlocksArchive: () => false } } as unknown as Partial<CodexRuntimeHostRegistry>;
-  const f = await attachment(host, services, overrides);
+  const f = await attachment(host, services, overrides, "normal", runtimeLaunchDigest.codex_app_server(runtimeConfiguration));
   const recovery = SidecarClientSession.prototype.recoveryView.call({ runtimeChannel: f.channel } as SidecarClientSession);
   const connection = new CodexSidecarRuntimeConnection(recovery.runtimeChannel);
   const inspect = () => connection.prepareThreadArchive({ scope, controllerId: String(f.epoch), runtimeId: host.runtimeId },
@@ -882,6 +882,57 @@ it("reports a parked external daemon offline only with both exact endpoint refus
     clean.mockReturnValue(false);
     await expect(inspect()).rejects.toBeDefined();
     expect(openPrivateUnixStream).toHaveBeenCalledOnce();
+    clean.mockReturnValue(true);
+    const replacement = { connection: { ...runtimeConfiguration.connection,
+      channel: { ...runtimeConfiguration.connection.channel, socketPath: "/provider/replacement.sock" } } };
+    let entered!: () => void, proceed!: () => void;
+    const connecting = new Promise<void>(resolve => { entered = resolve; });
+    const refused = new Promise<void>(resolve => { proceed = resolve; });
+    openPrivateUnixStream.mockImplementationOnce(async () => {
+      entered();
+      await refused;
+      throw new EnvironmentEndpointUnreachableError("refused");
+    });
+    const pending = inspect();
+    await connecting;
+    try {
+      installFixturePolicy(services, f.epoch, configuration, { roots: [], capabilities: [], backends: [
+        { id: scope.backendInstanceId, kind: "codex_app_server", generation: 1, launchDigest: runtimeLaunchDigest.codex_app_server(replacement),
+          targets: [{ id: "template", generation: 1 }] },
+      ] });
+    } finally { proceed(); }
+    await expect(pending).rejects.toMatchObject({ code: "backend_inspection_authority_changed" });
+    await expect(inspect()).rejects.toMatchObject({ code: "backend_policy_denied" });
+    expect(openPrivateUnixStream).toHaveBeenCalledTimes(2);
+  } finally { await f.close(); host.dispose(); }
+});
+
+it.each(["ready", "idle"] as const)("inspects the original %s owner after a next-launch edit and a new target grant", async state => {
+  const host = new CodexRuntimeHost({ scope, runtimeId: "resident" });
+  const inspect = vi.spyOn(host, "prepareThreadArchive").mockResolvedValue("released");
+  const services = new PersistentSidecarServiceRegistry({ scope: { tenantId: scope.tenantId, principalId: scope.principalId,
+    executionEnvironmentId: scope.executionEnvironmentId, installationId: "installation" }, buildId: "test",
+    artifactSha256: "a".repeat(64), runtimeWireVersion: 1, configuration });
+  const overrides = { getRuntime: () => ({ supervisor: { snapshot: () => ({ state, generation: 3 }) },
+    configuration: { connection: { ownership: "owned" } } }), managedTui: { threadBlocksArchive: () => false },
+    canReplaceParkedLaunch: () => state === "idle" } as unknown as Partial<CodexRuntimeHostRegistry>;
+  const f = await attachment(host, services, overrides);
+  const connection = new CodexSidecarRuntimeConnection(SidecarClientSession.prototype.recoveryView.call({
+    runtimeChannel: f.channel,
+  } as SidecarClientSession).runtimeChannel);
+  const request = (targetId: string) => connection.prepareThreadArchive({ scope, controllerId: String(f.epoch), runtimeId: host.runtimeId },
+    { applicationThreadId: "app", targetId, threadId: "native", workspace: "/workspace" }, AbortSignal.timeout(5_000));
+  const update = (generation: number) => installFixturePolicy(services, f.epoch, configuration, { roots: [], capabilities: [], backends: [
+    { id: scope.backendInstanceId, kind: "codex_app_server", generation, launchDigest: "b".repeat(64),
+      targets: [{ id: "template", generation: 1 }, { id: "new", generation: 7 }] },
+  ] });
+  try {
+    update(1);
+    await expect(request("template")).resolves.toBe("released");
+    await expect(request("new")).resolves.toBe("released");
+    update(2);
+    await expect(request("new")).rejects.toMatchObject({ code: "backend_policy_denied" });
+    expect(inspect).toHaveBeenCalledTimes(state === "ready" ? 2 : 0);
   } finally { await f.close(); host.dispose(); }
 });
 
@@ -917,8 +968,9 @@ it("rechecks the exact installed target generation before releasing native resid
     ] });
     proceed();
     await expect(inspection).rejects.toMatchObject({ code: "backend_inspection_authority_changed" });
-    await expect(request()).rejects.toMatchObject({ code: "backend_policy_denied" });
     expect(unsubscribe).not.toHaveBeenCalled();
+    await expect(request()).resolves.toBe("released");
+    expect(unsubscribe).toHaveBeenCalledOnce();
   } finally { proceed(); await f.close(); host.dispose(); }
 });
 

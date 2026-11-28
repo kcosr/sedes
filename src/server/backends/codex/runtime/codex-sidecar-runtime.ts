@@ -163,8 +163,12 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
     const host = input.hosts.get(runtimeId);
     if (!claimed.has(host)) throw new SidecarOperationError("codex_runtime_not_attached");
     host.assertScope(authority);
+    const runtime = input.hosts.getRuntime(runtimeId);
+    const parked = runtime.supervisor.snapshot();
+    const externalConnection = parked.state === "idle" && runtime.configuration.connection.ownership === "external"
+      ? runtime.configuration.connection : undefined;
     const assertGrant = existingTargetInspection(input.services, input.controllerEpoch, "codex_app_server", authority.scope.backendInstanceId,
-      targetId, {host});
+      targetId, { host, opensAdmittedEndpoint: externalConnection !== undefined });
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (detached || authority.controllerId !== String(input.controllerEpoch) || input.hosts.get(runtimeId) !== host) {
@@ -173,7 +177,6 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
       assertGrant();
     };
     assertCurrent();
-    const runtime = input.hosts.getRuntime(runtimeId);
     const blocked = () => input.hosts.managedTui.threadBlocksArchive(runtimeId, applicationThreadId, threadId);
     const assertCanRelease = () => {
       assertCurrent();
@@ -181,8 +184,7 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
     };
     if (blocked()) return "busy";
     if (runtime.supervisor.snapshot().cleanupUncertainty) return "inconclusive";
-    const parked = runtime.supervisor.snapshot();
-    if (parked.state === "idle" && runtime.configuration.connection.ownership === "external") {
+    if (externalConnection) {
       const assertParked = () => {
         assertCanRelease();
         const current = runtime.supervisor.snapshot();
@@ -190,7 +192,7 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
           throw new Error("codex_runtime_archive_evidence_changed");
       };
       assertParked();
-      const outcome = await inspectExternalCodexThread(authority.scope, runtime.environmentChannel, runtime.configuration.connection,
+      const outcome = await inspectExternalCodexThread(authority.scope, runtime.environmentChannel, externalConnection,
         { threadId, workspace }, signal, assertParked);
       assertParked();
       return outcome;

@@ -19,7 +19,7 @@ export interface ProviderPolicyAttachment {
   readonly isRecoveryController?: () => boolean;
 }
 
-type Stamp = Pick<BackendGrant, "id" | "kind" | "generation" | "launchDigest" | "targets">;
+type Stamp = Pick<BackendGrant, "id" | "kind" | "generation" | "launchDigest">;
 /** Runtime objects survive controller detach. Their admitted generation cannot
  * be renewed by another lookup, even if the saved ID has since been re-added. */
 const admitted = new WeakMap<object, Stamp>();
@@ -52,7 +52,7 @@ export function launchAdmission(attachment: ProviderPolicyAttachment, kind: stri
       assertCurrent();
       const prior = admitted.get(host);
       if (prior && (prior.id !== id || prior.kind !== kind || prior.generation !== grant.generation || prior.launchDigest !== digest)) throw denied();
-      admitted.set(host, { id, kind, generation: grant.generation, launchDigest: digest, targets: grant.targets });
+      admitted.set(host, { id, kind, generation: grant.generation, launchDigest: digest });
     },
   };
 }
@@ -65,20 +65,23 @@ export function observedLaunchDigest(host?: object): string | undefined {
 /** Pin one installed target strictly for inspecting an existing resource.
  * It grants neither a launch nor a policy write on a recovery attachment. */
 export function existingTargetInspection(services: PersistentSidecarServiceRegistry, epoch: number,
-  kind: string, id: string, targetId: string, source: { host: object } | { launchDigest: string }): () => void {
+  kind: string, id: string, targetId: string, source: { host: object; opensAdmittedEndpoint: boolean } | { launchDigest: string }): () => void {
   const read = () => services.inspectInstalledBackendTarget(epoch, id, kind, targetId);
   const initial = read();
   if (!initial) throw denied();
+  let requiredDigest: string | undefined;
   if ("host" in source) {
     const original = admitted.get(source.host);
-    const target = original?.targets.find(grant => grant.id === targetId);
-    if (!original || original.id !== id || original.kind !== kind || original.generation !== initial.generation ||
-        original.launchDigest !== initial.launchDigest || !target || target.generation !== initial.targetGeneration) throw denied();
-  } else if (source.launchDigest !== initial.launchDigest) throw denied();
+    if (!original || original.id !== id || original.kind !== kind || original.generation !== initial.generation) throw denied();
+    // Existing work belongs to this admitted backend generation. Opening a
+    // new transport additionally needs the originally admitted endpoint.
+    if (source.opensAdmittedEndpoint) requiredDigest = original.launchDigest;
+  } else requiredDigest = source.launchDigest;
+  if (requiredDigest !== undefined && initial.launchDigest !== requiredDigest) throw denied();
   return () => {
     const current = read();
-    if (!current || current.generation !== initial.generation || current.launchDigest !== initial.launchDigest ||
-        current.targetGeneration !== initial.targetGeneration) throw new SidecarOperationError("backend_inspection_authority_changed");
+    if (!current || current.generation !== initial.generation || current.targetGeneration !== initial.targetGeneration ||
+        (requiredDigest !== undefined && current.launchDigest !== requiredDigest)) throw new SidecarOperationError("backend_inspection_authority_changed");
   };
 }
 
