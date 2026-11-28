@@ -1,5 +1,6 @@
 import type { ConversationItem, UserMessageItem } from "../../../shared/index.js";
 import { splitThreadReferenceText, threadReferenceDisplayText } from "../../../shared/thread-references.js";
+import { contextExcerptSourceLabel } from "../../context-excerpts/context-excerpt-source-label.js";
 
 const userPreviewLimit = 220;
 export const assistantPreviewLimit = 480;
@@ -45,15 +46,7 @@ export function userMessagePreview(item: UserMessageItem): string {
         }
         if (part.kind === "skill") return `/${part.name.text}`;
         if (part.kind === "context_excerpt") {
-          const source = part.excerpt.source;
-          const path =
-            source.kind === "conversation_diff"
-              ? (source.destinationPath ?? source.path)
-              : source.kind === "workspace_diff"
-                ? (source.newPath ?? source.oldPath ?? "Changed file")
-                : source.kind === "workspace_file"
-                  ? source.path
-                  : "Conversation message";
+          const path = contextExcerptSourceLabel(part.excerpt.source);
           const label = path.split("/").at(-1) ?? path;
           return `Context from ${label}: ${part.excerpt.note ?? part.excerpt.excerpt}`;
         }

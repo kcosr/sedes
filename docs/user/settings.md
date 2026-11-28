@@ -554,7 +554,7 @@ every category indefinitely.
 - **Smooth streaming** fades in response text and eases live-edge following.
 
 Under **Chat formatting**, **Highlight questions in agent replies** displays
-questions in completed replies in red with a dotted underline. Select a
+questions in completed replies and their published summaries in red with a dotted underline. Select a
 highlighted sentence or its note button to open the quote editor with a red
 border next to the quoted question. The setting is off by default
 and applies to this browser or packaged client.

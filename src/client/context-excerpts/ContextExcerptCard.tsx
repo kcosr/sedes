@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type { ContextExcerpt } from "../../shared/index.js";
+import { contextExcerptSourceLabel } from "./context-excerpt-source-label.js";
 import { ContextQuote } from "./ContextQuote.js";
 
 export function ContextExcerptCard({
@@ -30,15 +31,15 @@ export function ContextExcerptCard({
   const [note, setNote] = useState(excerpt.note ?? "");
   const [noteError, setNoteError] = useState<string>();
   const { source } = excerpt;
-  const isConversation = source.kind === "conversation_message";
-  const quoteKind = source.kind === "conversation_message" ? source.quoteKind : undefined;
+  const isConversation = source.kind === "conversation_message" || source.kind === "turn_summary";
+  const quoteKind = isConversation ? source.quoteKind : undefined;
   const quoteId = useId();
   const quotePreview = isConversation ? excerpt.excerpt.replace(/\s+/g, " ").trim() : "";
   const quoteCharacters = Array.from(quotePreview);
   const quoteName = quoteCharacters.length > 80
     ? `“${quoteCharacters.slice(0, 80).join("")}…”`
     : `“${quotePreview}”`;
-  const path = sourcePath(excerpt);
+  const path = contextExcerptSourceLabel(source);
   const label = path.split("/").at(-1) ?? path;
   const SourceIcon =
     excerpt.source.kind === "conversation_diff" ||
@@ -234,19 +235,6 @@ export function contextExcerptArraysEqual(
     left.length === right.length &&
     JSON.stringify(left) === JSON.stringify(right)
   );
-}
-
-function sourcePath(excerpt: ContextExcerpt): string {
-  switch (excerpt.source.kind) {
-    case "conversation_diff":
-      return excerpt.source.destinationPath ?? excerpt.source.path;
-    case "workspace_diff":
-      return excerpt.source.newPath ?? excerpt.source.oldPath ?? "Changed file";
-    case "workspace_file":
-      return excerpt.source.path;
-    case "conversation_message":
-      return "Conversation message";
-  }
 }
 
 function locatorLabel(excerpt: ContextExcerpt): string {

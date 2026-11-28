@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { backendConversationSnapshotSchema } from "../../src/shared/protocol/backend.js";
@@ -19,14 +20,18 @@ function native(text: string, stopReason = 2): AntigravityNativeHistory {
 }
 describe("Antigravity native projection and exact delivery evidence", () => {
   it("authenticates input while preserving exact user whitespace and keeping the retry token private", async () => {
-    const prompt = await buildAntigravityPrompt(scope, input);
+    const prompt = await buildAntigravityPrompt(scope, { ...input, contextExcerpts: [turnSummaryExcerpt] });
+    const content = [
+      { kind: "context_excerpt", excerpt: turnSummaryExcerpt },
+      { kind: "text", text: { text: input.text } },
+    ];
     const text = prompt[0]!.type === "text" ? prompt[0]!.text : "";
     expect(text).not.toContain(input.reconciliationToken);
-    expect(inspectAntigravityInput(scope, text)).toMatchObject({ operationId: "operation", content: [{ kind: "text", text: { text: input.text } }] });
+    expect(inspectAntigravityInput(scope, text)).toMatchObject({ operationId: "operation", content });
     const projection = projectAntigravityHistory(native(text), scope);
     expect(backendConversationSnapshotSchema.safeParse(projection.snapshot).success).toBe(true);
     expect(projection.snapshot.turnsById["input:0"]).toMatchObject({ status: "completed", completionCorrelations: ["operation"] });
-    expect(projection.snapshot.itemsById["step:0:user"]).toMatchObject({ deliveryOperationId: "operation", content: [{ kind: "text", text: { text: input.text } }] });
+    expect(projection.snapshot.itemsById["step:0:user"]).toMatchObject({ deliveryOperationId: "operation", content });
   });
   it.each(["tenantId", "principalId", "sessionId", "canonicalWorkspacePath", "nativeNamespaceKey", "backendInstanceId", "connectionProfileId", "executionEnvironmentId"] as const)("does not adopt copied evidence from another %s", async field => {
     const prompt = await buildAntigravityPrompt(scope, input);

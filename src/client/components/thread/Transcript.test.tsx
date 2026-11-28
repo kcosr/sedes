@@ -50,7 +50,7 @@ import type {
   ThreadClientState,
   ThreadClientStore,
 } from "../../stores/ThreadClientStore.js";
-import { setDiagnosticCategoryEnabled } from "../../app/settings.js";
+import { setDiagnosticCategoryEnabled, setHighlightQuestions } from "../../app/settings.js";
 import { clearDiagnostics, readDiagnostics } from "../../app/diagnostics.js";
 import {
   Transcript,
@@ -372,6 +372,46 @@ describe("turn summary presentation", () => {
       state = { turnId, revision, origin, available }; receive!(state);
     }) };
   }
+  it("highlights questions in the exact displayed plain text and follows summary revisions and the highlight setting", async () => {
+    setHighlightQuestions(true);
+    const text = "Record **literal** [link](https://example.test).\n\n  Ship <b>today</b>?  \nCheck logs？\n\n";
+    const next = "New result.\n\nPublish now?";
+    const { row, publish } = await display("full", { turnId: "turn-2", revision: 1, origin: "manual", available: true },
+      async state => ({ ...state, text: state.revision === 1 ? text : next }));
+    const toggle = await row.findByRole("button", { name: "Show summary" });
+    fireEvent.click(toggle);
+    const summary = await row.findByLabelText("Turn summary");
+    const body = summary.querySelector("[data-conversation-message-text]")!;
+    expect(body.textContent).toBe(text);
+    expect(body.querySelector("a, b, strong")).toBeNull();
+    const questions = () => Array.from(body.querySelectorAll("[data-assistant-question-text]"), el => el.textContent);
+    expect(questions()).toEqual(["Ship <b>today</b>?", "Check logs？"]);
+    expect(body.querySelector("[data-assistant-question-note]")).toHaveAccessibleName("Add note to question “Ship <b>today</b>?”");
+    act(() => setHighlightQuestions(false));
+    expect(questions()).toEqual([]);
+    expect(body.textContent).toBe(text);
+    act(() => setHighlightQuestions(true));
+    publish(2, "automatic");
+    await waitFor(() => expect(body.textContent).toBe(next));
+    expect(questions()).toEqual(["Publish now?"]);
+    fireEvent.click(toggle);
+    expect(await row.findByText("Message for turn-2")).toBeVisible();
+    expect(row.queryByLabelText("Turn summary")).toBeNull();
+  });
+
+  it("renders the published summary when the source turn has no assistant item", async () => {
+    setHighlightQuestions(true);
+    const { row, store, publish } = await display("summary", undefined, async state => ({ ...state, text: "Retry?" }));
+    const snapshot = store.getSnapshot().snapshot!;
+    const turn = snapshot.turnsById["turn-2"]!;
+    act(() => store.replaceSnapshot({ ...snapshot, turnsById: { ...snapshot.turnsById, [turn.id]: { ...turn, orderedItemIds: [] } } }));
+    publish(1, "automatic");
+    const summary = await row.findByLabelText("Turn summary");
+    expect(summary).not.toHaveAttribute("data-item-id");
+    expect(summary.querySelector("[data-assistant-question-text]")).toHaveTextContent("Retry?");
+    expect(summary.querySelector("[data-assistant-question-note]")).toHaveAccessibleName("Add note to question “Retry?”");
+  });
+
   it("keeps manual results quiet, preserves an explicit Full view, and sends the exact footer turn with automatic delivery off", async () => {
     const { row, store, publish } = await display("summary");
     const notify = await row.findByRole("button", { name: "Notify Summarizer" });

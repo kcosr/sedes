@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { describe, expect, it } from "vitest";
 import {
   backendItemSchema,
@@ -128,6 +129,24 @@ describe("context excerpt protocol", () => {
       source: { ...conversationQuote.source, quoteKind: "question" },
     };
     expect(contextExcerptSchema.parse(questionQuote)).toEqual(questionQuote);
+  });
+
+  it("requires versioned summary provenance, with only a text quote locator", () => {
+    expect(contextExcerptSchema.parse(turnSummaryExcerpt)).toEqual(turnSummaryExcerpt);
+    const { quoteKind: _question, ...source } = turnSummaryExcerpt.source;
+    expect(contextExcerptSchema.parse({ ...turnSummaryExcerpt, source }).source).toEqual(source);
+    for (const invalid of [
+      { threadId: "not-a-thread-id" }, { turnId: "" }, { turnId: "x".repeat(161) },
+      { summaryRevision: 0 }, { summaryRevision: 1.5 }, { summaryRevision: Number.MAX_SAFE_INTEGER + 1 },
+      { itemRevision: 2 }, { quoteKind: "selection" },
+    ]) {
+      expect(contextExcerptSchema.safeParse({ ...turnSummaryExcerpt, source: { ...source, ...invalid } }).success).toBe(false);
+    }
+    for (const locator of [
+      excerpt.locator, { kind: "diff_line_range", start: { side: "old", line: 1 }, end: { side: "new", line: 1 } },
+    ]) {
+      expect(contextExcerptSchema.safeParse({ ...turnSummaryExcerpt, locator }).success).toBe(false);
+    }
   });
 
   it("enforces UTF-8 byte limits and ordered unique identities", () => {

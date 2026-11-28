@@ -87,7 +87,7 @@ export function UserMessagePresentation({
             <span className="page-response-revision">Revision {origin.revision}</span>
           </div>
           {selection ? <ConversationMessageSelectionSurface
-            enabled={selection.enabled} itemId={selection.itemId} itemRevision={selection.itemRevision} selectionKind="plain_text"
+            enabled={selection.enabled} source={{ kind: "conversation_message", itemId: selection.itemId, itemRevision: selection.itemRevision }} selectionKind="plain_text"
           >{body}</ConversationMessageSelectionSurface> : body}
         </div>
       </details>
@@ -201,8 +201,7 @@ export function UserMessagePresentation({
     <ConversationMessageSelectionSurface
       className="message-body"
       enabled={selection.enabled}
-      itemId={selection.itemId}
-      itemRevision={selection.itemRevision}
+      source={{ kind: "conversation_message", itemId: selection.itemId, itemRevision: selection.itemRevision }}
       selectionKind="plain_text"
     >
       {body}
@@ -327,8 +326,7 @@ function AssistantMessage({
       <ConversationMessageSelectionSurface
         className="message-body"
         enabled={item.status !== "streaming" && !presentationActive}
-        itemId={item.id}
-        itemRevision={item.revision}
+        source={{ kind: "conversation_message", itemId: item.id, itemRevision: item.revision }}
         selectionKind="markdown"
         questionNotes={highlightQuestions}
       >

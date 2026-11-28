@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Task } from "./tasks.js";
-import { workspaceIdSchema } from "./domain.js";
+import { applicationTurnIdSchema, threadIdSchema, workspaceIdSchema } from "./domain.js";
 import {
   workspaceFilePathSchema,
   workspaceFileRootIdSchema,
@@ -103,11 +103,21 @@ const conversationMessageContextSourceSchema = z.strictObject({
   quoteKind: z.literal("question").optional(),
 });
 
+// Captured display provenance. These identifiers never authorize a summary read.
+const turnSummaryContextSourceSchema = z.strictObject({
+  kind: z.literal("turn_summary"),
+  threadId: threadIdSchema,
+  turnId: applicationTurnIdSchema,
+  summaryRevision: positiveSafeIntegerSchema,
+  quoteKind: z.literal("question").optional(),
+});
+
 export const contextExcerptSourceSchema = z.discriminatedUnion("kind", [
   workspaceFileContextSourceSchema,
   workspaceDiffContextSourceSchema,
   conversationDiffContextSourceSchema,
   conversationMessageContextSourceSchema,
+  turnSummaryContextSourceSchema,
 ]);
 export type ContextExcerptSource = z.infer<typeof contextExcerptSourceSchema>;
 
@@ -237,12 +247,12 @@ export const contextExcerptSchema = z
       });
     }
     if (
-      excerpt.source.kind === "conversation_message" &&
+      (excerpt.source.kind === "conversation_message" || excerpt.source.kind === "turn_summary") &&
       excerpt.locator.kind !== "text_quote"
     ) {
       context.addIssue({
         code: "custom",
-        message: "Conversation message excerpts require a text quote.",
+        message: "Message and turn summary excerpts require a text quote.",
         path: ["locator"],
       });
     }

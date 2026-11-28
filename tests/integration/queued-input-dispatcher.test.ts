@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { formatInlineThreadReferenceText } from "../../src/shared/thread-references.js";
 import { projectAntigravityHistory } from "../../src/server/backends/antigravity/history.js";
 import { antigravityCapabilities } from "../../src/server/backends/antigravity/catalog.js";
@@ -3297,20 +3298,33 @@ describe("QueuedInputDispatcher", () => {
           suffix: " after.",
         },
       };
-      const draft = new InventoryRepository(fixture.database).saveDraft(fixture.scope, threadId, {
+      const inventory = new InventoryRepository(fixture.database);
+      const excerpts = [excerpt, turnSummaryExcerpt];
+      const draft = inventory.saveDraft(fixture.scope, threadId, {
         text: "",
-        contextExcerpts: [excerpt],
+        contextExcerpts: excerpts,
         attachmentIds: [],
         taskReferenceIds: [],
         expectedRevision: 0,
         now: 500,
       });
+      const stash = inventory.stashDraft(fixture.scope, threadId, {
+        mutationId: "stash-summary", expectedDraftRevision: draft.revision, maximumStashes: 20, now: 501,
+      });
+      expect(inventory.listStashes(fixture.scope, threadId)[0]?.contextExcerpts).toEqual(excerpts);
+      for (const foreignScope of [
+        { ...fixture.scope, principalId: "other" }, { ...fixture.scope, tenantId: "other" },
+      ]) expect(() => inventory.listStashes(foreignScope, threadId)).toThrow("The thread was not found");
+      const restored = inventory.restoreStash(fixture.scope, threadId, stash.stash.id, {
+        mutationId: "restore-summary", expectedDraftRevision: stash.draft.revision, now: 502,
+      });
+      expect(restored.draft.contextExcerpts).toEqual(excerpts);
       const repository = new QueuedInputRepository(fixture.database);
       repository.enqueue(fixture.scope, threadId, {
         id: "context-only",
         mutationId: "operation-context-only",
         text: "",
-        contextExcerpts: [excerpt],
+        contextExcerpts: excerpts,
         attachmentIds: [],
         taskReferences: [],
         source: {
@@ -3318,7 +3332,7 @@ describe("QueuedInputDispatcher", () => {
           requestedDeliveryMode: "queue",
           resolvedDeliveryMode: "queue",
           expectedThreadRevision: revision(fixture, threadId),
-          expectedDraftRevision: draft.revision,
+          expectedDraftRevision: restored.draft.revision,
         },
         now: 510,
       });
@@ -3326,7 +3340,7 @@ describe("QueuedInputDispatcher", () => {
         repository.get(fixture.scope, threadId, "context-only"),
       ).toMatchObject({
         text: "",
-        contextExcerpts: [excerpt],
+        contextExcerpts: excerpts,
       });
       const gateway = new FakeGateway();
       const { dispatcher } = createDispatcher(repository, gateway, {
@@ -3334,7 +3348,7 @@ describe("QueuedInputDispatcher", () => {
       });
       await dispatcher.recover(fixture.scope);
       expect(gateway.submitted).toContainEqual(
-        expect.objectContaining({ text: "", contextExcerpts: [excerpt] }),
+        expect.objectContaining({ text: "", contextExcerpts: excerpts }),
       );
       await dispatcher.close();
     } finally {

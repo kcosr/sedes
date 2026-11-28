@@ -218,7 +218,7 @@ replacement comparison; copy the draft before selecting new lines.
 Context excerpts preserve exact displayed text for one prompt. You can capture
 from:
 
-- a completed ordinary chat message;
+- a completed ordinary chat message or its published turn summary;
 - a read-only source-file selection;
 - visible text in a rendered Markdown preview; or
 - settled lines in a Git Changes diff.
@@ -228,7 +228,7 @@ with the quote above the focused optional note field.
 **Add** puts the quote and any note in the draft. **Copy** copies the
 quote. In files and diffs, choose **Add to message** to attach the selection or
 **Add note** to include an explanation. The resulting card is part of the
-durable draft and follows stash, queue, retry, Send, and Steer.
+durable draft and follows stash, queue, retry, Send, and Steer. A quote from a summary keeps the exact displayed text and its summary revision, even if you switch back to Full or a newer summary arrives.
 
 Quotes opened from a highlighted question have a red side border. Manual
 selections have a gray side border. The composer and sent chat bubble show

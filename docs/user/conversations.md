@@ -749,7 +749,7 @@ eligible only after confirmed provider history replaces it.
 
 After choosing a recipient in Notifications, use **Notify** in an ended turn’s footer to send that turn, including one from history. You can send it with automatic notifications off or silenced. The recipient’s own turns are excluded. The recipient can publish a summary, keep the original wording, or do other work.
 
-Automatic summaries switch the displayed reply when **Summary when available** is your default. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen.
+Automatic summaries switch the displayed reply when **Summary when available** is your default. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
 
 ## Bookmark important turns
 

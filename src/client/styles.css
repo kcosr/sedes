@@ -5700,7 +5700,6 @@ textarea:disabled {
 
 /* Keep the transcript's scroll geometry until the saved view resolves. */
 [data-summary-hydrating] > [data-item-kind="assistant_message"]:not([data-question-disclosure]) { visibility: hidden; }
-.turn-summary-copy .message-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn-notify-feedback { font-size: var(--text-meta); overflow-wrap: anywhere; }
 
 .turn-fork-footer {
@@ -6489,21 +6488,22 @@ textarea:disabled {
   }
 }
 
-.markdown [data-assistant-question-text] {
+:is(.markdown, .turn-summary-text) [data-assistant-question-text] {
   color: var(--chat-question);
   text-decoration: underline dotted;
-  text-underline-offset: 0.2em;
+  /* Keep the underline inside the text paint bounds when the reply fades out. */
+  text-underline-offset: 0;
 }
 
-[data-question-notes] .markdown [data-assistant-question-text] {
+[data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-text] {
   cursor: pointer;
 }
 
-.markdown [data-assistant-question-note] {
+:is(.markdown, .turn-summary-text) [data-assistant-question-note] {
   display: none;
 }
 
-[data-question-notes] .markdown [data-assistant-question-note] {
+[data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-note] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6517,13 +6517,13 @@ textarea:disabled {
   vertical-align: middle;
 }
 
-[data-question-notes] .markdown [data-assistant-question-note]:is(:hover, :focus-visible) {
+[data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-note]:is(:hover, :focus-visible) {
   color: var(--foreground);
   background: var(--accent);
 }
 
 @media (pointer: coarse) {
-  [data-question-notes] .markdown [data-assistant-question-note] {
+  [data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-note] {
     min-width: 24px;
     min-height: 24px;
   }

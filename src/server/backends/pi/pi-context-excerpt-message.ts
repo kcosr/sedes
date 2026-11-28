@@ -23,7 +23,7 @@ function envelopePrefix(
   legacy = false,
 ): string {
   const guidance = contextExcerpts.some(
-    ({ source }) => source.kind === "conversation_message",
+    ({ source }) => source.kind === "conversation_message" || source.kind === "turn_summary",
   )
     ? conversationGuidance
     : repositoryGuidance;

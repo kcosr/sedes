@@ -79,15 +79,9 @@ function decorateInline(nodes: ElementContent[], nextQuestion: () => string): El
   };
   const parts = nodes.map(project);
   const text = chunks.join("");
-  if (!questionMark.test(text)) return nodes;
-
   const children: ElementContent[] = [];
   let from = 0;
-  for (const { segment, index } of sentenceSegmenter.segment(text)) {
-    const sentence = segment.trim();
-    if (!questionEnding.test(sentence)) continue;
-    const start = index + segment.length - segment.trimStart().length;
-    const end = start + sentence.length;
+  for (const { start, end } of assistantQuestionRanges(text)) {
     for (const child of sliceInline(parts, from, start)) children.push(child);
     children.push(questionElement(nextQuestion(), sliceInline(parts, start, end)));
     from = end;
@@ -95,6 +89,17 @@ function decorateInline(nodes: ElementContent[], nextQuestion: () => string): El
   if (from === 0) return nodes;
   for (const child of sliceInline(parts, from, text.length)) children.push(child);
   return children;
+}
+
+/** UTF-16 offsets in the original prose. Spaces and line breaks stay outside the question controls. */
+export function* assistantQuestionRanges(text: string): Generator<{ start: number; end: number }> {
+  if (!questionMark.test(text)) return;
+  for (const { segment, index } of sentenceSegmenter.segment(text)) {
+    const sentence = segment.trim();
+    if (!questionEnding.test(sentence)) continue;
+    const start = index + segment.length - segment.trimStart().length;
+    yield { start, end: start + sentence.length };
+  }
 }
 
 function sliceInline(parts: readonly InlinePart[], start: number, end: number): ElementContent[] {
@@ -133,10 +138,14 @@ function inlineText(node: ElementContent): string {
   return node.children.map(inlineText).join("");
 }
 
-function questionElement(id: string, children: ElementContent[]): Element {
-  const question = children.map(inlineText).join("").replace(/\s+/gu, " ").trim();
+export function assistantQuestionNoteLabel(text: string): string {
+  const question = text.replace(/\s+/gu, " ").trim();
   const characters = Array.from(question);
   const label = characters.length > 80 ? `${characters.slice(0, 80).join("")}…` : question;
+  return `Add note to question “${label}”`;
+}
+
+function questionElement(id: string, children: ElementContent[]): Element {
   return {
     type: "element",
     tagName: "span",
@@ -149,7 +158,7 @@ function questionElement(id: string, children: ElementContent[]): Element {
         properties: {
           "data-assistant-question-note": "",
           type: "button",
-          ariaLabel: `Add note to question “${label}”`,
+          ariaLabel: assistantQuestionNoteLabel(children.map(inlineText).join("")),
           title: "Add note",
         },
         children: [],

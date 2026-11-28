@@ -1,5 +1,6 @@
 import { useVisibleTurnSummaries, type PresentedTurnSummary } from "./use-visible-turn-summaries.js";
 import { useTurnReplyView } from "./use-turn-reply-view.js";
+import { TurnSummaryRow } from "./TurnSummaryRow.js";
 import { useTurnPresentationSettings } from "./turn-presentation-settings.js";
 import { threadReferenceMessagePart } from "../../../shared/thread-references.js";
 import { usePageResponseServices } from "../conversation/page-response-services.js";
@@ -2484,9 +2485,8 @@ const TranscriptTurn = memo(function TranscriptTurn({
   const isOrdinaryReply = (item?: ConversationItem) => item?.kind === "assistant_message" && item.status === "completed" && !item.nonblockingQuestions;
   const lastReplyId = shown ? turn.orderedItemIds.findLast(id => isOrdinaryReply(itemsById[id])) : undefined;
   const responseItemId = lastReplyId ?? turnResponseItemId(turn, itemsById);
-  const summaryRow = shown && <div className="conversation-item turn-summary-copy" key="turn-summary"
-    data-item-id={lastReplyId} aria-label="Turn summary"><article className="message-row assistant">
-      <div className="message-body streaming-text">{shown.text}</div></article></div>;
+  const summaryRow = shown && <TurnSummaryRow key="turn-summary" threadId={store.threadId} turnId={turn.id}
+    revision={shown.revision} text={shown.text} anchorItemId={lastReplyId} />;
   const presentation: ReactNode[] = [];
   let activityItems: ActivityItem[] = [];
   const flushActivity = () => {

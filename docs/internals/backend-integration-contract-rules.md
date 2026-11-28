@@ -3659,7 +3659,7 @@ normalized excerpt schema in their existing delivery paths. Grok does not
 accept context excerpts. OpenCode restores the excerpt from the shared
 immutable delivery snapshot, which preserves the presentation field without
 parsing it from the native prompt. The field controls the quote border and
-confers no authority to read or navigate to the source.
+confers no authority to read or navigate to the source. Client protocol 191 also carries plain-text summary excerpts with the source thread ID, turn ID, and displayed summary revision. Drafts, delivery, and history retain that captured text through the same supported providers. The IDs are provenance and never authorize a summary lookup.
 
 Signed attachment carriers and replay fingerprints validate staged paths using
 the shared normalized absolute-path contract, including native Windows drive

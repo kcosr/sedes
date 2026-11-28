@@ -147,6 +147,15 @@ describe("chat history rail", () => {
             },
           },
           {
+            kind: "context_excerpt",
+            excerpt: {
+              id: "23bd1eaf-4ed2-4254-8500-50fcca86ae14",
+              excerpt: "Which region?",
+              source: { kind: "turn_summary", threadId: "73404444-ed55-4f42-8a7e-6038b7db520c", turnId: "original", summaryRevision: 1 },
+              locator: { kind: "text_quote" },
+            },
+          },
+          {
             kind: "image",
             fileName: { text: "reference.png" },
             omitted: true,
@@ -195,7 +204,7 @@ describe("chat history rail", () => {
         itemId: "user-2",
         turnId: "turn-1",
         userPreview:
-          "/review Context from example.ts: Keep this behavior reference.png Task: Include exact task identity",
+          "/review Context from example.ts: Keep this behavior Context from Turn summary: Which region? reference.png Task: Include exact task identity",
         assistantPreview: "Second assistant reply",
         responseState: "available",
       },
