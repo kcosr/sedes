@@ -403,6 +403,27 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     }
   });
 
+  it("allows summary voice for the exact settled failed turn while its input revision is still current", async () => {
+    const failed: ConversationInputRuntimeObservation = { ...settled, runState: "failed", sourceTurnStatus: "failed" };
+    let observation: Observation = failed;
+    const { activity } = service(() => observation);
+    try {
+      const { userInputRevision } = await activity.capture(h.scope, threadId);
+      const current = (revision = userInputRevision) => activity.summaryVoiceCurrent(h.scope, threadId, failed.sourceTurnId!, revision);
+      expect(await current()).toBe(true);
+      expect(await current(userInputRevision - 1)).toBe(false);
+      for (const change of [
+        { settled: false }, { activeTurnId: "active" }, { sourceTurnId: "newer" },
+        { runState: "running" }, { sourceTurnStatus: "in_progress" }, { authoritative: false },
+      ] satisfies Partial<ConversationInputRuntimeObservation>[]) {
+        observation = { ...failed, ...change };
+        expect(await current()).toBe(false);
+      }
+      observation = settled;
+      expect(await current()).toBe(true);
+    } finally { activity.close(); }
+  });
+
   it("keeps the completion target through a replacement snapshot between the terminal bookend and idle", async () => {
     let observation: Observation = terminalUnsettled();
     const { activity, publish } = service(() => observation);

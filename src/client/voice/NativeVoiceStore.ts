@@ -1,4 +1,5 @@
 import type { PluginListenerHandle } from "@capacitor/core";
+import { initialThreadDeliveryPreference } from "../../shared/protocol/conversation.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 
@@ -64,7 +65,7 @@ export class NativeVoiceStore {
   #stopping = new Map<string, Promise<void>>();
   #composers = new Map<string, (text: string) => void>();
   #composerListeners = new Set<() => void>();
-  #submissionComposers = new Map<string, { readonly accept: (event: NativeVoiceComposerHandoff) => VoiceComposerAdoption; readonly ready: boolean; readonly owner: object }>();
+  #submissionComposers = new Map<string, { readonly accept: (event: NativeVoiceComposerHandoff) => VoiceComposerAdoption; readonly ready: boolean; readonly owner: object; mode: "steer" | "queue" }>();
   #detachedSubmissionHandler: DetachedSubmissionHandler | undefined;
   #composerDraftFlushes = new Map<string, ComposerDraftFlush>();
   #handoffControllers = new Set<AbortController>();
@@ -93,8 +94,9 @@ export class NativeVoiceStore {
     return () => { if (this.#composers.get(threadId) === append) this.#composers.delete(threadId); };
   }
   /** Presence freezes native composer intent independently of readiness to capture the live draft. */
-  registerSubmissionComposer(threadId: string, accept: (event: NativeVoiceComposerHandoff) => VoiceComposerAdoption, ready: boolean, owner: object): () => void {
-    const registration = { accept, ready, owner };
+  registerSubmissionComposer(threadId: string, accept: (event: NativeVoiceComposerHandoff) => VoiceComposerAdoption, ready: boolean, owner: object,
+    mode: "steer" | "queue" = initialThreadDeliveryPreference.mode): () => void {
+    const registration = { accept, ready, owner, mode };
     this.#submissionComposers.set(threadId, registration);
     this.#notifySubmissionComposers();
     return () => {
@@ -128,6 +130,14 @@ export class NativeVoiceStore {
     void pending.then(() => { record.settled = { status: "fulfilled", value: undefined }; }, reason => { record.settled = { status: "rejected", reason }; });
     this.#composerDraftFlushes.set(threadId, record);
   }
+  updateSubmissionComposerMode(threadId: string, owner: object, mode: "steer" | "queue"): void {
+    const current = this.#submissionComposers.get(threadId);
+    if (current?.owner === owner && current.mode !== mode) {
+      current.mode = mode;
+      this.#notifySubmissionComposers();
+    }
+  }
+  submissionComposerMode = (threadId: string | null) => threadId ? this.#submissionComposers.get(threadId)?.mode : undefined;
   hasSubmissionComposer = (threadId: string | null): boolean => threadId !== null && this.#submissionComposers.has(threadId);
   subscribeSubmissionComposers = (listener: () => void): (() => void) => {
     this.#submissionComposerListeners.add(listener);

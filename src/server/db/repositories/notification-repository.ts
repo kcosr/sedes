@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { notificationSourceId } from "../../domain/notification-identity.js";
 import type Database from "better-sqlite3";
 import {
@@ -12,6 +13,9 @@ import type { RequestScope } from "../../identity/identity-provider.js";
 export const DEFAULT_NOTIFICATION_SETTINGS: Readonly<NotificationSettings> =
   Object.freeze({
     enabled: false,
+    recipientThreadId: null,
+    allowRecipientVoice: false,
+    defaultReplyView: "full",
     assistantResultPhases: ["final", "unclassified"],
     scriptPath: "",
     arguments: [],
@@ -71,7 +75,7 @@ export class NotificationRepository {
     scope: RequestScope,
     input: UpdateNotificationSettingsRequest,
     now: number,
-  ): NotificationSettings {
+  ): { settings: NotificationSettings; dispatchChanged: boolean } {
     return this.database.transaction(() => {
       const current = this.read(scope);
       if (current.revision !== input.expectedRevision) {
@@ -80,17 +84,27 @@ export class NotificationRepository {
           "Notification settings changed before this update.",
         );
       }
+      if (input.recipientThreadId && input.recipientThreadId !== current.recipientThreadId) {
+        const recipient = this.database.prepare(
+          "SELECT 1 FROM application_threads WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?",
+        ).get(scope.tenantId, scope.principalId, input.recipientThreadId);
+        if (!recipient) throw new DomainError("not_found", "The recipient thread was not found.");
+      }
       const { expectedRevision: _expectedRevision, ...config } = input;
+      const { revision: _revision, silenced: _silenced, ...oldConfig } = current;
+      const viewOnly = config.defaultReplyView !== oldConfig.defaultReplyView &&
+        isDeepStrictEqual({ ...config, defaultReplyView: oldConfig.defaultReplyView }, oldConfig);
+      const increment = viewOnly ? 0 : 1;
       this.#ensure(scope, now);
       this.database
         .prepare(
           `UPDATE principal_notification_settings
         SET config_json = ?, revision = revision + 1,
-            dispatch_generation = dispatch_generation + 1, event_start_at = max(event_start_at, ?)
+            dispatch_generation = dispatch_generation + ?, event_start_at = CASE WHEN ? THEN max(event_start_at, ?) ELSE event_start_at END
         WHERE tenant_id = ? AND owner_principal_id = ?`,
         )
-        .run(JSON.stringify(config), now, scope.tenantId, scope.principalId);
-      return this.read(scope);
+        .run(JSON.stringify(config), increment, increment, now, scope.tenantId, scope.principalId);
+      return { settings: this.read(scope), dispatchChanged: !viewOnly };
     })();
   }
 

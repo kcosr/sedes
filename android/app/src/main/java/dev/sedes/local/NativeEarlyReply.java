@@ -97,7 +97,7 @@ final class NativeEarlyReply {
     private byte[] rawHash, preparedHash;
     private String mode, cachedPrepared, preamble;
     private int cachedRawEnd = -1;
-    private boolean cleanup, both, requested;
+    private boolean cleanup, announceEvents, requested;
     private int limit;
 
     NativeEarlyReply(Frame first, long now) {
@@ -134,9 +134,9 @@ final class NativeEarlyReply {
         this.mode = mode;
         if (cleanup != settings.flag("cleanSpeechText")) cachedRawEnd = -1;
         cleanup = settings.flag("cleanSpeechText");
-        both = settings.text("speechContent").equals("both"); this.limit = limit;
+        announceEvents = settings.flag("announceEvents"); this.limit = limit;
         String label = event.equals("turn.progress") ? "Agent progress" : "Agent finished";
-        preamble = both ? NativeVoiceQueue.assemble(Arrays.asList(label, title), cleanup) : "";
+        preamble = announceEvents ? NativeVoiceQueue.assemble(Arrays.asList(label, title), cleanup) : "";
     }
     void requested() { requested = true; }
     private static String prepare(String value, boolean cleanup) {
@@ -281,7 +281,7 @@ final class NativeEarlyReply {
     boolean startsWithStaged(Part part, NativeVoiceQueue.Item notice, NativeVoiceSettings settings, String lastOwner) {
         if (!settings.mode().equals("speak")) return false;
         if (part.preparedEnd > preparedEnd) {
-            if (settings.text("speechContent").equals("announcements") || both && !id.equals(lastOwner)) return false;
+            if (!settings.text("readAloud").equals("messages") || announceEvents && !id.equals(lastOwner)) return false;
             if (preparedEnd == 0 && event.equals("turn.completed")) {
                 // When only the title has played, earlier selected phases still precede the final body,
                 // even when a provisional answer happens to start with exactly the same words.
@@ -298,29 +298,29 @@ final class NativeEarlyReply {
     private String continuation(NativeVoiceQueue.Item notice, NativeVoiceSettings settings, String lastOwner) {
         if (notice.speech.isEmpty() || !settings.mode().equals("speak")) return "";
         JSONObject payload = notice.envelope.optJSONObject("payload");
-        if (settings.text("speechContent").equals("announcements")) {
+        if (!settings.text("readAloud").equals("messages")) {
             if (preambleEnd > 0) {
                 String remaining = preamble.substring(preambleEnd).trim();
                 if (remaining.isEmpty() || id.equals(lastOwner)) return remaining;
             }
-            return NativeVoiceQueue.speech(payload, "announcements", settings.flag("cleanSpeechText"));
+            return NativeVoiceQueue.speech(payload, true, "none", settings.flag("cleanSpeechText"));
         }
         if (mode == null || preambleEnd == 0 && preparedEnd == 0) return notice.speech;
         String remaining = remainingSpeech(payload);
-        if (!both || remaining.isEmpty()) return remaining;
+        if (!announceEvents || remaining.isEmpty()) return remaining;
         String header = id.equals(lastOwner) ? preamble.substring(preambleEnd).trim()
-            : NativeVoiceQueue.speech(payload, "announcements", cleanup);
+            : NativeVoiceQueue.speech(payload, true, "none", cleanup);
         return header.isEmpty() ? remaining : header + (cleanup ? "\n\n" : "\n") + remaining;
     }
     private String remainingSpeech(JSONObject payload) {
-        if (preparedEnd == 0) return NativeVoiceQueue.speech(payload, "messages", cleanup);
+        if (preparedEnd == 0) return NativeVoiceQueue.speech(payload, false, "messages", cleanup);
         JSONObject section = spokenSection(payload);
         String raw = section == null ? "" : section.optString("text", "");
         String authoritative = prepare(raw, cleanup);
         boolean matches = detached ? raw.length() >= rawEnd && authoritative.length() >= preparedEnd &&
             Arrays.equals(rawHash, hash(raw.substring(0, rawEnd))) && Arrays.equals(preparedHash, hash(authoritative.substring(0, preparedEnd)))
             : matchesLivePrefix(raw, authoritative, rawEnd, preparedEnd);
-        if (!matches) return NativeVoiceQueue.speech(payload, "messages", cleanup);
+        if (!matches) return NativeVoiceQueue.speech(payload, false, "messages", cleanup);
         ArrayList<String> parts = new ArrayList<>();
         add(parts, authoritative.substring(preparedEnd).trim());
         if (section != null && section.has("truncation")) add(parts, "The remaining response was truncated.");

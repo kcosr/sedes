@@ -58,7 +58,7 @@ export class ElectronEarlyReply {
   cancelLookahead?: () => void;
   readonly #frames = new Map<number, string>();
   readonly #ends: Array<{ end: number; paragraph: boolean; totalWords: number; paragraphWords: number }> = [];
-  #presentation?: Pick<NativeVoiceSettings, "cleanSpeechText" | "speechContent">;
+  #presentation?: Pick<NativeVoiceSettings, "cleanSpeechText" | "announceEvents">;
   #nextSentence = 0;
   #qualifiedThrough = -1;
   #prepared = "";
@@ -103,7 +103,7 @@ export class ElectronEarlyReply {
 
   presentationSettings(settings: NativeVoiceSettings): NativeVoiceSettings {
     // Input and announcements-only remain authoritative device restrictions.
-    if (!this.#presentation || settings.audioMode !== "speak" || settings.speechContent === "announcements") return settings;
+    if (!this.#presentation || settings.audioMode !== "speak" || settings.readAloud !== "messages") return settings;
     return { ...settings, ...this.#presentation };
   }
 
@@ -151,8 +151,8 @@ export class ElectronEarlyReply {
   next(settings: NativeVoiceSettings, mode: NativeEarlyReplyPlaybackMode, limit: number): EarlySpeechChunk | undefined {
     if (this.#preambleChunks.length) return this.#preambleChunks.shift();
     if (this.retired || this.#yield === "presentation" || mode === "off") return;
-    if (!this.#presentation && settings.speechContent === "both") {
-      this.#presentation = { cleanSpeechText: settings.cleanSpeechText, speechContent: settings.speechContent };
+    if (!this.#presentation && settings.announceEvents) {
+      this.#presentation = { cleanSpeechText: settings.cleanSpeechText, announceEvents: settings.announceEvents };
       this.#preamble = prepareSpeechParts([earlyReplyAnnouncement(this.identity.event), this.identity.threadTitle], settings);
       for (const chunk of voiceChunkRanges(this.#preamble, limit)) {
         this.#preambleChunks.push({ text: chunk.text, preambleEnd: chunk.end });
@@ -181,7 +181,7 @@ export class ElectronEarlyReply {
       this.#qualifiedThrough = Math.max(this.#qualifiedThrough, endIndex);
     }
     if (!chunk) return;
-    this.#presentation ??= { cleanSpeechText: settings.cleanSpeechText, speechContent: settings.speechContent };
+    this.#presentation ??= { cleanSpeechText: settings.cleanSpeechText, announceEvents: settings.announceEvents };
     // When cleanup changes offsets, verify the raw group and the exact prepared
     // prefix delivered by this request. A 1:1 source also has a raw inner offset.
     const rawEnd = prepared === raw.trimEnd() ? offset : end;
@@ -199,7 +199,7 @@ export class ElectronEarlyReply {
     return this.identity.event === "turn.progress" ? notice.payload.progress : notice.payload.assistantResult?.final;
   }
   canPromoteBody(notice: VoiceNotification, settings: NativeVoiceSettings, lastOwner: string | undefined): boolean {
-    if (settings.speechContent === "announcements" || (settings.speechContent === "both" && lastOwner !== this.identity.replyId)) return false;
+    if (settings.readAloud !== "messages" || (settings.announceEvents && lastOwner !== this.identity.replyId)) return false;
     // Until a final-body request drains, speech follows the terminal's selected phase order.
     // Two phases can start with identical words.
     return !!this.frontier || this.identity.event !== "turn.completed" ||
@@ -210,8 +210,8 @@ export class ElectronEarlyReply {
     if (settings.audioMode !== "speak" || !this.frontier && !this.preambleEnd) return null;
     const remainingPreamble = this.#preamble.slice(this.preambleEnd).trimStart();
     const sameSpeaker = lastAudibleOwner === this.identity.replyId;
-    if (settings.speechContent === "announcements") {
-      if (!this.preambleEnd) return null;
+    if (settings.readAloud !== "messages") {
+      if (!settings.announceEvents || !this.preambleEnd) return null;
       if (!remainingPreamble) return [];
       return sameSpeaker ? [remainingPreamble] : null;
     }
@@ -226,7 +226,7 @@ export class ElectronEarlyReply {
       // A corrected answer restarts its body. The preamble has its own playback receipt.
       body = notificationMessageParts(notice.payload).map(clean);
     }
-    if (settings.speechContent !== "both" || !body.some(Boolean)) return body;
+    if (!settings.announceEvents || !body.some(Boolean)) return body;
     const preamble = sameSpeaker ? remainingPreamble
       : prepareSpeechParts([notice.payload.title, notice.payload.message], settings);
     return [preamble, ...body];

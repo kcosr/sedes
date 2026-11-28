@@ -247,6 +247,23 @@ export class ThreadActivityService {
     };
   }
 
+  async summaryVoiceCurrent(
+    scope: RequestScope,
+    threadId: string,
+    turnId: string,
+    userInputRevision: number,
+  ): Promise<boolean> {
+    let captured = this.#capture(scope, threadId);
+    if (captured.pending) {
+      captured = await this.#afterReplacement(captured, scope, threadId, this.#now() + SETTLEMENT_TIMEOUT_MILLISECONDS);
+    }
+    const { context, observation } = captured;
+    return !this.#closed && context.authority === "current" &&
+      context.userInputRevision === userInputRevision && context.sourceTurnId === turnId &&
+      observation?.settled === true && !observation.activeTurnId && terminal(observation) &&
+      (context.runState === "idle" || (context.runState === "failed" && observation.sourceTurnStatus === "failed"));
+  }
+
   originForTurn(scope: RequestScope, threadId: string, turnId: string): ClientOrigin | undefined {
     const observed = this.input.actors.observeInputRuntime(scope, threadId, turnId);
     return this.#origins.turnOrigin(scope, threadId, turnId,

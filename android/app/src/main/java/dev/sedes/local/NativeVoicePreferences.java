@@ -43,6 +43,20 @@ final class NativeVoicePreferences {
         return NativeVoiceJson.object("version", 1, "settingsVersion", NativeVoiceSettings.RECORD_VERSION,
             "revision", revision, "preferences", NativeVoiceJson.copy(preferences), "threads", NativeVoiceJson.copy(threads));
     }
+    /** Translate only the known v9 preference, then validate the whole current record before saving. */
+    static NativeVoicePreferences upgradeVersion9(JSONObject previous) {
+        JSONObject record = NativeVoiceJson.copy(previous);
+        NativeVoiceJson.integer(record, "settingsVersion", 9, 9);
+        JSONObject preferences = NativeVoiceJson.requiredObject(record, "preferences");
+        if (preferences.has("announceEvents") || preferences.has("readAloud"))
+            throw new IllegalArgumentException("unexpected_voice_preferences");
+        String selection = NativeVoiceProtocol.choice(preferences, "speechContent", "announcements", "messages", "both");
+        preferences.remove("speechContent");
+        NativeVoiceJson.put(preferences, "announceEvents", !selection.equals("messages"));
+        NativeVoiceJson.put(preferences, "readAloud", selection.equals("announcements") ? "none" : "messages");
+        NativeVoiceJson.put(record, "settingsVersion", NativeVoiceSettings.RECORD_VERSION);
+        return fromRecord(record);
+    }
     static NativeVoicePreferences fromRecord(JSONObject record) {
         NativeVoiceJson.keys(record, "version", "settingsVersion", "revision", "preferences", "threads");
         NativeVoiceJson.integer(record, "version", 1, 1);

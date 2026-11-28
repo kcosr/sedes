@@ -19,7 +19,7 @@ const examples = [
 
 describe.each(["turn.progress", "turn.completed"] as const)("%s completed-text handoff", event => {
   it.each(["responsive", "balanced", "natural"] as const)("keeps the full opening together in %s", mode => {
-    const settings = { ...electronVoiceDefaults(), audioMode: "speak" as const, speechContent: "messages" as const };
+    const settings = { ...electronVoiceDefaults(), audioMode: "speak" as const, announceEvents: false, readAloud: "messages" as const };
     for (const { live, completed } of examples) {
       const requests: string[] = [];
       const streamId = randomUUID();

@@ -1,0 +1,9 @@
+import type { DeliveryInputOrigin } from "../../../shared/protocol/conversation.js";
+
+export function inputOriginLabel(origin: DeliveryInputOrigin, includeSource = true): string {
+  if (origin.kind === "automatic_retry") return "Automatic retry";
+  if (origin.kind === "question_response") return "Question answered";
+  if (origin.kind === "page_response") return `Page response · ${origin.title} · Revision ${origin.revision}`;
+  const label = { agent_message: "Agent message", agent_result: "Agent result", thread_notification: "Thread notification" }[origin.kind];
+  return includeSource ? `${label} · ${origin.sourceThreadLabel.text}` : label;
+}

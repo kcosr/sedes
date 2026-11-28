@@ -9,3 +9,8 @@ export function unavailableTurnBookmarks(): Pick<
   };
   return { list: unavailable, set: unavailable };
 }
+
+export function unavailableTurnSummaries() {
+  const unavailable = () => { throw new Error("turn_summaries_unavailable"); };
+  return {list: unavailable, read: unavailable};
+}

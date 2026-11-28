@@ -88,11 +88,11 @@ test("Early reply playback keeps one device preference when its voice settings a
     { method: "setEarlyReplyPlayback", args: { expectedConnectionGeneration: 1, expectedEarlyReplyRevision: 0, earlyReplyPlayback: "balanced" } },
   ]);
   const { settings } = voiceFixtureState();
-  for (const [audioMode, speechContent] of [["speak", "announcements"], ["input", "both"], ["off", "messages"]] as const) {
-    await publishVoiceState(page, { settings: { ...settings, audioMode, speechContent } });
+  for (const [audioMode, readAloud] of [["speak", "none"], ["speak", "summaries"], ["input", "messages"], ["off", "messages"]] as const) {
+    await publishVoiceState(page, { settings: { ...settings, audioMode, readAloud } });
     await expect(early).toHaveCount(0);
   }
-  await publishVoiceState(page, { settings: { ...settings, audioMode: "speak", speechContent: "messages" } });
+  await publishVoiceState(page, { settings: { ...settings, audioMode: "speak", readAloud: "messages" } });
   await expect(early).toHaveText("Balanced");
   await early.scrollIntoViewIfNeeded();
   await expectNoPageOverflow(page);

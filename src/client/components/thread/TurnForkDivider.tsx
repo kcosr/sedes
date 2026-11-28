@@ -1,8 +1,9 @@
+import { TurnNotifyAction } from "./TurnNotifyAction.js";
 import { TurnBookmarkAction, type TurnBookmarkActionProps } from "./TurnBookmarkAction.js";
 import { TurnSpeakAction } from "./TurnSpeakAction.js";
 import { TurnUsageAction } from "./TurnUsageAction.js";
 import { runThreadFork } from "../../operations/thread-creation.js";
-import { Check, Copy, LoaderCircle, RotateCcw, Split, X } from "lucide-react";
+import { Check, Copy, LoaderCircle, RotateCcw, Sparkles, Split, X } from "lucide-react";
 import type {
   ConversationTurn,
   TurnForkCapability,
@@ -79,7 +80,7 @@ export const TurnForkDivider = memo(function TurnForkDivider({
   authoritative,
   store,
   copyText,
-  bookmark,
+  bookmark, notifyRecipientId, notifyRecipientTitle, summaryAvailable, summaryRevision, onToggleSummary, summaryError,
 }: {
   readonly turn: ConversationTurn;
   readonly turnNumber?: number;
@@ -90,6 +91,12 @@ export const TurnForkDivider = memo(function TurnForkDivider({
   readonly store: ThreadClientStore;
   readonly copyText?: string;
   readonly bookmark?: TurnBookmarkActionProps;
+  readonly notifyRecipientId?: string;
+  readonly notifyRecipientTitle?: string;
+  readonly summaryAvailable?: boolean;
+  readonly summaryRevision?: number;
+  readonly onToggleSummary?: () => void;
+  readonly summaryError?: string;
 }): React.JSX.Element | null {
   // Hooks stay above the eligibility returns: a live turn completing must not
   // change the hook count between renders.
@@ -204,6 +211,13 @@ export const TurnForkDivider = memo(function TurnForkDivider({
           {time.short}
         </time>}
         {bookmark && <TurnBookmarkAction {...bookmark} />}
+        {time && notifyRecipientId && <TurnNotifyAction key={notifyRecipientId} store={store} turnId={turn.id} recipientId={notifyRecipientId} recipientTitle={notifyRecipientTitle || "configured thread"}
+          disabled={!connected || !authoritative} />}
+        {time && summaryAvailable && <button type="button" className="turn-fork-action turn-summary-toggle"
+          aria-label={summaryError && summaryRevision === undefined ? "Retry summary" : summaryRevision === undefined ? "Show summary" : "Show full reply"}
+          title={summaryError && summaryRevision === undefined ? "Retry summary" : summaryRevision === undefined ? "Show summary" : "Show full reply"}
+          aria-pressed={summaryRevision !== undefined} onClick={onToggleSummary}><Sparkles size={16} fill={summaryRevision === undefined ? "none" : "currentColor"} aria-hidden="true" /></button>}
+        {summaryError && <span className="turn-notify-feedback" role="alert">{summaryError}</span>}
         {time && copyText && (
           <>
             <button
@@ -237,7 +251,7 @@ export const TurnForkDivider = memo(function TurnForkDivider({
           </>
         )}
         {time && <>
-          <TurnSpeakAction store={store} turnId={turn.id} copyText={copyText} />
+          <TurnSpeakAction store={store} turnId={turn.id} copyText={copyText} summaryRevision={summaryRevision} />
           <TurnUsageAction cache={store.usage} turn={turn} onOpenChange={setUsageOpen} />
         </>}
         {turn.status === "completed" && <button

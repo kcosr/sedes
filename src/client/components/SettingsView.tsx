@@ -150,7 +150,7 @@ export function SettingsView({
           ) : page === "prompts" && cannedPrompts ? (
             <CannedPromptsSettingsPage store={cannedPrompts} />
           ) : page === "notifications" && notifications ? (
-            <NotificationSettingsPage store={notifications} />
+            <NotificationSettingsPage store={notifications} applicationStore={applicationStore} />
           ) : page === "voice" && voice && applicationStore ? (
             <VoiceSettingsPage store={voice} applicationStore={applicationStore} />
           ) : page === "mobile" ? (

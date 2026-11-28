@@ -1,3 +1,4 @@
+import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import type { ClientControlToolService } from "../tools/client-control-tools.js";
 import type { TrustedClientTurn } from "../contracts/agent-tool-contracts.js";
 import { CanonicalAgentToolRequestError } from "./canonical-agent-tool-request-error.js";
@@ -313,6 +314,7 @@ export class CanonicalInlineAgentToolService {
 
   constructor(input: {
     readonly application: AgentToolApplicationReader;
+    readonly turnSummaries?: Pick<TurnSummaryService, "publish">;
     readonly clientControls?: ClientControlToolService;
     readonly management?: AgentManagementService;
     readonly executionConfiguration?: ExecutionConfigurationTools;

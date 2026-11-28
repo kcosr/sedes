@@ -98,28 +98,45 @@ export interface ElectronVoiceQueueItem {
   notification?: VoiceNotification;
   readonly replay?: NativeReplySpeech;
 }
+export function sameReplay(a: NativeReplySpeech | undefined, b: NativeReplySpeech): boolean {
+  if (!a || a.threadId !== b.threadId || a.turnId !== b.turnId || a.variant !== b.variant) return false;
+  if (a.variant === "phases" && b.variant === "phases") return JSON.stringify(a.assistantResult) === JSON.stringify(b.assistantResult);
+  if (a.variant === "summary" && b.variant === "summary") return a.revision === b.revision && a.text === b.text;
+  return a.variant === "full" && b.variant === "full" && a.text === b.text && a.truncated === b.truncated;
+}
+
 function renderVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSettings): string {
-  if (item.replay) return prepareSpeechParts(resultParts(item.replay.assistantResult), settings);
+  if (item.replay) {
+    const replay = item.replay;
+    const parts = replay.variant === "phases" ? resultParts(replay.assistantResult) : [replay.text];
+    if (replay.variant === "full" && replay.truncated) parts.push("The remaining response was truncated.");
+    return prepareSpeechParts(parts, settings);
+  }
   const notice = item.notification;
   if (!notice || settings.audioMode !== "speak" || notice.voice === "none") return "";
   const payload = notice.payload;
-  const parts = settings.speechContent === "messages" ? [] : [payload.title, payload.message];
-  if (settings.speechContent !== "announcements") parts.push(...notificationMessageParts(payload));
+  const parts = settings.announceEvents ? [payload.title, payload.message] : [];
+  if (payload.event === "turn.summary_published") {
+    if (settings.readAloud === "summaries" && payload.summaryText) parts.push(payload.summaryText);
+  } else if (settings.readAloud === "messages") parts.push(...notificationMessageParts(payload));
   return prepareSpeechParts(parts, settings);
 }
 interface PreparedVoiceItem { presentation: string; text: string; bytes: number }
 const preparedItems = new WeakMap<ElectronVoiceQueueItem, PreparedVoiceItem>();
 const encoder = new TextEncoder();
+const VOICE_QUEUE_BYTES = 256 * 1024;
 /** Item sources are immutable for their lifetime. Cache only their current presentation, including after dequeue. */
 function preparedVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSettings): PreparedVoiceItem {
   if (item.early && item.notification) settings = item.early.presentationSettings(settings);
   const presentation = item.replay ? `replay:${settings.cleanSpeechText}`
-    : `${settings.audioMode}:${settings.speechContent}:${settings.cleanSpeechText}`;
+    : `${settings.audioMode}:${settings.announceEvents}:${settings.readAloud}:${settings.cleanSpeechText}`;
   if (item.early && !item.notification) return { presentation, text: item.early.raw, bytes: item.early.rawBytes + encoder.encode(item.threadTitle ?? "").length };
   const cached = preparedItems.get(item);
   if (cached?.presentation === presentation) return cached;
+  const source = item.replay && item.replay.variant !== "phases" ? encoder.encode(item.replay.text).byteLength : 0;
+  if (source > VOICE_QUEUE_BYTES) throw new Error("Voice playback queue is full.");
   const text = renderVoiceItem(item, settings);
-  const prepared = { presentation, text, bytes: encoder.encode(text).byteLength };
+  const prepared = { presentation, text, bytes: Math.max(source, encoder.encode(text).byteLength) };
   preparedItems.set(item, prepared);
   return prepared;
 }
@@ -158,8 +175,17 @@ export function notificationEligible(notice: VoiceNotification, policy: Notifica
   return !settings.onlyVoiceThread || settings.voiceThreadId !== null && settings.voiceThreadId === target;
 }
 export function notificationListens(notice: VoiceNotification, settings: NativeVoiceSettings): boolean {
-  return settings.autoListen && notice.voice === "speakThenListen" && !!notice.recognitionTarget &&
-    (settings.audioMode !== "input" || notice.payload.event === "turn.completed");
+  if (!settings.autoListen || notice.voice !== "speakThenListen" || !notice.recognitionTarget) return false;
+  const event = notice.payload.event;
+  if (settings.audioMode !== "speak") return settings.audioMode === "input" && event === "turn.completed";
+  if (event === "turn.summary_published")
+    return settings.readAloud === "summaries" && !!electronSpeechText(notice.payload.summaryText ?? "", settings.cleanSpeechText);
+  return settings.readAloud !== "summaries" || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event);
+}
+export function summarySourceCurrent(notice: VoiceNotification, context: ThreadInputContext): boolean {
+  return context.authority === "current" && (context.runState === "idle" || context.runState === "failed") &&
+    notice.payload.thread?.id === context.threadId && !!notice.payload.turn?.id && notice.payload.turn.id === context.sourceTurnId &&
+    notice.userInputRevision !== undefined && context.userInputRevision === notice.userInputRevision;
 }
 export function automaticTargetCurrent(notice: VoiceNotification, context: ThreadInputContext): boolean {
   const target = notice.recognitionTarget;
@@ -198,7 +224,7 @@ export class ElectronVoiceQueue {
   }
   /** An ordinary notice has adopted its opening's position and may have more text than the opening. */
   fitSealed(item: ElectronVoiceQueueItem, settings: NativeVoiceSettings): ElectronVoiceQueueItem[] {
-    const fits = () => this.bytes(settings) <= 256 * 1024;
+    const fits = () => this.bytes(settings) <= VOICE_QUEUE_BYTES;
     const dropped = this.#evictProgress(item.event, fits);
     if (!fits()) {
       dropped.push(...this.items.splice(this.items.indexOf(item), 1)); this.drop("overflow");
@@ -216,14 +242,14 @@ export class ElectronVoiceQueue {
           if (old.threadId === item.threadId && old.event === item.event && old.notification?.subjectId === notice.subjectId) this.items.splice(index, 1);
         }
       }
-    } else if (item.replay && this.items.some(old => old.replay?.threadId === item.replay!.threadId && old.replay.turnId === item.replay!.turnId)) return false;
+    } else if (item.replay && this.items.some(old => sameReplay(old.replay, item.replay!))) return false;
     const bytes = preparedVoiceItem(item, settings).bytes;
     if (item.replay) {
       const remaining = this.items.filter(pending => pending.event !== "turn.progress");
       const remainingBytes = remaining.reduce((sum, pending) => sum + preparedVoiceItem(pending, settings).bytes, 0);
-      if (remaining.length >= 64 || remainingBytes + bytes > 256 * 1024) throw new Error("Voice playback queue is full.");
+      if (remaining.length >= 64 || remainingBytes + bytes > VOICE_QUEUE_BYTES) throw new Error("Voice playback queue is full.");
     }
-    const fits = () => this.items.length < 64 && this.bytes(settings) + bytes <= 256 * 1024;
+    const fits = () => this.items.length < 64 && this.bytes(settings) + bytes <= VOICE_QUEUE_BYTES;
     this.#evictProgress(item.event, fits);
     if (!fits()) { if (item.replay) throw new Error("Voice playback queue is full."); this.drop("overflow"); return false; }
     this.items.push(item); return true;

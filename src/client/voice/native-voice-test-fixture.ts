@@ -7,7 +7,7 @@ export const VOICE_CONNECTION = { profileId: "profile", serverOrigin: "https://s
 export const VOICE_ORIGIN_ID = "34612c41-0bbb-455f-a5af-725bfc7ae768";
 
 export function voiceSettings(patch: Partial<NativeVoiceSettings> = {}): NativeVoiceSettings {
-  return { audioMode: "off", autoListen: true, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, speechContent: "both", cleanSpeechText: true,
+  return { audioMode: "off", autoListen: true, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
     speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe",
     ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", ttsSpeed: 1, speechTextLimit: 4096, voiceThreadId: null, voiceThreadTitle: null, pinDefaultVoiceThread: false, onlyVoiceThread: false, followComposerMode: false,
     inputDevice: null, recognitionStartTimeoutMs: 30000, recognitionCompletionTimeoutMs: 60000, recognitionEndSilenceMs: 1200, recognitionResultTimeoutMs: 60000, longDictationTimeoutMs: 3_600_000,
@@ -15,7 +15,7 @@ export function voiceSettings(patch: Partial<NativeVoiceSettings> = {}): NativeV
 }
 export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech">> & { speech?: Partial<NativeVoiceState["speech"]> } = {}): NativeVoiceState {
   return {
-    version: 17, stateRevision: 1, connectionGeneration: 1, ...VOICE_CONNECTION, originClientId: VOICE_ORIGIN_ID, clientConnectionToken: "a".repeat(43), settingsRevision: 0,
+    version: 18, stateRevision: 1, connectionGeneration: 1, ...VOICE_CONNECTION, originClientId: VOICE_ORIGIN_ID, clientConnectionToken: "a".repeat(43), settingsRevision: 0,
     settings: voiceSettings(), phase: "off", ready: false, readiness: "off", foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, active: null,
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: voiceActions(), recordingRecovery: null, recovery: [], errors: [], ...patch,

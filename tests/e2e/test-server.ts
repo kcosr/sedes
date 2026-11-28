@@ -1,3 +1,8 @@
+import { notificationTurnPolicy } from "../../src/server/db/repositories/notification-turn-policy.js";
+import { TurnSummaryService } from "../../src/server/domain/turn-summary-service.js";
+import { ThreadNotificationRouter } from "../../src/server/domain/thread-notification-router.js";
+import { DomainError } from "../../src/server/domain/errors.js";
+import { TurnSummaryRepository } from "../../src/server/db/repositories/turn-summary-repository.js";
 import { ToolPolicyService } from "../../src/server/tool-policies/tool-policy-service.js";
 import { AntigravityProductionFixture } from "../support/antigravity-production-fixture.js";
 import { createAutomaticModelRetryRuntime } from "../../src/server/conversations/automatic-model-retry-runtime.js";
@@ -3894,8 +3899,17 @@ async function main(): Promise<void> {
   configurationFixture.repository.approveSecret(configurationFixture.scope, configuredTarget.executionEnvironmentId, {
     source: "environment", variable: "SEDES_OPENCODE_QUALIFICATION_PASSWORD",
   });
+  const notificationRepository = new NotificationRepository(database);
+  let threadNotifications: ThreadNotificationRouter | undefined;
   const notifications = new NotificationService({
-    repository: new NotificationRepository(database),
+    repository: notificationRepository,
+    routedPolicy: (eventScope, threadId, turnId, correlations) => {
+      const observed = actors.observeInputRuntime(eventScope, threadId, turnId);
+      return notificationTurnPolicy(database, eventScope, threadId, turnId ?? observed?.activeTurnId, observed, correlations);
+    },
+    route: (eventScope, event, key, dispatch, revision) => threadNotifications?.automatic(
+      eventScope, event, key, dispatch, revision, event.thread && event.turn
+        ? mutationsForSubmissions?.activity.originForTurn(eventScope, event.thread.id, event.turn.id) ?? null : null),
   });
   const clientControls = new ClientControlService();
   const identity = new SingleUserIdentityProvider(database);
@@ -4471,7 +4485,7 @@ async function main(): Promise<void> {
   const userInputs = new UserInputRevisionRepository(database);
   const notificationLifecycle = new NotificationLifecycleObserver(
     inventoryRepository,
-    (eventScope, payload, eventKey, provenance, assistantResult, recognitionThreadId, subscriberWatermark, responseVoice) => {
+    (eventScope, payload, eventKey, provenance, assistantResult, recognitionThreadId, subscriberWatermark, responseVoice, correlations, expectedGeneration, sourceOrigin) => {
       // Same wiring as production: voice context is captured only after dedup,
       // policy and recipient checks admit voice delivery.
       return notifications.emit(eventScope, payload, eventKey, provenance, assistantResult, () => {
@@ -4479,8 +4493,8 @@ async function main(): Promise<void> {
         const context = target ? mutationsForSubmissions?.activity.notificationContext(eventScope, target, payload.turn?.id) : undefined;
         const subjectId = payload.interaction?.id ?? payload.question?.id ??
           (payload.event === "thread.woke" ? payload.occurredAt : undefined);
-        return { ...context, ...(subjectId ? { subjectId } : {}) };
-      }, subscriberWatermark, responseVoice);
+        return { ...context, ...(sourceOrigin === undefined ? {} : { origin: sourceOrigin ?? undefined }), ...(subjectId ? { subjectId } : {}) };
+      }, subscriberWatermark, responseVoice, correlations, expectedGeneration);
     },
   );
   const terminalVoice = new TurnVoiceCompletion(notifications, clientControls);
@@ -4902,7 +4916,28 @@ async function main(): Promise<void> {
     actionPersistence: actionPersistenceByBackend,
     attachmentDelivery,
   });
-  const history = new ThreadHistoryService({ usage, inventory: threadInventory });
+  const turnSummaries = new TurnSummaryService(new TurnSummaryRepository(database, inventoryRepository), {
+    async source(eventScope, threadId, turnId) {
+      inventoryRepository.getInventory(eventScope, threadId);
+      const runtime = await runtimes.acquire(eventScope, threadId);
+      try { return await runtime.actor.readSummarySource(turnId); } finally { runtime.release(); }
+    },
+    assertPublishEnabled(eventScope, threadId) {
+      const policy = agentToolPolicyDependencies.agentTools.getDurable(eventScope, threadId);
+      if (!policy.enabled || !policy.enabledToolIds.includes("turn.publish_summary"))
+        throw new DomainError("not_found", "Summary publication is disabled for this agent.");
+    },
+    onChanged(eventScope, threadId, summary) {
+      const hub = threadHubs.thread(eventScope, threadId);
+      if (hub.projectionGeneration) hub.publish({ type: "turn_summary_changed", generation: hub.projectionGeneration, summary });
+    },
+    dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
+    summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
+      mutationsForSubmissions?.activity.summaryVoiceCurrent(eventScope, threadId, turnId, revision) ?? false,
+    onLiveSummary: (eventScope, summary) => notificationLifecycle.summaryPublished(eventScope, summary),
+    onError: error => console.error("Summary publication failed", error),
+  });
+  const history = new ThreadHistoryService({ usage, inventory: threadInventory, observeProjection: turnSummaries.observeProjection.bind(turnSummaries) });
   threads.bindHistory(history);
 
   let queue!: QueuedInputDispatcher;
@@ -5347,6 +5382,8 @@ async function main(): Promise<void> {
     onThreadChanged: (eventScope, applicationThreadId) =>
       publishApplicationThread!.publish(eventScope, applicationThreadId),
   });
+  threadNotifications = new ThreadNotificationRouter({ notifications: notificationRepository, inventory: inventoryRepository,
+    queue: queueRepository, lifecycle, mutations, summaries: turnSummaries });
   threads.bindMutations(mutations);
   mutationsForSubmissions = mutations;
   const automations = new AutomationService({
@@ -6381,6 +6418,7 @@ async function main(): Promise<void> {
       cannedPrompts: new CannedPromptService(
         new CannedPromptRepository(database),
       ),
+      turnSummaries, threadNotifications,
       turnBookmarks: new ConversationTurnBookmarkService(
         new ConversationTurnBookmarkRepository(database, inventoryRepository),
         {

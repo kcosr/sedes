@@ -13,18 +13,18 @@ public class NativeVoiceSettingsTest {
     }
     @Test public void audioModesAndSpeechContentAreStrictDevicePreferences() {
         NativeVoiceSettings defaults = NativeVoiceSettings.defaults();
-        assertEquals("both", defaults.text("speechContent"));
-        for (String mode : new String[] { "off", "input", "speak" }) for (String content : new String[] { "announcements", "messages", "both" }) {
-            NativeVoiceSettings selected = defaults.patch(0, NativeVoiceJson.object("audioMode", mode, "speechContent", content));
+        assertEquals("messages", defaults.text("readAloud")); assertTrue(defaults.flag("announceEvents"));
+        for (String mode : new String[] { "off", "input", "speak" }) for (String content : new String[] { "none", "messages", "summaries" }) {
+            NativeVoiceSettings selected = defaults.patch(0, NativeVoiceJson.object("audioMode", mode, "readAloud", content));
             NativeVoiceSettings restored = restore(record(selected));
-            assertEquals(mode, restored.mode()); assertEquals(content, restored.text("speechContent"));
-            assertEquals(content, restored.patch(1, NativeVoiceJson.object("audioMode", "off")).text("speechContent"));
+            assertEquals(mode, restored.mode()); assertEquals(content, restored.text("readAloud"));
+            assertEquals(content, restored.patch(1, NativeVoiceJson.object("audioMode", "off")).text("readAloud"));
             assertTrue(defaults.speechConfigurationEquals(selected));
         }
         for (String obsolete : new String[] { "manual", "response" })
             assertThrows(IllegalArgumentException.class, () -> defaults.patch(0, NativeVoiceJson.object("audioMode", obsolete)));
         for (Object invalid : new Object[] { "", "all", true, org.json.JSONObject.NULL })
-            assertThrows(IllegalArgumentException.class, () -> defaults.patch(0, NativeVoiceJson.object("speechContent", invalid)));
+            assertThrows(IllegalArgumentException.class, () -> defaults.patch(0, NativeVoiceJson.object("readAloud", invalid)));
         assertThrows(IllegalArgumentException.class, () -> defaults.patch(0, NativeVoiceJson.object("readNotificationContext", true)));
         org.json.JSONObject old = record(defaults); NativeVoiceJson.put(old, "settingsVersion", 8);
         assertThrows(IllegalArgumentException.class, () -> restore(old));
@@ -32,7 +32,7 @@ public class NativeVoiceSettingsTest {
     @Test public void longDictationTimeoutIsAWholeMinuteSettingWithNoOldRecordFallback() {
         NativeVoiceSettings defaults = NativeVoiceSettings.defaults();
         assertEquals(3600000, defaults.number("longDictationTimeoutMs"));
-        assertEquals(9, NativeVoiceSettings.RECORD_VERSION);
+        assertEquals(10, NativeVoiceSettings.RECORD_VERSION);
         for (int duration : new int[] { 60000, 3600000, 86400000 }) {
             NativeVoiceSettings configured = defaults.patch(0, NativeVoiceJson.object("longDictationTimeoutMs", duration));
             assertEquals(duration, restore(record(configured)).number("longDictationTimeoutMs"));

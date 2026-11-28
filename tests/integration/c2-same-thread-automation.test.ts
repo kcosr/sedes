@@ -3,7 +3,7 @@ import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import type { AppConfig } from "../../src/server/config/config.js";
 import {
@@ -612,6 +612,7 @@ describe("C2 same-thread automation acceptance", () => {
     const app = createNormalizedApp({
     workpads: {} as never,
       turnBookmarks: unavailableTurnBookmarks(),
+      turnSummaries: unavailableTurnSummaries(),
       config,
       csrfToken: "c2-automation-csrf",
       identity: { resolve: async () => subject.scope },

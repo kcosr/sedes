@@ -43,7 +43,7 @@ describe("identified early reply voice lane", () => {
   });
   it("carries the park revision only on automatic progress notifications", () => {
     const payload = {
-      schemaVersion: 5, notificationId: "notice", occurredAt: "2026-01-01T00:00:00.000Z",
+      schemaVersion: 6, notificationId: "notice", occurredAt: "2026-01-01T00:00:00.000Z",
       title: "Title", message: "Message", thread: { id, title: "Title" }, turn: { id: "turn" },
     };
     const notice = { sourceEventId: "event", generation: 1, voice: "speak", userInputRevision: 2 };

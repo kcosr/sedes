@@ -87,6 +87,7 @@ export type QueuedInputRecord = {
   readonly sourceThreadRevision?: number;
   /** Keeps the failed run's backend execution restrictions on its follow-up. */
   readonly automaticRetryExecutionSource?: ConversationSubmissionSource;
+  readonly automaticRetryRoutedPolicy?: { readonly quiet: boolean };
   readonly state: QueuedInputState;
   readonly deliveryMode: "submit" | "steer" | null;
   readonly retryOfId: string | null;
@@ -124,6 +125,7 @@ export const MAXIMUM_ACTIVE_QUEUED_INPUTS = 500;
 
 const storedAutomaticRetryOriginSchema = z.strictObject({
   kind: z.literal("automatic_retry"),
+  routedPolicy: z.strictObject({ quiet: z.boolean() }).optional(),
   sourceFailureIdentity: z.string().min(1).max(1024),
   expectedThreadRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   executionSource: z.discriminatedUnion("kind", [
@@ -400,6 +402,7 @@ export class QueuedInputRepository {
       readonly source:
         | ({
             readonly kind: "composer";
+            readonly expectedDeliveryPreferenceRevision?: number;
             readonly expectedThreadRevision: number;
             readonly expectedDraftRevision: number;
           } & (
@@ -446,8 +449,16 @@ export class QueuedInputRepository {
             readonly expectedThreadRevision: number;
           }
         | {
+            readonly kind: "thread_notification";
+            readonly inputOrigin: Extract<DeliveryInputOrigin, { kind: "thread_notification" }>;
+            readonly expectedThreadRevision: number;
+            readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
+            readonly resolvedSteerTarget?: SteerTarget;
+          }
+        | {
             /** A new ordinary Send after one confirmed failed model run. */
             readonly kind: "automatic_retry";
+            readonly routedPolicy?: { readonly quiet: boolean };
             readonly expectedThreadRevision: number;
             readonly sourceFailureIdentity: string;
             readonly executionSource: ConversationSubmissionSource;
@@ -460,6 +471,8 @@ export class QueuedInputRepository {
           }
         | {
             readonly kind: "agent_control";
+            readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
+            readonly resolvedSteerTarget?: SteerTarget;
             readonly expectedThreadRevision: number;
             readonly initiatingAgentThreadId: string;
             readonly completionCallback?: {
@@ -469,6 +482,8 @@ export class QueuedInputRepository {
           }
         | {
             readonly kind: "principal_client_control";
+            readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
+            readonly resolvedSteerTarget?: SteerTarget;
             readonly expectedThreadRevision: number;
             readonly initiatingToolClientId: string;
           }
@@ -490,7 +505,7 @@ export class QueuedInputRepository {
       const validOrigin = storedAutomaticRetryOriginSchema.safeParse({
         kind: input.source.kind, sourceFailureIdentity: input.source.sourceFailureIdentity,
         expectedThreadRevision: input.source.expectedThreadRevision,
-        executionSource: input.source.executionSource,
+        executionSource: input.source.executionSource, routedPolicy: input.source.routedPolicy,
       }).success;
       if (!validOrigin || input.selectedSkillId != null) {
         throw new DomainError("invalid_transition", "The automatic retry source is invalid.");
@@ -545,17 +560,18 @@ export class QueuedInputRepository {
         if (
           replay.text !== input.text ||
           JSON.stringify(
-            replay.inputOrigin?.kind === "question_response" || replay.inputOrigin?.kind === "page_response" || replay.inputOrigin?.kind === "automatic_retry"
+            replay.inputOrigin?.kind === "question_response" || replay.inputOrigin?.kind === "page_response" || replay.inputOrigin?.kind === "automatic_retry" || replay.inputOrigin?.kind === "thread_notification"
               ? replay.inputOrigin
               : null,
           ) !==
             JSON.stringify(
-              input.source.kind === "question_response" || input.source.kind === "page_response"
+              input.source.kind === "question_response" || input.source.kind === "page_response" || input.source.kind === "thread_notification"
                 ? deliveryInputOriginSchema.parse(input.source.inputOrigin)
                 : input.source.kind === "automatic_retry" ? { kind: "automatic_retry" } : null,
             ) ||
           replay.sourceFailureIdentity !== (input.source.kind === "automatic_retry" ? input.source.sourceFailureIdentity : undefined) ||
           replay.sourceThreadRevision !== (input.source.kind === "automatic_retry" ? input.source.expectedThreadRevision : undefined) ||
+          replay.automaticRetryRoutedPolicy?.quiet !== (input.source.kind === "automatic_retry" ? input.source.routedPolicy?.quiet : undefined) ||
           JSON.stringify(replay.automaticRetryExecutionSource) !== JSON.stringify(input.source.kind === "automatic_retry"
             ? storedAutomaticRetryOriginSchema.shape.executionSource.parse(input.source.executionSource) : undefined) ||
           replay.selectedSkillId !== (input.selectedSkillId ?? null) ||
@@ -681,6 +697,15 @@ export class QueuedInputRepository {
         }
       }
       if (input.source.kind === "composer") {
+        if (input.source.expectedDeliveryPreferenceRevision !== undefined) {
+          const preference = prepareCached(this.database, `
+            SELECT delivery_mode_revision AS revision FROM thread_principal_state
+            WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+          `).get(scope.tenantId, scope.principalId, applicationThreadId) as {revision: number} | undefined;
+          if (preference?.revision !== input.source.expectedDeliveryPreferenceRevision) {
+            throw new DomainError("conflict", "The thread delivery preference changed before admission.");
+          }
+        }
         const draft = prepareCached(this.database,
             `
               SELECT text, selected_skill_id AS selectedSkillId,
@@ -735,13 +760,7 @@ export class QueuedInputRepository {
         taskContexts,
       });
       this.#assertActiveCapacity(scope, applicationThreadId, input.source.kind === "automation");
-      if (
-        (input.source.kind === "composer" ||
-          input.source.kind === "direct_input" ||
-          input.source.kind === "question_response" ||
-          input.source.kind === "completion_callback") &&
-        input.source.resolvedDeliveryMode === "steer"
-      ) {
+      if ("resolvedDeliveryMode" in input.source && input.source.resolvedDeliveryMode === "steer") {
         if (this.hasSteerBlockingInput(scope, applicationThreadId)) {
           throw new DomainError(
             "invalid_transition",
@@ -814,14 +833,14 @@ export class QueuedInputRepository {
           input.source.kind === "completion_callback"
             ? input.source.callbackId
             : null,
-          input.source.kind === "question_response" || input.source.kind === "page_response"
+          input.source.kind === "question_response" || input.source.kind === "page_response" || input.source.kind === "thread_notification"
             ? JSON.stringify(
                 deliveryInputOriginSchema.parse(input.source.inputOrigin),
               )
             : input.source.kind === "automatic_retry"
               ? JSON.stringify(storedAutomaticRetryOriginSchema.parse({ kind: "automatic_retry",
                 sourceFailureIdentity: input.source.sourceFailureIdentity, expectedThreadRevision: input.source.expectedThreadRevision,
-                executionSource: input.source.executionSource }))
+                executionSource: input.source.executionSource, routedPolicy: input.source.routedPolicy }))
               : null,
           input.source.kind === "composer" ||
             input.source.kind === "completion_callback"
@@ -834,17 +853,10 @@ export class QueuedInputRepository {
             input.source.requestedDeliveryMode === "steer"
             ? JSON.stringify(steerTargetSchema.parse(input.source.requestedSteerTarget))
             : null,
-          input.source.kind === "composer" ||
-            input.source.kind === "direct_input" ||
-            input.source.kind === "question_response" || input.source.kind === "page_response" ||
-            input.source.kind === "completion_callback"
+          "resolvedDeliveryMode" in input.source
             ? input.source.resolvedDeliveryMode
             : input.source.kind === "automatic_retry" ? "submit" : "queue",
-          (input.source.kind === "composer" ||
-            input.source.kind === "direct_input" ||
-            input.source.kind === "question_response" ||
-            input.source.kind === "completion_callback") &&
-            input.source.resolvedDeliveryMode === "steer"
+          "resolvedSteerTarget" in input.source && input.source.resolvedDeliveryMode === "steer"
             ? JSON.stringify(steerTargetSchema.parse(input.source.resolvedSteerTarget))
             : null,
           input.source.kind === "composer"
@@ -1406,8 +1418,8 @@ export class QueuedInputRepository {
           );
         }
         const item = this.get(scope, applicationThreadId, id);
-        if (item.inputOrigin?.kind === "automatic_retry") {
-          throw new DomainError("invalid_transition", "Automatic retry messages cannot replace the composer draft.");
+        if (item.inputOrigin?.kind === "automatic_retry" || item.inputOrigin?.kind === "thread_notification") {
+          throw new DomainError("invalid_transition", "This application-generated input cannot replace the composer draft.");
         }
         if (
           item.triggerKind !== "user" ||
@@ -1608,8 +1620,14 @@ export class QueuedInputRepository {
         );
       }
       const current = this.get(scope, applicationThreadId, id);
-      if (current.inputOrigin?.kind === "automatic_retry") {
-        throw new DomainError("invalid_transition", "Automatic retry messages use ordinary Send and cannot be steered.");
+      if (current.inputOrigin?.kind === "automatic_retry" ||
+          (current.inputOrigin?.kind === "thread_notification" &&
+            (current.resolvedDeliveryMode !== "steer" || input.steerOperationId !== current.mutationId))) {
+        throw new DomainError("invalid_transition", "This application-generated input cannot be steered manually.");
+      }
+      if ((current.initiatingAgentThreadId !== null || current.initiatingToolClientId !== null) &&
+          (current.resolvedDeliveryMode !== "steer" || input.steerOperationId !== current.mutationId)) {
+        throw new DomainError("invalid_transition", "Server-chosen thread sends retain their admitted delivery intent.");
       }
       if (current.inputOrigin?.kind === "page_response") {
         throw new DomainError("invalid_transition", "Page responses cannot be steered. They remain queued until the conversation is idle.");
@@ -2184,8 +2202,8 @@ export class QueuedInputRepository {
           failed.inputOrigin?.kind === "automatic_retry"
             ? JSON.stringify(storedAutomaticRetryOriginSchema.parse({ kind: "automatic_retry",
               sourceFailureIdentity: failed.sourceFailureIdentity, expectedThreadRevision: failed.sourceThreadRevision,
-              executionSource: failed.automaticRetryExecutionSource }))
-            : failed.inputOrigin?.kind === "question_response" || failed.inputOrigin?.kind === "page_response"
+              executionSource: failed.automaticRetryExecutionSource, routedPolicy: failed.automaticRetryRoutedPolicy }))
+            : failed.inputOrigin?.kind === "question_response" || failed.inputOrigin?.kind === "page_response" || failed.inputOrigin?.kind === "thread_notification"
             ? JSON.stringify(failed.inputOrigin)
             : null,
           failed.inputOrigin?.kind === "automatic_retry" ? "submit" : "queue",
@@ -2785,6 +2803,7 @@ export class QueuedInputRepository {
     let sourceFailureIdentity: string | undefined;
     let sourceThreadRevision: number | undefined;
     let automaticRetryExecutionSource: ConversationSubmissionSource | undefined;
+    let automaticRetryRoutedPolicy: { readonly quiet: boolean } | undefined;
     if (row.inputOriginJson !== null) {
       const stored: unknown = JSON.parse(row.inputOriginJson);
       const automatic = typeof stored === "object" && stored !== null && "kind" in stored && stored.kind === "automatic_retry"
@@ -2793,13 +2812,14 @@ export class QueuedInputRepository {
       sourceFailureIdentity = automatic?.sourceFailureIdentity;
       sourceThreadRevision = automatic?.expectedThreadRevision;
       automaticRetryExecutionSource = automatic?.executionSource;
+      automaticRetryRoutedPolicy = automatic?.routedPolicy;
       if (
-        (parsed.kind !== "question_response" && parsed.kind !== "page_response" && parsed.kind !== "automatic_retry") ||
+        (parsed.kind !== "question_response" && parsed.kind !== "page_response" && parsed.kind !== "automatic_retry" && parsed.kind !== "thread_notification") ||
         row.initiatingAgentThreadId !== null ||
         row.completionCallbackId !== null ||
         row.initiatingToolClientId !== null ||
         row.triggerKind !== "user" ||
-        (parsed.kind === "automatic_retry" && row.isUserInput !== 0)
+        ((parsed.kind === "automatic_retry" || parsed.kind === "thread_notification") && row.isUserInput !== 0)
       ) {
         throw new DomainError(
           "conflict",
@@ -2855,7 +2875,7 @@ export class QueuedInputRepository {
       }),
       inputOrigin,
     );
-    return sourceFailureIdentity === undefined ? hydrated : { ...hydrated, sourceFailureIdentity, sourceThreadRevision, automaticRetryExecutionSource };
+    return sourceFailureIdentity === undefined ? hydrated : { ...hydrated, sourceFailureIdentity, sourceThreadRevision, automaticRetryExecutionSource, automaticRetryRoutedPolicy };
   }
 
   #boundThreadRevision(

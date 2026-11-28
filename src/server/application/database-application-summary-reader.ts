@@ -37,6 +37,8 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly backingState: "unbound" | "creating" | "bound" | "creation_unknown";
   readonly inventoryState: InventoryState;
   readonly inventoryRevision: number;
+  readonly deliveryMode: "steer" | "queue";
+  readonly deliveryModeRevision: number;
   readonly pinned: 0 | 1;
   readonly pinRevision: number;
   readonly bookmarkRevision: number;
@@ -452,6 +454,8 @@ export class DatabaseApplicationThreadSummaryReader
             thread.backing_state AS backingState,
             principal.inventory_state AS inventoryState,
             principal.inventory_revision AS inventoryRevision,
+            principal.delivery_mode AS deliveryMode,
+            principal.delivery_mode_revision AS deliveryModeRevision,
             principal.pinned,
             principal.pin_revision AS pinRevision,
             principal.bookmark_revision AS bookmarkRevision,
@@ -577,6 +581,7 @@ export class DatabaseApplicationThreadSummaryReader
       backingState: row.backingState,
       inventoryState: row.inventoryState,
       inventoryRevision: row.inventoryRevision,
+      ...(row.deliveryModeRevision > 0 ? { deliveryPreference: { mode: row.deliveryMode, revision: row.deliveryModeRevision } } : {}),
       pinned: row.pinned === 1,
       pinRevision: row.pinRevision,
       bookmarkRevision: row.bookmarkRevision,

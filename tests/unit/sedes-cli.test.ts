@@ -159,6 +159,7 @@ describe("Sedes CLI", () => {
     const canonical = new CanonicalInlineAgentToolService({
       application: { readThreadStatus: async () => undefined },
       management: {} as NonNullable<Dependencies["management"]>,
+      turnSummaries: {} as NonNullable<Dependencies["turnSummaries"]>,
       workpads: {} as NonNullable<Dependencies["workpads"]>,
       pages: {} as NonNullable<Dependencies["pages"]>,
       images: {} as NonNullable<Dependencies["images"]>,

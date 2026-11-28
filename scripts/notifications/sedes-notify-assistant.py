@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Sedes v5 stdin hook -> Assistant notification with optional response speech.
+"""Sedes v6 stdin hook -> Assistant notification with optional response speech.
 
 Sedes settings: absolute script path, no arguments, timeout 30 seconds.
 Use --dry-run to print the outgoing fields without contacting Assistant.
@@ -20,6 +20,7 @@ EVENT_LABELS = {
     "turn.partial": "Partial answer",
     "question.requested": "Nonblocking questions",
     "turn.completed": "Agent finished",
+    "turn.summary_published": "Summary ready",
     "turn.failed": "Agent turn failed",
     "turn.interrupted": "Agent turn interrupted",
     "thread.woke": "Snoozed thread woke",
@@ -48,8 +49,8 @@ def main():
     if len(raw) > 1_048_576:
         raise ValueError("Notification payload exceeds 1 MiB")
     payload = json.loads(raw)
-    if not isinstance(payload, dict) or type(payload.get("schemaVersion")) is not int or payload["schemaVersion"] != 5:
-        raise ValueError("Expected Sedes notification schemaVersion 5")
+    if not isinstance(payload, dict) or type(payload.get("schemaVersion")) is not int or payload["schemaVersion"] != 6:
+        raise ValueError("Expected Sedes notification schemaVersion 6")
     event = payload.get("event")
     if not isinstance(event, str) or event not in EVENT_LABELS:
         raise ValueError("Unsupported notification event")
@@ -77,6 +78,8 @@ def main():
     short_subject = text(" ".join(speech_subject.split()[:12]), 80).rstrip(".?!…")
     context = ": ".join(part for part in (workspace, short_subject) if part)
     speech = label + "." + (" " + context + "." if context else "")
+    if event == "turn.summary_published":
+        speech += " " + text(payload["summaryText"], None)
     if event == "turn.completed" and "assistantResult" in payload:
         result = payload["assistantResult"]
         if not isinstance(result, dict):

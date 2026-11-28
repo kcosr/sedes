@@ -10,6 +10,7 @@ function settings(scriptPath: string) {
   const delivery = defaultNotificationDelivery();
   delivery["turn.completed"].script = true;
   return {
+    recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
     enabled: true,
     scriptPath,
     arguments: [],

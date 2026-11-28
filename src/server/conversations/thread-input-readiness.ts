@@ -12,6 +12,10 @@ export function initialThreadSettingsReady(presentation: Pick<ThreadApplicationP
     });
 }
 
+export function queueableRunState(runState: ThreadRunState): boolean {
+  return ["starting", "running", "waiting_for_approval", "waiting_for_input", "stopping"].includes(runState);
+}
+
 /** The shared Submit/Queue capability policy, independent of provider attachment. */
 export function threadInputDeliveryAvailability(input: {
   readonly backingState: string;
@@ -32,7 +36,7 @@ export function threadInputDeliveryAvailability(input: {
     submit: writable && (input.backingState === "unbound" ||
       bound && (input.runState === "idle" || input.runState === "failed") && input.submitSupported),
     queue: writable && bound && input.submitSupported &&
-      ["starting", "running", "waiting_for_approval", "waiting_for_input", "stopping"].includes(input.runState) &&
+      queueableRunState(input.runState) &&
       input.queuedInputCount < MAXIMUM_ACTIVE_QUEUED_INPUTS,
   };
 }

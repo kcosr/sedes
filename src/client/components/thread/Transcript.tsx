@@ -1,3 +1,6 @@
+import { useVisibleTurnSummaries, type PresentedTurnSummary } from "./use-visible-turn-summaries.js";
+import { useTurnReplyView } from "./use-turn-reply-view.js";
+import { useTurnPresentationSettings } from "./turn-presentation-settings.js";
 import { threadReferenceMessagePart } from "../../../shared/thread-references.js";
 import { usePageResponseServices } from "../conversation/page-response-services.js";
 import { useOpenPage } from "../../pages/page-opening.js";
@@ -518,6 +521,11 @@ export const Transcript = memo(function Transcript({
   const smoothStreamingRef = useRef(smoothStreaming);
   smoothStreamingRef.current = smoothStreaming;
   const chatViewVisible = useContext(ChatViewVisibilityContext);
+  const presentationSettings = useTurnPresentationSettings();
+  const endedTurnKey = useMemo(() => JSON.stringify(turnIds.filter(id => viewTurnsById?.[id]?.status !== "in_progress")),
+    [turnIds, viewTurnsById]);
+  const summaryWindow = useVisibleTurnSummaries(store, viewport, endedTurnKey, Boolean(chatViewVisible && presentationSettings),
+    connection === "connected" && authoritative);
   const chatViewVisibleRef = useRef(chatViewVisible);
   chatViewVisibleRef.current = chatViewVisible;
   const focusTurnIdRef = useRef(focusTurnId);
@@ -2134,6 +2142,13 @@ export const Transcript = memo(function Transcript({
                       : undefined
                   }
                   failureDetails={currentFailureTurnId !== turn.id}
+                  summary={summaryWindow.summaries.get(turn.id)}
+                  summaryVisible={summaryWindow.visible.has(turn.id)}
+                  chatOpen={chatViewVisible}
+                  preferSummary={presentationSettings?.defaultReplyView === "summary"}
+                  presentationPending={presentationSettings?.pending ?? false}
+                  notifyRecipientId={presentationSettings?.recipientThreadId !== store.threadId ? presentationSettings?.recipientThreadId ?? undefined : undefined}
+                  notifyRecipientTitle={presentationSettings?.recipient?.title.text}
                   bookmarkPreview={bookmarkPreviews.get(turn.id)}
                   bookmarked={bookmarkedTurnIds.has(turn.id)}
                   bookmarkDisabled={bookmarkStatus !== "ready"}
@@ -2397,6 +2412,13 @@ type TranscriptTurnProps = {
   readonly latestCompleted: boolean;
   readonly turnNumber: number | undefined;
   readonly failureDetails: boolean;
+  readonly summary: PresentedTurnSummary | undefined;
+  readonly summaryVisible: boolean;
+  readonly chatOpen: boolean;
+  readonly preferSummary: boolean;
+  readonly presentationPending: boolean;
+  readonly notifyRecipientId: string | undefined;
+  readonly notifyRecipientTitle: string | undefined;
   readonly bookmarkPreview: TurnBookmarkPreview | undefined;
   readonly bookmarked: boolean;
   readonly bookmarkDisabled: boolean;
@@ -2437,6 +2459,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   latestCompleted,
   turnNumber,
   failureDetails,
+  summary, summaryVisible, chatOpen, preferSummary, presentationPending, notifyRecipientId, notifyRecipientTitle,
   bookmarkPreview,
   bookmarked,
   bookmarkDisabled,
@@ -2454,7 +2477,16 @@ const TranscriptTurn = memo(function TranscriptTurn({
   const placed = (placement: string) =>
     transfers?.get(placement) ?? noTransfers;
   const lastItemId = turn.orderedItemIds.at(-1);
-  const responseItemId = turnResponseItemId(turn, itemsById);
+  const section = useRef<HTMLElement>(null);
+  const reply = useTurnReplyView(store, turn.id, summary, summaryVisible, chatOpen, preferSummary, section,
+    turn.status === "in_progress", connected && authoritative, presentationPending);
+  const shown = reply.shown;
+  const isOrdinaryReply = (item?: ConversationItem) => item?.kind === "assistant_message" && item.status === "completed" && !item.nonblockingQuestions;
+  const lastReplyId = shown ? turn.orderedItemIds.findLast(id => isOrdinaryReply(itemsById[id])) : undefined;
+  const responseItemId = lastReplyId ?? turnResponseItemId(turn, itemsById);
+  const summaryRow = shown && <div className="conversation-item turn-summary-copy" key="turn-summary"
+    data-item-id={lastReplyId} aria-label="Turn summary"><article className="message-row assistant">
+      <div className="message-body streaming-text">{shown.text}</div></article></div>;
   const presentation: ReactNode[] = [];
   let activityItems: ActivityItem[] = [];
   const flushActivity = () => {
@@ -2510,6 +2542,9 @@ const TranscriptTurn = memo(function TranscriptTurn({
           {...(context ? { context } : {})}
         />,
       );
+    } else if (shown && isOrdinaryReply(item)) {
+      flushActivity();
+      if (item.id === lastReplyId) presentation.push(summaryRow);
     } else if (isActivityItem(item)) {
       activityItems.push(item);
     } else {
@@ -2547,8 +2582,10 @@ const TranscriptTurn = memo(function TranscriptTurn({
 
   return (
     <section
+      ref={section}
       className={`conversation-turn${selected ? " source-turn-highlight" : ""}`}
       data-turn-id={turn.id}
+      data-summary-hydrating={reply.hydrating || undefined}
       data-response-item-id={responseItemId}
       data-turn-status={turn.status}
       data-latest-completed-turn={latestCompleted ? "true" : undefined}
@@ -2556,6 +2593,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
       aria-label={selected ? "Selected turn" : undefined}
     >
       {presentation}
+      {shown && !lastReplyId && summaryRow}
       {failureDetails && <TurnFailureDetails turn={turn} />}
       <TurnForkDivider
         turn={turn}
@@ -2567,8 +2605,13 @@ const TranscriptTurn = memo(function TranscriptTurn({
           pending: bookmarkPending,
           store,
         } : undefined}
-        copyText={
-          turn.orderedItemIds
+        notifyRecipientId={notifyRecipientId} notifyRecipientTitle={notifyRecipientTitle}
+        summaryAvailable={summary?.available}
+        summaryRevision={shown?.revision}
+        onToggleSummary={reply.toggle}
+        summaryError={reply.error}
+        copyText={reply.hydrating ? undefined : shown?.text ??
+          (turn.orderedItemIds
             .flatMap((itemId) => {
               const item = itemsById[itemId];
               return item?.kind === "assistant_message" &&
@@ -2577,7 +2620,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
                 : [];
             })
             .filter((text) => text.length > 0)
-            .join("\n\n") || undefined
+            .join("\n\n") || undefined)
         }
         turnNumber={turnNumber}
         capability={forkCapability}
@@ -2761,6 +2804,8 @@ function findSeekTarget(
 }
 
 function findTurnResponseTarget(turn: HTMLElement): HTMLElement {
+  const summary = turn.querySelector<HTMLElement>(".turn-summary-copy");
+  if (summary) return summary;
   const itemId = turn.dataset.responseItemId;
   const item = itemId ? turn.querySelector<HTMLElement>(
     `[data-item-id="${CSS.escape(itemId)}"], [data-activity-first-item-id="${CSS.escape(itemId)}"]`,
@@ -2769,7 +2814,8 @@ function findTurnResponseTarget(turn: HTMLElement): HTMLElement {
 }
 
 function findTextlessResponseTarget(turn: HTMLElement): HTMLElement {
-  return turn.querySelector<HTMLElement>(".turn-failure-details")
+  return turn.querySelector<HTMLElement>(".turn-summary-copy")
+    ?? turn.querySelector<HTMLElement>(".turn-failure-details")
     ?? turn.querySelector<HTMLElement>(".turn-fork-footer")
     ?? turn;
 }

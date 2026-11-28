@@ -149,7 +149,7 @@ describe("native voice production pipeline with loopback providers", () => {
       const command = { expectedConnectionGeneration: state.connectionGeneration };
       await desktop.setEarlyReplyPlayback({ ...command, expectedEarlyReplyRevision: state.speech.earlyReplyRevision, earlyReplyPlayback: mode });
       await desktop.updateSettings({ ...command, expectedRevision: state.settingsRevision, patch: {
-        audioMode: "speak", speechContent, autoListen: false, ignoreOtherDevices: false,
+        audioMode: "speak", announceEvents: speechContent === "both", readAloud: "messages", autoListen: false, ignoreOtherDevices: false,
         speechProvider: "server", speechEndpoint: speech.endpoint, sttModel: "parakeet-local", ttsModel: "kokoro-local", ttsVoice: "af_heart",
       } });
       await expect.poll(async () => (await desktop.getState()).readiness, { timeout: 15_000 }).toBe("ready");
@@ -331,7 +331,7 @@ describe("native voice production pipeline with loopback providers", () => {
       };
       try {
         expect(settings.assistantResultPhases).not.toContain("provisional");
-        await changeDelivery({ ...settings.delivery, "turn.completed": { script: false, voice: "none" } });
+        await changeDelivery({ ...settings.delivery, "turn.completed": { script: false, sendToThread: false, voice: "none" } });
         const first = codex.startAnswer("commentary");
         const opening = "I found the first matching file.";
         const remainder = "The rest of the details are here.";
@@ -374,7 +374,7 @@ describe("native voice production pipeline with loopback providers", () => {
         expect(starts()).toHaveLength(2);
         expect(await spoken()).toEqual([opening, remainder, skippedOpening, lateText]);
 
-        await changeDelivery({ ...settings.delivery, "turn.progress": { script: false, voice: "none" } });
+        await changeDelivery({ ...settings.delivery, "turn.progress": { script: false, sendToThread: false, voice: "none" } });
         const muted = codex.startAnswer("commentary");
         muted.append("This commentary is muted. It should stay silent.");
         muted.complete();

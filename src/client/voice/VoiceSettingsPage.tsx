@@ -112,9 +112,12 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
           <option value="off">Off</option><option value="input" disabled={blocked}>Input</option><option value="speak" disabled={blocked}>Speak</option>
         </NativeSelect>
       </SettingsField>
-      {settings.audioMode === "speak" ? <VoiceSpeechContent value={settings.speechContent} pending={state.pending}
-        onChange={speechContent => update({ speechContent })} /> : null}
-      {settings.audioMode === "speak" && settings.speechContent !== "announcements" ? <SettingsField label="Early reply playback"
+      {settings.audioMode === "speak" ? <>
+        <SwitchField label="Announce events" checked={settings.announceEvents} disabled={state.pending}
+          onCheckedChange={announceEvents => update({ announceEvents })} />
+        <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
+      </> : null}
+      {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
         description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
         <Select value={native.speech.earlyReplyPlayback} disabled={state.pending}
           onValueChange={value => { void store.setEarlyReplyPlayback(value as NativeEarlyReplyPlaybackMode).catch(() => undefined); }}>

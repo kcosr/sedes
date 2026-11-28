@@ -1,3 +1,5 @@
+import { notificationEventLabel } from "../../app/notification-events.js";
+import { inputOriginLabel } from "../conversation/input-origin-label.js";
 import { useEffect, useId, useRef, useState } from "react";
 import type {
   ConversationItem,
@@ -70,19 +72,8 @@ const turnHistoryEntries = derivedPerTurn(function turnHistoryEntries(
     entries.push({
       itemId: item.id,
       turnId: turn.id,
-      userPreview: userMessagePreview(item),
-      ...(item.origin
-        ? {
-            userLabel:
-              item.origin.kind === "automatic_retry"
-                ? "Automatic retry"
-                : item.origin.kind === "question_response"
-                ? "Question answered"
-                : item.origin.kind === "page_response"
-                  ? `Page response · ${item.origin.title} · Revision ${item.origin.revision}`
-                : `${item.origin.kind === "agent_message" ? "Agent message" : "Agent result"} · ${item.origin.sourceThreadLabel.text}`,
-          }
-        : {}),
+      userPreview: item.origin?.kind === "thread_notification" ? notificationEventLabel(item.origin.event) : userMessagePreview(item),
+      ...(item.origin ? { userLabel: inputOriginLabel(item.origin) } : {}),
       assistantPreview:
         assistantPreview ||
         (pending ? "Waiting for a response…" : "No assistant response."),

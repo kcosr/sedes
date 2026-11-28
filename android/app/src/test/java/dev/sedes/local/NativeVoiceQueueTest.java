@@ -12,7 +12,7 @@ public class NativeVoiceQueueTest {
     private JSONObject envelope(String id, String event, String text, String subject) {
         JSONObject result = NativeVoiceJson.object("sourceEventId", id, "generation", 1, "voice", "speakThenListen",
             "recognitionTarget", NativeVoiceJson.object("threadId", "thread-a", "activityToken", "epoch-1"),
-            "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", event,
+            "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", event,
                 "occurredAt", "2026-10-03T00:00:00Z", "title", "Completed", "message", "Workspace: Example",
                 "thread", NativeVoiceJson.object("id", "thread-a", "title", "Thread A"),
                 "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", text))));
@@ -37,6 +37,91 @@ public class NativeVoiceQueueTest {
         NativeVoiceJson.put(completion, "voice", "speak");
         assertFalse(new NativeVoiceQueue.Item(completion, settings("input")).followUp);
     }
+    @Test public void summaryAnnouncementsBodiesAndListeningAreIndependent() {
+        JSONObject source = envelope("summary", "turn.summary_published", "", null);
+        JSONObject payload = source.optJSONObject("payload");
+        payload.remove("assistantResult");
+        NativeVoiceJson.put(payload, "turn", NativeVoiceJson.object("id", "turn-1"));
+        NativeVoiceJson.put(payload, "title", "Summary ready");
+        NativeVoiceJson.put(payload, "message", "Thread A");
+        NativeVoiceJson.put(payload, "summaryText", "Short **answer**.");
+        for (String body : new String[]{"none", "messages", "summaries"}) for (boolean announce : new boolean[]{false, true}) {
+            NativeVoiceSettings selected = settings("speak").patch(1, NativeVoiceJson.object("readAloud", body, "announceEvents", announce));
+            NativeVoiceQueue.Item summary = new NativeVoiceQueue.Item(source, selected);
+            String expected = announce ? "Summary ready\n\nThread A" : "";
+            if (body.equals("summaries")) expected += (announce ? "\n\n" : "") + "Short answer.";
+            assertEquals(expected, summary.speech);
+            assertEquals(body.equals("summaries"), summary.followUp);
+            for (String event : new String[]{"turn.completed", "turn.failed", "turn.interrupted"}) {
+                NativeVoiceQueue.Item terminal = new NativeVoiceQueue.Item(envelope("terminal", event, "Full reply", null), selected);
+                assertEquals(!body.equals("summaries"), terminal.followUp);
+                if (body.equals("summaries")) assertFalse(terminal.speech.contains("Full reply"));
+            }
+        }
+        NativeVoiceSettings summaries = settings("speak").patch(1, NativeVoiceJson.object("readAloud", "summaries"));
+        NativeVoiceJson.put(payload, "summaryText", "---");
+        assertFalse("An announcement without a speakable summary cannot start listening", new NativeVoiceQueue.Item(source, summaries).followUp);
+        NativeVoiceQueue.Item input = new NativeVoiceQueue.Item(source, settings("input"));
+        assertEquals("", input.speech); assertFalse(input.followUp);
+        JSONObject current = NativeVoiceJson.object("authority", "current", "runState", "idle", "userInputRevision", 0, "sourceTurnId", "turn-1");
+        assertTrue(input.summarySourceCurrent(current));
+        NativeVoiceJson.put(current, "runState", "failed");
+        assertTrue("The exact settled failed turn can present its summary", input.summarySourceCurrent(current));
+        NativeVoiceJson.put(current, "automaticListenEligible", false);
+        assertFalse("Failed settlement alone cannot authorize microphone input", NativeVoiceRuntime.automaticContextCurrent(input, current));
+        for (Object[] changed : new Object[][]{{"authority","unavailable"},{"runState","running"},{"sourceTurnId","new-agent-turn"},{"userInputRevision",1}}) {
+            JSONObject stale = NativeVoiceJson.copy(current); NativeVoiceJson.put(stale, (String)changed[0], changed[1]);
+            assertFalse(input.summarySourceCurrent(stale));
+        }
+    }
+
+    @Test public void deferredSourceControlRemovesOnlyMatchingAutomaticSummaries() {
+        NativeVoiceSettings prefs = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "summaries"));
+        NativeVoiceQueue queue = new NativeVoiceQueue();
+        JSONObject source = envelope("one", "turn.summary_published", "", null), payload = source.optJSONObject("payload");
+        payload.remove("assistantResult"); NativeVoiceJson.put(payload, "summaryText", "Summary"); NativeVoiceJson.put(payload, "turn", NativeVoiceJson.object("id", "first"));
+        NativeVoiceQueue.Item first = new NativeVoiceQueue.Item(source, prefs); assertTrue(queue.add(first));
+        NativeVoiceJson.put(payload.optJSONObject("turn"), "id", "other");
+        NativeVoiceJson.put(source, "sourceEventId", "two"); NativeVoiceQueue.Item otherTurn = new NativeVoiceQueue.Item(source, prefs); assertTrue(queue.add(otherTurn));
+        NativeVoiceJson.put(payload.optJSONObject("turn"), "id", "first"); NativeVoiceJson.put(payload.optJSONObject("thread"), "id", "thread-b");
+        source.remove("recognitionTarget"); NativeVoiceJson.put(source, "sourceEventId", "three");
+        NativeVoiceQueue.Item otherThread = new NativeVoiceQueue.Item(source, prefs); assertTrue(queue.add(otherThread));
+        JSONObject manual = NativeVoiceJson.object("variant", "summary", "text", "Manual summary", "revision", 1, "threadId", "thread-a", "turnId", "first");
+        NativeVoiceQueue.Item replay = NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(manual), null, prefs); assertTrue(queue.addReplay(replay));
+        int before = queue.bytes();
+        assertTrue(queue.discardSourceSummaries("thread-a", "first")); assertEquals(before - first.bytes, queue.bytes());
+        assertFalse(queue.add(first)); assertFalse(queue.discardSourceSummaries("thread-a", "first"));
+        assertEquals(otherTurn.id, queue.take().id); assertEquals(otherThread.id, queue.take().id); assertEquals(replay.id, queue.take().id);
+    }
+
+    @Test public void displayedReplaysRetainEachVariantAndSummaryRevision() {
+        NativeVoiceQueue queue = new NativeVoiceQueue();
+        NativeVoiceSettings prefs = settings("input");
+        JSONObject full = NativeVoiceJson.object("threadId", "thread-a", "turnId", "turn-1", "variant", "full", "text", "Full answer.");
+        JSONObject summary = NativeVoiceJson.copy(full);
+        NativeVoiceJson.put(summary, "variant", "summary"); NativeVoiceJson.put(summary, "revision", 1); NativeVoiceJson.put(summary, "text", "Short.");
+        assertTrue(queue.addReplay(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(full), null, prefs)));
+        assertTrue(queue.addReplay(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(summary), null, prefs)));
+        assertFalse(queue.addReplay(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(summary), null, prefs)));
+        NativeVoiceJson.put(summary, "revision", 2);
+        assertTrue(queue.addReplay(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(summary), null, prefs)));
+        assertEquals("Full answer.", queue.take().speech); assertEquals("Short.", queue.take().speech);
+        String formatted = "[Read](https://example.test/" + "x".repeat(2048) + ")";
+        NativeVoiceJson.put(full, "text", formatted);
+        NativeVoiceQueue.Item item = NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(full), null, prefs);
+        assertEquals("Read", item.speech); assertEquals(NativeVoiceJson.bytes(formatted), item.bytes);
+        NativeVoiceJson.put(full, "text", "漢".repeat(21_845) + "x");
+        NativeVoiceQueue.Item complete = NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(full), null, prefs);
+        NativeVoiceJson.put(full, "truncated", true);
+        NativeVoiceQueue.Item truncated = NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(full), null, prefs);
+        assertTrue(truncated.speech.endsWith("The remaining response was truncated."));
+        assertFalse(truncated.sameReplay(complete));
+        assertTrue(truncated.sameReplay(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(full), null, prefs)));
+        NativeVoiceJson.put(full, "truncated", false); assertThrows(IllegalArgumentException.class, () -> NativeVoiceQueue.replayRequest(full));
+        full.remove("truncated"); NativeVoiceJson.put(full, "text", "漢".repeat(21_846));
+        assertEquals("invalid_text", assertThrows(IllegalArgumentException.class, () -> NativeVoiceQueue.replayRequest(full)).getMessage());
+    }
+
     @Test public void turnWatermarkIsRequiredSafeAndRetainedThroughSettingsRebuilds() {
         for (String event : new String[] { "turn.progress", "turn.partial", "turn.completed", "turn.failed", "turn.interrupted" }) {
             JSONObject source = envelope("fresh", event, "Reply", null);
@@ -120,7 +205,7 @@ public class NativeVoiceQueueTest {
     }
     @Test public void partialAnswerSpeaksOnceWithoutOpeningFollowupListening() {
         JSONObject source = envelope("partial-1", "turn.partial", "**First finding confirmed.**", null);
-        NativeVoiceSettings configured = settings("speak").patch(1, NativeVoiceJson.object("speechContent", "messages", "autoListen", true));
+        NativeVoiceSettings configured = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "messages", "autoListen", true));
         NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(source, configured);
         assertEquals("First finding confirmed.", item.speech);
         assertFalse("Substantive partial answers are not evictable progress", item.progress()); assertFalse(item.followUp);
@@ -151,7 +236,7 @@ public class NativeVoiceQueueTest {
             JSONObject source = envelope(event, event, "**Message body.**", null);
             String original = source.toString();
             for (String content : new String[] { "announcements", "messages", "both" }) {
-                NativeVoiceSettings configured = settings("speak").patch(1, NativeVoiceJson.object("speechContent", content));
+                NativeVoiceSettings configured = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", !content.equals("messages"), "readAloud", content.equals("announcements") ? "none" : "messages"));
                 NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(source, configured);
                 String expected = content.equals("messages") ? "Message body." : "Completed\n\nWorkspace: Example";
                 if (content.equals("both")) expected += "\n\nMessage body.";
@@ -163,16 +248,16 @@ public class NativeVoiceQueueTest {
         // Attention events carry an announcement, not an assistant message body.
         JSONObject attention = envelope("attention", "approval.requested", "", "approval-1");
         assertEquals("", new NativeVoiceQueue.Item(attention, settings("speak").patch(1,
-            NativeVoiceJson.object("speechContent", "messages"))).speech);
+            NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"))).speech);
         assertEquals("Completed\n\nWorkspace: Example", new NativeVoiceQueue.Item(attention, settings("speak").patch(1,
-            NativeVoiceJson.object("speechContent", "announcements"))).speech);
+            NativeVoiceJson.object("announceEvents", true, "readAloud", "none"))).speech);
     }
     @Test public void queuedSpeechRebuildsForContentAndInputModePreservingExplicitReplay() {
         NativeVoiceQueue queue = new NativeVoiceQueue();
         queue.add(new NativeVoiceQueue.Item(envelope("progress", "turn.progress", "Progress body", null), settings("speak")));
         queue.add(new NativeVoiceQueue.Item(envelope("completion", "turn.completed", "Answer", null), settings("speak")));
         queue.addReplay(replay("turn", "Explicit reply", settings("speak")));
-        queue.reconfigure(settings("speak").patch(1, NativeVoiceJson.object("speechContent", "announcements")));
+        queue.reconfigure(settings("speak").patch(1, NativeVoiceJson.object("announceEvents", true, "readAloud", "none")));
         assertEquals("Completed\n\nWorkspace: Example", queue.take().speech);
         queue.reconfigure(settings("input"));
         NativeVoiceQueue.Item completion = queue.take();
@@ -246,7 +331,7 @@ public class NativeVoiceQueueTest {
     @Test public void cleanupPrecedesChunkingAndPreservesTheOriginalNotification() {
         String markdown = "# Answer\n\nRead [the long reference label][ref].\n\n```java\nfoo_bar = a * 2;\n```\n\n[ref]: https://example.test/hidden";
         JSONObject source = envelope("formatted", "turn.completed", markdown, null);
-        NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("speechContent", "messages"));
+        NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"));
         NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(source, clean);
         String expected = "Answer\n\nRead the long reference label.\n\nfoo_bar = a * 2;";
         assertEquals(expected, item.speech);
@@ -262,7 +347,7 @@ public class NativeVoiceQueueTest {
         assertEquals(expected, restored.take().speech);
     }
     @Test public void cleanedEmptyCompletionStillAllowsItsEligibleFollowup() {
-        NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("speechContent", "messages"));
+        NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"));
         NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(envelope("empty", "turn.completed", "---", null), clean);
         assertEquals("", item.speech); assertEquals(0, item.bytes); assertTrue(item.followUp);
         assertTrue(NativeVoiceQueue.chunks(item.speech, 4096).isEmpty());
@@ -292,7 +377,7 @@ public class NativeVoiceQueueTest {
     @Test public void leadingIndentedCodeKeepsItsSymbolsAndLineBreaks() {
         String markdown = "    x = a*b*c\n    y = foo_bar**2**\n\nDone.";
         JSONObject source = envelope("indented", "turn.completed", markdown, null);
-        NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("speechContent", "messages"));
+        NativeVoiceSettings clean = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"));
         NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(source, clean);
         assertEquals("x = a*b*c\ny = foo_bar**2**\n\nDone.", item.speech);
         assertEquals(source.toString(), item.envelope.toString());
@@ -301,7 +386,7 @@ public class NativeVoiceQueueTest {
     // Server JSON.stringify text. Android org.json adds a byte per '/'; JVM org.json per "</" and U+2014.
     private static final String ESCAPED_PREFIX = "a/b </c> d\u2014e \\\"q\\\" \\\\ \\n\\t\\u0001 \u00e9\u0085 \u20ac\u2000\u2028\u2029 \ud83e\udda6 lone\\ud800 ";
     private static String payloadJson(String escapedText) {
-        return "{\"schemaVersion\":5,\"notificationId\":\"notice-1\",\"event\":\"turn.completed\",\"occurredAt\":\"2026-10-03T00:00:00.000Z\"," +
+        return "{\"schemaVersion\":6,\"notificationId\":\"notice-1\",\"event\":\"turn.completed\",\"occurredAt\":\"2026-10-03T00:00:00.000Z\"," +
             "\"title\":\"Completed\",\"message\":\"Workspace: a/b\",\"thread\":{\"id\":\"thread-a\",\"title\":\"Thread A\"}," +
             "\"assistantResult\":{\"final\":{\"text\":\"" + escapedText + "\",\"truncation\":{\"truncated\":true,\"originalBytes\":200000," +
             "\"retainedBytes\":65000,\"reason\":\"byte_limit\"}}}}";
@@ -329,7 +414,7 @@ public class NativeVoiceQueueTest {
 
     private static JSONObject text(String value) { return NativeVoiceJson.object("text", value); }
     private static JSONObject replayArgs(String thread, String turn, Object result) {
-        return NativeVoiceJson.object("threadId", thread, "turnId", turn, "assistantResult", result);
+        return NativeVoiceJson.object("variant", "phases", "threadId", thread, "turnId", turn, "assistantResult", result);
     }
     private static NativeVoiceQueue.Item replay(String thread, String turn, JSONObject result, NativeVoiceSettings settings) {
         return NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(replayArgs(thread, turn, result)), "Thread A", settings);
@@ -340,19 +425,19 @@ public class NativeVoiceQueueTest {
     @Test public void replaySpeaksTheReplyWithoutNotificationContextOrHistoricalListenAuthority() {
         JSONObject result = NativeVoiceJson.object("final", text("**Final answer.**"), "unclassified", text("Earlier text."),
             "partial", text("Partial answer."), "provisional", text("Provisional note."));
-        NativeVoiceSettings listening = settings("speak").patch(1, NativeVoiceJson.object("autoListen", true, "speechContent", "both"));
+        NativeVoiceSettings listening = settings("speak").patch(1, NativeVoiceJson.object("autoListen", true, "announceEvents", true, "readAloud", "messages"));
         for (NativeVoiceSettings configured : new NativeVoiceSettings[] { listening, settings("input") }) {
             NativeVoiceQueue.Item item = replay("thread-a", "turn-1", result, configured);
             assertEquals("Provisional note.\n\nPartial answer.\n\nEarlier text.\n\nFinal answer.", item.speech);
             assertEquals("replay", item.event); assertTrue(item.isReplay()); assertFalse(item.automatic); assertFalse(item.followUp);
             assertNull(item.envelope); assertNull(item.targetId()); assertNull(item.coalesceKey()); assertFalse(item.progress());
             assertEquals("thread-a", item.threadId); assertEquals("Thread A", item.threadTitle);
-            assertEquals("thread-a\nturn-1", item.replayIdentity()); assertEquals(NativeVoiceJson.bytes(item.speech), item.bytes);
+            assertTrue(item.sameReplay(replay("thread-a", "turn-1", result, configured))); assertEquals(NativeVoiceJson.bytes(item.speech), item.bytes);
         }
         // Identical to the completion notification's assembly of the same sections, minus its context line.
         JSONObject notice = envelope("same", "turn.completed", "", null);
         NativeVoiceJson.put(notice.optJSONObject("payload"), "assistantResult", result);
-        NativeVoiceSettings contextFree = settings("speak").patch(1, NativeVoiceJson.object("speechContent", "messages"));
+        NativeVoiceSettings contextFree = settings("speak").patch(1, NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"));
         assertEquals(new NativeVoiceQueue.Item(notice, contextFree).speech, replay("thread-a", "turn-1", result, listening).speech);
         assertNotEquals(replay("thread-a", "turn-1", result, listening).id, replay("thread-a", "turn-1", result, listening).id);
     }
@@ -420,10 +505,11 @@ public class NativeVoiceQueueTest {
         NativeVoiceQueue.Item first = replay("turn-1", "First", configured);
         assertTrue(queue.addReplay(first));
         assertTrue("A replay ID never enters notification dedupe", queue.remember(first.id));
-        assertFalse(queue.addReplay(replay("turn-1", "Different text", configured)));
+        assertFalse(queue.addReplay(replay("turn-1", "First", configured)));
+        assertTrue(queue.addReplay(replay("turn-1", "Different text", configured)));
         assertTrue(queue.addReplay(replay("turn-2", "Other turn", configured)));
         assertTrue(queue.addReplay(replay("thread-b", "turn-1", NativeVoiceJson.object("final", text("Other thread")), configured)));
-        assertEquals(3, queue.size()); assertEquals(0, queue.state().optInt("droppedCount"));
+        assertEquals(4, queue.size()); assertEquals(0, queue.state().optInt("droppedCount"));
         assertEquals(first.id, queue.take().id);
         assertTrue("A turn no longer queued can be replayed again", queue.addReplay(replay("turn-1", "First", configured)));
     }
@@ -511,11 +597,11 @@ public class NativeVoiceQueueTest {
         queue.reconfigure(raw);
         NativeVoiceQueue.Item rebuilt = queue.take();
         assertEquals(markdown, rebuilt.speech); assertEquals(item.id, rebuilt.id); assertEquals("Thread A", rebuilt.threadTitle);
-        assertEquals(item.replayIdentity(), rebuilt.replayIdentity()); assertFalse(rebuilt.automatic); assertFalse(rebuilt.followUp);
+        assertTrue(item.sameReplay(rebuilt)); assertFalse(rebuilt.automatic); assertFalse(rebuilt.followUp);
         assertEquals(markdown, rebuilt.request.optJSONObject("assistantResult").optJSONObject("final").optString("text"));
         // Audio mode and notification context shape notifications only.
         queue.addReplay(rebuilt);
-        queue.reconfigure(settings("input").patch(1, NativeVoiceJson.object("speechContent", "both")));
+        queue.reconfigure(settings("input").patch(1, NativeVoiceJson.object("announceEvents", true, "readAloud", "messages")));
         assertEquals("Answer\n\nRead the label.", queue.take().speech);
         // A replay that new cleanup leaves silent leaves the queue without counting as an automatic drop.
         NativeVoiceQueue silent = new NativeVoiceQueue();

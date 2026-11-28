@@ -7,18 +7,11 @@ recording recovery.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
-Settings version 9 uses `audioMode: off | input | speak` and
-`speechContent: announcements | messages | both`, replacing the notification
-context boolean. Input suppresses all automatic speech while preserving eligible
-completion follow-up listening. Speech content is device-owned presentation over
-the existing normalized notification envelope; explicit replays always read the
-requested reply. Queued items rebuild from their original envelope after a content
-change, while active playback finishes normally. Obsolete settings records reset
-without an alias or migration. Client protocol 150 and client-control tool schema
-version 2 carry the audio-mode values. Notification payload version 5 carries
-Partial response sections, independent `turn.partial` delivery, and the required
-live `progress.phase` field.
-Native snapshot version 17 includes the device preference `speech.earlyReplyPlayback`
+Android settings v10 and Electron preferences v2 store `announceEvents` and `readAloud` (none, messages, summaries) for each device connection and principal. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.
+
+Client protocol 189 and native bridge v18 carry these settings. Notification payload v6 adds `turn.summary_published` with plain-text `summaryText`. Its source turn and input revision must still match before playback and before listening. A manual result updates the view quietly.
+
+The native snapshot includes the device preference `speech.earlyReplyPlayback`
 and its independent `speech.earlyReplyRevision`. The setter checks the expected
 connection generation and preference revision. An open early reply that has
 caught up to its writer exposes `waiting_for_reply_text`. This phase retains
@@ -457,7 +450,7 @@ require reading the corrected text again.
 
 A `begin` carries the first eligible segment of a classified live item. Once
 that message reaches the front of the queue and passes the device's input
-freshness check, **Both** can start the type and thread title preamble. Word
+freshness check, **Announce events** with **Read aloud → Messages** can start the type and thread title preamble. Word
 counts apply only to message text. The device groups unscheduled whole sentences
 when starting or prefetching a request. Responsive requires
 six words and Balanced fifteen. Natural requires fifteen words plus a paragraph
@@ -618,21 +611,9 @@ case.
 
 ## Turn reply replay
 
-The turn footer's speaker reads the reply text through
-`GET /api/threads/:threadId/turns/:turnId/reply-speech`. That route returns the turn's stored
-completion classification filtered by the principal's `assistantResultPhases`. When no
-selected section has non-blank text, it returns the turn's stored whole reply as one
-`unclassified` section. It returns `null` only when Sedes stored no reply text for the
-turn. The WebView then sends the Copy response text as one bounded `unclassified` section.
-A failed read sends nothing. The agent tool `client.replay_turn` uses the same server
-selection, and fails when it returns `null`.
+The footer’s speaker passes the displayed Full text or the displayed Summary text and its revision. `client.replay_turn` keeps the authorized server phase-selection contract through `GET /api/threads/:threadId/turns/:turnId/reply-speech`. The native `speakReply` bridge distinguishes the displayed variants from a phase-selected assistant result. Each retains its own content identity for queue deduplication.
 
-The user-initiated `speakReply` bridge method queues one ended turn's reply for
-speech. Its strict keys are `threadId` (1–512 characters), `turnId` (1–160), an
-optional `threadTitle`, and a required `assistantResult` with the same shape and
-bounded-text validation as a notification's: only `provisional`, `partial`, `unclassified`,
-and `final`, each null or bounded text. `threadTitle` is validated like
-`setForegroundContext`'s: absent, null, or a 1–512 character string. Arguments
+Arguments
 are validated first. It then requires a started session, ready speech
 configuration and credential, and a bound connection; otherwise, including with
 Audio mode Off, it fails with `voice_not_ready`, whose message is "Voice is not
@@ -642,7 +623,7 @@ returns the published snapshot.
 Native speaks the sections in notification order (provisional, partial, unclassified,
 final) with the same per-part `NativeSpeechText` cleanup and truncation notice
 as a completion notice, but never a context line, whatever
-`speechContent` selects. Empty prepared text fails with
+`readAloud` selects. Empty prepared text fails with
 `voice_reply_empty`. The active item's title, shown on the voice card and the
 media notification, is display-only. It is the WebView's `threadTitle` when that
 is not blank. Otherwise it comes from the visible foreground thread, retained

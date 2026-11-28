@@ -205,7 +205,8 @@ describe("projects and locations migration", () => {
       expect(() => new QueuedInputRepository(database).enqueue(scope, seeded.removedThreadId, {
         mutationId: randomUUID(), text: "Hidden", contextExcerpts: [], attachmentIds: [], taskReferences: [],
         source: {
-          kind: "agent_control", initiatingAgentThreadId: seeded.removedThreadId,
+          kind: "agent_control",
+          resolvedDeliveryMode: "queue", initiatingAgentThreadId: seeded.removedThreadId,
           expectedThreadRevision: inventory.getThread(scope, seeded.removedThreadId).thread.revision,
         },
         now: 9_000,

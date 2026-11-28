@@ -649,6 +649,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
       const box = (await voiceSheet.getByRole("radio", { name: mode, exact: true }).boundingBox())!;
       expect(box.width).toBeGreaterThan(80); expect(box.height).toBeGreaterThanOrEqual(44);
     }
+    await expect(voiceSheet.getByRole("switch", { name: "Announce events" })).toBeChecked();
     await voiceSheet.getByRole("combobox", { name: "Read aloud" }).click();
     const choices = page.getByRole("listbox");
     await expect(choices.getByRole("option")).toHaveCount(3);
@@ -656,14 +657,14 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     expect(menu.x).toBeGreaterThanOrEqual(0); expect(menu.x + menu.width).toBeLessThanOrEqual(width);
     await expectNoPageOverflow(page);
     await capture(page, testInfo, `voice-speech-content-${width}.png`);
-    await choices.getByRole("option", { name: /^Messages/ }).click();
-    await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Messages");
+    await choices.getByRole("option", { name: "Summaries" }).click();
+    await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
     await voiceSheet.getByRole("radio", { name: "Input", exact: true }).click();
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toHaveCount(0);
     await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toBeChecked();
     await capture(page, testInfo, `voice-input-mode-${width}.png`);
     await voiceSheet.getByRole("radio", { name: "Speak", exact: true }).click();
-    await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Messages");
+    await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
   }
   await voiceSheet.press("Escape");
 
@@ -788,17 +789,9 @@ test("a completed turn's footer replays its reply and stays reachable on touch w
   const turn = page.locator(".conversation-turn").last();
   await expect(turn).toHaveAttribute("data-turn-status", "completed");
   const turnId = (await turn.getAttribute("data-turn-id"))!;
-  // The route is mocked so the text choice is deterministic: a stored completion result for two taps, then none.
-  const storedReply = { assistantResult: { partial: { text: "Stored partial answer." }, final: null } };
-  const replies = [storedReply, storedReply, { assistantResult: null }];
-  const reads: string[] = [];
-  await page.route("**/api/threads/*/turns/*/reply-speech", async route => {
-    reads.push(new URL(route.request().url()).pathname);
-    await route.fulfill({ json: replies.shift(), headers: { "cache-control": "no-store" } });
-  });
   const speakCalls = () => page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "speakReply"));
-  const storedCall = { method: "speakReply", args: { expectedConnectionGeneration: 1, threadId, turnId, threadTitle: "Voice replay",
-    assistantResult: storedReply.assistantResult } };
+  const displayedCall = { method: "speakReply", args: { expectedConnectionGeneration: 1, threadId, turnId, threadTitle: "Voice replay",
+    variant: "full", text: "The measured response is complete." } };
   const toolbar = page.getByRole("group", { name: "Voice controls", exact: true });
   const cardStatus = toolbar.locator(".voice-card-sub");
   const speak = turn.getByRole("button", { name: "Play response aloud", exact: true });
@@ -810,13 +803,12 @@ test("a completed turn's footer replays its reply and stays reachable on touch w
   await expect(speak.locator(".lucide-check")).toBeVisible();
   await expect(cardStatus).toContainText("Speaking");
   await expect(cardStatus).toContainText("Replay");
-  expect(reads).toEqual([`/api/threads/${threadId}/turns/${turnId}/reply-speech`]);
-  expect(await speakCalls()).toEqual([storedCall]);
+  expect(await speakCalls()).toEqual([displayedCall]);
   await capture(page, testInfo, "voice-replay-playing.png");
 
   // Tapping while this turn's replay plays succeeds and, as in native, adds nothing to the queue.
   await speak.click();
-  await expect.poll(speakCalls).toEqual([storedCall, storedCall]);
+  await expect.poll(speakCalls).toEqual([displayedCall, displayedCall]);
   await expect(footerStatus("Queued to play")).toHaveCount(1);
   await expect(speak.locator(".lucide-check")).toBeVisible();
   expect(await page.evaluate(() => window.__voiceFixture.state.queue.count)).toBe(0);
@@ -826,19 +818,17 @@ test("a completed turn's footer replays its reply and stays reachable on touch w
     { method: "stopPlayback", args: { expectedConnectionGeneration: 1, interactionId: `replay:${turnId}` } },
   ]);
 
-  // Behind another notice a tap queues; with no stored result it reads the whole reply, as Copy response gives it.
+  // Behind another notice the displayed reply is queued.
   await publishVoiceState(page, { phase: "speaking", active: { id: "notice", eventKind: "turn.completed", threadId, threadTitle: "Voice replay",
     recognitionThreadId: null, recognitionThreadTitle: null, automatic: true, recording: null },
     actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true } });
   await speak.click();
   await expect(cardStatus).toContainText("1 queued");
-  expect((await speakCalls()).at(-1)).toEqual({ method: "speakReply", args: { ...storedCall.args,
-    assistantResult: { unclassified: { text: "The measured response is complete." } } } });
+  expect((await speakCalls()).at(-1)).toEqual(displayedCall);
   await publishVoiceState(page, { settings: { ...base.settings, audioMode: "off" } });
   await expect(speak).toHaveCount(0);
   await publishVoiceState(page, { settings: { ...base.settings, audioMode: "input" } });
   await expect(speak).toBeVisible();
-  expect(reads).toHaveLength(3);
 
   const touchContext = await browser.newContext({ baseURL: testInfo.project.use.baseURL as string,
     viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

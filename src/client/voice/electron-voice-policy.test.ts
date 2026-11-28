@@ -12,11 +12,11 @@ afterEach(() => { vi.restoreAllMocks(); });
 const THREAD = "10000000-0000-4000-8000-000000000001";
 const settings = (patch: Partial<NativeVoiceSettings> = {}): NativeVoiceSettings => ({ ...electronVoiceDefaults(), audioMode: "speak", ...patch });
 const policy: NotificationPolicy = { generation: 3, settings: { revision: 2, enabled: true, silenced: false,
-  assistantResultPhases: ["final"], scriptPath: "", arguments: [], timeoutSeconds: 30, delivery: defaultNotificationDelivery() } };
+  assistantResultPhases: ["final"], scriptPath: "", arguments: [], timeoutSeconds: 30, recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", delivery: defaultNotificationDelivery() } };
 function notice(id = "notice", patch: Partial<VoiceNotification> = {}): VoiceNotification {
   return voiceNotificationSchema.parse({ sourceEventId: id, generation: 3, voice: "speakThenListen", userInputRevision: 7,
     recognitionTarget: { threadId: THREAD, activityToken: "activity", sourceTurnId: "turn-1" },
-    payload: { schemaVersion: 5, notificationId: id, event: "turn.completed", occurredAt: "2026-10-28T00:00:00.000Z",
+    payload: { schemaVersion: 6, notificationId: id, event: "turn.completed", occurredAt: "2026-10-28T00:00:00.000Z",
       title: "Thread finished", message: "Release review", thread: { id: THREAD, title: "Review" },
       assistantResult: { final: { text: "Final answer" } } }, ...patch });
 }
@@ -28,7 +28,7 @@ function item(id = "notice", text = "Final answer", event: "turn.completed" | "t
   return { id, threadId: THREAD, threadTitle: "Review", event, notification };
 }
 function replay(id = "replay", text = "Replay answer", turnId = "turn-1"): ElectronVoiceQueueItem {
-  return { id, threadId: THREAD, threadTitle: "Review", event: "replay", replay: { threadId: THREAD, turnId, assistantResult: { final: { text } } } };
+  return { id, threadId: THREAD, threadTitle: "Review", event: "replay", replay: { threadId: THREAD, turnId, variant: "full", text } };
 }
 const context = (patch: Partial<ThreadInputContext> = {}): ThreadInputContext => ({ threadId: THREAD, threadTitle: "Review",
   authority: "current", runState: null, progressMuted: false, progressParkRevision: 0, activityToken: "activity", sourceTurnId: "turn-1", userInputRevision: 7,
@@ -70,17 +70,52 @@ describe("desktop voice notification policy", () => {
     }
   });
 
+  it.each([
+    [false, "none", "", ""], [true, "none", "Thread finished\n\nRelease review", "Summary ready\n\nRelease review"],
+    [false, "messages", "Final answer", ""], [true, "messages", "Thread finished\n\nRelease review\n\nFinal answer", "Summary ready\n\nRelease review"],
+    [false, "summaries", "", "Short reply"], [true, "summaries", "Thread finished\n\nRelease review", "Summary ready\n\nRelease review\n\nShort reply"],
+  ] as const)("renders announcements=%s and body=%s independently", (announceEvents, readAloud, ordinaryText, summaryText) => {
+    const selected = settings({ announceEvents, readAloud });
+    const ordinary = item();
+    const { assistantResult: _phases, ...source } = ordinary.notification!.payload;
+    const summary = notice("summary", { payload: { ...source, turn: { id: "turn-1" }, event: "turn.summary_published",
+      title: "Summary ready", summaryText: "Short reply" } });
+    expect(voiceItemText(ordinary, selected)).toBe(ordinaryText);
+    expect(voiceItemText({ ...ordinary, notification: summary, event: summary.payload.event }, selected)).toBe(summaryText);
+    expect(notificationListens(ordinary.notification!, selected)).toBe(readAloud !== "summaries");
+    expect(notificationListens(summary, selected)).toBe(readAloud === "summaries");
+    expect(notificationListens(summary, { ...selected, audioMode: "input" })).toBe(false);
+  });
+
+  it("keeps Full and different summary revisions distinct in the manual queue", () => {
+    const queue = new ElectronVoiceQueue();
+    const full = replay();
+    const summary = (revision: number, text = "Replay answer"): ElectronVoiceQueueItem => ({ ...full,
+      replay: { threadId: full.threadId!, turnId: "turn-1", variant: "summary", revision, text } });
+    expect(queue.add(full, settings())).toBe(true);
+    const truncated = { ...full, replay: { threadId: full.threadId!, turnId: "turn-1", variant: "full" as const,
+      text: "Replay answer", truncated: true as const } };
+    expect(queue.add(truncated, settings())).toBe(true);
+    expect(queue.add(truncated, settings())).toBe(false);
+    expect(queue.add(summary(1), settings())).toBe(true);
+    expect(queue.add(summary(1), settings())).toBe(false);
+    expect(queue.add(summary(2), settings())).toBe(true);
+    expect(queue.add(replay("edited", "Updated full reply"), settings())).toBe(true);
+    expect(() => queue.add(replay("large", "[Link](https://example.test/" + "x".repeat(256 * 1024) + ")"), settings()))
+      .toThrow("Voice playback queue is full.");
+  });
+
   it("selects announcement, reply and progress content independently and replays only the reply", () => {
     const automatic = item();
-    expect(voiceItemText(automatic, settings({ speechContent: "announcements" }))).toBe("Thread finished\n\nRelease review");
-    expect(voiceItemText(automatic, settings({ speechContent: "messages" }))).toBe("Final answer");
+    expect(voiceItemText(automatic, settings({ announceEvents: true, readAloud: "none" }))).toBe("Thread finished\n\nRelease review");
+    expect(voiceItemText(automatic, settings({ announceEvents: false, readAloud: "messages" }))).toBe("Final answer");
     expect(voiceItemText(automatic, settings())).toBe("Thread finished\n\nRelease review\n\nFinal answer");
     expect(voiceItemText(automatic, settings({ audioMode: "input" }))).toBe("");
-    expect(voiceItemText(item("progress", "Progress text", "turn.progress"), settings({ speechContent: "messages" }))).toBe("Progress text");
-    expect(voiceItemText(replay(), settings({ audioMode: "input", speechContent: "announcements" }))).toBe("Replay answer");
+    expect(voiceItemText(item("progress", "Progress text", "turn.progress"), settings({ announceEvents: false, readAloud: "messages" }))).toBe("Progress text");
+    expect(voiceItemText(replay(), settings({ audioMode: "input", announceEvents: true, readAloud: "none" }))).toBe("Replay answer");
     const truncated = notice("truncated", { payload: { ...notice().payload, assistantResult: { provisional: { text: "Draft" }, final: {
       text: "Answer", truncation: { truncated: true, retainedBytes: 6, reason: "byte_limit" } } } } });
-    expect(voiceItemText({ ...automatic, notification: truncated }, settings({ speechContent: "messages" })))
+    expect(voiceItemText({ ...automatic, notification: truncated }, settings({ announceEvents: false, readAloud: "messages" })))
       .toBe("Draft\n\nAnswer\n\nThe remaining response was truncated.");
   });
 });
@@ -100,7 +135,7 @@ describe("desktop speech formatting", () => {
     const source = `${"> ".repeat(200)}Read [the **guide**](https://example.test/hidden).`;
     expect(electronSpeechText(source, true)).toBe("Read the guide.");
     const queue = new ElectronVoiceQueue();
-    const configured = settings({ speechContent: "messages" });
+    const configured = settings({ announceEvents: false, readAloud: "messages" });
     expect(queue.add(item("deep", source), configured)).toBe(true);
     expect(queue.add(item("next", "Next reply"), configured)).toBe(true);
     expect(queue.items.map(entry => voiceItemText(entry, configured))).toEqual(["Read the guide.", "Next reply"]);
@@ -134,12 +169,12 @@ describe("desktop speech formatting", () => {
 });
 
 describe("desktop playback queue", () => {
-  const raw = settings({ speechContent: "messages", cleanSpeechText: false });
+  const raw = settings({ announceEvents: false, readAloud: "messages", cleanSpeechText: false });
 
   it("reuses prepared speech across queue accounting, playback and unrelated settings changes", () => {
     const parse = vi.spyOn(Object.getPrototypeOf(unified()), "parse");
     const queue = new ElectronVoiceQueue();
-    const configured = settings({ speechContent: "messages" });
+    const configured = settings({ announceEvents: false, readAloud: "messages" });
     const first = item("first", "**Long reply**. ".repeat(400));
     const second = item("second", "Another [reply](https://example.test). ".repeat(400));
     queue.add(first, configured); queue.add(second, configured);
@@ -158,13 +193,13 @@ describe("desktop playback queue", () => {
     expect(queue.bytes(configured)).toBe(secondBytes);
     queue.add(replay("manual", "Manual **reply**"), configured);
     expect(parse).toHaveBeenCalledTimes(initialParses + 1);
-    queue.reconfigure({ ...configured, speechContent: "announcements" });
+    queue.reconfigure({ ...configured, announceEvents: true, readAloud: "none" });
     const updatedParses = parse.mock.calls.length;
     expect(updatedParses).toBeGreaterThan(initialParses + 1);
-    for (let iteration = 0; iteration < 100; iteration++) queue.bytes({ ...configured, speechContent: "announcements" });
+    for (let iteration = 0; iteration < 100; iteration++) queue.bytes({ ...configured, announceEvents: true, readAloud: "none" });
     expect(parse).toHaveBeenCalledTimes(updatedParses);
     queue.items.splice(0, 1);
-    expect(queue.bytes(configured)).toBe(new TextEncoder().encode("Manual reply").byteLength);
+    expect(queue.bytes(configured)).toBe(new TextEncoder().encode("Manual **reply**").byteLength);
     queue.items.length = 0;
     expect(queue.bytes(configured)).toBe(0);
     expect(parse).toHaveBeenCalledTimes(updatedParses);
@@ -230,19 +265,19 @@ describe("desktop playback queue", () => {
   it("rebuilds queued presentation from original content when speech selection or cleanup changes", () => {
     const queue = new ElectronVoiceQueue();
     const source = "Read [the guide](https://example.test/private).";
-    queue.add(item("notice", source), settings({ speechContent: "announcements" }));
-    expect(voiceItemText(queue.items[0]!, settings({ speechContent: "messages" }))).toBe("Read the guide.");
+    queue.add(item("notice", source), settings({ announceEvents: true, readAloud: "none" }));
+    expect(voiceItemText(queue.items[0]!, settings({ announceEvents: false, readAloud: "messages" }))).toBe("Read the guide.");
     expect(voiceItemText(queue.items[0]!, raw)).toBe(source);
     expect(queue.items[0]!.notification!.payload.assistantResult!.final!.text).toBe(source);
   });
 
   it("reapplies queue bounds when changed speech selection expands pending messages", () => {
     const queue = new ElectronVoiceQueue();
-    const announcements = settings({ speechContent: "announcements", cleanSpeechText: false });
+    const announcements = settings({ announceEvents: true, readAloud: "none", cleanSpeechText: false });
     for (let index = 0; index < 6; index++) {
       expect(queue.add(item(`item-${index}`, "x".repeat(60_000), index === 1 ? "turn.progress" : "turn.completed"), announcements)).toBe(true);
     }
-    const expanded = settings({ speechContent: "both", cleanSpeechText: false });
+    const expanded = settings({ announceEvents: true, readAloud: "messages", cleanSpeechText: false });
     expect(queue.reconfigure(expanded).map(item => item.id)).toEqual(["item-1", "item-5"]);
     expect(queue.items.map(entry => entry.id)).toEqual(["item-0", "item-2", "item-3", "item-4"]);
     expect(queue.bytes(expanded)).toBeLessThanOrEqual(256 * 1024);

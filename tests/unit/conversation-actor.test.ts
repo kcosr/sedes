@@ -5089,6 +5089,35 @@ describe("ConversationActorManager", () => {
     await manager.close();
   });
 
+  it("selects the same summary text and digest from a live and a historical settled reply", async () => {
+    const base = snapshot();
+    const turn = { ...base.turnsById["turn-1"]!, orderedBackendItemIds: ["progress", "final"] };
+    const assistant = (id: string, phase: "provisional" | "final", order: number) => ({
+      backendItemId: id, backendTurnId: "turn-1", semanticKind: "assistant_message" as const,
+      responsePhase: phase, status: "completed" as const, sourceOrder: order, markdown: {text: id},
+    });
+    const page: BackendHistoryPage = {
+      orderedBackendTurnIds: ["turn-1"], turnsById: {"turn-1": turn},
+      itemsById: {progress: assistant("progress", "provisional", 0), final: assistant("final", "final", 1)},
+    };
+    const values = [];
+    for (const historical of [false, true]) {
+      const {driver, handle, manager} = fixture();
+      handle.establishmentSnapshots[0] = historical
+        ? {orderedBackendTurnIds: [], turnsById: {}, itemsById: {}, runState: "idle"}
+        : {orderedBackendTurnIds: [...page.orderedBackendTurnIds], turnsById: {...page.turnsById}, itemsById: {...page.itemsById}, runState: "idle"};
+      handle.establishmentHistories[0] = {operational: true, previousCursor: "previous"};
+      handle.locateTurn.mockResolvedValueOnce({status: "found", page});
+      const acquired = await manager.acquire({scope, binding, workspace, opaqueBindingDetail: "opaque", driver});
+      try {
+        values.push(await acquired.actor.readSummarySource(projectedTurnId));
+        expect(handle.locateTurn).toHaveBeenCalledTimes(historical ? 1 : 0);
+      } finally { acquired.release(); await manager.close(); }
+    }
+    expect(values[0]).toMatchObject({userText: null, replyText: "final", outcome: "completed"});
+    expect(values[0]).toEqual(values[1]);
+  });
+
   it("locates and normalizes one historical turn while the active head is running", async () => {
     const { driver, handle, manager } = fixture();
     handle.establishmentSnapshots.splice(0, 1, snapshot("running"));

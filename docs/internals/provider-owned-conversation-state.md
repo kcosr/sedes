@@ -39,7 +39,7 @@ to reconstruct the provider's durable transcript from those records.
 | Layer | Examples | Authority and lifetime |
 | --- | --- | --- |
 | Provider-native state | Native conversation/session ID, transcript, provider settings and events, provider credentials | Durable provider authority. Back up and operate it according to the provider backend's guide. |
-| `overlay.sqlite` | Sedes threads and bindings, titles, drafts, stashes, queued input, delivery snapshots, settings, tasks, automations, bookmarks, receipts, recovery records, and lineage | Durable Sedes application authority, scoped to the server-derived tenant and principal. It is not a complete provider transcript. |
+| `overlay.sqlite` | Sedes threads and bindings, titles, drafts, stashes, queued input, delivery snapshots, settings, tasks, automations, bookmarks, turn summaries, receipts, recovery records, and lineage | Durable Sedes application authority, scoped to the server-derived tenant and principal. It is not a complete provider transcript. |
 | Sedes blob stores | Immutable composer attachments and retained provider-output artifact bytes | Durable Sedes-owned bytes referenced by overlay metadata. |
 | Resident thread actor | Normalized turns and items, revisions, replay state, live events, and resolved capabilities | One process-generation projection used while the thread is resident. Rebuilt from provider history after eviction, replacement, or restart. |
 | Browser | Layout, scroll state, local presentation preferences, and a bounded normalized view | Presentation only; never provider or mutation authority. |
@@ -48,6 +48,8 @@ Because the overlay can contain original prompt text, structured context,
 attachments, and recovery evidence, it must be protected and backed up as
 sensitive application state. A Sedes backup and a provider-store backup are
 both required for complete recovery; neither substitutes for the other.
+
+A published summary belongs to the principal, application thread and durable turn. It is a display and speech overlay. The provider keeps the original messages. A newer admitted summary delivery can replace the text or clear it with `use_original`. Removing the source thread removes its summaries.
 
 ## Why Sedes uses this model
 

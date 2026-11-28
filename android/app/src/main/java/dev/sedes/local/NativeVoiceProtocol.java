@@ -6,7 +6,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class NativeVoiceProtocol {
-    static final String[] EVENTS = { "turn.progress", "turn.partial", "turn.completed", "turn.failed", "turn.interrupted", "thread.woke",
+    static final String[] EVENTS = { "turn.progress", "turn.partial", "turn.completed", "turn.failed", "turn.interrupted", "turn.summary_published", "thread.woke",
         "automation.started", "automation.failed", "approval.requested", "input.requested", "question.requested" };
     private NativeVoiceProtocol() {}
     static String choice(JSONObject value, String key, String... choices) {
@@ -64,13 +64,19 @@ final class NativeVoiceProtocol {
         return status;
     }
     static void validatePolicy(JSONObject settings) {
-        NativeVoiceJson.keys(settings, "enabled", "silenced", "revision", "delivery", "assistantResultPhases", "scriptPath", "arguments", "timeoutSeconds");
+        NativeVoiceJson.keys(settings, "enabled", "silenced", "revision", "delivery", "assistantResultPhases", "scriptPath", "arguments", "timeoutSeconds",
+            "recipientThreadId", "allowRecipientVoice", "defaultReplyView");
+        if (!settings.has("recipientThreadId")) throw new IllegalArgumentException("invalid_recipientThreadId");
+        if (!settings.isNull("recipientThreadId")) uuid(settings, "recipientThreadId");
+        NativeVoiceJson.bool(settings, "allowRecipientVoice"); choice(settings, "defaultReplyView", "full", "summary");
         NativeVoiceJson.bool(settings, "enabled"); NativeVoiceJson.bool(settings, "silenced");
         NativeVoiceJson.integer(settings, "revision", 0, Long.MAX_VALUE); NativeVoiceJson.integer(settings, "timeoutSeconds", 1, 300);
         JSONObject delivery = NativeVoiceJson.requiredObject(settings, "delivery"); NativeVoiceJson.keys(delivery, EVENTS);
         boolean anyScript = false;
         for (String event : EVENTS) {
-            JSONObject value = NativeVoiceJson.requiredObject(delivery, event); NativeVoiceJson.keys(value, "script", "voice");
+            JSONObject value = NativeVoiceJson.requiredObject(delivery, event); NativeVoiceJson.keys(value, "script", "voice", "sendToThread");
+            if (NativeVoiceJson.bool(value, "sendToThread") && (settings.isNull("recipientThreadId") || event.equals("turn.summary_published")))
+                throw new IllegalArgumentException("invalid_thread_route");
             anyScript |= NativeVoiceJson.bool(value, "script");
             String action = NativeVoiceJson.string(value, "voice", 32);
             if (!action.equals("none") && !action.equals("speak") && !action.equals("speakThenListen")) throw new IllegalArgumentException("invalid_voice_policy");
@@ -94,6 +100,14 @@ final class NativeVoiceProtocol {
         Object text = value.opt(key);
         if (!(text instanceof String) || ((String) text).length() > max) throw new IllegalArgumentException("invalid_" + key);
         return (String) text;
+    }
+    static String summaryText(JSONObject object, String field) {
+        String value = NativeVoiceJson.string(object, field, 16 * 1024);
+        // ECMAScript trim recognizes Unicode space separators, TAB through CR, and the byte-order mark.
+        if (value.codePoints().allMatch(c -> (c >= 0x09 && c <= 0x0D) || Character.isSpaceChar(c) || c == 0xFEFF) ||
+            NativeVoiceJson.bytes(value) > 16 * 1024 || NativeVoiceJson.serializedBytes(value) > 32 * 1024)
+            throw new IllegalArgumentException("invalid_" + field);
+        return value;
     }
     static JSONObject optionalObject(JSONObject value, String key) {
         if (!value.has(key)) return null;

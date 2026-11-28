@@ -25,6 +25,7 @@ export const ConversationItemView = memo(function ConversationItemView({
       data-item-id={item.id}
       data-item-kind={item.kind}
       data-item-status={item.status}
+      data-question-disclosure={item.kind === "assistant_message" && item.nonblockingQuestions ? true : undefined}
     >
       {/* One item that cannot render does not take the transcript with it.
           The boundary adds no markup; an update to the item retries it. */}

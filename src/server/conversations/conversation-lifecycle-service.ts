@@ -1,3 +1,4 @@
+import type { ThreadNotificationOrigin } from "../../shared/protocol/thread-notifications.js";
 import { assertAutomationDispatchClaim } from "../db/repositories/automation-dispatch-claim.js";
 import type { AutomationThreadCopyIdentity } from "../db/repositories/conversation-binding-repository.js";
 import type { EnvironmentVariablesService, PreparedThreadEnvironmentVariables } from "../environment-variables/environment-variables-service.js";
@@ -163,6 +164,16 @@ export type LifecycleAbortedResult = {
 
 export type FirstSendResult =
   LifecycleBoundResult | LifecycleRecoveryResult | LifecycleAbortedResult;
+
+type ToolFirstSendIdentity = {
+  readonly attemptId?: string;
+  readonly prompt: string;
+  readonly mutationId: string;
+} & (
+  | { readonly sourceKind: "agent_control"; readonly initiatingAgentThreadId: string;
+      readonly completionCallback?: { readonly id: string; readonly callerThreadId: string } }
+  | { readonly sourceKind: "principal_client"; readonly initiatingToolClientId: string }
+);
 
 type InFlightAttemptOperation = {
   readonly promise: Promise<FirstSendResult>;
@@ -630,6 +641,36 @@ export class ConversationLifecycleService {
     return this.recoverFirstSend(scope, applicationThreadId, attempt.attemptId);
   }
 
+  /** Commit route provenance and the optional publication grant before the provider sees the first input. */
+  async startNotificationFirstSend(
+    scope: RequestScope, threadId: string, input: {
+      readonly mutationId: string; readonly text: string; readonly inputOrigin: ThreadNotificationOrigin;
+      readonly expectedThreadRevision: number; readonly onAdmission: () => void;
+    },
+  ): Promise<FirstSendResult> {
+    await this.#validateInitialization(scope, threadId);
+    const correlation = await this.#reserveCreationCorrelation(scope, threadId);
+    const attempt = this.#bindings.database.transaction(() => {
+      input.onAdmission();
+      return this.#creation.prepare(scope, threadId, {
+        attemptId: this.#id(), mutationId: input.mutationId, expectedThreadRevision: input.expectedThreadRevision,
+        creationKind: "first_input", sourceKind: "direct_input", notificationOrigin: input.inputOrigin,
+        initialInputText: input.text, initialAttachmentIds: [], backendCreationCorrelation: correlation, now: this.#now(),
+      });
+    })();
+    return this.recoverFirstSend(scope, threadId, attempt.attemptId);
+  }
+
+  /** Look up an unfinished notification first send without starting its recovery. */
+  notificationFirstSendRecovery(scope: RequestScope, threadId: string, deliveryId: string): (() => Promise<FirstSendResult>) | undefined {
+    const attempt = this.#creation.findByMutationId(scope, deliveryId);
+    if (!attempt) return;
+    if (attempt.applicationThreadId !== threadId || attempt.notificationOrigin?.deliveryId !== deliveryId)
+      throw new DomainError("conflict", "The notification mutation does not match its durable first send.");
+    if (attempt.phase === "bound") return;
+    return () => this.recoverFirstSend(scope, threadId, attempt.attemptId);
+  }
+
   startAutomationFirstSend(
     scope: RequestScope,
     applicationThreadId: string,
@@ -671,6 +712,7 @@ export class ConversationLifecycleService {
       readonly prompt: string;
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
+      readonly assertAdmission?: () => void;
     },
   ): Promise<FirstSendResult> {
     const key = operationKey(scope, applicationThreadId, input.mutationId);
@@ -697,6 +739,7 @@ export class ConversationLifecycleService {
       readonly prompt: string;
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
+      readonly assertAdmission?: () => void;
     },
   ): Promise<FirstSendResult> {
     const key = operationKey(scope, applicationThreadId, input.mutationId);
@@ -714,74 +757,55 @@ export class ConversationLifecycleService {
     return operation;
   }
 
+  toolFirstSendReplay(scope: RequestScope, applicationThreadId: string, input: ToolFirstSendIdentity):
+    { result: FirstSendResult } | { resumeFirstSend: () => Promise<FirstSendResult> } | undefined {
+    const replay = this.#creation.findByMutationId(scope, input.mutationId);
+    if (!replay) return;
+    const callback = this.#callbacks.findForTargetOperation(
+      scope,
+      applicationThreadId,
+      input.mutationId,
+    );
+    if (
+      replay.applicationThreadId !== applicationThreadId ||
+      (input.attemptId !== undefined &&
+        replay.attemptId !== input.attemptId) ||
+      replay.creationKind !== "first_input" ||
+      replay.sourceKind !== input.sourceKind ||
+      replay.initiatingAgentThreadId !==
+        (input.sourceKind === "agent_control"
+          ? input.initiatingAgentThreadId
+          : null) ||
+      replay.initiatingToolClientId !==
+        (input.sourceKind === "principal_client"
+          ? input.initiatingToolClientId
+          : null) ||
+      replay.initialInputText !== input.prompt ||
+      (callback?.callerThreadId ?? null) !==
+        (input.sourceKind === "agent_control"
+          ? (input.completionCallback?.callerThreadId ?? null)
+          : null) ||
+      (input.sourceKind === "agent_control" &&
+        input.completionCallback !== undefined &&
+        callback?.id !== input.completionCallback.id)
+    ) {
+      throw new DomainError(
+        "conflict",
+        "The tool-control mutation ID was reused with different input.",
+      );
+    }
+    const settled = this.#settledFirstSend(scope, applicationThreadId, replay);
+    return settled ? {result: settled} :
+      {resumeFirstSend: () => this.recoverFirstSend(scope, applicationThreadId, replay.attemptId)};
+  }
+
   async #startToolFirstSend(
     scope: RequestScope,
     applicationThreadId: string,
-    input:
-      | {
-          readonly sourceKind: "agent_control";
-          readonly attemptId?: string;
-          readonly initiatingAgentThreadId: string;
-          readonly completionCallback?: {
-            readonly id: string;
-            readonly callerThreadId: string;
-          };
-          readonly prompt: string;
-          readonly mutationId: string;
-          readonly expectedThreadRevision: number;
-        }
-      | {
-          readonly sourceKind: "principal_client";
-          readonly attemptId?: string;
-          readonly initiatingToolClientId: string;
-          readonly prompt: string;
-          readonly mutationId: string;
-          readonly expectedThreadRevision: number;
-        },
+    input: ToolFirstSendIdentity & {readonly expectedThreadRevision: number; readonly assertAdmission?: () => void},
   ): Promise<FirstSendResult> {
-    const replay = this.#creation.findByMutationId(scope, input.mutationId);
-    if (replay) {
-      const callback = this.#callbacks.findForTargetOperation(
-        scope,
-        applicationThreadId,
-        input.mutationId,
-      );
-      if (
-        replay.applicationThreadId !== applicationThreadId ||
-        (input.attemptId !== undefined &&
-          replay.attemptId !== input.attemptId) ||
-        replay.creationKind !== "first_input" ||
-        replay.sourceKind !== input.sourceKind ||
-        replay.initiatingAgentThreadId !==
-          (input.sourceKind === "agent_control"
-            ? input.initiatingAgentThreadId
-            : null) ||
-        replay.initiatingToolClientId !==
-          (input.sourceKind === "principal_client"
-            ? input.initiatingToolClientId
-            : null) ||
-        replay.initialInputText !== input.prompt ||
-        (callback?.callerThreadId ?? null) !==
-          (input.sourceKind === "agent_control"
-            ? (input.completionCallback?.callerThreadId ?? null)
-            : null) ||
-        (input.sourceKind === "agent_control" &&
-          input.completionCallback !== undefined &&
-          callback?.id !== input.completionCallback.id)
-      ) {
-        throw new DomainError(
-          "conflict",
-          "The tool-control mutation ID was reused with different input.",
-        );
-      }
-      return this.#runAttemptOperation(
-        scope,
-        applicationThreadId,
-        replay.attemptId,
-        () =>
-          this.#recoverFirstSend(scope, applicationThreadId, replay.attemptId),
-      );
-    }
+    const replay = this.toolFirstSendReplay(scope, applicationThreadId, input);
+    if (replay) return "result" in replay ? replay.result : replay.resumeFirstSend();
     if (
       !hasDeliverableComposerInput({
         text: input.prompt,
@@ -804,28 +828,32 @@ export class ConversationLifecycleService {
     await this.#validateInitialization(scope, applicationThreadId);
     let attempt: ConversationCreationAttemptRecord;
     try {
-      attempt = this.#creation.prepare(scope, applicationThreadId, {
-        attemptId: input.attemptId ?? this.#id(),
-        mutationId: input.mutationId,
-        expectedThreadRevision: input.expectedThreadRevision,
-        creationKind: "first_input",
-        ...(input.sourceKind === "agent_control"
-          ? {
-              sourceKind: "agent_control" as const,
-              initiatingAgentThreadId: input.initiatingAgentThreadId,
-              ...(input.completionCallback === undefined
-                ? {}
-                : { completionCallback: input.completionCallback }),
-            }
-          : {
-              sourceKind: "principal_client" as const,
-              initiatingToolClientId: input.initiatingToolClientId,
-            }),
-        initialInputText: input.prompt,
-        initialAttachmentIds: [],
-        backendCreationCorrelation: await this.#reserveCreationCorrelation(scope, applicationThreadId),
-        now: this.#now(),
-      });
+      const backendCreationCorrelation = await this.#reserveCreationCorrelation(scope, applicationThreadId);
+      attempt = this.#creation.database.transaction(() => {
+        input.assertAdmission?.();
+        return this.#creation.prepare(scope, applicationThreadId, {
+          attemptId: input.attemptId ?? this.#id(),
+          mutationId: input.mutationId,
+          expectedThreadRevision: input.expectedThreadRevision,
+          creationKind: "first_input",
+          ...(input.sourceKind === "agent_control"
+            ? {
+                sourceKind: "agent_control" as const,
+                initiatingAgentThreadId: input.initiatingAgentThreadId,
+                ...(input.completionCallback === undefined
+                  ? {}
+                  : { completionCallback: input.completionCallback }),
+              }
+            : {
+                sourceKind: "principal_client" as const,
+                initiatingToolClientId: input.initiatingToolClientId,
+              }),
+          initialInputText: input.prompt,
+          initialAttachmentIds: [],
+          backendCreationCorrelation,
+          now: this.#now(),
+        });
+      })();
     } catch (error) {
       const concurrent = this.#creation.findByMutationId(
         scope,
@@ -1190,12 +1218,8 @@ export class ConversationLifecycleService {
     return true;
   }
 
-  async #recoverFirstSend(
-    scope: RequestScope,
-    applicationThreadId: string,
-    attemptId: string,
-  ): Promise<FirstSendResult> {
-    let attempt = this.#creation.get(scope, applicationThreadId, attemptId);
+  #settledFirstSend(scope: RequestScope, applicationThreadId: string, attempt: ConversationCreationAttemptRecord):
+    LifecycleBoundResult | LifecycleAbortedResult | undefined {
     if (attempt.phase === "bound") {
       const binding = this.#bindings.getBinding(scope, applicationThreadId);
       if (!binding) {
@@ -1210,11 +1234,21 @@ export class ConversationLifecycleService {
       attempt = this.#creation.ensureAbortedCompletionCallbackCancelled(
         scope,
         applicationThreadId,
-        attemptId,
+        attempt.attemptId,
         this.#now(),
       );
       return { status: "aborted", attempt };
     }
+  }
+
+  async #recoverFirstSend(
+    scope: RequestScope,
+    applicationThreadId: string,
+    attemptId: string,
+  ): Promise<FirstSendResult> {
+    let attempt = this.#creation.get(scope, applicationThreadId, attemptId);
+    const settled = this.#settledFirstSend(scope, applicationThreadId, attempt);
+    if (settled) return settled;
     if (attempt.phase === "accepted_unpersisted") {
       if (attempt.acceptedAt === null) {
         throw new DomainError(
@@ -1705,7 +1739,9 @@ export class ConversationLifecycleService {
             }
           : {}),
         taskContexts: attempt.initialTaskContexts,
-        ...(attempt.initiatingAgentThreadId === null
+        ...(attempt.notificationOrigin
+          ? { inputOrigin: attempt.notificationOrigin }
+          : attempt.initiatingAgentThreadId === null
           ? {}
           : {
               inputOrigin: this.#agentMessageOrigin(
@@ -2207,7 +2243,9 @@ export class ConversationLifecycleService {
             }
           : {}),
         taskContexts: attempt.initialTaskContexts,
-        ...(attempt.initiatingAgentThreadId === null
+        ...(attempt.notificationOrigin
+          ? { inputOrigin: attempt.notificationOrigin }
+          : attempt.initiatingAgentThreadId === null
           ? {}
           : {
               inputOrigin: this.#agentMessageOrigin(

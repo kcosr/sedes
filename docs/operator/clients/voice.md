@@ -170,18 +170,13 @@ of them.
 | Input | Silent; may listen afterward | Silent; does not listen afterward | Available |
 | Speak | Reads the selected content; may listen afterward | Reads the selected content | Available |
 
-The quick sheet keeps three choices: **Off**, **Input**, and **Speak**. In Speak,
-**Read aloud** selects **Announcements** (event and thread description),
-**Messages** (progress, partial, or completed response text without a preamble), or **Both**.
-The same selector appears in **Settings → Voice**. Its choice is remembered while
-Input or Off hides it. Events without message text, such as approval notices,
-are silent with Messages selected; use Announcements or Both to hear them.
-Changing Read aloud applies to queued and future speech; it does not interrupt
-an item already playing. Switching to Input stops automatic notification speech.
+The quick sheet and Voice settings both offer **Off**, **Input**, and **Speak**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
+
+For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it speaks only the summary. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
 ### Early reply playback
 
-In **Settings → Voice**, choose **Speak** and select **Messages** or **Both** to
+In **Settings → Voice**, choose **Speak** and select **Read aloud → Messages** to
 show **Early reply playback**. This preference belongs to the device and defaults
 to **Off**. Codex can identify a progress update or final answer as soon as it
 starts writing the message. To hear progress, set **Voice: Turn progress** to **Speak**
@@ -223,7 +218,7 @@ Between sentences, the microphone stays closed. If a reply yields its
 queue position, the device can play another notification and return to the
 remaining text when the progress update or turn finishes.
 
-With **Both**, the first eligible segment lets the device start the preamble
+With **Announce events** and **Read aloud → Messages**, the first eligible segment lets the device start the preamble
 as soon as the message reaches the speaker. It says “Agent progress” or
 “Agent finished,” then the thread title. The preamble can play while the device
 waits for enough body words. Later sentences continue directly.
@@ -348,20 +343,7 @@ finished turn's footer shows **Play response aloud**, a speaker after **Copy
 response**. It is absent while voice is Off or speech setup is incomplete, and
 in browser clients. Read-only and archived threads show it too.
 
-The replay reads the turn's stored completion text in the phases that
-**Response text** under **Turn completed** currently selects, as a spoken
-completion would. Sedes stores that text when any turn it submitted ends,
-whether it completed, failed or was interrupted. When none of the selected
-phases holds text, the replay reads the turn's stored whole reply: every agent
-message, bounded to 16 KiB. That happens when **Response text** selects no
-phases, or when the turn has text only in unselected phases, such as only
-Partial replies or Provisional commentary under the default Final and
-Unclassified selection.
-A turn Sedes didn't submit has no stored text, so the button reads the same
-text as **Copy response**.
-
-If Sedes cannot return the turn's text, the button shows a failure instead of
-reading different text.
+The footer captures the version displayed when you tap the speaker. Full uses the same reply as **Copy response**. For replies over 64 KiB of UTF-8, it sends the prefix through the last complete character that fits and announces the truncation. Summary plays the published plain text. The agent tool `client.replay_turn` still uses the server’s stored reply and its configured completion phases.
 
 A replay joins the voice queue behind current speech or recording, and starts at
 once when voice is idle. The card then shows **Speaking · Replay**. It plays in

@@ -20,7 +20,7 @@ export interface NativeVoiceInputDevices { devices: NativeVoiceInputDevice[] }
 
 export const nativeVoiceSettingsSchema = z.strictObject({
   audioMode: z.enum(["off", "input", "speak"]),
-  speechContent: z.enum(["announcements", "messages", "both"]),
+  announceEvents: z.boolean(), readAloud: z.enum(["none", "messages", "summaries"]),
   autoListen: z.boolean(), keepListeningByDefault: z.boolean(), announceRecordingThread: z.boolean(), ignoreOtherDevices: z.boolean(), cleanSpeechText: z.boolean(),
   speechProvider: z.enum(["openai", "server"]), speechEndpoint: z.string(),
   sttModel: z.string().max(160), ttsModel: z.string().max(160), ttsVoice: z.string().max(160),
@@ -61,7 +61,7 @@ export const nativeRecordingTextSchema = z.strictObject({
 });
 export type NativeRecordingText = z.infer<typeof nativeRecordingTextSchema>;
 export const nativeVoiceStateSchema = z.strictObject({
-  version: z.literal(17), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
+  version: z.literal(18), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
   speech: z.strictObject({ earlyReplyPlayback: nativeEarlyReplyPlaybackModeSchema, earlyReplyRevision: z.number().int().nonnegative(),
@@ -105,8 +105,14 @@ export type NativeVoiceCommandContext = { expectedConnectionGeneration: number }
 export type NativeRecordingCommandContext = NativeVoiceCommandContext & { recordingId: string };
 export type NativeRecordingRecoveryCommandContext = NativeRecordingCommandContext & { expectedRecoveryRevision: number };
 export type NativeVoiceInteractionCommandContext = NativeVoiceCommandContext & { interactionId: string };
+export const DISPLAYED_REPLY_MAX_BYTES = 65_536;
+
 /** One ended turn's reply to speak. The optional title (1–512 UTF-16 units) names the replay's thread; it is never spoken. */
-export type NativeReplySpeech = { threadId: string; turnId: string; threadTitle?: string | null; assistantResult: SelectedAssistantResult };
+export type NativeReplySpeech = { threadId: string; turnId: string; threadTitle?: string | null } & (
+  | { variant: "full"; text: string; truncated?: true }
+  | { variant: "summary"; text: string; revision: number }
+  | { variant: "phases"; assistantResult: SelectedAssistantResult }
+);
 export interface NativeVoicePlugin {
   /** Device-owned diagnostics; available even when disconnected. Does not alter voice state. */
   setDiagnosticsEnabled(input: { enabled: boolean }): Promise<void>;
@@ -134,7 +140,7 @@ export interface NativeVoicePlugin {
   /** Stops this playback and its follow-up, and clears pending playback and voice actions. */
   stopPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
   /**
-   * Queues one ended turn's reply behind current work, with current Auto-listen applying afterward. A pending or playing replay of the same turn is a
+   * Queues one ended turn's reply behind current work, with current Auto-listen applying afterward. A pending or playing replay of the same version and content is a
    * successful no-op. Rejects with `voice_not_ready`, `voice_reply_empty` or `voice_queue_full`.
    */
   speakReply(input: NativeVoiceCommandContext & NativeReplySpeech): Promise<NativeVoiceState>;

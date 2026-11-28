@@ -1,6 +1,6 @@
 # Assistant voice notification hook
 
-`sedes-notify-assistant.py` consumes the Sedes version 5 notification JSON on
+`sedes-notify-assistant.py` consumes the Sedes version 6 notification JSON on
 stdin and invokes a separately installed `assistant-notifications-cli`.
 It sends a visible title/body and separate speech in event → workspace → thread
 title order. Speech shortens thread titles to 12 words and 80 characters.
@@ -12,7 +12,7 @@ announcement remains. Response whitespace and control characters are normalized;
 this hook does not truncate text. Upstream truncation remains in effect. The
 visible notification body is unchanged.
 
-Version 5 carries selected sections, including Partial. Live commentary uses
+The hook speaks `summaryText` on `turn.summary_published`. Version 6 also carries selected sections, including Partial. Live commentary uses
 `turn.progress` with `progress.phase: "provisional"`; substantive partial answers
 use `turn.partial` with `progress.phase: "partial"`. The separate **Partial**
 notification section controls its Script and Voice delivery, both initially off.

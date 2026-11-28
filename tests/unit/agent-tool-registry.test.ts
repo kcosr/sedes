@@ -165,7 +165,7 @@ describe("AgentToolRegistry", () => {
         ({ id, schemaVersion }) => `${id}@${schemaVersion}`,
       ),
     );
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(93);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(94);
   });
 
   it("assembles the complete production catalog only with every domain adapter", () => {
@@ -186,6 +186,7 @@ describe("AgentToolRegistry", () => {
       workpads: {} as WorkpadAgentToolService,
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
+      turnSummaries: { publish: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,
@@ -255,13 +256,14 @@ describe("AgentToolRegistry", () => {
       workpads: {} as WorkpadAgentToolService,
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
+      turnSummaries: { publish: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,
     });
     const summaries = canonical.catalogSummaries("cli", "thread_agent");
 
-    expect(summaries).toHaveLength(93);
+    expect(summaries).toHaveLength(94);
     expect(
       Buffer.byteLength(JSON.stringify({ tools: summaries }), "utf8"),
     ).toBeLessThanOrEqual(AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES);
@@ -354,6 +356,7 @@ describe("AgentToolRegistry", () => {
       workpads: {} as WorkpadAgentToolService,
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
+      turnSummaries: { publish: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,
@@ -466,6 +469,7 @@ describe("AgentToolRegistry", () => {
       workpads: {} as WorkpadAgentToolService,
       pages: {} as PageAgentToolService,
       images: {} as ImageShowAgentToolService,
+      turnSummaries: { publish: vi.fn() },
       executionConfiguration: {} as ExecutionConfigurationTools,
       executionRuntime: {} as RuntimeAgentToolService,
       policyManagement: {} as PolicyManagementAgentToolService,

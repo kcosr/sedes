@@ -109,6 +109,7 @@ describe("principal tool-client provenance migration", () => {
           taskReferences: [],
           source: {
             kind: "principal_client_control",
+            resolvedDeliveryMode: "queue",
             expectedThreadRevision: 0,
             initiatingToolClientId: clientId,
           },
@@ -219,6 +220,7 @@ describe("principal tool-client provenance migration", () => {
         taskReferences: [],
         source: {
           kind: "agent_control",
+          resolvedDeliveryMode: "queue",
           expectedThreadRevision: revision.revision,
           initiatingAgentThreadId: legacyThread.id,
         },

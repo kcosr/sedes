@@ -220,6 +220,38 @@
   border-top: 1px solid var(--border-soft);
 }
 
+.notification-event {
+  padding-block: var(--space-3);
+}
+.notification-event + .notification-event {
+  border-top: 1px solid var(--border-soft);
+}
+.notification-event h3 {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+}
+.notification-event-channels {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-2) 0;
+}
+.notification-event-channels > div {
+  display: grid;
+  justify-items: start;
+  align-items: center;
+  grid-template-rows: auto minmax(32px, auto);
+  gap: var(--space-1);
+}
+.notification-event-channels label {
+  font-size: var(--text-meta);
+}
+.notification-event-channels [role="combobox"] {
+  min-inline-size: 132px;
+}
+
 /* A notice inside a row list keeps clear of the hairlines around it. */
 [data-slot="settings-section-body"] > [data-slot="callout"] {
   margin-block: var(--space-3);

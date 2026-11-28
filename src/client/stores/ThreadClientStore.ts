@@ -1,3 +1,4 @@
+import type { TurnSummaryState } from "../../shared/protocol/turn-summaries.js";
 import { UsageQueryCache } from "./UsageQueryCache.js";
 import type { EnvironmentVariableOverrides } from "../../shared/protocol/environment-variables.js";
 import type { TurnReplySpeech } from "../../shared/protocol/turn-reply-speech.js";
@@ -357,6 +358,7 @@ export class ThreadClientStore {
   #draftFlush?: () => Promise<NormalizedDraft | undefined>;
   #mutationChain: Promise<unknown> = Promise.resolve();
   #bookmarkMutationChain: Promise<unknown> = Promise.resolve();
+  readonly #turnSummaryListeners = new Set<(summary?: TurnSummaryState) => void>();
   readonly #bookmarkPreviewRefreshAttempts = new Map<string, string>();
   #bookmarkLoadGeneration = 0;
   #questionLoadGeneration = 0;
@@ -618,6 +620,7 @@ export class ThreadClientStore {
     this.#providerFeatureAttempts.clear();
     this.#serverSubmissions.dispose();
     this.usage.dispose();
+    this.#turnSummaryListeners.clear();
     this.#subscriptionEpoch += 1;
     this.#cancelEnvelopeFlush();
     this.#pendingEnvelopes = [];
@@ -827,6 +830,21 @@ export class ThreadClientStore {
 
   listSkills(options: ListComposerSkillsQuery): Promise<ComposerSkillCatalog> {
     return this.#api.listSkills(this.threadId, options);
+  }
+
+  subscribeTurnSummaries(listener: (summary?: TurnSummaryState) => void): () => void {
+    this.#turnSummaryListeners.add(listener);
+    return () => { this.#turnSummaryListeners.delete(listener); };
+  }
+
+  getTurnSummaries(turnIds: readonly string[], signal?: AbortSignal) {
+    return this.#api.getTurnSummaries(this.threadId, turnIds, signal);
+  }
+  getTurnSummaryText(turnId: string, signal?: AbortSignal) {
+    return this.#api.getTurnSummaryText(this.threadId, turnId, signal);
+  }
+  notifyTurn(turnId: string, expectedRecipientThreadId: string, mutationId: string) {
+    return this.#api.notifyTurn(this.threadId, turnId, expectedRecipientThreadId, mutationId);
   }
 
   readTurnReplySpeech(turnId: string, signal?: AbortSignal): Promise<TurnReplySpeech> {
@@ -1056,10 +1074,28 @@ export class ThreadClientStore {
     }
   }
 
+  async refreshDeliveryPreference(): Promise<void> {
+    const thread = await this.#api.readThreadSummary(this.threadId);
+    this.#applyDeliveryPreference(thread.deliveryPreference ?? { mode: "steer", revision: 0 });
+  }
+
+  async updateDeliveryPreference(mode: "steer" | "queue", expectedRevision: number): Promise<void> {
+    const preference = await this.#api.setThreadDeliveryPreference(this.threadId, { mode, expectedRevision });
+    this.#applyDeliveryPreference(preference);
+  }
+
+  #applyDeliveryPreference(preference: { mode: "steer" | "queue"; revision: number }): void {
+    const snapshot = this.#state.snapshot;
+    if (snapshot && (snapshot.thread.deliveryPreference?.revision ?? 0) <= preference.revision) {
+      this.#replaceState({...this.#state, snapshot: {...snapshot, thread: {...snapshot.thread, deliveryPreference: preference}}});
+    }
+  }
+
   deliver(
     mode: ComposerDeliveryMode,
     draft: NormalizedDraft,
     operationId: string,
+    expectedDeliveryPreferenceRevision?: number,
   ): Promise<NormalizedDraft> {
     const delivery = this.#mutate(async () => {
       const prepared = this.#composerTransfer(operationId);
@@ -1104,6 +1140,7 @@ export class ThreadClientStore {
       try {
         result = await this.#api.operateThread(this.threadId, {
           kind: "deliver",
+          ...(expectedDeliveryPreferenceRevision !== undefined ? {expectedDeliveryPreferenceRevision} : {}),
           mode,
           mutationId: operationId,
           expectedThreadRevision: snapshot.thread.threadRevision,
@@ -2827,6 +2864,9 @@ export class ThreadClientStore {
         if (result.kind === "applied") {
           if (envelope === diagnosticSnapshot) {
             diagnosticSnapshotApplied = true;
+          }
+          if (envelope.event.type === "turn_summary_changed" || envelope.event.type === "snapshot") {
+            for (const listener of this.#turnSummaryListeners) listener(envelope.event.type === "snapshot" ? undefined : envelope.event.summary);
           }
           if (envelope.event.type === "usage_revision_changed") this.usage.invalidate(envelope.event.revision);
           if (envelope.event.type === "snapshot") this.usage.invalidate();

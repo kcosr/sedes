@@ -13,6 +13,11 @@ vi.mock("./ActivityGroup.js", async (importOriginal) => {
     },
   };
 });
+import type { TurnSummaryState } from "../../../shared/protocol/turn-summaries.js";
+import { defaultNotificationDelivery, type NotificationSettings } from "../../../shared/protocol/notification.js";
+import type { ApiClient } from "../../api/ApiClient.js";
+import { NotificationSettingsStore } from "../../stores/NotificationSettingsStore.js";
+import { TurnPresentationSettingsProvider } from "./turn-presentation-settings.js";
 import { OperationOverlayHost } from "../../operations/OperationOverlay.js";
 import { getBlockingOperation } from "../../operations/blocking-operation.js";
 vi.mock("../../operations/thread-readiness.js", () => ({
@@ -331,6 +336,156 @@ afterEach(() => {
   localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("turn summary presentation", () => {
+  async function display(defaultReplyView: "full" | "summary", existing?: TurnSummaryState,
+    read?: (state: TurnSummaryState) => Promise<TurnSummaryState & { text: string }>) {
+    const turnId = "turn-2";
+    let state: TurnSummaryState = existing ?? { turnId, revision: 0, origin: null, available: false };
+    let receive: ((update?: TurnSummaryState) => void) | undefined;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(readonly callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) {}
+      observe(target: Element) { this.callback([{ target, isIntersecting: target.getAttribute("data-turn-id") === turnId }]); }
+      disconnect() {}
+    });
+    const store = Object.assign(new FakeTranscriptStore(makeSnapshot(["turn-1", turnId], false)), {
+      threadId: "source", getTurnSummaries: vi.fn(async () => ({ summaries: [state] })),
+      getTurnSummaryText: vi.fn(async () => read ? read(state) : { ...state, text: `Summary revision ${state.revision}` }),
+      subscribeTurnSummaries: (listener: typeof receive) => { receive = listener; return () => { receive = undefined; }; },
+      notifyTurn: vi.fn(async () => ({ deliveryMode: "queue" })),
+    });
+    const settings: NotificationSettings = { enabled: false, silenced: true, revision: 1, defaultReplyView,
+      recipientThreadId: "recipient", allowRecipientVoice: false, scriptPath: "", arguments: [], timeoutSeconds: 30,
+      assistantResultPhases: [], delivery: defaultNotificationDelivery() };
+    const config = new NotificationSettingsStore({
+      readNotificationSettings: async () => settings,
+      readThreadSummary: async () => ({ id: "recipient", title: { text: "Summarizer" } }),
+    } as unknown as ApiClient);
+    await config.refresh();
+    const content = (open: boolean) => <TurnPresentationSettingsProvider store={config}><ChatViewVisibilityContext.Provider value={open}>
+      <Transcript store={store as unknown as ThreadClientStore}/></ChatViewVisibilityContext.Provider></TurnPresentationSettingsProvider>;
+    const view = render(content(true));
+    await waitFor(() => expect(store.getTurnSummaries).toHaveBeenCalledWith([turnId], expect.any(AbortSignal)));
+    const row = within(document.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`)!);
+    return { row, store, setOpen: (open: boolean) => view.rerender(content(open)), publish: (revision: number, origin: "manual" | "automatic", available = true) => act(() => {
+      state = { turnId, revision, origin, available }; receive!(state);
+    }) };
+  }
+  it("keeps manual results quiet, preserves an explicit Full view, and sends the exact footer turn with automatic delivery off", async () => {
+    const { row, store, publish } = await display("summary");
+    const notify = await row.findByRole("button", { name: "Notify Summarizer" });
+    fireEvent.click(notify);
+    await row.findByText("Notification queued");
+    expect(store.notifyTurn).toHaveBeenCalledWith("turn-2", "recipient", expect.any(String));
+    publish(1, "manual");
+    const toggle = await row.findByRole("button", { name: "Show summary" });
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    expect(store.getTurnSummaryText).not.toHaveBeenCalled();
+    toggle.focus();
+    fireEvent.click(toggle);
+    await row.findByText("Summary revision 1");
+    expect(toggle).toHaveFocus();
+    fireEvent.click(toggle);
+    await row.findByText("Message for turn-2");
+    publish(2, "automatic");
+    expect(toggle).toHaveAccessibleName("Show summary");
+    expect(store.getTurnSummaryText).toHaveBeenCalledTimes(1);
+  });
+  it("shows automatic publications with the summary default, rejects stale updates and returns to Full on clear", async () => {
+    const { row, publish } = await display("summary");
+    publish(2, "automatic");
+    await row.findByText("Summary revision 2");
+    publish(1, "manual", false);
+    expect(row.getByText("Summary revision 2")).toBeVisible();
+    publish(3, "manual", false);
+    await row.findByText("Message for turn-2");
+    expect(row.queryByRole("button", { name: "Show summary" })).toBeNull();
+  });
+  it("uses the displayed Full view for toggle taps while a live summary read is pending", async () => {
+    const { row, store, publish } = await display("summary");
+    let release!: (value: TurnSummaryState & { text: string }) => void;
+    store.getTurnSummaryText.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    publish(1, "automatic");
+    await waitFor(() => expect(store.getTurnSummaryText).toHaveBeenCalledOnce());
+    const toggle = row.getByRole("button", { name: "Show summary" });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    await act(async () => release({ turnId: "turn-2", revision: 1, origin: "automatic", available: true, text: "Current summary" }));
+    await row.findByText("Current summary");
+    expect(store.getTurnSummaryText).toHaveBeenCalledOnce();
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps existing replies covered until the saved view resolves on first opening and reopening, without a fade", async () => {
+    let resolveRead!: (value: TurnSummaryState & { text: string }) => void;
+    const state: TurnSummaryState = { turnId: "turn-2", revision: 4, origin: "automatic", available: true };
+    const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }));
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { value: animate, configurable: true });
+    try {
+      const { row, store, setOpen } = await display("summary", state, () => new Promise(resolve => { resolveRead = resolve; }));
+      const section = document.querySelector('[data-turn-id="turn-2"]')!;
+      Object.defineProperty(section.closest(".message-viewport")!, "scrollTo", { configurable: true, value: vi.fn() });
+      for (const call of [1, 2]) {
+        await waitFor(() => expect(store.getTurnSummaryText).toHaveBeenCalledTimes(call));
+        expect(section).toHaveAttribute("data-summary-hydrating");
+        expect(row.queryByRole("button", { name: "Copy response" })).toBeNull();
+        await act(async () => resolveRead({ ...state, text: "Opened summary" }));
+        await row.findByText("Opened summary");
+        expect(section).not.toHaveAttribute("data-summary-hydrating");
+        expect(animate).not.toHaveBeenCalled();
+        if (call === 1) { setOpen(false); setOpen(true); }
+      }
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, "animate", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("holds outgoing opacity until the footer and body commit, then fades the committed view in", async () => {
+    const { row, publish } = await display("full");
+    publish(1, "manual");
+    const toggle = await row.findByRole("button", { name: "Show summary" });
+    const outgoingReleases: (string | null)[] = [];
+    const incoming = vi.fn();
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: (_frames: Keyframe[], options: KeyframeAnimationOptions) => {
+      if (options.fill !== "both") incoming();
+      return { finished: Promise.resolve(), cancel: () => {
+        if (options.fill === "both") outgoingReleases.push(toggle.getAttribute("aria-pressed"));
+      } };
+    } });
+    try {
+      fireEvent.click(toggle);
+      await row.findByText("Summary revision 1");
+      expect(outgoingReleases.length).toBeGreaterThan(0);
+      expect(outgoingReleases.every(pressed => pressed === "true")).toBe(true);
+      expect(incoming).toHaveBeenCalled();
+    } finally {
+      if (previous) Object.defineProperty(HTMLElement.prototype, "animate", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("ignores a delayed text read after a newer revision clears the summary", async () => {
+    const { row, store, publish } = await display("summary");
+    let release!: (value: TurnSummaryState & { text: string }) => void;
+    store.getTurnSummaryText.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    publish(1, "automatic");
+    await waitFor(() => expect(store.getTurnSummaryText).toHaveBeenCalled());
+    publish(2, "manual", false);
+    await act(async () => { release({ turnId: "turn-2", revision: 1, origin: "automatic", available: true, text: "Retired summary" }); });
+    expect(row.queryByText("Retired summary")).toBeNull();
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+  });
+  it("opens a previously summarized turn in the saved default even when the original send was manual", async () => {
+    const { row } = await display("summary", { turnId: "turn-2", revision: 5, origin: "manual", available: true });
+    await row.findByText("Summary revision 5");
+    expect(row.getByRole("button", { name: "Show full reply" })).toBeVisible();
+  });
 });
 
 describe("Transcript history positioning", () => {

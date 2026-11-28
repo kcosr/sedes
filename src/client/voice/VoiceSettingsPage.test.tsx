@@ -47,26 +47,27 @@ afterEach(() => {
 
 describe("voice settings page", () => {
   it("shows the same Read aloud selector only in Speak mode", async () => {
-    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", speechContent: "messages" }) });
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", announceEvents: false, readAloud: "messages" }) });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
-      stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, speechContent: "announcements" } }));
+      stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, readAloud: "summaries" } }));
     const select = screen.getByRole("combobox", { name: "Read aloud" });
     expect(select).toHaveTextContent("Messages");
-    expect(screen.queryByRole("switch", { name: "Read notification title and context" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Announce events" })).not.toBeChecked();
     fireEvent.keyDown(select, { key: "ArrowDown" });
-    fireEvent.click(await screen.findByRole("option", { name: /^Announcements/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Summaries" }));
     await waitFor(() => expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
-      expectedRevision: 0, patch: { speechContent: "announcements" } }));
+      expectedRevision: 0, patch: { readAloud: "summaries" } }));
     for (const audioMode of ["input", "off"] as const) {
       act(() => fake.emit("stateChanged", { ...native, stateRevision: audioMode === "input" ? 3 : 4,
         settings: { ...native.settings, audioMode } }));
       expect(screen.queryByRole("combobox", { name: "Read aloud" })).toBeNull();
+      expect(screen.queryByRole("switch", { name: "Announce events" })).toBeNull();
     }
     store.dispose();
   });
   it.each(["Android", "Electron"])("saves Early reply playback on %s and retains the choice while hidden", async client => {
     platform.electron = client === "Electron";
-    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", speechContent: "messages" }), speech: { earlyReplyRevision: 7 } });
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", announceEvents: false, readAloud: "messages" }), speech: { earlyReplyRevision: 7 } });
     const changed = voiceSnapshot({ ...native, stateRevision: 2, speech: { ...native.speech, earlyReplyRevision: 8, earlyReplyPlayback: "balanced" } });
     const { fake, store } = await renderPage(native, fake => fake.plugin.setEarlyReplyPlayback.mockResolvedValue(changed));
     const early = () => screen.queryByRole("combobox", { name: "Early reply playback" });
@@ -82,9 +83,9 @@ describe("voice settings page", () => {
       expectedEarlyReplyRevision: 7, earlyReplyPlayback: "balanced" }));
     await waitFor(() => expect(early()).toHaveTextContent("Balanced"));
     let stateRevision = 2;
-    for (const [audioMode, speechContent] of [["speak", "announcements"], ["input", "messages"], ["off", "both"], ["speak", "both"]] as const) {
-      act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision, settings: { ...changed.settings, audioMode, speechContent } }));
-      if (audioMode === "speak" && speechContent === "both") expect(early()).toHaveTextContent("Balanced");
+    for (const [audioMode, readAloud] of [["speak", "none"], ["speak", "summaries"], ["input", "messages"], ["off", "messages"], ["speak", "messages"]] as const) {
+      act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision, settings: { ...changed.settings, audioMode, readAloud } }));
+      if (audioMode === "speak" && readAloud === "messages") expect(early()).toHaveTextContent("Balanced");
       else expect(early()).toBeNull();
     }
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();

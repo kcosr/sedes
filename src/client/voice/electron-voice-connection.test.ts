@@ -13,8 +13,8 @@ const state: ClientState = { runtime: { foreground: true, voiceReady: true, inte
 const command: ClientCommand = { id: "22222222-2222-4222-8222-222222222222", action: "settings.get",
   sourceThreadId: "source", sourceTurnId: "turn", expiresAt: Date.now() + 120_000 };
 const policy = { generation: 1, settings: { enabled: true, silenced: false, revision: 0, assistantResultPhases: ["final"],
-  scriptPath: "", arguments: [], timeoutSeconds: 30, delivery: defaultNotificationDelivery() } };
-const notification = { generation: 1, sourceEventId: "notice", voice: "speak", payload: { schemaVersion: 5,
+  scriptPath: "", arguments: [], timeoutSeconds: 30, recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", delivery: defaultNotificationDelivery() } };
+const notification = { generation: 1, sourceEventId: "notice", voice: "speak", payload: { schemaVersion: 6,
   notificationId: "notice", event: "notification.test", occurredAt: "2026-10-27T00:00:00Z", title: "Test", message: "Héllo" } };
 const connections: ElectronVoiceConnection[] = [];
 

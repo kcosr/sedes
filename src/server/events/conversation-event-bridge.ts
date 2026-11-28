@@ -118,6 +118,7 @@ export class ConversationEventBridge {
   constructor(
     projection: ConversationEventBridgeProjection,
     registerUsageTurns: (scope: RequestScope, threadId: string, turns: readonly ConversationTurn[]) => void,
+    private readonly observeProjection?: (scope: RequestScope, threadId: string, projection: Pick<NormalizedThreadSnapshot, "turnsById" | "itemsById">, ids?: readonly string[]) => void,
   ) {
     this.#projection = projection;
     this.#registerUsageTurns = registerUsageTurns;
@@ -291,6 +292,7 @@ export class ConversationEventBridge {
                 generation: event.state.timeline.generation,
                 snapshot,
               }, event.state.timeline);
+              this.observeProjection?.(input.scope, input.applicationThreadId, event.state.timeline);
               if (!initialSeen) {
                 initialSeen = true;
                 readyResolve();
@@ -376,6 +378,9 @@ export class ConversationEventBridge {
               );
             }
             flush();
+            const changedTurns = new Set(event.events.flatMap(event =>
+              event.type === "turn_upsert" ? [event.turn.id] : event.type === "item_upsert" ? [event.item.turnId] : []));
+            if (changedTurns.size && input.hub.snapshot) this.observeProjection?.(input.scope, input.applicationThreadId, input.hub.snapshot, [...changedTurns]);
             return;
           }
           case "backend_event": {
@@ -508,11 +513,13 @@ export class ConversationEventBridge {
             if (!bindingValid) {
               throw new Error("conversation_event_bridge_replacement_unavailable");
             }
-            return input.hub.publish({
+            const envelope = input.hub.publish({
               type: "snapshot",
               generation: state.timeline.generation,
               snapshot,
             }, state.timeline);
+            this.observeProjection?.(input.scope, input.applicationThreadId, state.timeline);
+            return envelope;
           });
         }),
       detach,

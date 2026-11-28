@@ -6,7 +6,7 @@ import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 import { directThreadExecutionWorkspaceLifecycle } from "../../src/server/pi-sandbox/pi-sandbox-lifecycle-service.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { savedAgentDatabase } from "../support/saved-agent-fixture.js";
 
 const workspaceId = "20000000-0000-4000-8000-000000000001";
@@ -46,6 +46,7 @@ function httpFixture(
     questions: {} as never,
     cannedPrompts: {} as never,
     turnBookmarks: unavailableTurnBookmarks(),
+    turnSummaries: unavailableTurnSummaries(),
     workspaceDiffReviews: {} as never,
     config: {
       authenticationRequired: true, clientResponseCompression: true,

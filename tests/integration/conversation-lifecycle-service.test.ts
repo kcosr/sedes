@@ -3339,10 +3339,24 @@ describe("ConversationLifecycleService", () => {
     try {
       const thread = await createDraft(current, "55555555-5555-4555-8555-555555555558");
       const attemptId = "old-attempt";
-      current.driver.captureAnchor.mockRejectedValueOnce(new Error("Stopped before the first prompt"));
-      await expect(current.service.startFirstSend(current.scope, thread.applicationThreadId, {
-        attemptId, mutationId: "old-first-input", expectedThreadRevision: 0, expectedDraftRevision: 0,
-      })).resolves.toMatchObject({ status: "recovery_required" });
+      // This is the state written by a v177 server after identifying the session but
+      // before submitting the first message. Current repositories require the current schema.
+      const owner = [current.scope.tenantId, current.scope.principalId, thread.applicationThreadId];
+      current.database.transaction(() => {
+        current.database.prepare(`INSERT INTO conversation_creation_attempts (
+          tenant_id,owner_principal_id,application_thread_id,attempt_id,mutation_id,backend_instance_id,
+          connection_profile_id,execution_environment_id,creation_kind,source_kind,initial_input_text,
+          consumed_draft_revision,backend_creation_correlation,phase,prepared_at,external_call_started_at,
+          provisional_backend_conversation_id,provisional_opaque_binding_detail
+        ) SELECT tenant_id,owner_principal_id,id,?,'old-first-input',backend_instance_id,connection_profile_id,
+          environment_id,'first_input','composer','hello from durable draft',1,'old-session','conversation_identified',
+          1000,1001,'old-session','neutral-detail' FROM application_threads
+          WHERE tenant_id=? AND owner_principal_id=? AND id=?`).run(attemptId,...owner);
+        current.database.prepare(`UPDATE application_threads SET backing_state='creating',revision=revision+1
+          WHERE tenant_id=? AND owner_principal_id=? AND id=?`).run(...owner);
+        current.database.prepare(`UPDATE thread_drafts SET text='',revision=revision+1
+          WHERE tenant_id=? AND principal_id=? AND thread_id=?`).run(...owner);
+      })();
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       const action = { applicationOperationId: "old-attempt:initial-title", action: "rename" as const, title: "Old title" };
       current.backendPersistence.initializationPlan = [action];

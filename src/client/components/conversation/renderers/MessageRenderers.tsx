@@ -1,3 +1,5 @@
+import { notificationEventLabel } from "../../../app/notification-events.js";
+import { inputOriginLabel } from "../input-origin-label.js";
 import { QuestionTranscriptDisclosure } from "../../thread/QuestionInbox.js";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { ChevronRight, FileText, MessageCircleQuestion, Sparkles } from "lucide-react";
@@ -209,8 +211,7 @@ export function UserMessagePresentation({
     <div className="message-body">{body}</div>
   );
   if (origin) {
-    const label =
-      origin.kind === "automatic_retry" ? "Automatic retry" : origin.kind === "agent_message" ? "Agent message" : "Agent result";
+    const label = inputOriginLabel(origin, false);
     return (
       <details
         className="agent-input-disclosure"
@@ -259,6 +260,7 @@ function agentInputPreview(
   content: readonly UserMessagePresentationPart[],
   origin: DeliveryInputOrigin,
 ): string {
+  if (origin.kind === "thread_notification") return notificationEventLabel(origin.event);
   const text = content
     .flatMap((part) =>
       part.kind === "text"

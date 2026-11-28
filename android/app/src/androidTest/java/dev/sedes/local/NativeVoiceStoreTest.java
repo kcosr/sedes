@@ -19,6 +19,24 @@ public class NativeVoiceStoreTest {
     private final NativeVoiceTestContext context = new NativeVoiceTestContext();
     @org.junit.After public void closeInstallation() { context.close(); }
 
+    @Test public void persistsVersionNineUpgradeOnFirstRead() throws Exception {
+        String binding = NativeVoiceStore.binding("phone", ORIGIN, IDENTITY_A);
+        NativeVoiceStore store = new NativeVoiceStore(context);
+        NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
+        JSONObject previous = prefs.update(binding, prefs.settings(binding).patch(0, NativeVoiceJson.object(
+            "voiceThreadId", "saved-thread", "ttsSpeed", 1.5))).record();
+        NativeVoiceJson.put(previous, "settingsVersion", 9);
+        JSONObject settings = previous.getJSONObject("preferences");
+        settings.remove("announceEvents"); settings.remove("readAloud"); NativeVoiceJson.put(settings, "speechContent", "announcements");
+        java.lang.reflect.Method write = NativeVoiceStore.class.getDeclaredMethod("write", String.class, String.class, JSONObject.class);
+        write.setAccessible(true); write.invoke(store, NativeVoiceStore.DEVICE_BINDING, NativeVoiceStore.PREFERENCES_RECORD, previous);
+        NativeVoiceSettings current = store.settings(binding);
+        assertEquals("saved-thread", current.text("voiceThreadId")); assertEquals("none", current.text("readAloud")); assertTrue(current.flag("announceEvents"));
+        java.lang.reflect.Method read = NativeVoiceStore.class.getDeclaredMethod("read", String.class, String.class);
+        read.setAccessible(true); JSONObject persisted = (JSONObject)read.invoke(store, NativeVoiceStore.DEVICE_BINDING, NativeVoiceStore.PREFERENCES_RECORD);
+        assertEquals(10, persisted.getInt("settingsVersion")); assertFalse(persisted.getJSONObject("preferences").has("speechContent"));
+        assertEquals(1.5, new NativeVoiceStore(context).settings(binding).decimal("ttsSpeed"), 0.0);
+    }
     @Test public void uploadQualitySurvivesRestartWithoutChangingVoiceSettings() throws Exception {
         String profile = "voice-test-" + UUID.randomUUID();
         String binding = NativeVoiceStore.binding(profile, ORIGIN, IDENTITY_A);

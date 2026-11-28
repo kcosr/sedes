@@ -1,3 +1,4 @@
+import { threadNotificationOriginSchema, type ThreadNotificationOrigin } from "../../../shared/protocol/thread-notifications.js";
 import { hasInlineThreadReferenceBody } from "../../../shared/thread-references.js";
 import { escapeHistoricalComposerText } from "../../domain/stored-composer-text.js";
 import type Database from "better-sqlite3";
@@ -62,6 +63,7 @@ export type ConversationCreationAttemptRecord = {
     | "agent_control"
     | "principal_client"
     | "direct_input";
+  readonly notificationOrigin?: ThreadNotificationOrigin;
   readonly sourceAutomationId: string | null;
   readonly sourceAutomationRunId: string | null;
   readonly initiatingAgentThreadId: string | null;
@@ -107,6 +109,7 @@ const columns = `
   fork_creation_recovery AS forkCreationRecovery,
   fork_uncertainty_kind AS forkUncertaintyKind,
   source_kind AS sourceKind,
+  notification_origin_json AS notificationOriginJson,
   source_automation_id AS sourceAutomationId,
   source_automation_run_id AS sourceAutomationRunId,
   initiating_agent_thread_id AS initiatingAgentThreadId,
@@ -141,6 +144,7 @@ type ConversationCreationAttemptRow = Omit<
   ConversationCreationAttemptRecord,
   "initialContextExcerpts" | "initialAttachments" | "initialTaskContexts"
 > & {
+  readonly notificationOriginJson: string | null;
   readonly initialContextExcerptsJson: string;
   readonly initialTaskContextsJson: string;
 };
@@ -157,6 +161,7 @@ function hydrateAttempt(
   }
   return {
     ...row,
+    ...(row.notificationOriginJson ? {notificationOrigin: threadNotificationOriginSchema.parse(JSON.parse(row.notificationOriginJson))} : {}),
     initialContextExcerpts: parseStoredContextExcerpts(
       row.initialContextExcerptsJson,
     ),
@@ -180,6 +185,7 @@ export type PrepareCreationAttemptInput = (
       readonly expectedThreadRevision: number;
       readonly creationKind: "first_input";
       readonly sourceKind: "direct_input";
+      readonly notificationOrigin?: ThreadNotificationOrigin;
       readonly initialInputText: string;
       readonly initialAttachmentIds: readonly [];
       readonly backendCreationCorrelation: string;
@@ -391,6 +397,7 @@ export class ConversationCreationRepository {
               ? input.forkCreationRecovery
               : null) ||
           replay.sourceKind !== input.sourceKind ||
+          JSON.stringify(replay.notificationOrigin) !== JSON.stringify(input.sourceKind === "direct_input" ? input.notificationOrigin : undefined) ||
           replay.sourceAutomationId !==
             (input.sourceKind === "automation"
               ? input.sourceAutomationId
@@ -555,9 +562,9 @@ export class ConversationCreationRepository {
               initial_input_text, initial_skill_id, consumed_draft_revision,
               initial_context_excerpts_json, initial_task_contexts_json,
               backend_creation_correlation,
-              phase, prepared_at, has_thread_reference_body
+              phase, prepared_at, has_thread_reference_body, notification_origin_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?)
           `,
         )
         .run(
@@ -597,6 +604,7 @@ export class ConversationCreationRepository {
           input.backendCreationCorrelation,
           input.now,
           input.sourceKind === "composer" && hasInlineThreadReferenceBody(input.initialInputText) ? 1 : 0,
+          input.sourceKind === "direct_input" && input.notificationOrigin ? JSON.stringify(threadNotificationOriginSchema.parse(input.notificationOrigin)) : null,
         );
       const changed = this.database
         .prepare(
@@ -631,7 +639,7 @@ export class ConversationCreationRepository {
         });
       }
       if (input.creationKind === "first_input") {
-        if (input.sourceKind === "composer" || input.sourceKind === "direct_input") {
+        if (input.sourceKind === "composer" || input.sourceKind === "direct_input" && !input.notificationOrigin) {
           new UserInputRevisionRepository(this.database).advance(scope, applicationThreadId);
         }
         new DirectInputRepository(this.database).recordOrigin(scope, applicationThreadId, input.mutationId, input.origin);

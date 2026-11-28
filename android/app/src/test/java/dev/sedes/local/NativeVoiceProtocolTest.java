@@ -15,6 +15,16 @@ public class NativeVoiceProtocolTest {
         return NativeVoiceJson.object("mutationId", ID, "threadId", ID, "operationId", ID,
             "admittedMode", "steer", "currentMode", "queue", "status", "accepted");
     }
+    @Test public void summaryWhitespaceMatchesJavascriptTrim() {
+        for (int whitespace : new int[]{9, 10, 11, 12, 13, 32, 0xA0, 0x1680, 0x2000, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF}) {
+            JSONObject source = NativeVoiceJson.object("summaryText", Character.toString((char)whitespace));
+            assertThrows(IllegalArgumentException.class, () -> NativeVoiceProtocol.summaryText(source, "summaryText"));
+        }
+        for (int nonWhitespace : new int[]{0x1C, 0x1D, 0x1E, 0x1F, 0x85, 0x180E, 0x200B}) {
+            String value = Character.toString((char)nonWhitespace);
+            assertEquals(value, NativeVoiceProtocol.summaryText(NativeVoiceJson.object("summaryText", value), "summaryText"));
+        }
+    }
     @Test public void contextRequiresASafeUserInputRevisionWithoutCoercion() {
         for (Object invalid : new Object[] { JSONObject.NULL, "1", -1, .5, 9007199254740992L }) {
             JSONObject value = context(); NativeVoiceJson.put(value, "userInputRevision", invalid);
@@ -73,8 +83,9 @@ public class NativeVoiceProtocolTest {
     private JSONObject policy() {
         JSONObject delivery = new JSONObject();
         for (String event : NativeVoiceProtocol.EVENTS)
-            NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false, "voice", event.equals("turn.completed") ? "speakThenListen" : "speak"));
+            NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false, "sendToThread", false, "voice", event.equals("turn.completed") ? "speakThenListen" : "speak"));
         return NativeVoiceJson.object("enabled", true, "silenced", false, "revision", 3, "delivery", delivery,
+            "recipientThreadId", null, "allowRecipientVoice", false, "defaultReplyView", "full",
             "assistantResultPhases", new JSONArray().put("final").put("unclassified"), "scriptPath", "", "arguments", new JSONArray(), "timeoutSeconds", 30);
     }
     private interface Change { void apply(JSONObject policy) throws Exception; }
@@ -95,8 +106,16 @@ public class NativeVoiceProtocolTest {
         NativeVoiceProtocol.validatePolicy(disabled);
         for (String event : new String[] { "turn.progress", "turn.partial", "approval.requested", "input.requested", "question.requested" })
             assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject(event), "voice", "speakThenListen"));
+        JSONObject routing = policy(); NativeVoiceJson.put(routing, "recipientThreadId", ID);
+        NativeVoiceJson.put(routing.optJSONObject("delivery").optJSONObject("turn.progress"), "sendToThread", true);
+        NativeVoiceProtocol.validatePolicy(routing);
+        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.progress"), "sendToThread", true));
+        assertInvalidPolicy(value -> {
+            NativeVoiceJson.put(value, "recipientThreadId", ID);
+            NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.summary_published"), "sendToThread", true);
+        });
         assertInvalidPolicy(value -> value.optJSONObject("delivery").remove("thread.woke"));
-        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery"), "notification.test", NativeVoiceJson.object("script", false, "voice", "speak")));
+        assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery"), "notification.test", NativeVoiceJson.object("script", false, "sendToThread", false, "voice", "speak")));
         assertInvalidPolicy(value -> NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.failed"), "voice", "shout"));
         assertInvalidPolicy(value -> { NativeVoiceJson.put(value.optJSONObject("delivery").optJSONObject("turn.failed"), "script", true); NativeVoiceJson.put(value, "scriptPath", "notify"); });
         assertInvalidPolicy(value -> NativeVoiceJson.put(value, "scriptPath", "/bin/a\0b"));

@@ -39,6 +39,25 @@ describe("desktop voice preferences", () => {
     expect([...entries.values()][0]).toBe(previous);
   });
 
+  it.each([
+    ["announcements", true, "none"], ["messages", false, "messages"], ["both", true, "messages"],
+  ] as const)("upgrades %s in place and preserves thread selections", (speechContent, announceEvents, readAloud) => {
+    const { storage, entries } = storageFixture();
+    const saved = new ElectronVoicePreferences(storage);
+    saved.save(binding, { ...saved.get(binding), voiceThreadId: "thread-1", ttsSpeed: 2 });
+    const [key, raw] = [...entries][0]!;
+    const current = JSON.parse(raw);
+    const { readAloud: _body, announceEvents: _announcements, ...settings } = current.settings;
+    storage.setItem(key, JSON.stringify({ ...current, version: 1, settings: { ...settings, speechContent } }));
+    const upgraded = new ElectronVoicePreferences(storage);
+    expect(upgraded.reset).toBe(false);
+    expect(upgraded.get(binding)).toMatchObject({ announceEvents, readAloud, voiceThreadId: "thread-1", ttsSpeed: 2 });
+    const upgradedRecord = JSON.parse(entries.get(key)!);
+    expect(upgradedRecord).toMatchObject({ version: 2, revision: current.revision, selections: current.selections });
+    expect(upgradedRecord.settings).not.toHaveProperty("speechContent");
+    expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(upgraded.get(binding));
+  });
+
   it("persists device preferences while isolating default threads by profile, server and authenticated identity", () => {
     const { storage, entries } = storageFixture();
     const preferences = new ElectronVoicePreferences(storage);

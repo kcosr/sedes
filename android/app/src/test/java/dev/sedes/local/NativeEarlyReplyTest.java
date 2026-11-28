@@ -25,13 +25,13 @@ public class NativeEarlyReplyTest {
         return new NativeEarlyReply.Frame(value);
     }
     private static NativeVoiceSettings settings(String content) {
-        return NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "speak", "speechContent", content, "cleanSpeechText", true));
+        return NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "speak", "announceEvents", !content.equals("messages"), "readAloud", content.equals("announcements") ? "none" : "messages", "cleanSpeechText", true));
     }
     private static NativeVoiceQueue.Item terminal(String raw, String late, NativeVoiceSettings settings) {
         JSONObject result = NativeVoiceJson.object("final", NativeVoiceJson.object("text", raw));
         if (late != null) NativeVoiceJson.put(result, "partial", NativeVoiceJson.object("text", late));
         return new NativeVoiceQueue.Item(NativeVoiceJson.object("sourceEventId", ID, "generation", 5, "voice", "speak", "userInputRevision", 2,
-            "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", ID, "event", "turn.completed",
+            "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", ID, "event", "turn.completed",
                 "occurredAt", "2026-11-26T14:00:00Z", "title", "Agent finished", "message", "Project",
                 "thread", NativeVoiceJson.object("id", THREAD, "title", "Project"),
                 "turn", NativeVoiceJson.object("id", "turn", "outcome", "completed"), "assistantResult", result)), settings);
@@ -445,7 +445,7 @@ public class NativeEarlyReplyTest {
         assertEquals(4, queue.bytes());
         reply.accept(span(1, 4, " Two.", true), 5); assertTrue(queue.accountOpening(reply)); assertEquals(9, queue.bytes());
         NativeVoiceQueue.Item terminal = terminal("One. Two. Three.", null, settings); terminal.early = reply;
-        NativeVoiceQueue.Item replay = NativeVoiceQueue.Item.replay(NativeVoiceJson.object("threadId", THREAD, "turnId", "other",
+        NativeVoiceQueue.Item replay = NativeVoiceQueue.Item.replay(NativeVoiceJson.object("variant", "phases", "threadId", THREAD, "turnId", "other",
             "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", "Next"))), "Next", settings);
         assertTrue(queue.addReplay(replay)); assertTrue(queue.sealPending(terminal));
         assertEquals(2, queue.size()); assertSame(terminal, queue.take()); assertSame(replay, queue.take());
@@ -464,7 +464,7 @@ public class NativeEarlyReplyTest {
         NativeVoiceJson.put(payload, "progress", NativeVoiceJson.object("itemId", "progress", "phase", "provisional", "text", "P".repeat(12000)));
         assertTrue(queue.add(new NativeVoiceQueue.Item(progress, settings)));
         for (int n = 0; n < 16; n++) {
-            NativeVoiceQueue.Item replay = NativeVoiceQueue.Item.replay(NativeVoiceJson.object("threadId", THREAD, "turnId", "other" + n,
+            NativeVoiceQueue.Item replay = NativeVoiceQueue.Item.replay(NativeVoiceJson.object("variant", "phases", "threadId", THREAD, "turnId", "other" + n,
                 "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", "X".repeat(15100)))), "Next", settings);
             assertTrue(queue.addReplay(replay));
         }

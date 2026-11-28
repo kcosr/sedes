@@ -1078,6 +1078,59 @@ describe("ConversationOperationRepository interrupt rejection", () => {
 });
 
 describe("ThreadCompletionCallbackDispatcher", () => {
+  it("stores an independent revisioned preference for each authorized recipient", () => {
+    const fixture = createFixture();
+    try {
+      const inventory = new InventoryRepository(fixture.database);
+      const [first, second] = fixture.threadIds;
+      expect(inventory.getDeliveryPreference(fixture.scope, first)).toEqual({mode: "steer", revision: 0});
+      expect(inventory.setDeliveryPreference(fixture.scope, first, {mode: "queue", expectedRevision: 0})).toEqual({mode: "queue", revision: 1});
+      expect(inventory.getDeliveryPreference(fixture.scope, second)).toEqual({mode: "steer", revision: 0});
+      expect(() => inventory.setDeliveryPreference(fixture.scope, first, {mode: "steer", expectedRevision: 0})).toThrow(/changed in another client/);
+      expect(() => inventory.getDeliveryPreference({...fixture.scope, principalId: "different"}, first)).toThrow(/not found/);
+    } finally { fixture.database.close(); }
+  });
+
+  it.each(["turn", "conversation"] as const)("correlates two %s steers to the turn that actually consumes them", async targetKind => {
+    const fixture = createFixture();
+    const [callerThreadId, targetThreadId] = fixture.threadIds;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    gateway.authoritativelySettled = false;
+    gateway.steerTargetKind = targetKind;
+    const { dispatcher: queue } = createDispatcher(repository, gateway, {now: {value: 800}});
+    const callbacks = new ThreadCompletionCallbackRepository(fixture.database);
+    try {
+      await queue.recover(fixture.scope);
+      for (const index of [1, 2]) {
+        const op = `agent-steer-${index}`;
+        const resolvedSteerTarget = targetKind === "turn"
+          ? {kind: "turn" as const, turnId: gateway.activeTurnId!} : {kind: "conversation" as const};
+        repository.enqueue(fixture.scope, targetThreadId, {
+          id: op, mutationId: op, text: `Work on request ${index}`, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          source: {kind: "agent_control", initiatingAgentThreadId: callerThreadId,
+            expectedThreadRevision: revision(fixture, targetThreadId), resolvedDeliveryMode: "steer", resolvedSteerTarget,
+            completionCallback: {id: randomUUID(), callerThreadId}},
+          now: 800,
+        });
+        await queue.dispatchAdmitted(fixture.scope, targetThreadId);
+        await vi.waitFor(() => expect(repository.get(fixture.scope, targetThreadId, op).state).toBe("accepted"));
+      }
+      const consumingTurn = targetKind === "turn" ? gateway.activeTurnId! : "next-consuming-turn";
+      const completion = { backendTurnId: consumingTurn, applicationTurnId: consumingTurn,
+        completionIdentity: `terminal-${consumingTurn}`, outcome: "completed" as const,
+        result: {text: "Both requested changes are done."}, classifiedResult: null, observedAt: 900 };
+      await queue.onAuthoritativeCompletion(fixture.scope, targetThreadId, {...completion, backendCorrelation: "unrelated-input"});
+      expect(callbacks.listReadyForMaterialization(fixture.scope)).toHaveLength(0);
+      for (const operation of ["agent-steer-1", "agent-steer-2"]) {
+        await queue.onAuthoritativeCompletion(fixture.scope, targetThreadId, {...completion, backendCorrelation: operation});
+      }
+      const ready = callbacks.listReadyForMaterialization(fixture.scope);
+      expect(ready.map(row => row.callback.targetOperationId).sort()).toEqual(["agent-steer-1", "agent-steer-2"]);
+      for (const row of ready) expect(row).toMatchObject({applicationTurnId: consumingTurn, result: completion.result});
+    } finally { await queue.close(); fixture.database.close(); }
+  });
+
   it.each(["completed", "failed", "executor_failed", "budget_exhausted"] as const)("waits through recoverable Antigravity tool errors before publishing one %s callback", async terminal => {
     const outcome = terminal === "completed" ? "completed" : "failed";
     const fixture = createFixture();
@@ -1299,6 +1352,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         contextExcerpts: [], attachmentIds: [], taskReferences: [],
         source: {
           kind: "agent_control",
+          resolvedDeliveryMode: "queue",
           expectedThreadRevision: repository.getThreadRevision(fixture.scope, targetThreadId),
           initiatingAgentThreadId: callerThreadId,
           completionCallback: { id: callbackId, callerThreadId },
@@ -1344,6 +1398,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         contextExcerpts: [], attachmentIds: [], taskReferences: [],
         source: {
           kind: "agent_control",
+          resolvedDeliveryMode: "steer", resolvedSteerTarget: {kind: "turn", turnId: "active-turn-1"},
           expectedThreadRevision: repository.getThreadRevision(fixture.scope, targetThreadId),
           initiatingAgentThreadId: callerThreadId,
           completionCallback: { id: callbackId, callerThreadId },
@@ -1351,12 +1406,12 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         now: 1_000,
       });
       repository.reserveHeadForSteer(fixture.scope, targetThreadId, "agent-steer", {
-        steerOperationId: "agent-steer-operation",
+        steerOperationId: "agent-steer-send",
         expectedThreadRevision: repository.getThreadRevision(fixture.scope, targetThreadId),
         now: 1_010,
       });
       repository.failSteerUnknown(fixture.scope, targetThreadId, "agent-steer", {
-        steerOperationId: "agent-steer-operation", expectedState: "dispatching",
+        steerOperationId: "agent-steer-send", expectedState: "dispatching",
         diagnostic: "Delivery outcome is unknown.", now: 1_020,
       });
       // Late provider evidence may still accept this failed Steer.
@@ -1392,6 +1447,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         contextExcerpts: [], attachmentIds: [], taskReferences: [],
         source: {
           kind: "agent_control",
+          resolvedDeliveryMode: "queue",
           expectedThreadRevision: repository.getThreadRevision(fixture.scope, targetThreadId),
           initiatingAgentThreadId: callerThreadId,
           completionCallback: { id: callbackId, callerThreadId },
@@ -5870,6 +5926,7 @@ describe("QueuedInputDispatcher", () => {
       contextExcerpts: [], attachmentIds: [], taskReferences: [],
       source: {
         kind: "agent_control",
+        resolvedDeliveryMode: "queue",
         expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadId),
         initiatingAgentThreadId: sourceThreadId,
       },

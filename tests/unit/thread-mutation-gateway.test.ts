@@ -63,6 +63,8 @@ function deliveryHub(
   return {
     snapshot: {
       capabilities: {
+        interactionMode: "interactive",
+        settings: [],
         deliveryModes: (["submit", "steer", "queue"] as const).map((id) => ({
           id,
           steerTarget: id === "steer" ? targetKind : null,
@@ -72,6 +74,7 @@ function deliveryHub(
             : { unavailableReason: { text: unavailableReason } }),
         })),
       },
+      settings: {values: []},
     },
   };
 }
@@ -108,7 +111,8 @@ function fixture(input?: {
   moveReplay?: boolean;
   inventoryState?: "active" | "archived";
   threadAvailability?: "available" | "unavailable";
-  backingState?: "unbound" | "bound";
+  backingState?: "unbound" | "bound" | "creating" | "creation_unknown";
+  beforeRuntimeCommit?: () => void;
   startFirstSend?: () => Promise<
     | { readonly status: "bound"; readonly binding: object }
     | { readonly status: "aborted" }
@@ -124,6 +128,7 @@ function fixture(input?: {
     | { readonly status: "aborted" }
     | { readonly status: "recovery_required"; readonly retryable: boolean }
   >;
+  deliveryPreference?: "steer" | "queue";
   activeQueuedInput?: boolean;
   uncertainQueuedInput?: boolean;
   reconciledQueueState?: "uncertain" | "accepted";
@@ -154,10 +159,11 @@ function fixture(input?: {
   ) => Promise<boolean>;
 }) {
   const database = {
+    transaction: (work: () => unknown) => work,
     prepare: vi.fn((sql: string) => ({
       get: vi.fn(() => sql.includes("SELECT id FROM queued_inputs")
         ? input?.uncertainQueuedInput ? { id: "uncertain-head" } : undefined
-        : input?.activeQueuedInput ? { present: 1 as const } : undefined),
+        : input?.activeQueuedInput && /SELECT 1(?: AS present)?\s+FROM queued_inputs/.test(sql) ? { present: 1 as const } : undefined),
     })),
   };
   const reconcileUncertain = vi.fn(async () => ({ state: input?.reconciledQueueState ?? "uncertain" }));
@@ -357,14 +363,17 @@ function fixture(input?: {
       updatedAt: 1_800_000_000_000,
     },
   }));
-  const startAgentControlFirstSend = vi.fn(
-    input?.startAgentControlFirstSend ??
-      (async () => ({ status: "bound" as const, binding: {} })),
-  );
-  const startPrincipalClientFirstSend = vi.fn(
-    input?.startPrincipalClientFirstSend ??
-      (async () => ({ status: "bound" as const, binding: {} })),
-  );
+  let backingState = input?.backingState ?? "bound";
+  const startAgentControlFirstSend = vi.fn(async () => {
+    const result = await (input?.startAgentControlFirstSend?.() ?? {status: "bound" as const, binding: {}});
+    if (result.status === "bound") backingState = "bound";
+    return result;
+  });
+  const startPrincipalClientFirstSend = vi.fn(async () => {
+    const result = await (input?.startPrincipalClientFirstSend?.() ?? {status: "bound" as const, binding: {}});
+    if (result.status === "bound") backingState = "bound";
+    return result;
+  });
   const runtimeRelease = vi.fn();
   const acquireRuntime = vi.fn(async () => ({
     actor,
@@ -379,25 +388,35 @@ function fixture(input?: {
   const afterInterruptAccepted = vi.fn(
     input?.afterInterruptAccepted ?? (async () => false),
   );
+  let projectionGeneration = 1;
   const gateway = new ThreadMutationGateway({
-      actors: { observeInputRuntime: () => ({ authoritative: true, settled: actor.authoritativelySettled, runState: actor.timeline.runState }) } as never,
+    actors: { observeInputRuntime: () => ({
+      authoritative: true, ownerGeneration: "owner-1", generation: `owner-1:${projectionGeneration}`,
+      settled: actor.authoritativelySettled, ...actor.timeline,
+      blockingInteractionIds: [],
+      backendCapabilities: {
+        deliveryModes: input?.deliveryMode === "steer" ? ["submit", "steer"] : ["submit"],
+        steerTarget: input?.steerTargetKind ?? "turn",
+      },
+    }) } as never,
     cancelAutomaticModelRetry: input?.cancelAutomaticModelRetry,
     bindings: {
       database,
       isUnboundThreadWorkspaceMoveReplay,
       getTarget: vi.fn(() => ({
-        backingState: input?.backingState ?? "bound",
+        backingState,
       })),
     } as never,
     inventory: {
       assertWorkspaceActive: vi.fn(),
+      getDeliveryPreference: () => ({mode: input?.deliveryPreference ?? "steer", revision: 0}),
       database,
       getThread: (_scope: RequestScope, threadId: string) => ({
         thread: {
           id: threadId,
           backendInstanceId: "backend-primary",
           revision: 7,
-          backingState: input?.backingState ?? "bound",
+          backingState,
           availability: input?.threadAvailability ?? "available",
         },
         inventory: {
@@ -412,6 +431,7 @@ function fixture(input?: {
         : () => undefined,
       moveServerDraftWorkspace,
       hasFirstInputMutation: vi.fn(() => false),
+      toolFirstSendReplay: vi.fn(() => undefined),
       startFirstSend:
         input?.startFirstSend ??
         (async () => ({ status: "bound" as const, binding: {} })),
@@ -422,6 +442,9 @@ function fixture(input?: {
     queue: {
       reconcileUncertain,
       onAuthoritativeSettled,
+      dispatchAdmitted: vi.fn(async () => undefined),
+      findAdmittedInput: vi.fn(() => undefined),
+      enqueueAdmitted: enqueue,
       enqueue,
       restoreUserInput,
       findComposerDeliveryReplay,
@@ -430,11 +453,15 @@ function fixture(input?: {
     completions: { database } as never,
     queueGateway: {} as never,
     runtimes: {
+      commitWithRuntimesObserved: (_scope: RequestScope, _threads: string[], work: () => unknown) => {
+        input?.beforeRuntimeCommit?.();
+        return work();
+      },
       acquireExistingControl: vi.fn(() => input?.controlUnavailable ? undefined : { control: actor, release: runtimeRelease }),
       acquire: acquireRuntime,
     } as never,
     interactions: {} as never,
-    presentation: {} as never,
+    presentation: {read: async () => ({interactionMode: "interactive", settingDescriptors: [], settings: {values: []}})} as never,
     agentToolPolicies: testThreadAgentToolPolicyRepository(database),
     actionPersistence: new Map([
       [
@@ -471,6 +498,7 @@ function fixture(input?: {
     moveServerDraftWorkspace,
     isUnboundThreadWorkspaceMoveReplay,
     getRecord: () => record,
+    setBackingState(value: typeof backingState) { backingState = value; },
     setTimeline(
       runState:
         | "running"
@@ -483,6 +511,7 @@ function fixture(input?: {
         | "reconciling",
       activeTurnId?: string,
     ) {
+      projectionGeneration++;
       actor.timeline.runState = runState;
       actor.timeline.activeTurnId = activeTurnId;
     },
@@ -709,6 +738,7 @@ describe("ThreadMutationGateway direct agent control", () => {
       source: {
         kind: "agent_control",
         expectedThreadRevision: 7,
+        resolvedDeliveryMode: "submit",
         initiatingAgentThreadId: "controller-thread",
       },
       now: 1_800_000_000_000,
@@ -746,6 +776,7 @@ describe("ThreadMutationGateway direct agent control", () => {
         source: {
           kind: "agent_control",
           expectedThreadRevision: 7,
+          resolvedDeliveryMode: "submit",
           initiatingAgentThreadId: "controller-thread",
           completionCallback: {
             id: result.callbackId,
@@ -790,43 +821,98 @@ describe("ThreadMutationGateway direct agent control", () => {
     },
   );
 
-  it("serializes competing direct admissions through the target mailbox", async () => {
-    const subject = fixture({ runState: "idle" });
-    const admitted = deferred<{
-      item: {
-        id: string;
-        mutationId: string;
-        resolvedDeliveryMode: "queue";
-        createdAt: number;
-      };
-      replayed: boolean;
-    }>();
-    subject.enqueue.mockImplementationOnce(() => admitted.promise);
+  it.each([
+    {mode: "steer" as const, target: "turn" as const},
+    {mode: "steer" as const, target: "conversation" as const},
+    {mode: "queue" as const, target: "turn" as const},
+  ])("adopts the receiving thread preference while running: $mode ($target)", async ({mode, target}) => {
+    const subject = fixture({runState: "running", deliveryMode: mode, deliveryPreference: mode,
+      steerTargetKind: target, activeTurnId: "turn-in-progress"});
+    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+    expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({source: expect.objectContaining({
+      resolvedDeliveryMode: mode,
+      ...(mode === "steer" ? {resolvedSteerTarget: target === "turn"
+        ? {kind: "turn", turnId: "turn-in-progress"} : {kind: "conversation"}} : {}),
+    })}));
+  });
 
-    const first = send(subject, "agent-send-first");
-    const second = send(subject, "agent-send-second");
-    await vi.waitFor(() => expect(subject.enqueue).toHaveBeenCalledOnce());
-    subject.setTimeline("running", "turn-from-first-send");
-    admitted.resolve({
-      item: {
-        id: "first-input",
-        mutationId: "agent-send-first",
-        resolvedDeliveryMode: "queue",
-        createdAt: 1_800_000_000_000,
-      },
-      replayed: false,
-    });
+  it("queues when Steer is unsupported and behind earlier idle work", async () => {
+    for (const options of [{runState: "running" as const, deliveryMode: "queue" as const}, {runState: "idle" as const, activeQueuedInput: true}]) {
+      const subject = fixture(options);
+      await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+      expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
+        source: expect.objectContaining({resolvedDeliveryMode: "queue"}),
+      }));
+    }
+  });
 
-    await expect(first).resolves.toEqual({
-      status: "delivery_accepted",
-      operationId: "agent-send-first",
+  it.each(["starting", "stopping"] as const)("preserves input in the durable queue while %s", async runState => {
+    const subject = fixture({runState, deliveryMode: "steer", deliveryPreference: "steer", deliveryAvailable: false});
+    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+    expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
+      source: expect.objectContaining({resolvedDeliveryMode: "queue"}),
+    }));
+  });
+
+  it("captures the current steering target when the same owner advances its projection during admission", async () => {
+    const beforeRuntimeCommit = vi.fn();
+    const subject = fixture({runState: "running", activeTurnId: "earlier-turn", deliveryMode: "steer", beforeRuntimeCommit});
+    beforeRuntimeCommit.mockImplementationOnce(() => subject.setTimeline("running", "current-turn"));
+    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+    expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
+      source: expect.objectContaining({resolvedDeliveryMode: "steer", resolvedSteerTarget: {kind: "turn", turnId: "current-turn"}}),
+    }));
+  });
+
+  it("keeps the admission fenced when its execution owner is replaced", async () => {
+    const subject = fixture({runState: "running", deliveryMode: "steer"});
+    const observed = subject.gateway.input.actors.observeInputRuntime(scope, "target-thread")!;
+    vi.spyOn(subject.gateway.input.actors, "observeInputRuntime")
+      .mockReturnValueOnce(observed)
+      .mockReturnValue({...observed, ownerGeneration: "replacement-owner"});
+    await expect(send(subject)).rejects.toMatchObject({code: "runtime_unavailable", retryable: true});
+    expect(subject.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on a starting recipient whose current provider cannot submit", async () => {
+    const subject = fixture({runState: "starting", deliveryMode: "queue"});
+    const observed = subject.gateway.input.actors.observeInputRuntime(scope, "target-thread")!;
+    vi.spyOn(subject.gateway.input.actors, "observeInputRuntime").mockReturnValue({
+      ...observed, backendCapabilities: {...observed.backendCapabilities, deliveryModes: []},
     });
-    await expect(second).rejects.toMatchObject({ code: "invalid_transition" });
-    expect(subject.enqueue).toHaveBeenCalledOnce();
+    await expect(send(subject)).rejects.toMatchObject({code: "invalid_transition"});
+    expect(subject.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("waits for a creation to bind, then queues once behind the running first turn", async () => {
+    vi.useFakeTimers();
+    try {
+      const subject = fixture({runState: "running", deliveryMode: "queue", backingState: "creating"});
+      const delivery = send(subject);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(subject.enqueue).not.toHaveBeenCalled();
+      subject.setBackingState("bound");
+      await vi.runAllTimersAsync();
+      await expect(delivery).resolves.toMatchObject({status: "delivery_accepted"});
+      expect(subject.enqueue).toHaveBeenCalledOnce();
+      expect(subject.startAgentControlFirstSend).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("bounds the wait for creation without resuming its provider operation", async () => {
+    vi.useFakeTimers();
+    try {
+      const subject = fixture({backingState: "creating"});
+      const outcome = expect(send(subject)).rejects.toMatchObject({code: "runtime_unavailable", retryable: true});
+      await vi.runAllTimersAsync();
+      await outcome;
+      expect(subject.recoverActiveFirstSend).not.toHaveBeenCalled();
+      expect(subject.startAgentControlFirstSend).not.toHaveBeenCalled();
+      expect(subject.enqueue).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
   it.each([
-    ["running target", { runState: "running" as const }],
     ["disconnected target", { runState: "disconnected" as const }],
     ["reconciling target", { runState: "reconciling" as const }],
     [
@@ -836,10 +922,6 @@ describe("ThreadMutationGateway direct agent control", () => {
     [
       "unavailable target",
       { runState: "idle" as const, threadAvailability: "unavailable" as const },
-    ],
-    [
-      "active durable input",
-      { runState: "idle" as const, activeQueuedInput: true },
     ],
   ])("rejects a %s before adding another input", async (_label, options) => {
     const subject = fixture(options);
@@ -861,6 +943,7 @@ describe("ThreadMutationGateway direct agent control", () => {
       "target-thread",
       {
         initiatingAgentThreadId: "controller-thread",
+        assertAdmission: expect.any(Function),
         prompt: "Continue independently.",
         mutationId: "agent-send-1",
         expectedThreadRevision: 7,
@@ -893,6 +976,7 @@ describe("ThreadMutationGateway direct agent control", () => {
       source: {
         kind: "principal_client_control",
         expectedThreadRevision: 7,
+        resolvedDeliveryMode: "submit",
         initiatingToolClientId: "client-1",
       },
       now: 1_800_000_000_000,
@@ -914,6 +998,7 @@ describe("ThreadMutationGateway direct agent control", () => {
       "target-thread",
       {
         initiatingToolClientId: "client-1",
+        assertAdmission: expect.any(Function),
         prompt: "First external input.",
         mutationId: "client-first-send",
         expectedThreadRevision: 7,

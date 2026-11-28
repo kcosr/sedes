@@ -58,7 +58,7 @@ test("desktop voice receives policy and notifications through the packaged-clien
   const policy = notificationPolicySchema.parse({ generation: 1, settings: { enabled: true, silenced: false, revision: 0,
     assistantResultPhases: ["final"], scriptPath: "", arguments: [], timeoutSeconds: 30, delivery: defaultNotificationDelivery() } });
   const notification = voiceNotificationSchema.parse({ generation: 1, sourceEventId: "cors-notice", voice: "speak", payload: {
-    schemaVersion: 5, notificationId: "cors-notice", event: "notification.test", occurredAt: new Date().toISOString(),
+    schemaVersion: 6, notificationId: "cors-notice", event: "notification.test", occurredAt: new Date().toISOString(),
     title: "Test", message: "Cross-origin voice notification.",
   } });
   const config: AppConfig = { authenticationRequired: true, clientResponseCompression: true, experimentalUsageEnabled: false,

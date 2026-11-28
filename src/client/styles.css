@@ -5698,6 +5698,11 @@ textarea:disabled {
 .turn-failure-details summary { cursor: pointer; }
 .turn-failure-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* Keep the transcript's scroll geometry until the saved view resolves. */
+[data-summary-hydrating] > [data-item-kind="assistant_message"]:not([data-question-disclosure]) { visibility: hidden; }
+.turn-summary-copy .message-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.turn-notify-feedback { font-size: var(--text-meta); overflow-wrap: anywhere; }
+
 .turn-fork-footer {
   display: flex;
   min-height: 38px;
@@ -5868,6 +5873,7 @@ textarea:disabled {
   margin: 14px 0 4px auto;
 }
 
+.turn-summary-toggle[aria-pressed="true"],
 .turn-bookmark-toggle[aria-pressed="true"] {
   background: color-mix(in oklch, var(--primary), var(--background) 88%);
   color: var(--primary);

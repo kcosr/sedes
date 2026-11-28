@@ -15,7 +15,7 @@ import { DirectInputRepository } from "../db/repositories/direct-input-repositor
 import { PageRepository } from "../db/repositories/page-repository.js";
 import { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
 import { ThreadActivityService } from "./thread-activity-service.js";
-import { directInputRuntimeReady, initialThreadSettingsReady } from "./thread-input-readiness.js";
+import { directInputRuntimeReady, initialThreadSettingsReady, queueableRunState } from "./thread-input-readiness.js";
 import type {
   ThreadDeliveryMutationResult,
   ThreadApplicationMutationResult,
@@ -40,7 +40,7 @@ import type {
   ThreadRuntimeCoordinator,
 } from "../events/thread-runtime-coordinator.js";
 import type { QueuedInputDispatcher } from "./queued-input-dispatcher.js";
-import type { ConversationLifecycleService } from "./conversation-lifecycle-service.js";
+import type { ConversationLifecycleService, FirstSendResult } from "./conversation-lifecycle-service.js";
 import type { ThreadForkService } from "./thread-fork-service.js";
 import type { QueuedInputConversationGateway } from "./queued-input-conversation-gateway.js";
 import type {
@@ -69,6 +69,7 @@ import {
 /** Rolls back a first-send reservation whose validated revision moved before commit. */
 class FirstSendRevisionChanged extends Error {}
 const FIRST_SEND_VALIDATION_ATTEMPTS = 3;
+const RECIPIENT_CREATION_RECHECK_MS = [100, 250, 500, 1_000];
 
 /**
  * Admission blocked only by a transitional state (starting work, an in-place
@@ -311,6 +312,14 @@ function validateStagedSetting(
  * always enter the durable queue. Steer intents retain their exact active-turn
  * target and cross the provider boundary later under dispatcher ownership.
  */
+export interface RecipientInputDelivery {
+  readonly expectedThreadRevision: number;
+  readonly resolvedDeliveryMode: "submit" | "steer" | "queue";
+  readonly resolvedSteerTarget?: SteerTarget;
+}
+
+export type RecipientInputReplay<T> = { result: T } | { resumeFirstSend: () => Promise<T> };
+
 export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   readonly #mailboxes = new Map<string, SerializedMailbox>();
   readonly #interruptDeadlines = new Map<string, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>();
@@ -622,32 +631,201 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     });
   }
 
-  /**
-   * Admits an agent-originated user message without reading or mutating the
-   * independently owned browser composer draft. It shares this gateway's
-   * per-target mailbox with browser mutations, so concurrent sends cannot
-   * both win the same idle/revision fence.
-   */
-  sendDirect(
+  /** Serialize a server-chosen delivery with the receiving thread's other admissions.
+   * The caller binds its receipt and input inside enqueue or first-send preparation. */
+  admitRecipientInput<T>(
     scope: RequestScope,
-    input: {
-      readonly initiator: ToolInitiator;
-      readonly targetThreadId: string;
-      readonly message: string;
-      readonly callback?: boolean;
-      readonly mutationId: string;
-    },
-  ): Promise<AgentThreadDirectSendResult> {
-    if (this.#closing) {
-      return Promise.reject(new Error("thread_mutation_gateway_closed"));
-    }
-    const key = operationKey(scope, input.targetThreadId);
+    threadId: string,
+    admission: { replay: () => RecipientInputReplay<T> | undefined } & ({ replayOnly: true } | {
+      replayOnly?: false;
+      firstSend: (expectedThreadRevision: number, assertAdmission: () => void) => Promise<T>;
+      enqueue: (delivery: RecipientInputDelivery) => T;
+    }),
+  ): Promise<T> {
+    if (this.#closing) return Promise.reject(new Error("thread_mutation_gateway_closed"));
+    const key = operationKey(scope, threadId);
     let mailbox = this.#mailboxes.get(key);
-    if (!mailbox) {
-      mailbox = new SerializedMailbox();
-      this.#mailboxes.set(key, mailbox);
+    if (!mailbox) { mailbox = new SerializedMailbox(); this.#mailboxes.set(key, mailbox); }
+    return mailbox.enqueue(async () => {
+      const replay = admission.replay();
+      if (replay) {
+        if ("result" in replay) return replay.result;
+        try {
+          return await replay.resumeFirstSend();
+        } finally {
+          this.#publishDirectAdmission(scope, threadId, true);
+        }
+      }
+      if (admission.replayOnly) throw new DomainError("not_found", "The recipient delivery receipt no longer exists.");
+      const validate = () => {
+        const {thread, inventory} = this.input.inventory.getThread(scope, threadId);
+        this.input.inventory.assertWorkspaceActive(scope, thread.workspaceId);
+        if (thread.availability !== "available" || inventory.inventoryState === "archived" ||
+            inventory.inventoryState === "snoozed") {
+          throw new DomainError("invalid_transition", "Input cannot be delivered in the current thread state.");
+        }
+        if (this.#uncertainQueueHead(scope, threadId) || this.input.operations.findUncertainThreadOperation(scope, threadId) ||
+            this.input.operations.hasPendingMaterializationDraftSteer(scope, threadId)) {
+          throw new DomainError("operation_outcome_uncertain", "Resolve the pending thread operation before sending new input.");
+        }
+        return thread.revision;
+      };
+      const revision = validate();
+      let target = this.input.bindings.getTarget(scope, threadId);
+      if (target.backingState === "creating") {
+        // A first send or fork admitted outside this mailbox can still be binding
+        // the recipient. Observe that operation without driving its provider effects.
+        for (const delay of RECIPIENT_CREATION_RECHECK_MS) {
+          await new Promise<void>(resolve => setTimeout(resolve, delay));
+          target = this.input.bindings.getTarget(scope, threadId);
+          if (target.backingState !== "creating") break;
+        }
+        if (target.backingState === "creating") throw transientAdmission("The recipient is still being created.");
+        if (target.backingState === "unbound") throw transientAdmission("The recipient's creation did not complete.");
+      }
+      if (target.backingState === "unbound") {
+        const presentation = await this.input.presentation.read(scope, threadId);
+        if (presentation.interactionMode !== "interactive" || !initialThreadSettingsReady(presentation)) {
+          throw new DomainError("invalid_transition", "Choose a writable, input-ready recipient thread.");
+        }
+        const result = await admission.firstSend(revision, () => {
+          if (validate() !== revision) throw new DomainError("conflict", "The recipient changed before first-send admission.");
+        });
+        this.#publishDirectAdmission(scope, threadId, true);
+        return result;
+      }
+      if (target.backingState !== "bound") {
+        throw new DomainError("invalid_transition", "The recipient requires recovery before it can accept input.");
+      }
+      const runtime = await this.#acquireActiveWorkspaceRuntime(scope, threadId);
+      try {
+        const ownerGeneration = this.input.actors.observeInputRuntime(scope, threadId)?.ownerGeneration;
+        const result = await this.input.runtimes.commitWithRuntimesObserved(scope, [threadId], () =>
+          this.input.bindings.database.transaction(() => {
+            const expectedThreadRevision = validate();
+            const observed = this.input.actors.observeInputRuntime(scope, threadId);
+            if (!ownerGeneration || observed?.ownerGeneration !== ownerGeneration || !observed.authoritative) {
+              throw transientAdmission("The recipient runtime authority changed.");
+            }
+            const { runState, settled, activeTurnId } = observed;
+            if (!settled && !queueableRunState(runState)) {
+              throw new DomainError("invalid_transition", "The recipient cannot accept queued input in its current state.");
+            }
+            // The hub publishes availability asynchronously. During a turn transition
+            // its controls can still describe the previous run state. Use its thread
+            // settings with the current owner's capabilities and the durable gates above.
+            const snapshot = runtime.hub.snapshot;
+            if (!snapshot || snapshot.capabilities.interactionMode !== "interactive" ||
+                !initialThreadSettingsReady({settingDescriptors: snapshot.capabilities.settings, settings: snapshot.settings})) {
+              throw new DomainError("invalid_transition", "Choose a writable, input-ready recipient thread.");
+            }
+            const backend = observed.backendCapabilities;
+            const preferred = this.input.inventory.getDeliveryPreference(scope, threadId);
+            let resolvedSteerTarget: SteerTarget | undefined;
+            if (runState === "running" && preferred.mode === "steer" && backend.deliveryModes.includes("steer") &&
+                !snapshot.recovery && observed.blockingInteractionIds.length === 0 &&
+                !new QueuedInputRepository(this.input.bindings.database).hasSteerBlockingInput(scope, threadId)) {
+              if (backend.steerTarget === "conversation") resolvedSteerTarget = {kind: "conversation"};
+              else if (backend.steerTarget === "turn" && activeTurnId) resolvedSteerTarget = {kind: "turn", turnId: activeTurnId};
+            }
+            if (!resolvedSteerTarget && !backend.deliveryModes.includes("submit")) {
+              throw new DomainError("invalid_transition", "This recipient does not support queued or new-turn input.");
+            }
+            const resolvedDeliveryMode = resolvedSteerTarget ? "steer" :
+              settled && !this.#hasActiveQueuedInput(scope, threadId) ? "submit" : "queue";
+            return admission.enqueue({ expectedThreadRevision, resolvedDeliveryMode, ...(resolvedSteerTarget ? {resolvedSteerTarget} : {}) });
+          })(),
+        );
+        this.#ownDetachedPublication(() => this.input.queue.dispatchAdmitted(scope, threadId));
+        this.#publishDirectAdmission(scope, threadId, false);
+        return result;
+      } finally { runtime.release(); }
+    });
+  }
+
+  async sendDirect(scope: RequestScope, input: {
+    readonly initiator: ToolInitiator;
+    readonly targetThreadId: string;
+    readonly message: string;
+    readonly callback?: boolean;
+    readonly mutationId: string;
+  }): Promise<AgentThreadDirectSendResult> {
+    const { initiator, targetThreadId, mutationId } = input;
+    if (initiator.kind === "thread_agent") {
+      const source = this.input.inventory.getThread(scope, initiator.sourceThreadId).thread;
+      this.input.inventory.assertWorkspaceActive(scope, source.workspaceId);
     }
-    return mailbox.enqueue(() => this.#sendDirect(scope, input));
+    if (input.callback && (initiator.kind !== "thread_agent" || initiator.sourceThreadId === targetThreadId)) {
+      throw new DomainError("invalid_transition", "A completion callback requires another calling thread.");
+    }
+    if (!hasDeliverableComposerInput({text: input.message, contextExcerpts: []})) {
+      throw new DomainError("invalid_transition", "The agent-control message is empty.");
+    }
+    const caller = input.callback && initiator.kind === "thread_agent" ? initiator.sourceThreadId : undefined;
+    let callbackId: string | undefined;
+    const accepted = (): AgentThreadDirectSendResult => ({
+      status: "delivery_accepted", operationId: mutationId, ...(callbackId ? {callbackId} : {}),
+    });
+    const callbackRegistration = () => caller && callbackId
+      ? { completionCallback: { id: callbackId, callerThreadId: caller } } : {};
+    const firstSendResult = (result: FirstSendResult): AgentThreadDirectSendResult => {
+      if (result.status === "recovery_required") {
+        return { ...accepted(), status: "recovery_required", retryable: result.retryable };
+      }
+      if (result.status === "aborted") {
+        if (callbackId) this.#callbacks.cancelRegistered(scope, callbackId, {
+          cancelledAt: this.#now(), reason: "The target send aborted before authoritative acceptance.",
+          cancellationMutationId: `${callbackId}:target_send_aborted`,
+        });
+        return {status: "aborted", operationId: mutationId};
+      }
+      return accepted();
+    };
+    const content = {prompt: input.message, mutationId};
+    return this.admitRecipientInput<AgentThreadDirectSendResult>(scope, targetThreadId, {
+      replay: () => {
+        const existingCallback = this.#callbacks.findForTargetOperation(scope, targetThreadId, mutationId);
+        if (existingCallback && existingCallback.callerThreadId !== caller) {
+          throw new DomainError("conflict", "The send operation callback preference changed.");
+        }
+        callbackId = caller ? existingCallback?.id ?? randomUUID() : undefined;
+        const queued = this.input.queue.findAdmittedInput(scope, targetThreadId, mutationId);
+        if (queued) {
+          if (queued.text !== input.message || queued.initiatingAgentThreadId !== (initiator.kind === "thread_agent" ? initiator.sourceThreadId : null) ||
+              queued.initiatingToolClientId !== (initiator.kind === "principal_client" ? initiator.clientId : null) ||
+              (existingCallback?.callerThreadId ?? undefined) !== caller) {
+            throw new DomainError("conflict", "The tool-control mutation ID was reused with different input.");
+          }
+          return { result: accepted() };
+        }
+        const replay = this.input.lifecycle.toolFirstSendReplay(scope, targetThreadId, initiator.kind === "thread_agent"
+          ? {...content, sourceKind: "agent_control", initiatingAgentThreadId: initiator.sourceThreadId, ...callbackRegistration()}
+          : {...content, sourceKind: "principal_client", initiatingToolClientId: initiator.clientId});
+        if (replay) return "result" in replay ? { result: firstSendResult(replay.result) } :
+          { resumeFirstSend: async () => firstSendResult(await replay.resumeFirstSend()) };
+        return undefined;
+      },
+      firstSend: async (expectedThreadRevision, assertAdmission) => {
+        const common = {...content, expectedThreadRevision, assertAdmission};
+        const result = initiator.kind === "thread_agent"
+          ? await this.input.lifecycle.startAgentControlFirstSend(scope, targetThreadId, {
+              ...common, initiatingAgentThreadId: initiator.sourceThreadId, ...callbackRegistration(),
+            })
+          : await this.input.lifecycle.startPrincipalClientFirstSend(scope, targetThreadId, {...common, initiatingToolClientId: initiator.clientId});
+        return firstSendResult(result);
+      },
+      enqueue: delivery => {
+        this.input.queue.enqueueAdmitted(scope, targetThreadId, {
+          mutationId, text: input.message, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          source: initiator.kind === "thread_agent"
+            ? {...delivery, kind: "agent_control", initiatingAgentThreadId: initiator.sourceThreadId,
+               ...callbackRegistration()}
+            : {...delivery, kind: "principal_client_control", initiatingToolClientId: initiator.clientId},
+          now: this.#now(),
+        });
+        return accepted();
+      },
+    });
   }
 
   recoverThread(
@@ -1040,262 +1218,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     return this.#perform(scope, applicationThreadId, operation);
   }
 
-  async #sendDirect(
-    scope: RequestScope,
-    input: {
-      readonly initiator: ToolInitiator;
-      readonly targetThreadId: string;
-      readonly message: string;
-      readonly callback?: boolean;
-      readonly mutationId: string;
-    },
-  ): Promise<AgentThreadDirectSendResult> {
-    // Resolve durable caller provenance through the server-derived scope. A
-    // caller cannot smuggle browser-selected ownership into this boundary.
-    if (input.initiator.kind === "thread_agent") {
-      const source = this.input.inventory.getThread(scope, input.initiator.sourceThreadId).thread;
-      this.input.inventory.assertWorkspaceActive(scope, source.workspaceId);
-    }
-    const aggregate = this.input.inventory.getThread(
-      scope,
-      input.targetThreadId,
-    );
-    this.input.inventory.assertWorkspaceActive(scope, aggregate.thread.workspaceId);
-    const target = this.input.bindings.getTarget(scope, input.targetThreadId);
-    if (input.callback === true && input.initiator.kind !== "thread_agent") {
-      throw new DomainError(
-        "invalid_transition",
-        "Completion callbacks are available only to thread-agent callers.",
-      );
-    }
-    if (
-      input.callback === true &&
-      input.initiator.kind === "thread_agent" &&
-      input.initiator.sourceThreadId === input.targetThreadId
-    ) {
-      throw new DomainError(
-        "invalid_transition",
-        "A thread cannot register a completion callback to itself.",
-      );
-    }
-    if (
-      !hasDeliverableComposerInput({
-        text: input.message,
-        contextExcerpts: [],
-      })
-    ) {
-      throw new DomainError(
-        "invalid_transition",
-        "The agent-control message is empty.",
-      );
-    }
-    if (
-      aggregate.thread.availability !== "available" ||
-      aggregate.inventory.inventoryState === "archived" ||
-      aggregate.inventory.inventoryState === "snoozed"
-    ) {
-      throw new DomainError(
-        "invalid_transition",
-        "Input cannot be delivered in the current thread state.",
-      );
-    }
-    if (
-      this.input.operations.findUncertainThreadOperation(
-        scope,
-        input.targetThreadId,
-      ) ||
-      this.input.operations.hasPendingMaterializationSteer(
-        scope,
-        input.targetThreadId,
-      ) ||
-      this.#hasActiveQueuedInput(scope, input.targetThreadId)
-    ) {
-      throw new DomainError(
-        "invalid_transition",
-        "The target thread has pending or recovery-required work.",
-      );
-    }
-    const existingCallback = this.#callbacks.findForTargetOperation(
-      scope,
-      input.targetThreadId,
-      input.mutationId,
-    );
-    const callbackCallerThreadId =
-      input.callback === true && input.initiator.kind === "thread_agent"
-        ? input.initiator.sourceThreadId
-        : undefined;
-    let callbackId: string | undefined;
-    if (callbackCallerThreadId !== undefined) {
-      if (
-        existingCallback !== undefined &&
-        existingCallback.callerThreadId !== callbackCallerThreadId
-      ) {
-        throw new DomainError(
-          "conflict",
-          "The send operation already has a different completion callback.",
-        );
-      }
-      callbackId = existingCallback?.id ?? randomUUID();
-    } else if (existingCallback !== undefined) {
-      throw new DomainError(
-        "conflict",
-        "The send operation callback preference does not match its durable registration.",
-      );
-    }
-    if (target.backingState === "unbound") {
-      const common = {
-        prompt: input.message,
-        mutationId: input.mutationId,
-        expectedThreadRevision: aggregate.thread.revision,
-      };
-      const result =
-        input.initiator.kind === "thread_agent"
-          ? await this.input.lifecycle.startAgentControlFirstSend(
-              scope,
-              input.targetThreadId,
-              {
-                ...common,
-                initiatingAgentThreadId: input.initiator.sourceThreadId,
-                ...(callbackId === undefined
-                  ? {}
-                  : {
-                      completionCallback: {
-                        id: callbackId,
-                        callerThreadId: input.initiator.sourceThreadId,
-                      },
-                    }),
-              },
-            )
-          : await this.input.lifecycle.startPrincipalClientFirstSend(
-              scope,
-              input.targetThreadId,
-              {
-                ...common,
-                initiatingToolClientId: input.initiator.clientId,
-              },
-            );
-      if (result.status === "recovery_required") {
-        await this.#publishThreadSnapshot(scope, input.targetThreadId);
-        await this.#changed(scope, input.targetThreadId);
-        return {
-          status: "recovery_required",
-          operationId: input.mutationId,
-          retryable: result.retryable,
-          ...(callbackId === undefined ? {} : { callbackId }),
-        };
-      }
-      if (result.status === "aborted") {
-        if (callbackId !== undefined) {
-          this.#callbacks.cancelRegistered(scope, callbackId, {
-            cancelledAt: this.#now(),
-            reason: "The target send aborted before authoritative acceptance.",
-            cancellationMutationId: `${callbackId}:target_send_aborted`,
-          });
-        }
-        await this.#publishThreadSnapshot(scope, input.targetThreadId);
-        await this.#changed(scope, input.targetThreadId);
-        return { status: "aborted", operationId: input.mutationId };
-      }
-      this.#ownDetachedPublication(async () => {
-        let runtime: AcquiredThreadRuntime | undefined;
-        try {
-          // First-send lifecycle owns the provisional backend identity through
-          // durable acceptance. Once bound, immediately establish the ordinary
-          // runtime owner so an unselected agent-created thread publishes its
-          // live run state through the application-wide activity stream. This
-          // continuation is owned but detached because observation must not
-          // delay the already-authoritative accepted delivery receipt.
-          runtime = await this.#acquireActiveWorkspaceRuntime(
-            scope,
-            input.targetThreadId,
-          );
-        } catch (error) {
-          // The durable snapshot/application publication can still converge
-          // the bound inventory even if live runtime observation is currently
-          // unavailable.
-          this.#reportPublicationError(error);
-        }
-        try {
-          await this.#publishThreadSnapshot(scope, input.targetThreadId);
-          await this.#changed(scope, input.targetThreadId);
-        } finally {
-          // Keep the runtime loaded until the application summary has captured
-          // the actor state. Active actors then retain themselves until their
-          // terminal run-state publication and normal retention cleanup.
-          runtime?.release();
-        }
-      });
-      return {
-        status: "delivery_accepted",
-        operationId: input.mutationId,
-        ...(callbackId === undefined ? {} : { callbackId }),
-      };
-    }
-    if (target.backingState !== "bound") {
-      throw new DomainError(
-        "invalid_transition",
-        "The target thread is being created or requires recovery.",
-      );
-    }
-    const runtime = await this.#acquireActiveWorkspaceRuntime(
-      scope,
-      input.targetThreadId,
-    );
-    try {
-      const submit = runtime.hub.snapshot?.capabilities.deliveryModes.find(
-        ({ id }) => id === "submit",
-      );
-      if (
-        (runtime.actor.timeline.runState !== "idle" &&
-          runtime.actor.timeline.runState !== "failed") ||
-        !submit?.available
-      ) {
-        throw new DomainError(
-          "invalid_transition",
-          submit?.unavailableReason?.text ??
-            "Send is available only while the target thread is idle.",
-        );
-      }
-    } finally {
-      runtime.release();
-    }
-    const queued = await this.input.queue.enqueue(scope, input.targetThreadId, {
-      mutationId: input.mutationId,
-      text: input.message,
-      contextExcerpts: [],
-      attachmentIds: [],
-      taskReferences: [],
-      source:
-        input.initiator.kind === "thread_agent"
-          ? {
-              kind: "agent_control",
-              expectedThreadRevision: aggregate.thread.revision,
-              initiatingAgentThreadId: input.initiator.sourceThreadId,
-              ...(callbackId === undefined
-                ? {}
-                : {
-                    completionCallback: {
-                      id: callbackId,
-                      callerThreadId: input.initiator.sourceThreadId,
-                    },
-                  }),
-            }
-          : {
-              kind: "principal_client_control",
-              expectedThreadRevision: aggregate.thread.revision,
-              initiatingToolClientId: input.initiator.clientId,
-            },
-      now: this.#now(),
-    });
-    await this.#publishThreadSnapshot(scope, input.targetThreadId);
-    await this.#changed(scope, input.targetThreadId);
-    return {
-      status: "delivery_accepted",
-      operationId: queued.item.mutationId,
-      ...(callbackId === undefined ? {} : { callbackId }),
-    };
-  }
-
   async #cancelQueuedInput(
     scope: RequestScope,
     applicationThreadId: string,
@@ -1662,6 +1584,16 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     });
   }
 
+  #uncertainQueueHead(scope: RequestScope, applicationThreadId: string) {
+    return this.input.operations.database.prepare(`
+        SELECT id FROM queued_inputs
+        WHERE tenant_id = ? AND owner_principal_id = ?
+          AND application_thread_id = ? AND state = 'uncertain'
+        ORDER BY sequence LIMIT 1
+      `).get(scope.tenantId, scope.principalId, applicationThreadId) as
+        { readonly id: string } | undefined;
+  }
+
   async #recoverCurrent(
     scope: RequestScope,
     applicationThreadId: string,
@@ -1672,13 +1604,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       applicationThreadId,
     );
     if (!unresolved) {
-      const queued = this.input.operations.database.prepare(`
-        SELECT id FROM queued_inputs
-        WHERE tenant_id = ? AND owner_principal_id = ?
-          AND application_thread_id = ? AND state = 'uncertain'
-        ORDER BY sequence LIMIT 1
-      `).get(scope.tenantId, scope.principalId, applicationThreadId) as
-        { readonly id: string } | undefined;
+      const queued = this.#uncertainQueueHead(scope, applicationThreadId);
       if (queued) {
         const result = await this.input.queue.reconcileUncertain(
           scope, applicationThreadId, queued.id,
@@ -1957,6 +1883,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         "Input cannot be delivered in the current thread state.",
       );
     }
+    if (operation.expectedDeliveryPreferenceRevision !== undefined &&
+        this.input.inventory.getDeliveryPreference(scope, applicationThreadId).revision !== operation.expectedDeliveryPreferenceRevision) {
+      throw new DomainError("conflict", "The thread delivery preference changed. Review the current mode before sending.");
+    }
     if (target.backingState === "unbound") {
       return this.#firstSend(scope, applicationThreadId, operation);
     }
@@ -2075,6 +2005,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     const enqueueStart = Date.now();
     const sourceFence = {
       kind: "composer" as const,
+      ...(operation.expectedDeliveryPreferenceRevision !== undefined
+        ? {expectedDeliveryPreferenceRevision: operation.expectedDeliveryPreferenceRevision} : {}),
       expectedThreadRevision: operation.expectedThreadRevision,
       expectedDraftRevision: operation.expectedDraftRevision,
     };

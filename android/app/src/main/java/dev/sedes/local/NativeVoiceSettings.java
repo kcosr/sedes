@@ -7,17 +7,17 @@ import org.json.JSONObject;
 
 /** One canonical settings contract, owned by native code and updated by revision. */
 final class NativeVoiceSettings {
-    static final String[] FIELDS = { "audioMode", "speechContent", "autoListen", "keepListeningByDefault", "ignoreOtherDevices", "cleanSpeechText", "announceRecordingThread",
+    static final String[] FIELDS = { "audioMode", "announceEvents", "readAloud", "autoListen", "keepListeningByDefault", "ignoreOtherDevices", "cleanSpeechText", "announceRecordingThread",
         "speechProvider", "speechEndpoint", "sttModel", "ttsModel", "ttsVoice", "ttsSpeed", "speechTextLimit", "voiceThreadId", "voiceThreadTitle", "pinDefaultVoiceThread", "onlyVoiceThread", "followComposerMode",
         "inputDevice", "recognitionStartTimeoutMs", "recognitionCompletionTimeoutMs", "recognitionResultTimeoutMs", "recognitionEndSilenceMs", "longDictationTimeoutMs",
         "recognizeStopCommand", "recognitionCues", "cueGain", "startupPreRollMs", "ttsGain", "headsetControls" };
     /**
      * Stored records carry this explicit schema version and validate strictly against it. Adding, removing or changing a
-     * field bumps the version. Obsolete records are rejected rather than migrated; there is no silent
+     * field bumps the version. The store explicitly upgrades valid version 9 records; there is no silent
      * aliasing or tolerance of missing fields. A record that fails validation is quarantined by the runtime and replaced
      * with defaults, so an unreadable or newer record cannot block voice.
      */
-    static final int RECORD_VERSION = 9;
+    static final int RECORD_VERSION = 10;
     static final String OPENAI_ENDPOINT = "https://api.openai.com/v1";
     final long revision;
     final JSONObject value;
@@ -29,7 +29,7 @@ final class NativeVoiceSettings {
     }
     static NativeVoiceSettings defaults() {
         return new NativeVoiceSettings(0, NativeVoiceJson.object(
-            "audioMode", "off", "autoListen", true, "keepListeningByDefault", false, "ignoreOtherDevices", true, "speechContent", "both", "cleanSpeechText", true, "announceRecordingThread", false,
+            "audioMode", "off", "autoListen", true, "keepListeningByDefault", false, "ignoreOtherDevices", true, "announceEvents", true, "readAloud", "messages", "cleanSpeechText", true, "announceRecordingThread", false,
             "speechProvider", "openai", "speechEndpoint", OPENAI_ENDPOINT, "sttModel", "gpt-live-transcribe",
             "ttsModel", "gpt-4o-mini-tts", "ttsVoice", "coral", "ttsSpeed", 1.0, "speechTextLimit", 4096, "voiceThreadId", null, "voiceThreadTitle", null,
             "pinDefaultVoiceThread", false, "onlyVoiceThread", false, "followComposerMode", false, "inputDevice", null,
@@ -70,9 +70,9 @@ final class NativeVoiceSettings {
         for (String key : FIELDS) if (!value.has(key)) throw new IllegalArgumentException("missing_" + key);
         String mode = NativeVoiceJson.string(value, "audioMode", 16);
         if (!mode.equals("off") && !mode.equals("input") && !mode.equals("speak")) throw new NativeVoiceJson.InvalidFieldException("audioMode");
-        String content = NativeVoiceJson.string(value, "speechContent", 16);
-        if (!content.equals("announcements") && !content.equals("messages") && !content.equals("both")) throw new NativeVoiceJson.InvalidFieldException("speechContent");
-        for (String key : new String[] { "autoListen", "keepListeningByDefault", "ignoreOtherDevices", "cleanSpeechText", "announceRecordingThread", "pinDefaultVoiceThread", "onlyVoiceThread",
+        String content = NativeVoiceJson.string(value, "readAloud", 16);
+        if (!content.equals("none") && !content.equals("messages") && !content.equals("summaries")) throw new NativeVoiceJson.InvalidFieldException("readAloud");
+        for (String key : new String[] { "announceEvents", "autoListen", "keepListeningByDefault", "ignoreOtherDevices", "cleanSpeechText", "announceRecordingThread", "pinDefaultVoiceThread", "onlyVoiceThread",
             "followComposerMode", "recognizeStopCommand", "recognitionCues", "headsetControls" }) NativeVoiceJson.bool(value, key);
         String provider = NativeVoiceJson.string(value, "speechProvider", 16);
         if (!provider.equals("openai") && !provider.equals("server")) throw new NativeVoiceJson.InvalidFieldException("speechProvider");

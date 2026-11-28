@@ -935,6 +935,7 @@ function applyIncremental(
         ),
       };
       break;
+    case "turn_summary_changed":
     case "questions_changed":
     case "notice":
     case "notice_dismissed":

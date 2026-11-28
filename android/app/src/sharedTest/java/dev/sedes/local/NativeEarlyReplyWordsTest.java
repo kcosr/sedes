@@ -16,7 +16,7 @@ public class NativeEarlyReplyWordsTest {
         InputStream input = getClass().getResourceAsStream("/early-reply-responsive.json");
         assertNotNull(input);
         NativeVoiceSettings settings = NativeVoiceSettings.defaults().patch(0,
-            NativeVoiceJson.object("audioMode", "speak", "speechContent", "messages", "cleanSpeechText", true));
+            NativeVoiceJson.object("audioMode", "speak", "announceEvents", false, "readAloud", "messages", "cleanSpeechText", true));
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
             JSONArray cases = new JSONArray(reader.lines().collect(Collectors.joining("\n")));
             for (int i = 0; i < cases.length(); i++) {

@@ -127,10 +127,10 @@ default location, remains visible as **needs attention** but is filtered from
 discovery and execution until the client is edited.
 
 Principal clients have no source thread or active-turn lease. They never see
-the source-only `agent.context` operation and cannot create or expand other
+the source-only `agent.context` or delivery-bound `turn.publish_summary` operation and cannot create or expand other
 Tool clients. Every other advertised operation uses the same canonical schema,
 effects, revisions, receipts, recovery, and provenance as its thread-agent
-counterpart. In particular, they may invoke `thread.send@2` only in its
+counterpart. In particular, they may invoke `thread.send@3` only in its
 fire-and-forget form: `callback: true` requires a trusted calling thread and is
 rejected when the caller is a principal Tool client.
 
@@ -573,11 +573,10 @@ failure, manual supersession, and expiry also prevent deferred actions.
 The notification SSE connection uses principal authentication independently of
 client-control registration, so control retries preserve healthy speech and
 policy delivery.
-Browser/Electron navigation works; voice,
-voice settings, and replay report unsupported with a successful no-op.
+Browser and Electron support navigation. Browser-only clients report voice controls and replay as unsupported. Android and Electron implement native voice controls.
 
 `client.replay_turn` queues one ended turn's reply for speech on the current
-client, as the turn footer's speaker does. Every input key is optional:
+client. It uses the server’s phase selection. The footer speaker uses the displayed Full or Summary variant. Every input key is optional:
 `{ clientId?, threadId?, turnId? }`. `threadId` defaults to the source thread
 and passes the normal thread authority checks. `turnId` is an application turn
 ID from `turns[].id` of `thread.messages`; it defaults to the thread's most
@@ -618,7 +617,9 @@ Non-failed results pass through unchanged; failed ones become errors:
 | Android | Session not started, speech not ready, or no binding | `noop`, `voice_not_ready` |
 | Android | Prepared text is empty | `failed`, `voice_reply_empty` |
 | Android | Replay doesn't fit the queue | `failed`, `voice_queue_full` |
-| Browser, Electron | Any | `noop`, `voice_unsupported` |
+| Electron | Replay succeeds | `accepted` |
+| Electron | Voice action unavailable | `failed`, `voice_action_unavailable` |
+| Browser | Any | `noop`, `voice_unsupported` |
 
 A failed client result from any client control is an `unavailable` error, or
 `conflict` for `settings_revision_conflict`, whose message keeps the reason:
@@ -1083,7 +1084,11 @@ Streaming partials and non-message activity are not returned, and text-final
 completion does not imply turn success or idleness. Continuation pages omit
 `activeTurn` and remain fixed to their settled-history snapshot.
 
-`thread.send@2` adds an optional Boolean `callback`. Omit it or set it to
+`thread.send@3` admits ordinary input on both idle and busy recipient threads. The server reads the recipient’s Steer/Queue preference. It uses Queue when current Steer authority is unavailable or an earlier input must go first. The caller never has to observe the recipient’s status.
+
+`turn.publish_summary` is a thread-agent tool. A recipient supplies the admitted delivery ID and a summary text or a `use_original` outcome. The grant is scoped to that recipient, principal and exact source turn. Only terminal turn notifications and manual footer sends can grant publication. A grant does not confer history access. An explicitly retried queued notification retains its original grant. A first send that aborts before provider acceptance revokes its grant and restores any preceding eligible delivery. An uncertain first send reports that recovery is required. Ordinary events sent to a thread never request a callback.
+
+`thread.send@3` accepts an optional Boolean `callback`. Omit it or set it to
 `false` for fire-and-forget delivery. A thread agent may set it to `true` when
 it needs the target operation's eventual result without polling. The send
 returns immediately with the admitted operation and callback IDs; it does not

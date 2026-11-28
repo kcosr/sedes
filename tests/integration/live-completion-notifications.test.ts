@@ -76,6 +76,7 @@ async function fixture(observeNotifications = true) {
     return publication;
   });
   notifications.update(harness.scope, {
+    recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
     enabled: true, scriptPath: "/test/notification-script", arguments: [], timeoutSeconds: 1,
     assistantResultPhases: ["unclassified"], delivery: scriptDelivery(["turn.completed"]), expectedRevision: 0,
   });

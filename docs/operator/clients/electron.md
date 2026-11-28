@@ -432,6 +432,8 @@ speech server; Sedes does not install speech models.
    Both modes support eligible **Auto-listen** follow-ups. Automatic notifications
    also require your Sedes **Settings → Notifications** policy to permit voice.
 
+In Speak mode, **Announce events** and **Read aloud** apply to the active desktop connection even when the conversation is closed. Choose **Summaries** to play a published summary. **Play response aloud** in the footer reads the displayed full reply or summary. See [summary playback](voice.md#replay-a-reply).
+
 Direct OpenAI needs outbound TCP 443 to `api.openai.com` for `/v1/models`,
 `/v1/audio/speech`, and the secure WebSocket at
 `/v1/realtime?intent=transcription`. Its model catalog is advisory; recording

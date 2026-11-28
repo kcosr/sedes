@@ -77,7 +77,8 @@ function fixture() {
   const enqueue = (threadId: string) => queue.enqueue(scope, threadId, {
     mutationId: randomUUID(), text: "Queued", contextExcerpts: [], attachmentIds: [], taskReferences: [],
     source: {
-      kind: "agent_control", initiatingAgentThreadId: threadId,
+      kind: "agent_control",
+      resolvedDeliveryMode: "queue", initiatingAgentThreadId: threadId,
       expectedThreadRevision: inventory.getThread(scope, threadId).thread.revision,
     },
     now: now(),

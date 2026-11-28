@@ -395,7 +395,7 @@ public class NativeVoiceStartupTest {
         Object navigation = new Object();
         JSONObject command = new JSONObject("{\"id\":\"action\",\"action\":\"switch_thread\",\"sourceThreadId\":\"source\",\"sourceTurnId\":\"turn\",\"replyEventId\":null,\"expiresAt\":120000}");
         queue.stage(command, navigation, false, 0);
-        queue.settle("action", NativeVoiceJson.nullableString(command, "replyEventId", 128), null, 120000);
+        queue.settle("action", "source", "turn", NativeVoiceJson.nullableString(command, "replyEventId", 128), null, 120000);
         assertEquals(1, queue.takeReady(1, true, "stream", false, null, null, navigation, id -> false).size());
     }
 

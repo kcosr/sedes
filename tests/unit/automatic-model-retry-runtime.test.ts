@@ -139,7 +139,7 @@ function fixture(options: { source?: "user" | "automation" | "agent_control"; fi
       bindings.bindDiscoveredConversation(current.scope, threadId, { backendConversationId: nativeId, now: Date.now() });
       const item = queue.enqueue(current.scope, threadId, {
         mutationId: operationId, text: "Original request", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: Date.now(),
-        source: automation ?? (callerThreadId ? { kind: "agent_control", expectedThreadRevision: revision(threadId), initiatingAgentThreadId: callerThreadId,
+        source: automation ?? (callerThreadId ? { kind: "agent_control", resolvedDeliveryMode: "queue", expectedThreadRevision: revision(threadId), initiatingAgentThreadId: callerThreadId,
           ...(completionCallback ? { completionCallback } : {}) }
           : { kind: "direct_input", expectedThreadRevision: revision(threadId), resolvedDeliveryMode: "submit" }),
       }).item;
@@ -342,6 +342,28 @@ describe("automatic retry runtime admission", () => {
     expect(f.queue.list(f.scope, f.threadId)).toEqual(targetInputs);
     expect(f.dispatchAdmitted).not.toHaveBeenCalled();
     expect(f.service.isPending(f.scope, f.threadId)).toBe(false);
+  });
+
+  it("retains routed recipient policy on ordinary retries and excludes uncorrelatable native resumes", async () => {
+    const f = fixture();
+    const operationId = randomUUID();
+    const input = f.queue.enqueue(f.scope, f.threadId, {
+      mutationId: operationId, text: "Routed notice", contextExcerpts: [], attachmentIds: [], taskReferences: [], now: Date.now(),
+      source: {kind:"thread_notification", resolvedDeliveryMode:"submit", expectedThreadRevision:f.revision(f.threadId),
+        inputOrigin:{kind:"thread_notification", deliveryId:operationId, sourceThreadId:randomUUID(),
+          sourceThreadLabel:{text:"Source"}, event:"turn.completed", automatic:true, allowRecipientVoice:false}},
+    }).item;
+    f.acceptQueued(f.threadId,input);
+    const failure = f.failAccepted(f.threadId,operationId);
+    f.service.onCompletion(f.scope,f.threadId,{...failure,nativeRecovery:true});
+    expect(f.service.isPending(f.scope,f.threadId)).toBe(false);
+    await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+    expect(f.recoverModelFailure).not.toHaveBeenCalled();
+    f.service.onCompletion(f.scope,f.threadId,failure);
+    await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+    expect(f.queue.list(f.scope,f.threadId).at(-1)).toMatchObject({
+      inputOrigin:{kind:"automatic_retry"}, automaticRetryRoutedPolicy:{quiet:true}, isUserInput:0,
+    });
   });
 
   it("preserves callback ownership when a failed submitted turn is eligible for native goal recovery", async () => {

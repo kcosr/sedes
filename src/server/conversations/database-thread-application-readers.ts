@@ -192,7 +192,9 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
       aggregate.thread.availability === "available" &&
       workspace.availability === "available" &&
       environmentAdmitsForegroundOperation(environment);
+    const deliveryPreference = this.#inventory.getDeliveryPreference(scope, applicationThreadId);
     const thread: InventoryThread = {
+      ...(deliveryPreference.revision > 0 ? { deliveryPreference } : {}),
       id: aggregate.thread.id,
       workspaceId: aggregate.thread.workspaceId,
       targetId: aggregate.thread.connectionProfileId,

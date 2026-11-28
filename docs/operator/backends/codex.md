@@ -308,6 +308,8 @@ is no offline task or message queue. See
 
 ## Capabilities and limitations
 
+A failed native Goal that consumed a routed thread notification is left for explicit **Resume**. Codex supplies no input operation ID on native Goal resume, so Sedes cannot carry the notification’s voice and routing choices into the automatically resumed turn. The automatic retry allowance is preserved.
+
 The current Codex driver supports:
 
 - discovery, import, resume/reattach, and bounded history pagination;

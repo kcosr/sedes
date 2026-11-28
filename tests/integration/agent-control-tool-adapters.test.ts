@@ -627,7 +627,7 @@ describe("agent control tools through canonical adapters", () => {
               : toolId === "thread.messages"
                 ? 5
                 : toolId === "thread.send"
-                  ? 2
+                  ? 3
                 : 1,
           requestId,
           input,
@@ -729,7 +729,7 @@ describe("agent control tools through canonical adapters", () => {
     const sourceThreadId = sourceThreadIds.codex_app_server;
     const input = {
       toolId: "thread.send",
-      schemaVersion: 2,
+      schemaVersion: 3,
       requestId: "denial-check",
       input: { threadId: targetThreadId, message: "Do not deliver" },
     };

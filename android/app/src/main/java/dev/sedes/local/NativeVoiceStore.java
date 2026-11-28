@@ -188,8 +188,12 @@ final class NativeVoiceStore {
     private NativeVoicePreferences preferences() throws Exception {
         JSONObject value = read(DEVICE_BINDING, PREFERENCES_RECORD);
         if (value == null) return NativeVoicePreferences.defaults();
-        try { return NativeVoicePreferences.fromRecord(value); }
+        boolean upgrade = value.optInt("settingsVersion", -1) == 9;
+        NativeVoicePreferences preferences;
+        try { preferences = upgrade ? NativeVoicePreferences.upgradeVersion9(value) : NativeVoicePreferences.fromRecord(value); }
         catch (RuntimeException error) { throw new CorruptRecord(PREFERENCES_RECORD, error); }
+        if (upgrade) write(DEVICE_BINDING, PREFERENCES_RECORD, preferences.record());
+        return preferences;
     }
     NativeVoiceSettings settings(String binding) throws Exception {
         synchronized (LOCK) { return preferences().settings(binding); }

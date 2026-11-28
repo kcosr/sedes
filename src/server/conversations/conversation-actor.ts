@@ -57,7 +57,9 @@ import {
   type ApplicationSubmitTurnInput,
 } from "./delivery-input-projection.js";
 import type { PrepareDeliveryInputSnapshot } from "../db/repositories/delivery-input-snapshot-repository.js";
-import { projectedCompletion } from "./completion-result-projection.js";
+import { selectedSummarySource, type SummarySourceTurn } from "./turn-summary-source.js";
+import { DomainError } from "../domain/errors.js";
+import { projectClassifiedAssistantResult, projectedCompletion } from "./completion-result-projection.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
 import { boundText, MAX_LIVE_PROGRESS_BYTES } from "./payload-policy.js";
 import type { ApplicationPublicationAnchor } from "../../shared/protocol/application-publications.js";
@@ -703,6 +705,36 @@ export class ConversationActor {
     }).finally(() => {
       this.#historyAborts.delete(cancellation);
     });
+  }
+
+  /** Capture excerpt, classification and digest in the same serialized actor read. */
+  readSummarySource(turnId: string): Promise<SummarySourceTurn> {
+    const cancellation = new AbortController();
+    this.#historyAborts.add(cancellation);
+    return this.#enqueue(async () => {
+      const state = this.#snapshotState;
+      const current = this.#projector.resolveCurrentTurn(turnId);
+      let source: SummarySourceTurn | undefined;
+      if (state && current && current.canonicalTurnId === turnId) {
+        source = selectedSummarySource(current.turn, state.timeline.itemsById,
+          projectClassifiedAssistantResult(this.#projector.assistantItemsForTurn(current.backendTurnId)));
+      } else {
+        if (!state?.history?.operational) throw new DomainError("runtime_unavailable", "Older turn history is unavailable.");
+        const result = await this.#locateBackendTurn({ targetTurnId: turnId,
+          maximumTurnCandidates: MAXIMUM_TARGETED_TURN_LOOKUP_CANDIDATES, signal: cancellation.signal });
+        if (result.status === "not_found") throw new DomainError("not_found", "The selected turn was not found.");
+        if (result.status !== "found") throw new DomainError("runtime_unavailable", "The selected turn is outside the history search limit.");
+        const page = this.#projector.projectHistoryPage(result.page, {
+          branching: state.backendCapabilities.branching, sourceRunState: this.#projector.runState,
+        });
+        const nativeTurn = result.page.turnsById[result.page.orderedBackendTurnIds[0]!]!;
+        const assistant = nativeTurn.orderedBackendItemIds.map(id => result.page.itemsById[id])
+          .filter(item => item?.semanticKind === "assistant_message");
+        source = selectedSummarySource(page.turnsById[turnId]!, page.itemsById, projectClassifiedAssistantResult(assistant));
+      }
+      if (!source) throw new DomainError("conflict", "The selected turn has no complete settled projection.");
+      return source;
+    }).finally(() => this.#historyAborts.delete(cancellation));
   }
 
   backendCapabilities(): Promise<BackendCapabilityDocument> {

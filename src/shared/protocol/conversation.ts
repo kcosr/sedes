@@ -1,6 +1,8 @@
 import { usageIntegerSchema } from "./usage-accounting.js";
 import { accountUsageModelKeySchema } from "./account-usage.js";
 import { formFieldsSchema, formAnswersSchema } from "./interactions.js";
+import { threadNotificationOriginSchema } from "./thread-notifications.js";
+import { turnSummaryStateSchema } from "./turn-summaries.js";
 import { questionResponseOriginSchema } from "./questions.js";
 import { backgroundActivitySchema } from "./background-activity.js";
 import { questionRequestsResultSchema } from "./questions.js";
@@ -291,6 +293,7 @@ export function requireAuthoredThreadReferenceBody(
 
 export const deliveryInputOriginSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("automatic_retry") }),
+  threadNotificationOriginSchema,
   questionResponseOriginSchema,
   pageResponseOriginSchema,
   z.strictObject({
@@ -1043,6 +1046,7 @@ export const queuedInputSummarySchema = z
       "principal_client_control",
       "agent_result",
       "automatic_retry",
+      "thread_notification",
     ]),
     inputOrigin: deliveryInputOriginSchema.optional(),
     initiatingAgentThreadId: z.string().min(1).max(160).optional(),
@@ -1101,7 +1105,7 @@ export const queuedInputSummarySchema = z
         (!hasToolClient || hasAgentThread)) ||
       ((item.origin === "user" ||
         item.origin === "automation" ||
-        item.origin === "agent_result" || item.origin === "automatic_retry") &&
+        item.origin === "agent_result" || item.origin === "automatic_retry" || item.origin === "thread_notification") &&
         (hasAgentThread || hasToolClient))
     ) {
       context.addIssue({
@@ -1111,8 +1115,8 @@ export const queuedInputSummarySchema = z
       });
     }
     const expectedInputOriginKind =
-      item.origin === "automatic_retry"
-        ? "automatic_retry"
+      item.origin === "automatic_retry" || item.origin === "thread_notification"
+        ? item.origin
         : item.origin === "agent_result"
         ? "agent_result"
         : item.origin === "agent_control"
@@ -1354,7 +1358,16 @@ export type NormalizedThreadSavedAgentOrigin = z.infer<
   typeof normalizedThreadSavedAgentOriginSchema
 >;
 
+export const threadDeliveryPreferenceSchema = z.strictObject({
+  mode: z.enum(["steer", "queue"]),
+  revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+});
+export type ThreadDeliveryPreference = z.infer<typeof threadDeliveryPreferenceSchema>;
+export const initialThreadDeliveryPreference: ThreadDeliveryPreference = { mode: "steer", revision: 0 };
+
 export const normalizedThreadSummarySchema = z.strictObject({
+  /** An unset per-thread preference uses Steer at revision zero. */
+  deliveryPreference: threadDeliveryPreferenceSchema.optional(),
   id: z.string().min(1).max(160),
   workspaceId: z.string().min(1).max(160),
   /** Stable application-issued connection-profile identity for this thread. */
@@ -1837,6 +1850,7 @@ const normalizedThreadApplicationStateSchema = z
 
 const generationSchema = z.string().min(1).max(160);
 export const normalizedThreadEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("turn_summary_changed"), generation: generationSchema, summary: turnSummaryStateSchema }),
   questionRequestsResultSchema.extend({
     type: z.literal("questions_changed"),
     generation: generationSchema,

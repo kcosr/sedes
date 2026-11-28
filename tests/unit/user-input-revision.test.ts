@@ -139,7 +139,7 @@ describe("user input admission revision", () => {
             toolIds: ["thread.send"], defaultEnvironmentId: f.environment.id, allowedEnvironmentIds: [f.environment.id],
             credentialGeneration: 1, credentialVerifier: new Uint8Array(32).fill(7), now: 202,
           });
-          return { kind, expectedThreadRevision: f.revision(), initiatingToolClientId: client.id };
+          return { kind, expectedThreadRevision: f.revision(), initiatingToolClientId: client.id, resolvedDeliveryMode: "queue" as const };
         }
         const target = f.createThread(), targetOperationId = randomUUID(), completionIdentity = randomUUID();
         new ThreadCompletionCallbackRepository(f.database).register(f.scope, { id: mutationId, callerThreadId: f.threadId,
@@ -189,7 +189,7 @@ describe("user input admission revision", () => {
     const f = fixture();
     try {
       const agent = f.createThread();
-      const item = f.enqueue({ source: { kind: "agent_control", expectedThreadRevision: f.revision(), initiatingAgentThreadId: agent } }).item;
+      const item = f.enqueue({ source: { kind: "agent_control", resolvedDeliveryMode: "queue", expectedThreadRevision: f.revision(), initiatingAgentThreadId: agent } }).item;
       expect(item.isUserInput).toBe(0);
       expect(f.revisions.capture(f.scope, f.threadId, [])).toEqual({ userInputRevision: 0, superseded: false });
       for (const scope of [{ ...f.scope, principalId: randomUUID() }, { ...f.scope, tenantId: randomUUID() }]) {

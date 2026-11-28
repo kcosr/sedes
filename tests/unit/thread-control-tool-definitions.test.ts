@@ -157,7 +157,7 @@ describe("thread control tool definitions", () => {
       registry.list().map(({ id, schemaVersion }) => [id, schemaVersion]),
     ).toEqual([
       ["thread.messages", 5],
-      ["thread.send", 2],
+      ["thread.send", 3],
       ["thread.fork", 1],
       ["thread.archive", 2],
       ["thread.restore", 1],
@@ -282,7 +282,7 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 2, {
+      registry.validatesInput("thread.send", 3, {
         threadId: "thread-1",
         message: "",
       }),
@@ -348,28 +348,28 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 2, {
+      registry.validatesInput("thread.send", 3, {
         threadId: "thread-1",
         message: "run",
         sourceThreadId: "not-public",
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 2, {
+      registry.validatesInput("thread.send", 3, {
         threadId: "thread-1",
         message: "run",
         callback: true,
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.send", 2, {
+      registry.validatesInput("thread.send", 3, {
         threadId: "thread-1",
         message: "run",
         callback: "yes",
       }),
     ).toBe(false);
     expect(
-      registry.validatesOutput("thread.send", 2, {
+      registry.validatesOutput("thread.send", 3, {
         status: "delivery_accepted",
         operationId: "operation-1",
         callbackId: "callback-1",
@@ -689,7 +689,7 @@ describe("thread control tool definitions", () => {
       canonical.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 2,
+          schemaVersion: 3,
           requestId: "oversized-multibyte",
           input: { threadId: "target-thread", message: "😀".repeat(20_000) },
         },
@@ -702,7 +702,7 @@ describe("thread control tool definitions", () => {
       canonical.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 2,
+          schemaVersion: 3,
           requestId: "maximum-ascii",
           input: { threadId: "target-thread", message: "a".repeat(65_536) },
         },

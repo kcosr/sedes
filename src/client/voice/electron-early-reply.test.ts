@@ -6,7 +6,7 @@ import { electronVoiceDefaults } from "./electron-voice-state.js";
 import type { EarlyReplyFrame } from "../../shared/protocol/early-reply.js";
 
 const common = { replyId: "a".repeat(64), threadId: crypto.randomUUID(), turnId: "turn", itemId: "source", generation: 1 };
-const settings = { ...electronVoiceDefaults(), speechContent: "messages" as const };
+const settings = { ...electronVoiceDefaults(), announceEvents: false, readAloud: "messages" as const };
 function source(text: string, paragraphEnd = false) {
   const frame: Extract<EarlyReplyFrame, { kind: "begin" }> = { ...common, kind: "begin", event: "turn.completed", seq: 0, threadTitle: "Title", userInputRevision: 1,
     rawStart: 0, rawEnd: text.length, text, paragraphEnd };
@@ -125,7 +125,7 @@ describe("Electron early phrasing and source reconciliation", () => {
   });
   it.each(["responsive", "balanced", "natural"] as const)("speaks the Both preamble immediately and only once in %s", mode => {
     const reply = source("Yes.");
-    const both = { ...settings, speechContent: "both" as const };
+    const both = { ...settings, announceEvents: true, readAloud: "messages" as const };
     expect(reply.next(both, mode, 1000)?.text).toBe("Agent finished\n\nTitle");
     expect(reply.next(both, mode, 1000)).toBeUndefined();
     reply.receive({ ...common, seq: 1, kind: "yield", reason: "markup" }, 20);
