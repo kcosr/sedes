@@ -37,6 +37,7 @@ const assistantResultPhaseOptions = [
   { value: "final", label: "Final" },
 ] as const;
 interface Draft {
+  base: NotificationSettings;
   settings: NotificationSettings;
   argumentsText: string;
   timeout: string;
@@ -47,6 +48,7 @@ type TestResult =
 
 function draftFrom(settings: NotificationSettings): Draft {
   return {
+    base: settings,
     settings,
     argumentsText: settings.arguments.join("\n"),
     timeout: String(settings.timeoutSeconds),
@@ -99,7 +101,9 @@ export function NotificationSettingsPage({
     void store.refresh();
   }, [store]);
   useEffect(() => {
-    if (state.settings && !draft) setDraft(draftFrom(state.settings));
+    if (state.settings && (!draft || (draft.base.revision !== state.settings.revision && !draftChanged(draft, draft.base)))) {
+      setDraft(draftFrom(state.settings));
+    }
   }, [draft, state.settings]);
   const edit = (next: (value: Draft) => Draft) => {
     setSaveError("");
@@ -203,8 +207,8 @@ export function NotificationSettingsPage({
     }
   };
   const saved = state.settings;
-  const dirty = Boolean(draft && saved && draftChanged(draft, saved));
-  // Leaving while this form saves is allowed. The bell's Silence/Resume shares
+  const dirty = Boolean(draft && draftChanged(draft, draft.base));
+  // Leaving while this form saves is allowed. Quick settings shares
   // the store's pending state but saves none of these edits.
   const guard = useDirtyNavigationGuard(dirty && !saving);
   const description =
@@ -235,9 +239,9 @@ export function NotificationSettingsPage({
   const changedElsewhere = saved && saved.revision !== draft.settings.revision;
   return (
     <SettingsPage title="Notifications" description={description}>
-      {state.settings?.silenced ? (
-        <Callout tone="info" role="status" title="Notifications silenced">
-          Use the bell in the navigation bar to resume. Resuming sends only new
+      {state.settings?.enabled && state.settings.silenced ? (
+        <Callout tone="info" role="status" title="Notifications paused">
+          Turn on Notifications in Quick settings to resume. Resuming sends only new
           events.
         </Callout>
       ) : null}

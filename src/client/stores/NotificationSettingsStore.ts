@@ -12,7 +12,7 @@ interface State {
   readonly pending: boolean;
 }
 
-/** Principal-owned settings, shared by the settings form and persistent bell. */
+/** Principal-owned settings, shared by the settings form and Quick settings. */
 export class NotificationSettingsStore {
   #state: State = { pending: false };
   #listeners = new Set<() => void>();

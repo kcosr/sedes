@@ -130,6 +130,8 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- **Quick settings** replaces the navigation bell. Open the sliders to pause notifications, route completed turns to a thread, or show summaries by default. Android and Electron also offer a voice switch that restores the device’s last Input or Speak mode.
+
 - Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with an option to hear direct replies from the notification recipient. See [Notifications](docs/user/settings.md#notifications).
   ([#179](https://github.com/kcosr/sedes/pull/179))
 

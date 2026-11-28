@@ -215,26 +215,20 @@ test("notification settings persist and passive server scripts follow selected l
   expect(completion).not.toHaveProperty("prompt");
   expect(completion).not.toHaveProperty("transcript");
 
-  await page
-    .getByRole("button", {
-      name: "Silence notifications",
-      exact: true,
-    })
-    .click();
-  await expect(
-    page.getByRole("button", {
-      name: "Resume notifications",
-      exact: true,
-    }),
-  ).toBeVisible();
+  const quickTrigger = page.getByRole("button", { name: "Quick settings", exact: true });
+  const quick = page.getByRole("dialog", { name: "Quick settings" });
+  const notificationsEnabled = quick.getByRole("switch", { name: "Notifications enabled" });
+  await quickTrigger.click();
+  await expect(notificationsEnabled).toBeChecked();
+  await notificationsEnabled.click();
+  await expect(notificationsEnabled).not.toBeChecked();
   await page.reload();
-  await expect(
-    page.getByRole("button", {
-      name: "Resume notifications",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await capture(page, testInfo, "notification-thread-silenced.png");
+  await quickTrigger.click();
+  await expect(notificationsEnabled).not.toBeChecked();
+  await overlaySettled(quick);
+  await capture(page, testInfo, "quick-settings-desktop.png");
+  await page.keyboard.press("Escape");
+  await expect(quickTrigger).toBeFocused();
   await fillAndPersistDraft(
     page,
     "Complete this turn while notifications are silenced",
@@ -246,15 +240,10 @@ test("notification settings persist and passive server scripts follow selected l
   await expect(
     page.getByRole("button", { name: "Stop", exact: true }),
   ).toBeHidden({ timeout: 15_000 });
-  await page
-    .getByRole("button", { name: "Resume notifications", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", {
-      name: "Silence notifications",
-      exact: true,
-    }),
-  ).toBeVisible();
+  await quickTrigger.click();
+  await notificationsEnabled.click();
+  await expect(notificationsEnabled).toBeChecked();
+  await page.keyboard.press("Escape");
 
   const sessionResponse = await page.request.get("/api/application/session");
   expect(sessionResponse.ok()).toBe(true);

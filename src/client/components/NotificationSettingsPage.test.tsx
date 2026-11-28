@@ -16,7 +16,7 @@ import type { ApiClient } from "../api/ApiClient.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { NotificationSettingsStore } from "../stores/NotificationSettingsStore.js";
 import { NotificationSettingsPage } from "./NotificationSettingsPage.js";
-import { NotificationSilenceButton } from "./NotificationSilenceButton.js";
+import { QuickSettings } from "./QuickSettings.js";
 
 const initial: NotificationSettings = {
   enabled: false,
@@ -29,8 +29,8 @@ const initial: NotificationSettings = {
   delivery: scriptDelivery(["turn.completed"]),
   revision: 0,
 };
-function fixture() {
-  let saved = { ...initial };
+function fixture(overrides: Partial<NotificationSettings> = {}) {
+  let saved = { ...initial, ...overrides };
   const api = {
     readNotificationSettings: vi.fn(async () => saved),
     updateNotificationSettings: vi.fn(
@@ -310,7 +310,7 @@ describe("notification settings", () => {
       navigate("/", { replace: true });
     }
   });
-  it("keeps guarding unsaved edits while the bell's Silence/Resume runs", async () => {
+  it("keeps guarding unsaved edits while Quick settings pauses notifications", async () => {
     navigate("/settings/notifications", { replace: true });
     try {
       const { api, store } = fixture();
@@ -325,7 +325,7 @@ describe("notification settings", () => {
       fireEvent.change(await screen.findByLabelText("Server script path"), {
         target: { value: "/usr/local/bin/notify" },
       });
-      // The bell shares the store; resuming saves none of the form's edits.
+      // Quick settings shares the store; resuming saves none of the form's edits.
       let silencing!: Promise<NotificationSettings>;
       act(() => {
         silencing = store.silence(false);
@@ -368,25 +368,46 @@ describe("notification settings", () => {
     fireEvent.change(timeout, { target: { value: "20" } });
     expect(timeout).not.toHaveAttribute("aria-invalid");
   });
-  it("shares the persisted silence state between the bell and settings", async () => {
-    const { api, store } = fixture();
-    render(
-      <>
-        <NotificationSilenceButton store={store} />
-        <NotificationSettingsPage store={store} />
-      </>,
-    );
+  it("shares quick switches with the settings form and saves only the selected preference", async () => {
+    const { api, store } = fixture({ enabled: true, scriptPath: "/notify", recipientThreadId: "recipient" });
+    render(<><QuickSettings store={store} /><NotificationSettingsPage store={store} /></>);
     await screen.findByLabelText("Server script path");
-    expect(screen.getByText("Notifications silenced")).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Resume notifications" }),
-    );
-    await waitFor(() =>
-      expect(api.setNotificationSilenced).toHaveBeenCalledWith(false),
-    );
-    await screen.findByRole("button", {
-      name: "Silence notifications",
-    });
-    expect(screen.queryByText("Notifications silenced")).toBeNull();
+    expect(screen.getByText("Notifications paused")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Quick settings" }));
+    const panel = within(await screen.findByRole("dialog", { name: "Quick settings" }));
+    expect(panel.queryByRole("group", { name: "Voice" })).toBeNull();
+    fireEvent.click(panel.getByRole("switch", { name: "Notifications enabled" }));
+    await waitFor(() => expect(panel.getByRole("switch", { name: "Notifications enabled" })).toBeChecked());
+    expect(api.setNotificationSilenced).toHaveBeenCalledWith(false);
+    expect(screen.queryByText("Notifications paused")).toBeNull();
+    fireEvent.click(panel.getByRole("switch", { name: "Send completed turns to thread" }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Send to thread: Turn completed" })).toBeChecked());
+    const delivery = { ...initial.delivery, "turn.completed": { ...initial.delivery["turn.completed"], sendToThread: true } };
+    expect(api.updateNotificationSettings).toHaveBeenCalledWith(expect.objectContaining({
+      expectedRevision: 0, enabled: true, scriptPath: "/notify", recipientThreadId: "recipient", defaultReplyView: "full", delivery,
+    }));
+    fireEvent.click(panel.getByRole("switch", { name: "Show summaries by default" }));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Default reply view" })).toHaveTextContent("Summary when available"));
+    expect(api.updateNotificationSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedRevision: 1, enabled: true, defaultReplyView: "summary", delivery,
+    }));
+    expect(screen.queryByText("Saved settings changed")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save notifications" })).toBeDisabled();
+  });
+
+  it("explains missing prerequisites and preserves a settings draft when a quick switch changes", async () => {
+    const { api, store } = fixture();
+    render(<><QuickSettings store={store} /><NotificationSettingsPage store={store} /></>);
+    fireEvent.change(await screen.findByLabelText("Server script path"), { target: { value: "/my/draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Quick settings" }));
+    const panel = within(await screen.findByRole("dialog", { name: "Quick settings" }));
+    expect(panel.getByRole("switch", { name: "Notifications enabled" })).toBeDisabled();
+    expect(panel.getByRole("switch", { name: "Send completed turns to thread" })).toHaveAccessibleDescription(/Choose a recipient/);
+    expect(panel.getByRole("switch", { name: "Send completed turns to thread" })).toBeDisabled();
+    fireEvent.click(panel.getByRole("switch", { name: "Show summaries by default" }));
+    await screen.findByText("Saved settings changed");
+    expect(api.updateNotificationSettings).toHaveBeenCalledWith(expect.objectContaining({ scriptPath: "", defaultReplyView: "summary" }));
+    expect(screen.getByLabelText("Server script path")).toHaveValue("/my/draft");
+    expect(screen.getByRole("button", { name: "Save notifications" })).toBeDisabled();
   });
 });
