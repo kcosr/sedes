@@ -117,7 +117,35 @@ it.each(["carrier offline", "reconfigured before probe", "reconfigured during pr
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
-it("exposes only the in-flight initialization until the ready lifecycle is published", async () => {
+it("settles a scheduled archive wait after one failed reconnect and clears the next one on close", async () => {
+  vi.useFakeTimers();
+  const acquire = vi.fn(async () => { throw new Error("offline"); });
+  const supervisor = new CodexRemoteRuntimeSupervisor({
+    scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" },
+    provider: { acquire, acquireExisting: acquire }, configuration, serverRequests: new CodexServerRequestRouter(),
+    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
+      reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false },
+  });
+  try {
+    await supervisor.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = () => supervisor.client.pendingInitialization?.({ includeScheduledReconnect: true });
+    const first = pending();
+    expect(first).toBeInstanceOf(Promise);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(first).resolves.toBeUndefined();
+    expect(acquire).toHaveBeenCalledTimes(2);
+    const next = pending();
+    expect(next).toBeInstanceOf(Promise);
+    expect(next).not.toBe(first);
+    await supervisor.close();
+    await expect(next).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(acquire).toHaveBeenCalledTimes(2);
+  } finally { await supervisor.close(); vi.useRealTimers(); }
+});
+
+it("lets an archive join the scheduled reconnect without advancing it and publishes normal readiness on completion", async () => {
   vi.useFakeTimers();
   let finishAttach!: () => void;
   const delayedAttach = new Promise<void>(resolve => { finishAttach = resolve; });
@@ -148,6 +176,10 @@ it("exposes only the in-flight initialization until the ready lifecycle is publi
     await vi.advanceTimersByTimeAsync(0);
     expect(client.lifecycleSnapshot()).toEqual({ state: "reconciling", generation: 0 });
     expect(client.pendingInitialization?.()).toBeUndefined();
+    const scheduled = client.pendingInitialization?.({ includeScheduledReconnect: true });
+    expect(scheduled).toBeInstanceOf(Promise);
+    const completed = vi.fn();
+    const observedRetry = scheduled?.then(completed);
     await vi.advanceTimersByTimeAsync(999);
     expect(client.pendingInitialization?.()).toBeUndefined();
     expect(acquire).toHaveBeenCalledOnce();
@@ -164,8 +196,11 @@ it("exposes only the in-flight initialization until the ready lifecycle is publi
     const settledSnapshot = initialization?.then(settled);
     await vi.advanceTimersByTimeAsync(0);
     expect(settled).not.toHaveBeenCalled();
+    expect(completed).not.toHaveBeenCalled();
     finishAttach();
     await expect(settledSnapshot).resolves.toEqual({ state: "ready", generation: 1 });
+    await observedRetry;
+    expect(completed).toHaveBeenCalledOnce();
     expect(observedAtReady).toHaveBeenCalledExactlyOnceWith(initialization);
     expect(client.lifecycleSnapshot()).toEqual({ state: "ready", generation: 1 });
     expect(client.pendingInitialization?.()).toBeUndefined();
@@ -354,7 +389,7 @@ it.each(["retained", "missing", "replaced_service"] as const)("recovers only the
     expect(lookup).toHaveBeenCalledTimes(2);
     if (disposition === "retained") {
       expect((await supervisor.attachment()).runtimeId).toBe("runtime");
-      expect(supervisor.client.lifecycleSnapshot().state).toBe("ready");
+      expect(supervisor.client.currentReadyGeneration()).toMatchObject({ recoveryOnly: true });
     } else {
       expect(supervisor.client.lifecycleSnapshot()).toMatchObject({ state: "unavailable", unavailableReason: "runtime_configuration_unavailable" });
       const calls = acquire.mock.calls.length;

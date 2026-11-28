@@ -21160,7 +21160,8 @@ describe("CodexConversationHandle", () => {
 describe("CodexBackendDriverFactory", () => {
   it.each(["none", "local", "remote"])("shares ownership and stable drivers across profiles with residency=%s", async mode => {
     const retire = vi.fn(async () => {});
-    const residency = mode !== "none" ? new RetainedRuntimeLifecycle({ wake: () => {}, retire }) : undefined;
+    const wake = vi.fn();
+    const residency = mode !== "none" ? new RetainedRuntimeLifecycle({ wake, retire }) : undefined;
     const detachThread = vi.fn(async () => {});
     const harness = new RpcHarness(mode === "remote" ? {
       reattachThread: async () => undefined, detachThread,
@@ -21236,6 +21237,12 @@ describe("CodexBackendDriverFactory", () => {
       }),
     ).toThrow("codex_driver_factory_connection_mismatch");
     if (residency) {
+      harness.facade.updateLifecycle({ state: "idle", generation: harness.generation });
+      await expect(factory.create(connection).nativeArchive!({ ...attachInput(), action: "archive" }))
+        .rejects.toMatchObject({ backendCode: "codex_daemon_not_ready" });
+      expect(wake).not.toHaveBeenCalled();
+      expect(harness.calls).toEqual([]);
+      harness.lifecycle("ready");
       const previous = residency.retain();
       const created = { backendConversationId: binding().backendConversationId, reconciliationToken: "created", opaqueBindingDetail: attachInput().opaqueBindingDetail };
       const create = vi.spyOn(CodexConversationBackendDriver.prototype, "create").mockImplementationOnce(async () => {
@@ -21337,6 +21344,63 @@ describe("CodexBackendDriverFactory", () => {
 
 describe("Codex native archive synchronization", () => {
   const archivedThread = () => nativeThread({ path: "/private/.codex/archived_sessions/rollout.jsonl", status: { type: "notLoaded" } });
+
+  it("uses the first ready normal generation without waking a daemon after restart", async () => {
+    const wake = vi.fn(), release = vi.fn(async () => {});
+    const harness = new RpcHarness(undefined, new RetainedRuntimeLifecycle({ wake, retire: release }));
+    const selected = driver(harness);
+    let finish!: () => void;
+    harness.lifecycle("reconciling");
+    harness.initialization = new Promise(resolve => { finish = resolve; });
+    harness.enqueue("thread/read", { thread: nativeThread() });
+    harness.enqueue("thread/goal/get", { goal: null });
+    harness.enqueue("thread/archive", {});
+    const result = selected.nativeArchive({ ...attachInput(), action: "archive" });
+    expect(harness.calls).toEqual([]);
+    harness.lifecycle("ready", 2);
+    finish();
+    await expect(result).resolves.toEqual({ state: "archived", changed: true });
+    expect(harness.calls.map(call => call.method)).toEqual(["thread/read", "thread/goal/get", "thread/archive"]);
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it("aborts a pending initialization wait without sending a later native archive", async () => {
+    const harness = new RpcHarness(), controller = new AbortController();
+    harness.lifecycle("reconciling");
+    let finish!: () => void;
+    harness.initialization = new Promise(resolve => { finish = resolve; });
+    const result = driver(harness).nativeArchive({ ...attachInput(), action: "archive", signal: controller.signal });
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ backendCode: "codex_native_archive_cancelled", crossedSubmissionBoundary: false });
+    harness.lifecycle("ready", 2);
+    finish();
+    expect(harness.calls).toEqual([]);
+  });
+
+  it("keeps an actor that attached during native archive initialization", async () => {
+    const harness = new RpcHarness(), selected = driver(harness);
+    let finish!: () => void;
+    harness.lifecycle("reconciling");
+    harness.initialization = new Promise(resolve => { finish = resolve; });
+    harness.enqueue("thread/read", { thread: nativeThread() });
+    harness.enqueue("thread/goal/get", { goal: null });
+    const result = selected.nativeArchive({ ...attachInput(), action: "archive" });
+    const live = await selected.attach(attachInput());
+    try {
+      harness.lifecycle("ready");
+      finish();
+      await expect(result).resolves.toEqual({ state: "busy", changed: false });
+      expect(harness.calls.some(call => call.method === "thread/archive")).toBe(false);
+    } finally { await live.close(); }
+  });
+
+  it("declines native archive on a ready recovery-only connection", async () => {
+    const harness = new RpcHarness();
+    vi.spyOn(harness.facade, "currentReadyGeneration").mockReturnValue({ ...harness.readyClient, recoveryOnly: true });
+    await expect(driver(harness).nativeArchive({ ...attachInput(), action: "archive" }))
+      .rejects.toMatchObject({ backendCode: "codex_native_archive_recovery_only", crossedSubmissionBoundary: false });
+    expect(harness.calls).toEqual([]);
+  });
 
   it("archives an idle known native thread without resuming or reading its transcript", async () => {
     const harness = new RpcHarness();

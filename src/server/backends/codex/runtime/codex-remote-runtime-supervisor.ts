@@ -38,7 +38,7 @@ export class CodexRemoteRuntimeSupervisor {
   #serviceReplaced = false;
   #idleRequested = false;
   #connecting: Promise<void> | undefined;
-  #retry: ReturnType<typeof setTimeout> | undefined;
+  #retry: { timer: ReturnType<typeof setTimeout>; completion: Promise<void>; settle(): void } | undefined;
   #subscriptions: (() => void)[] = [];
   #attachmentAttempt = 0;
   constructor(readonly input: {
@@ -163,7 +163,7 @@ export class CodexRemoteRuntimeSupervisor {
           return await verifyTarget(connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal));
         } finally { connection.close(); lease.release(); }
       },
-      pendingInitialization: () => this.#connecting,
+      pendingInitialization: options => this.#connecting ?? (options?.includeScheduledReconnect ? this.#retry?.completion : undefined),
       replacedServiceReceiptsPending: applicationThreadId => this.#replacedServiceReceiptsPending(applicationThreadId),
       current: () => this.#current, latestGeneration: () => this.#generation,
       retireGeneration: async (generation, reason) => { await this.#remote?.client.retireGeneration(generation, reason); },
@@ -252,7 +252,11 @@ export class CodexRemoteRuntimeSupervisor {
   async close(): Promise<void> {
     this.#closed = true;
     this.#controller.abort();
-    if (this.#retry) clearTimeout(this.#retry);
+    if (this.#retry) {
+      clearTimeout(this.#retry.timer);
+      this.#retry.settle();
+      this.#retry = undefined;
+    }
     await this.#connecting?.catch(() => undefined);
     const remote = this.#remote;
     this.#discardAttachment("supervisor_close");
@@ -260,9 +264,12 @@ export class CodexRemoteRuntimeSupervisor {
     this.client.updateLifecycle({ state: "closed", generation: this.#generation });
   }
   async #connect(): Promise<void> {
-    if (this.#connecting) return this.#connecting;
-    if (this.#retry) { clearTimeout(this.#retry); this.#retry = undefined; }
-    this.#connecting = this.#performConnect().finally(() => { this.#connecting = undefined; });
+    const scheduled = this.#retry;
+    if (scheduled) { clearTimeout(scheduled.timer); this.#retry = undefined; }
+    this.#connecting ??= this.#performConnect().finally(() => { this.#connecting = undefined; });
+    // A waiter joins just this authorized attempt, including when another
+    // normal caller consumes the scheduled reconnect before its timer fires.
+    if (scheduled) void this.#connecting.then(scheduled.settle, scheduled.settle);
     return this.#connecting;
   }
   async #performConnect(): Promise<void> {
@@ -330,7 +337,7 @@ export class CodexRemoteRuntimeSupervisor {
         remote.client.subscribeLifecycle(lifecycle => {
           this.#generation = Math.max(this.#generation, lifecycle.generation);
           this.#current = lifecycle.state === "ready" ? {
-            generation: lifecycle.generation, request: remote.client.request.bind(remote.client), requestWithReceipt: remote.client.requestWithReceipt.bind(remote.client),
+            generation: lifecycle.generation, recoveryOnly: existingOnly, request: remote.client.request.bind(remote.client), requestWithReceipt: remote.client.requestWithReceipt.bind(remote.client),
           } : undefined;
           this.client.updateLifecycle({ ...lifecycle, generation: this.#generation });
         }),
@@ -397,11 +404,13 @@ export class CodexRemoteRuntimeSupervisor {
   }
   #scheduleRetry(): void {
     if (this.#closed || this.#retainedUnavailable || this.#serviceReplaced || this.#retry) return;
-    this.client.updateLifecycle({ state: "reconciling", generation: this.#generation });
-    this.#retry = setTimeout(() => {
-      this.#retry = undefined;
+    let settle!: () => void;
+    const completion = new Promise<void>(resolve => { settle = () => resolve(); });
+    const timer = setTimeout(() => {
       void this.#connect().catch(() => this.#scheduleRetry());
     }, 1000);
-    this.#retry.unref();
+    timer.unref();
+    this.#retry = { timer, completion, settle };
+    this.client.updateLifecycle({ state: "reconciling", generation: this.#generation });
   }
 }
