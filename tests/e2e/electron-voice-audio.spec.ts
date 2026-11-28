@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { build } from "vite";
 import type { AppConfig, PackagedClientOrigin } from "../../src/server/config/config.js";
+import { DEFAULT_NOTIFICATION_SETTINGS } from "../../src/server/db/repositories/notification-repository.js";
 import { ClientControlService } from "../../src/server/domain/client-control-service.js";
 import { ApplicationEventHub } from "../../src/server/events/application-event-hub.js";
 import { serveApplicationEventStream } from "../../src/server/events/application-sse.js";
@@ -12,7 +13,7 @@ import { ClientResponseCompression } from "../../src/server/http/response-compre
 import { csrfGuard, hostOriginGuard, packagedClientCors } from "../../src/server/security/http-security.js";
 import { SEDES_CLIENT_PROTOCOL_VERSION } from "../../src/shared/protocol/application.js";
 import { clientPollRequestSchema, registerClientSchema } from "../../src/shared/protocol/client-controls.js";
-import { defaultNotificationDelivery, notificationPolicySchema, voiceNotificationSchema } from "../../src/shared/protocol/notification.js";
+import { notificationPolicySchema, voiceNotificationSchema } from "../../src/shared/protocol/notification.js";
 import { test, expect } from "./fixtures.js";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -55,8 +56,9 @@ test("desktop voice receives policy and notifications through the packaged-clien
     environments: [], projects: [], workspaces: [], threads: [], forkOrigins: [], lineagePlacements: [], groups: [],
     lineageFamilies: [], executionTargets: [], advisories: [], accountUsages: [], defaultNewThreadTargetId: null, tasks: [],
   } });
-  const policy = notificationPolicySchema.parse({ generation: 1, settings: { enabled: true, silenced: false, revision: 0,
-    assistantResultPhases: ["final"], scriptPath: "", arguments: [], timeoutSeconds: 30, delivery: defaultNotificationDelivery() } });
+  const policy = notificationPolicySchema.parse({ generation: 1, settings: {
+    ...DEFAULT_NOTIFICATION_SETTINGS, enabled: true, assistantResultPhases: ["final"],
+  } });
   const notification = voiceNotificationSchema.parse({ generation: 1, sourceEventId: "cors-notice", voice: "speak", payload: {
     schemaVersion: 6, notificationId: "cors-notice", event: "notification.test", occurredAt: new Date().toISOString(),
     title: "Test", message: "Cross-origin voice notification.",
