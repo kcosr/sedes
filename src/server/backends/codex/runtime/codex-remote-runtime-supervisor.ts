@@ -1,3 +1,4 @@
+import { runtimeLaunchDigest } from "../../provider-launch-digest.js";
 import { SidecarOperationError } from "../../../../internal/sidecar-protocol/operation-registry.js";
 import { RetainedRuntimeLifecycle } from "../../retained-runtime-lifecycle.js";
 import { codexManagedTuiOperations } from "./codex-runtime-managed-tui.js";
@@ -106,18 +107,19 @@ export class CodexRemoteRuntimeSupervisor {
       }),
       inspectExistingArchive: async ({ applicationThreadId, connectionProfileId, threadId, workspace, signal, markObserved }) => {
         signal.throwIfAborted();
-        const target = this.#lookupConfiguration.connections.find(connection => connection.id === connectionProfileId && connection.enabled);
+        const lookupConfiguration = this.#lookupConfiguration;
+        const target = lookupConfiguration.connections.find(connection => connection.id === connectionProfileId && connection.enabled);
         if (!target) return { outcome: "inconclusive" };
         let lease: SidecarRuntimeLease;
         try { lease = await this.input.provider.acquireExisting(signal); }
         catch (error) {
           signal.throwIfAborted();
-          if (existingSidecarIsOffline(error)) return { outcome: this.#lookupConfiguration.connection.ownership === "external" ? "inconclusive" : "offline" };
+          if (existingSidecarIsOffline(error)) return { outcome: lookupConfiguration.connection.ownership === "external" ? "inconclusive" : "offline" };
           throw error;
         }
         const connection = new CodexSidecarRuntimeConnection(lease.channel);
         try {
-          const runtimeId = await connection.lookup(this.#lookupConfiguration, signal);
+          const runtimeId = await connection.lookup(lookupConfiguration, signal);
           const verifyTarget = async (inspection: Promise<"busy" | "inconclusive" | "offline" | "released">) => {
             let outcome: Awaited<typeof inspection>;
             try { outcome = await inspection; }
@@ -138,8 +140,20 @@ export class CodexRemoteRuntimeSupervisor {
               markObserved();
               return { outcome: "inconclusive" };
             }
-            if (this.#lookupConfiguration.connection.ownership === "owned") return { outcome: "offline" };
-            return await verifyTarget(connection.inspectUnregisteredExternalArchive(this.#lookupConfiguration, connectionProfileId, threadId, workspace, signal));
+            if (lookupConfiguration.connection.ownership === "owned") return { outcome: "offline" };
+            // A missing thread on a newly configured endpoint cannot release the old binding.
+            const endpoint = runtimeLaunchDigest.codex_app_server(lookupConfiguration, lookupConfiguration.startupEnvironmentVariables);
+            const currentSource = () => {
+              const desired = this.#desiredLaunchConfiguration();
+              return desired.connection.ownership === "external" &&
+                runtimeLaunchDigest.codex_app_server(desired, desired.startupEnvironmentVariables) === endpoint &&
+                desired.connections.some(profile => profile.enabled && profile.id === connectionProfileId && profile.templateId === target.templateId)
+                ? desired : undefined;
+            };
+            const source = currentSource();
+            if (!source) return { outcome: "inconclusive" };
+            const result = await verifyTarget(connection.inspectUnregisteredExternalArchive(source, connectionProfileId, threadId, workspace, signal));
+            return currentSource() ? result : { outcome: "inconclusive" };
           }
           const previous = this.#retainedIdentity;
           if (previous && (runtimeId !== previous.runtimeId || lease.serviceIncarnation !== previous.serviceIncarnation)) {

@@ -1,4 +1,5 @@
 import { launchAdmission } from "../../src/server/backends/provider-policy-admission.js";
+import { EnvironmentEndpointUnreachableError } from "../../src/server/execution/environment-channel.js";
 import { SidecarClientSession } from "../../src/server/sidecar/sidecar-client-session.js";
 import {attachFixturePolicy, installFixturePolicy} from "../helpers/execution-policy-fixture.js";
 import { describe, expect, it, vi } from "vitest";
@@ -856,6 +857,31 @@ it.each(["borrowed recovery view", "cold recovery epoch"] as const)(
     expect(probe).toHaveBeenCalledWith(external, { threadId: "native", workspace: "/workspace" }, f.epoch, expect.any(AbortSignal), expect.any(Function));
     await expect(connection.ensure(external)).rejects.toBeDefined();
     expect(ensure).not.toHaveBeenCalled();
+  } finally { await f.close(); host.dispose(); }
+});
+
+it("reports a parked external daemon offline only with both exact endpoint refusal and clean host evidence", async () => {
+  const services = new PersistentSidecarServiceRegistry({ scope: { tenantId: scope.tenantId, principalId: scope.principalId,
+    executionEnvironmentId: scope.executionEnvironmentId, installationId: "installation" }, buildId: "test",
+    artifactSha256: "a".repeat(64), runtimeWireVersion: 1, configuration });
+  const host = new CodexRuntimeHost({ scope, runtimeId: "parked-runtime" });
+  const clean = vi.spyOn(host, "canReleaseParkedProcess").mockReturnValue(true);
+  const openPrivateUnixStream = vi.fn(async () => { throw new EnvironmentEndpointUnreachableError("refused"); });
+  const overrides = { getRuntime: () => ({
+    supervisor: { snapshot: () => ({ state: "idle", generation: 3, cleanupUncertainty: false }) },
+    configuration: runtimeConfiguration, environmentChannel: { openPrivateUnixStream },
+  }), managedTui: { threadBlocksArchive: () => false } } as unknown as Partial<CodexRuntimeHostRegistry>;
+  const f = await attachment(host, services, overrides);
+  const recovery = SidecarClientSession.prototype.recoveryView.call({ runtimeChannel: f.channel } as SidecarClientSession);
+  const connection = new CodexSidecarRuntimeConnection(recovery.runtimeChannel);
+  const inspect = () => connection.prepareThreadArchive({ scope, controllerId: String(f.epoch), runtimeId: host.runtimeId },
+    { applicationThreadId: "app", targetId: "template", threadId: "native", workspace: "/workspace" }, AbortSignal.timeout(5_000));
+  try {
+    await expect(inspect()).resolves.toBe("offline");
+    expect(openPrivateUnixStream).toHaveBeenCalledWith(scope, runtimeConfiguration.connection.channel.socketPath, expect.any(AbortSignal));
+    clean.mockReturnValue(false);
+    await expect(inspect()).rejects.toBeDefined();
+    expect(openPrivateUnixStream).toHaveBeenCalledOnce();
   } finally { await f.close(); host.dispose(); }
 });
 

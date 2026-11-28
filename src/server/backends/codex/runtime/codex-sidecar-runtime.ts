@@ -49,7 +49,7 @@ export const codexRuntimeLookupOperation: SidecarOperationDefinition<{ configura
 };
 const archiveInputSchema = z.strictObject({ authority: codexRuntimeAuthoritySchema, applicationThreadId: id, threadId: id,
   targetId: id, workspace: z.string().min(1).max(16384) });
-const archiveResultSchema = z.enum(["busy", "inconclusive", "released"]);
+const archiveResultSchema = z.enum(["busy", "inconclusive", "released", "offline"]);
 export const codexRuntimePrepareArchiveOperation = {
   ...capability, operation: "runtime.prepare_thread_archive", requestSchema: archiveInputSchema,
   responseSchema: archiveResultSchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
@@ -58,7 +58,7 @@ const externalArchiveInput = z.strictObject({ configuration: configurationSchema
   workspace: z.string().min(1).max(16384) });
 export const codexRuntimeInspectExternalArchiveOperation = {
   ...capability, operation: "runtime.inspect_external_archive", requestSchema: externalArchiveInput,
-  responseSchema: z.enum(["busy", "inconclusive", "released", "offline"]), lane: "operation", maximumDeadlineMilliseconds: 120_000,
+  responseSchema: archiveResultSchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
 } satisfies SidecarOperationDefinition<z.infer<typeof externalArchiveInput>, "busy" | "inconclusive" | "released" | "offline">;
 export const codexRuntimeExecuteOperation = {
   ...capability, operation: "runtime.execute", requestSchema: sidecarRuntimeBodySchema,
@@ -193,7 +193,7 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
       const outcome = await inspectExternalCodexThread(authority.scope, runtime.environmentChannel, runtime.configuration.connection,
         { threadId, workspace }, signal, assertParked);
       assertParked();
-      return outcome === "offline" ? "inconclusive" : outcome;
+      return outcome;
     }
     const outcome = input.hosts.canReplaceParkedLaunch(runtime) ? "released" :
       await host.prepareThreadArchive(threadId, workspace, signal, assertCanRelease);

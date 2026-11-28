@@ -72,7 +72,7 @@ it.each(["offline", "missing", "ready", "policy denied", "target grant denied", 
   },
 );
 
-it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as const)(
+it.each(["carrier offline", "reconfigured before probe", "reconfigured during probe", "busy", "released", "offline", "inconclusive"] as const)(
   "checks the operator-owned native endpoint when no external host is registered: %s", async condition => {
     const acquire = vi.fn(), ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure");
     const acquireExisting = vi.fn(async () => {
@@ -81,14 +81,22 @@ it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as co
         closed: new Promise<void>(() => {}), release: vi.fn() };
     });
     vi.spyOn(CodexSidecarRuntimeConnection.prototype, "lookup").mockResolvedValue(undefined);
+    let replaced = condition === "reconfigured before probe";
     const inspect = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "inspectUnregisteredExternalArchive")
-      .mockResolvedValue(condition === "carrier offline" ? "inconclusive" : condition);
+      .mockImplementation(async () => {
+        if (condition === "reconfigured during probe") { replaced = true; return "released"; }
+        if (condition === "carrier offline" || condition === "reconfigured before probe") throw new Error("unexpected_native_probe");
+        return condition;
+      });
     const external = { ...configuration, connection: { ownership: "external", channel: { type: "unix_websocket", socketPath: "/configured/codex.sock" } },
       connections: [{ id: "cp", enabled: true, templateId: "target", kind: "codex_app_server", label: "Codex", configurationRevision: 1,
         tenantId: "tenant", ownerPrincipalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "remote" }] } satisfies CodexRuntimeConfiguration;
     const supervisor = new CodexRemoteRuntimeSupervisor({
       scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" },
-      provider: { acquire, acquireExisting }, configuration: external, serverRequests: new CodexServerRequestRouter(), receipts: {
+      provider: { acquire, acquireExisting }, configuration: external,
+      readCurrentLaunchConfiguration: () => replaced ? { ...external, connection: { ownership: "external",
+        channel: { type: "unix_websocket", socketPath: "/replaced/codex.sock" } } } : external,
+      serverRequests: new CodexServerRequestRouter(), receipts: {
         reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
         reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false,
       },
@@ -97,8 +105,8 @@ it.each(["carrier offline", "busy", "released", "offline", "inconclusive"] as co
     try {
       await expect(supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "cp",
         threadId: "native", workspace: "/workspace", signal, markObserved }))
-        .resolves.toEqual({ outcome: condition === "carrier offline" ? "inconclusive" : condition });
-      if (condition !== "carrier offline") expect(inspect).toHaveBeenCalledWith(external, "cp", "native", "/workspace", signal);
+        .resolves.toEqual({ outcome: ["carrier offline", "reconfigured before probe", "reconfigured during probe"].includes(condition) ? "inconclusive" : condition });
+      if (condition !== "carrier offline" && condition !== "reconfigured before probe") expect(inspect).toHaveBeenCalledWith(external, "cp", "native", "/workspace", signal);
       else expect(inspect).not.toHaveBeenCalled();
       expect(markObserved).toHaveBeenCalledTimes(condition === "busy" || condition === "inconclusive" ? 1 : 0);
       expect(acquire).not.toHaveBeenCalled();
