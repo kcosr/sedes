@@ -42,6 +42,12 @@ error reporter with `Native archive synchronization for thread <id>`.
 The structured outcome records contain no transcript, native path, credential,
 or host address; failure logs follow the ordinary error-redaction guidance above.
 
+A refusal before the inventory commit emits `archive_preparation_refused` in
+the main server’s opt-in delivery diagnostics. It records the Sedes thread ID,
+the stage that refused the archive, and bounded error classes and codes when
+an exception was raised. This distinguishes a failed provider check from a
+provider reporting that it could not establish a result.
+
 A successful Sedes archive response confirms its local inventory commit; native
 failure does not undo it. Use the corresponding outcome or failure record when
 checking a manual sweep. Unknown native outcomes retain an existing recovery

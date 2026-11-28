@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { SidecarOperationError } from "../../src/internal/sidecar-protocol/operation-registry.js";
 import { CodexRemoteRuntimeSupervisor } from "../../src/server/backends/codex/runtime/codex-remote-runtime-supervisor.js";
 import { CodexServerRequestRouter } from "../../src/server/backends/codex/codex-server-request-router.js";
 import type { CodexRuntimeConfiguration } from "../../src/server/backends/codex/runtime/codex-runtime-host-registry.js";
@@ -27,7 +28,7 @@ import { CodexRuntimeClient } from "../../src/server/backends/codex/runtime/code
 import { CODEX_RUNTIME_PROTOCOL_VERSION } from "../../src/server/backends/codex/runtime/codex-runtime-protocol.js";
 import type { SidecarRuntimeChannel } from "../../src/server/sidecar/runtime-channel.js";
 
-it.each(["offline", "missing", "ready", "policy denied", "carrier lost after lookup"] as const)(
+it.each(["offline", "missing", "ready", "policy denied", "target grant denied", "target grant changed", "carrier lost after lookup"] as const)(
   "checks a cold target using existing-only host evidence: %s", async condition => {
     const acquire = vi.fn();
     const release = vi.fn();
@@ -40,6 +41,8 @@ it.each(["offline", "missing", "ready", "policy denied", "carrier lost after loo
     const lookup = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "lookup").mockResolvedValue(condition === "missing" ? undefined : "retained");
     const inspect = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "prepareThreadArchive").mockImplementation(async () => {
       if (condition === "carrier lost after lookup") throw new Error("outbound_disconnected");
+      if (condition === "target grant denied") throw new SidecarOperationError("backend_policy_denied");
+      if (condition === "target grant changed") throw new SidecarOperationError("backend_inspection_authority_changed");
       return "busy";
     });
     const ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure"), wake = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "wake");
@@ -56,9 +59,9 @@ it.each(["offline", "missing", "ready", "policy denied", "carrier lost after loo
     try {
       const result = supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "cp",
         threadId: "native", workspace: "/workspace", signal, markObserved });
-      if (condition === "carrier lost after lookup" || condition === "policy denied") await expect(result).rejects.toThrow();
+      if (["carrier lost after lookup", "policy denied", "target grant denied", "target grant changed"].includes(condition)) await expect(result).rejects.toThrow();
       else await expect(result).resolves.toEqual({ outcome: condition === "ready" ? "busy" : "offline" });
-      expect(markObserved).toHaveBeenCalledTimes(condition === "ready" || condition === "carrier lost after lookup" ? 1 : 0);
+      expect(markObserved).toHaveBeenCalledTimes(["ready", "carrier lost after lookup", "target grant changed"].includes(condition) ? 1 : 0);
       expect(lookup).toHaveBeenCalledTimes(condition === "offline" || condition === "policy denied" ? 0 : 1);
       if (condition === "ready") expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "retained" }),
         { applicationThreadId: "app", threadId: "native", targetId: "target", workspace: "/workspace" }, signal);

@@ -20,6 +20,7 @@ export interface OutboundCodexFixtureRequest {
 export class OutboundCodexFixture {
   readonly requests: OutboundCodexFixtureRequest[] = [];
   readonly errors: unknown[] = [];
+  activeGoalThreadId?: string;
   readonly model = "gpt-5.6-codex";
   readonly #server: Server;
   readonly #websockets: WebSocketServer;
@@ -285,7 +286,15 @@ export class OutboundCodexFixture {
         } } }));
         return {};
       }
-      case "thread/goal/get": return { goal: null };
+      case "thread/goal/get": return { goal: this.activeGoalThreadId && params.threadId === this.activeGoalThreadId
+        ? { threadId: this.activeGoalThreadId, objective: "Keep working", status: "active", tokenBudget: null,
+          tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1 } : null };
+      case "thread/archive": {
+        const thread = this.#thread(params.threadId);
+        thread.path = path.join(this.#codexHome, "archived_sessions", `${thread.id}.jsonl`);
+        this.#loaded.delete(thread.id);
+        return {};
+      }
       case "thread/name/set": return {};
       case "thread/turns/list": return this.#turnPage(this.#thread(params.threadId), params.sortDirection);
       case "thread/items/list": {

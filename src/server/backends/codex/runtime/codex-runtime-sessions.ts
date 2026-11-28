@@ -4,6 +4,7 @@ import {
   type OfficialCodexServerNotificationParams,
 } from "../../../provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import type { CodexSharedClientFacade } from "../codex-client-facade.js";
+import { hasActiveCodexGoal } from "../codex-goal-activity.js";
 import type { CodexRpcNotification, CodexRpcRequestOptions, CodexRpcRequestReceipt } from "../rpc/codex-rpc-client.js";
 import { codexRuntimeMethod } from "./codex-runtime-protocol.js";
 
@@ -404,17 +405,15 @@ export class CodexRuntimeSessions {
       this.#assertCurrent({ generation }, receipt.generation);
       if (receipt.result.thread.id !== threadId) throw new Error("codex_runtime_inventory_identity_mismatch");
       if (receipt.result.thread.status.type !== "idle" && receipt.result.thread.status.type !== "active") throw new Error("codex_runtime_inventory_thread_unavailable");
-      const goal = await this.client.requestWithReceipt(codexRuntimeMethod("thread/goal/get"), { threadId }, options());
-      this.#assertCurrent({ generation }, goal.generation);
-      const nativeGoal = (goal.result as OfficialCodexClientRequestResult<"thread/goal/get">).goal;
-      if (nativeGoal && nativeGoal.threadId !== threadId) throw new Error("codex_runtime_inventory_identity_mismatch");
+      const activeGoal = await hasActiveCodexGoal(this.client, threadId, options(),
+        received => this.#assertCurrent({ generation }, received));
       const session = this.#sessions.get(threadId);
       const prior = session?.generation === generation && session.known ? session : this.#inventory.get(threadId);
       const active = receipt.result.thread.status.type === "active";
       inventory.set(threadId, {
         active,
         activeTurn: active ? prior?.activeTurn ?? null : null,
-        activeGoal: nativeGoal?.status === "active",
+        activeGoal,
       });
     }
     // External clients can change the loaded set during inspection. Refuse an

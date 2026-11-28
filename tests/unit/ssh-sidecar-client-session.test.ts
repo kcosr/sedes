@@ -175,7 +175,7 @@ describe("SidecarClientSession", () => {
     try {
       await expect(SidecarClientSession.start({ connectionCompression: true, stream: streams.left, transportKind: "ssh_stdio", carrierGeneration: 1, sessionNonce, artifact, installation,
         signal: new AbortController().signal, authorizedCapabilities: cli ? [agentToolsCapability] : [],
-        authorizedRuntimeCapabilities: runtime ? [{ capabilityId: runtime, majorVersion: runtime === "opencode_runtime" ? 7 : 1, operations: openCodeRuntimeOperations.map(operation => operation.operation) }] : [], sedesOperations }))
+        authorizedRuntimeCapabilities: runtime ? [{ capabilityId: runtime, majorVersion: runtime === "opencode_runtime" ? 7 : 2, operations: openCodeRuntimeOperations.map(operation => operation.operation) }] : [], sedesOperations }))
         .rejects.toThrow("sidecar_sedes_capabilities_invalid");
     } finally { await streams.right.close("test_complete"); }
   });
@@ -326,6 +326,7 @@ describe("SidecarClientSession", () => {
     "partial_claude",
     "partial_opencode",
     "older_opencode",
+    "older_codex",
     "absent_opencode",
     "missing_files",
     "missing_provider",
@@ -341,7 +342,7 @@ describe("SidecarClientSession", () => {
         );
       const provider = {
         capabilityId: "codex_runtime",
-        majorVersion: 1,
+        majorVersion: 2,
         operations: ["runtime.open"],
       };
       const tui = {
@@ -358,7 +359,7 @@ describe("SidecarClientSession", () => {
       for (const capability of [
         opencode, { ...opencode, operations: ["opencode.wrong"] },
         { ...opencode, majorVersion: 4 },
-        provider,
+        provider, { ...provider, majorVersion: 1 },
         tui,
         claude,
         { ...claude, operations: ["claude.wrong"] },
@@ -400,7 +401,7 @@ describe("SidecarClientSession", () => {
                   ),
                 },
               ]),
-          ...(variant === "missing_provider" ? [] : [provider]),
+          ...(variant === "missing_provider" ? [] : [variant === "older_codex" ? { ...provider, majorVersion: 1 } : provider]),
           {
             capabilityId: "runtime_bodies",
             majorVersion: 1,

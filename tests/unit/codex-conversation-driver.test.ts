@@ -21358,6 +21358,28 @@ describe("Codex native archive synchronization", () => {
     expect(harness.calls.map(c => c.method)).toEqual(["thread/read"]);
   });
 
+  it.each(["inspect", "archive"] as const)("allows %s on an idle thread when Codex disabled goals", async action => {
+    const harness = new RpcHarness();
+    harness.enqueue("thread/read", { thread: nativeThread() });
+    harness.enqueue("thread/goal/get", new CodexRpcRemoteError({ method: "thread/goal/get", generation: 1, code: -32600, message: "goals feature is disabled" }));
+    if (action === "archive") harness.enqueue("thread/archive", {});
+    await expect(driver(harness).nativeArchive({ ...attachInput(), action })).resolves.toEqual(
+      action === "archive" ? { state: "archived", changed: true } : { state: "active", changed: false });
+  });
+
+  it.each([
+    { method: "thread/goal/get", generation: 2, code: -32600, message: "goals feature is disabled" },
+    { method: "thread/read", generation: 1, code: -32600, message: "goals feature is disabled" },
+    { method: "thread/goal/get", generation: 1, code: -32601, message: "goals feature is disabled" },
+    { method: "thread/goal/get", generation: 1, code: -32600, message: "goals feature is disabled for this account" },
+  ])("preserves uncertain goal evidence during archive ($method, $generation, $code, $message)", async failure => {
+    const harness = new RpcHarness();
+    harness.enqueue("thread/read", { thread: nativeThread() });
+    harness.enqueue("thread/goal/get", new CodexRpcRemoteError(failure));
+    await expect(driver(harness).nativeArchive({ ...attachInput(), action: "archive" })).rejects.toThrow();
+    expect(harness.calls.some(call => call.method === "thread/archive")).toBe(false);
+  });
+
   it("inspects active and archived native storage without mutating either", async () => {
     const harness = new RpcHarness();
     const selected = driver(harness);
@@ -21585,6 +21607,21 @@ describe("Codex archive preparation", () => {
     await expect(driver(harness).prepareArchive(input)).rejects.toThrow();
     expect(harness.calls.map(c => c.method)).toEqual(["thread/read", "thread/read"]);
     expect(input.markObserved).toHaveBeenCalledOnce();
+  });
+
+  it.each(["empty", "active", "written"] as const)("rechecks the stock unmaterialized paginated response before archive when the thread is %s", async state => {
+    const harness = new RpcHarness(), input = archive();
+    const empty = nativeThread({ historyMode: "paginated", turns: [], preview: "" });
+    harness.enqueue("thread/read", { thread: empty }, { thread: state === "active"
+      ? nativeThread({ status: { type: "active", activeFlags: [] } }) : state === "written" ? nativeThread() : empty });
+    harness.enqueue("thread/turns/list", new CodexRpcRemoteError({ method: "thread/turns/list", generation: 1, code: -32601, message: "list_turns is not supported yet" }));
+    harness.enqueue("thread/goal/get", new CodexRpcRemoteError({ method: "thread/goal/get", generation: 1, code: -32600, message: "goals feature is disabled" }));
+    const result = driver(harness).prepareArchive(input);
+    if (state === "written") await expect(result).rejects.toThrow();
+    else await expect(result).resolves.toEqual({ outcome: state === "empty" ? "released" : "busy" });
+    expect(harness.calls.map(call => call.method)).toEqual([
+      "thread/read", "thread/turns/list", "thread/read", ...(state === "empty" ? ["thread/goal/get"] : []),
+    ]);
   });
 
   it.each(["active", "absent"] as const)("preserves an archive refusal and fences uncertain lease cleanup for %s", async status => {

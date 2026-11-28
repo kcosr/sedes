@@ -23,7 +23,7 @@ describe("sidecar runtime launch coverage", () => {
   it("keeps a connected idle service unused and fences direct Git, search and future launches", async () => {
     const recorder = { markUnsupported: vi.fn(async () => {}) };
     for (const key of [
-      controlHelloOperation, { capabilityId: "codex_runtime", majorVersion: 1, operation: "runtime.lookup" },
+      controlHelloOperation, { capabilityId: "codex_runtime", majorVersion: 2, operation: "runtime.lookup" },
       { capabilityId: "workspace_files", majorVersion: 8, operation: "files.read" },
     ]) expect(recordUncoveredRuntimeOperation(recorder, key)).toBeUndefined();
     for (const key of [

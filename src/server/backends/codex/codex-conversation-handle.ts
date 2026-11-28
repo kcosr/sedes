@@ -89,7 +89,7 @@ import {
   type CodexPaginatedNativePage,
 } from "./codex-paginated-history-adapter.js";
 import { CODEX_HISTORY_TIMEOUT_MILLISECONDS } from "./codex-history-timeouts.js";
-import { isCodexDiscoverableThread } from "./codex-thread-binding.js";
+import { isCodexDiscoverableThread, isEmptyPaginatedRoot } from "./codex-thread-binding.js";
 import {
   codexC2NotificationSchemas,
   codexThreadCompactStartMethod,
@@ -7187,17 +7187,6 @@ function isUnmaterializedThreadError(
   return (
     error instanceof CodexRpcRemoteError &&
     /(?:not materialized yet|no rollout found)/iu.test(error.message)
-  );
-}
-
-function isEmptyPaginatedRoot(thread: CodexThread): boolean {
-  return (
-    thread.historyMode === "paginated" &&
-    thread.status.type === "idle" &&
-    thread.preview === "" &&
-    thread.turns.length === 0 &&
-    thread.forkedFromId === null &&
-    thread.parentThreadId === null
   );
 }
 

@@ -276,6 +276,7 @@ export function mapAgentToolDomainError(
       return new CanonicalAgentToolRequestError(
         "conflict",
         "The requested operation conflicts with current application state.",
+        cause.code === "invalid_transition" && cause.retryable,
       );
     case "cursor_invalid":
       return new CanonicalAgentToolRequestError(

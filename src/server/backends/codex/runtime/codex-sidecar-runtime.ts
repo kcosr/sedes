@@ -1,4 +1,4 @@
-import { launchAdmission, currentBackendGrant, type ProviderPolicyAttachment } from "../../provider-policy-admission.js";
+import { existingTargetInspection, launchAdmission, currentBackendGrant, type ProviderPolicyAttachment } from "../../provider-policy-admission.js";
 import { runtimeLaunchDigest } from "../../provider-launch-digest.js";
 import { environmentVariableOverridesSchema } from "../../../../shared/protocol/environment-variables.js";
 import { sidecarUpgradeBlockerSchema } from "../../../../internal/sidecar-protocol/service-management-v1.js";
@@ -20,7 +20,7 @@ import type { CodexRuntimeConfiguration, CodexRuntimeHostRegistry } from "./code
 import { CodexRuntimeEventOrder } from "./codex-runtime-event-order.js";
 import { attachmentDiagnostic, type AttachmentDiagnosticFields } from "../../../diagnostics/attachment-diagnostics.js";
 
-const capability = { capabilityId: "codex_runtime", majorVersion: 1 } as const;
+const capability = { capabilityId: "codex_runtime", majorVersion: 2 } as const;
 const stopRefusals = new Map<string, BackendRuntimeControlRejectedError["reason"]>([
   ["codex_runtime_confirmation_stale", "confirmation_stale"],
   ["codex_runtime_restart_blocked", "blocked"],
@@ -163,16 +163,14 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
     const host = input.hosts.get(runtimeId);
     if (!claimed.has(host)) throw new SidecarOperationError("codex_runtime_not_attached");
     host.assertScope(authority);
-    let targetGeneration: number | undefined;
+    const assertGrant = existingTargetInspection(input.services, input.controllerEpoch, "codex_app_server", authority.scope.backendInstanceId,
+      targetId, {host});
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (detached || authority.controllerId !== String(input.controllerEpoch) || input.hosts.get(runtimeId) !== host) {
         throw new Error("codex_runtime_controller_stale");
       }
-      input.services.assertAdmission(input.controllerEpoch);
-      const grant = currentBackendGrant(input, host).targets.find(target => target.id === targetId);
-      if (!grant || (targetGeneration !== undefined && grant.generation !== targetGeneration)) throw new SidecarOperationError("backend_policy_denied");
-      targetGeneration = grant.generation;
+      assertGrant();
     };
     assertCurrent();
     const runtime = input.hosts.getRuntime(runtimeId);
@@ -205,16 +203,11 @@ export function registerCodexRuntimeHost(input: ProviderPolicyAttachment & {
   input.registry.register(codexRuntimeInspectExternalArchiveOperation, async ({ configuration, connectionProfileId, threadId, workspace }, { signal }) => {
     const target = configuration.connections.find(connection => connection.enabled && connection.id === connectionProfileId);
     if (!target || configuration.connection.ownership !== "external") throw new SidecarOperationError("backend_policy_denied");
-    const admission = launchAdmission(input, "codex_app_server", configuration.instance.id,
-      runtimeLaunchDigest.codex_app_server(configuration, configuration.startupEnvironmentVariables), configuration.connections);
-    let generation: number | undefined;
+    const assertGrant = existingTargetInspection(input.services, input.controllerEpoch, "codex_app_server", configuration.instance.id,
+      target.templateId, { launchDigest: runtimeLaunchDigest.codex_app_server(configuration, configuration.startupEnvironmentVariables) });
     const assertPolicy = () => {
       if (detached) throw new Error("codex_runtime_attachment_detached");
-      admission.assertCurrent();
-      const grant = input.getExecutionPolicy().backends.find(backend => backend.id === configuration.instance.id && backend.kind === "codex_app_server");
-      const current = grant?.targets.find(item => item.id === target.templateId);
-      if (!current || (generation !== undefined && current.generation !== generation)) throw new SidecarOperationError("backend_policy_denied");
-      generation = current.generation;
+      assertGrant();
     };
     assertPolicy();
     return input.hosts.inspectUnregisteredExternalArchive(configuration, { threadId, workspace }, input.controllerEpoch, signal, assertPolicy);

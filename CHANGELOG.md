@@ -512,7 +512,10 @@ User-facing changes are collected here before release. See the
 
 - Archive and Rename now finish from the sidebar even when a different chat is
   open. Archive saves retained backend updates first, and Rename keeps an
-  unconfirmed edit available to check after a lost reply.
+  unconfirmed edit available to check after a lost reply. For remote Codex,
+  upgrade the server and execution sidecars together to `codex_runtime` **2**
+  so Archive can inspect an idle thread over the existing connection. Codex
+  threads can also be archived with Goals disabled.
   See [organizing threads](docs/user/organize-work.md#archive-finished-work).
   ([#177](https://github.com/kcosr/sedes/pull/177))
 

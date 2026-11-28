@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { CodexRuntimeSessions } from "../../src/server/backends/codex/runtime/codex-runtime-sessions.js";
+import { CodexRpcRemoteError } from "../../src/server/backends/codex/rpc/errors.js";
 import { CodexSharedClientFacade } from "../../src/server/backends/codex/codex-client-facade.js";
 import { codexRuntimeMethod } from "../../src/server/backends/codex/runtime/codex-runtime-protocol.js";
 import type { OfficialCodexServerNotificationParams } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
@@ -59,6 +60,17 @@ function fixture(answer: (method: string, params: Record<string, unknown>) => un
 }
 
 describe("persistent Codex native session recovery", () => {
+  it.each([false, true])("refreshes inventory of a goals-disabled app-server with active work %s", async active => {
+    const f = fixture(method => {
+      if (method === "thread/loaded/list") return { data: ["thread"], nextCursor: null };
+      if (method === "thread/read") return { thread: thread("thread", active) };
+      if (method === "thread/goal/get") throw new CodexRpcRemoteError({ method, generation: 1, code: -32600, message: "goals feature is disabled" });
+      throw new Error(`unexpected_fixture_method:${method}`);
+    });
+    await f.sessions.refreshActivity();
+    expect(f.sessions.activity()).toBe(active ? "active" : "idle");
+  });
+
   it("invalidates an archived session and an earlier pending resume without affecting siblings", async () => {
     const f = fixture((_method, params) => ({ thread: thread(String(params.threadId)) }));
     f.sessions.observeResult("thread/resume", resumed(), 1);

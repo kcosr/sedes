@@ -1,9 +1,9 @@
 import type { CodexSharedClientFacade } from "./codex-client-facade.js";
 import { codexThreadReadMethod, codexThreadTurnsListMethod, codexThreadUnsubscribeMethod } from "./codex-c1-protocol.js";
-import { codexThreadGoalGetMethod } from "./codex-goal-protocol.js";
+import { hasActiveCodexGoal } from "./codex-goal-activity.js";
 import { CODEX_HISTORY_TIMEOUT_MILLISECONDS } from "./codex-history-timeouts.js";
-import { codexError, bindingMismatch, mapCodexReadError } from "./codex-read-errors.js";
-import { assertThreadBinding } from "./codex-thread-binding.js";
+import { codexError, mapCodexReadError } from "./codex-read-errors.js";
+import { assertThreadBinding, isEmptyPaginatedRoot } from "./codex-thread-binding.js";
 import { isCodexNativeArchiveThreadMissing } from "./codex-native-archive.js";
 import { CodexRpcRemoteError } from "./rpc/errors.js";
 
@@ -62,7 +62,19 @@ export async function releaseCodexThreadResidency(
         if (history.result.thread.status.type === "active") return "busy";
       }
     } catch (error) {
-      if (error instanceof CodexRpcRemoteError && /(?:not materialized yet|no rollout found)/iu.test(error.message)) {
+      const thread = inspected.result.thread;
+      // Stock 0.172.0 reports an unsupported list on a newly started empty
+      // paginated thread. Keep its subscription and only inspect goal activity.
+      if (archive && isEmptyPaginatedRoot(thread) && error instanceof CodexRpcRemoteError &&
+          error.method === "thread/turns/list" && error.code === -32601 && error.message === "list_turns is not supported yet") {
+        assertGeneration(error.generation);
+        const confirmed = await client.requestWithReceipt(codexThreadReadMethod, { threadId, includeTurns: false }, options);
+        assertGeneration(confirmed.generation);
+        assertThreadBinding(confirmed.result.thread, threadId, workspace);
+        if (confirmed.result.thread.status.type === "active") return "busy";
+        if (!isEmptyPaginatedRoot(confirmed.result.thread)) throw error;
+        materialized = false;
+      } else if (error instanceof CodexRpcRemoteError && /(?:not materialized yet|no rollout found)/iu.test(error.message)) {
         if (!archive) throw codexError("invalid_state", "Send the first message before changing tools on this Codex conversation.",
           "codex_residency_history_unmaterialized", false, error);
         const historyMethod = inspected.result.thread.historyMode === "paginated" ? "thread/turns/list" : "thread/read";
@@ -75,14 +87,7 @@ export async function releaseCodexThreadResidency(
         materialized = false;
       } else throw error;
     }
-    const goal = await client.requestWithReceipt(
-      codexThreadGoalGetMethod,
-      { threadId },
-      options,
-    );
-    assertGeneration(goal.generation);
-    if (goal.result.goal && goal.result.goal.threadId !== threadId) throw bindingMismatch();
-    if (goal.result.goal?.status === "active") return "busy";
+    if (await hasActiveCodexGoal(client, threadId, options, assertGeneration)) return "busy";
     if (!materialized || archive?.inspectionOnly) return "released";
     archive?.signal.throwIfAborted();
     archive?.beforeUnsubscribe?.();

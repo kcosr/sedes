@@ -1,5 +1,6 @@
 import { launchAdmission } from "../../src/server/backends/provider-policy-admission.js";
-import {attachFixturePolicy} from "../helpers/execution-policy-fixture.js";
+import { SidecarClientSession } from "../../src/server/sidecar/sidecar-client-session.js";
+import {attachFixturePolicy, installFixturePolicy} from "../helpers/execution-policy-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { SIDECAR_WIRE_VERSION } from "../../src/internal/sidecar-protocol/envelopes.js";
@@ -783,7 +784,8 @@ it("separates slow response-body decoding from the command RPC wait", async () =
   } finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); await f.close(); f.host.dispose(); }
 });
 
-it("inspects only a retained target over the sidecar wire and requires its current target grant", async () => {
+it.each(["normal", "borrowed recovery view", "cold recovery epoch"] as const)(
+  "inspects a retained target through the framed %s channel without authorizing a launch", async mode => {
   const host = new CodexRuntimeHost({ scope, runtimeId: "archive-runtime" });
   const inspect = vi.spyOn(host, "prepareThreadArchive").mockResolvedValue("released");
   const attach = vi.spyOn(host, "attach"), ensure = vi.fn();
@@ -794,25 +796,35 @@ it("inspects only a retained target over the sidecar wire and requires its curre
     ensure, getRuntime: () => ({ supervisor: { snapshot: () => ({ cleanupUncertainty: false }) } }),
     managedTui: { threadBlocksArchive: blocked }, canReplaceParkedLaunch: parked,
   } as unknown as Partial<CodexRuntimeHostRegistry>;
-  const f = await attachment(host, services, overrides);
+  if (mode === "cold recovery epoch") {
+    const original = await attachment(host, services, overrides);
+    await original.close();
+  }
+  const f = await attachment(host, services, overrides, mode === "cold recovery epoch" ? "recovery" : "normal");
+  const channel = mode === "borrowed recovery view" ? SidecarClientSession.prototype.recoveryView.call({
+    runtimeChannel: f.channel,
+  } as SidecarClientSession).runtimeChannel : f.channel;
+  const connection = new CodexSidecarRuntimeConnection(channel);
   const authority = { scope, runtimeId: host.runtimeId, controllerId: String(f.epoch) };
   const request = { applicationThreadId: "app", targetId: "template", threadId: "native", workspace: "/workspace" };
   const signal = AbortSignal.timeout(5000);
   try {
-    await expect(f.connection.prepareThreadArchive(authority, { ...request, targetId: "unauthorized" }, signal))
+    await expect(connection.prepareThreadArchive(authority, { ...request, targetId: "unauthorized" }, signal))
       .rejects.toMatchObject({ code: "backend_policy_denied" });
     expect(inspect).not.toHaveBeenCalled();
-    await expect(f.connection.prepareThreadArchive(authority, request, signal)).resolves.toBe("released");
+    await expect(connection.prepareThreadArchive(authority, request, signal)).resolves.toBe("released");
     expect(inspect).toHaveBeenCalledWith("native", "/workspace", expect.any(AbortSignal), expect.any(Function));
     blocked.mockReturnValue(true);
-    await expect(f.connection.prepareThreadArchive(authority, request, signal)).resolves.toBe("busy");
+    await expect(connection.prepareThreadArchive(authority, request, signal)).resolves.toBe("busy");
     expect(inspect).toHaveBeenCalledOnce();
     expect(attach).not.toHaveBeenCalled();
+    if (mode !== "normal") await expect(connection.ensure(runtimeConfiguration)).rejects.toBeDefined();
     expect(ensure).not.toHaveBeenCalled();
   } finally { await f.close(); host.dispose(); }
 });
 
-it("checks the scoped configured external endpoint and target grant before probing an empty registry", async () => {
+it.each(["borrowed recovery view", "cold recovery epoch"] as const)(
+  "checks the exact external endpoint and target grants before probing on a %s", async mode => {
   const external = { ...runtimeConfiguration, instance: { ...runtimeConfiguration.instance, enabled: true },
     connections: runtimeConfiguration.connections.map(profile => ({ ...profile, enabled: true })) };
   const host = new CodexRuntimeHost({ scope, runtimeId: "unregistered" });
@@ -823,9 +835,18 @@ it("checks the scoped configured external endpoint and target grant before probi
     check(); return "busy";
   });
   const ensure = vi.fn();
-  const f = await attachment(host, services, { lookup: async () => undefined, inspectUnregisteredExternalArchive: probe, ensure },
-    "normal", runtimeLaunchDigest.codex_app_server(external));
-  const inspect = (config = external, profile = "connection") => f.connection.inspectUnregisteredExternalArchive(config, profile, "native", "/workspace", AbortSignal.timeout(2_000));
+  const overrides = { lookup: async () => undefined, inspectUnregisteredExternalArchive: probe, ensure };
+  const digest = runtimeLaunchDigest.codex_app_server(external);
+  if (mode === "cold recovery epoch") {
+    const original = await attachment(host, services, overrides, "normal", digest);
+    await original.close();
+  }
+  const f = await attachment(host, services, overrides, mode === "cold recovery epoch" ? "recovery" : "normal", digest);
+  const channel = mode === "borrowed recovery view" ? SidecarClientSession.prototype.recoveryView.call({
+    runtimeChannel: f.channel,
+  } as SidecarClientSession).runtimeChannel : f.channel;
+  const connection = new CodexSidecarRuntimeConnection(channel);
+  const inspect = (config = external, profile = "connection") => connection.inspectUnregisteredExternalArchive(config, profile, "native", "/workspace", AbortSignal.timeout(2_000));
   try {
     await expect(inspect({ ...external, connection: { ...external.connection,
       channel: { ...external.connection.channel, socketPath: "/different.sock" } } })).rejects.toMatchObject({ code: "backend_policy_denied" });
@@ -833,8 +854,46 @@ it("checks the scoped configured external endpoint and target grant before probi
     expect(probe).not.toHaveBeenCalled();
     await expect(inspect()).resolves.toBe("busy");
     expect(probe).toHaveBeenCalledWith(external, { threadId: "native", workspace: "/workspace" }, f.epoch, expect.any(AbortSignal), expect.any(Function));
+    await expect(connection.ensure(external)).rejects.toBeDefined();
     expect(ensure).not.toHaveBeenCalled();
   } finally { await f.close(); host.dispose(); }
+});
+
+it("rechecks the exact installed target generation before releasing native residency", async () => {
+  const host = new CodexRuntimeHost({ scope, runtimeId: "archive-runtime" });
+  const services = new PersistentSidecarServiceRegistry({ scope: { tenantId: scope.tenantId, principalId: scope.principalId,
+    executionEnvironmentId: scope.executionEnvironmentId, installationId: "installation" }, buildId: "test",
+    artifactSha256: "a".repeat(64), runtimeWireVersion: 1, configuration });
+  let entered!: () => void, proceed!: () => void;
+  const inspecting = new Promise<void>(resolve => { entered = resolve; });
+  const released = new Promise<void>(resolve => { proceed = resolve; });
+  const unsubscribe = vi.fn();
+  vi.spyOn(host, "prepareThreadArchive").mockImplementation(async (_id, _workspace, _signal, assertCurrent) => {
+    entered();
+    await released;
+    assertCurrent();
+    unsubscribe();
+    return "released";
+  });
+  const overrides = { getRuntime: () => ({ supervisor: { snapshot: () => ({ cleanupUncertainty: false }) } }),
+    managedTui: { threadBlocksArchive: () => false }, canReplaceParkedLaunch: () => false } as unknown as Partial<CodexRuntimeHostRegistry>;
+  const f = await attachment(host, services, overrides);
+  const channel = SidecarClientSession.prototype.recoveryView.call({ runtimeChannel: f.channel } as SidecarClientSession).runtimeChannel;
+  const connection = new CodexSidecarRuntimeConnection(channel);
+  const request = () => connection.prepareThreadArchive({ scope, controllerId: String(f.epoch), runtimeId: host.runtimeId },
+    { applicationThreadId: "app", targetId: "template", threadId: "native", workspace: "/workspace" }, AbortSignal.timeout(5_000));
+  try {
+    const inspection = request();
+    await inspecting;
+    installFixturePolicy(services, f.epoch, configuration, { roots: [], capabilities: [], backends: [
+      { id: scope.backendInstanceId, kind: "codex_app_server", generation: 1, launchDigest: "a".repeat(64),
+        targets: [{ id: "template", generation: 2 }] },
+    ] });
+    proceed();
+    await expect(inspection).rejects.toMatchObject({ code: "backend_inspection_authority_changed" });
+    await expect(request()).rejects.toMatchObject({ code: "backend_policy_denied" });
+    expect(unsubscribe).not.toHaveBeenCalled();
+  } finally { proceed(); await f.close(); host.dispose(); }
 });
 
 async function diagnosticAttachment() {

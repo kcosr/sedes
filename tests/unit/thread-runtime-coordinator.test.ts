@@ -1175,6 +1175,27 @@ describe("ThreadRuntimeCoordinator", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("records a redacted provider failure when archive verification is inconclusive", async () => {
+    vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("sidecar_recovery_attachment_read_only", { cause: new Error("private daemon response") });
+    const { coordinator } = resetCoordinator([], 60_000, threadId => ({
+      ...runtimeTarget(threadId), driver: { prepareArchive: async () => { throw failure; } },
+    } as unknown as AcquireConversationActorInput));
+    try {
+      await expect(runWithArchivedThreadRuntimesRetired({
+        scope, threadIds: ["archive-diagnostic"], runtimes: coordinator, purpose: "archive",
+        operation: async () => { throw new Error("unexpected archive commit"); },
+      })).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
+      const entries = log.mock.calls.flat().map(String).filter(line => line.startsWith("[delivery-attachment] "));
+      expect(entries.map(line => JSON.parse(line.slice("[delivery-attachment] ".length)))).toContainEqual(
+        expect.objectContaining({ event: "archive_preparation_refused", applicationThreadId: "archive-diagnostic",
+          stage: "provider_check", errors: [{ name: "Error", code: "sidecar_recovery_attachment_read_only" }, { name: "Error" }] }),
+      );
+      expect(entries.join("\n")).not.toContain("private daemon response");
+    } finally { await coordinator.close(); log.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
   it("passes archive-only proof and provider recheck through the same fenced retirement", async () => {
     const current = resettableActor({ generation: "archive-generation", runState: "disconnected", canRetireForArchive: true });
     const release = vi.fn(async (_input: unknown) => "released" as const);

@@ -59,7 +59,7 @@ import {
   type CodexThread,
   type CodexTurn,
 } from "./codex-c1-protocol.js";
-import { codexThreadGoalGetMethod } from "./codex-goal-protocol.js";
+import { hasActiveCodexGoal } from "./codex-goal-activity.js";
 import {
   CODEX_C2_MAX_CATALOG_ITEMS,
   codexModelListMethod,
@@ -1240,11 +1240,8 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
       }
       signal.throwIfAborted();
       assertGeneration(generation);
-      const goal = await this.#client.requestWithReceipt(codexThreadGoalGetMethod, { threadId },
-        { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal });
-      assertGeneration(goal.generation);
-      if (goal.result.goal && goal.result.goal.threadId !== threadId) throw bindingMismatch();
-      if (goal.result.goal?.status === "active") return { state: "busy", changed: false };
+      if (await hasActiveCodexGoal(this.#client, threadId,
+        { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal }, assertGeneration)) return { state: "busy", changed: false };
       if (input.action === "inspect") return { state, changed: false };
       signal.throwIfAborted();
       assertGeneration(generation);

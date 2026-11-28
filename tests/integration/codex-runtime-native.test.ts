@@ -10,6 +10,9 @@ import { RawCodexAppServerClient, probeEnvironment } from "../../scripts/codex-p
 import { codexThreadForkMethod } from "../../src/server/backends/codex/codex-c4-protocol.js";
 import { codexThreadReadMethod, type CodexThread } from "../../src/server/backends/codex/codex-c1-protocol.js";
 import { codexThreadStartMethod, codexTurnStartMethod } from "../../src/server/backends/codex/codex-c2-protocol.js";
+import { releaseCodexThreadResidency } from "../../src/server/backends/codex/codex-thread-residency.js";
+import type { CodexSharedClientFacade } from "../../src/server/backends/codex/codex-client-facade.js";
+import { CodexRpcRemoteError } from "../../src/server/backends/codex/rpc/errors.js";
 
 // An explicitly selected, digest-verified stock 0.172.0 binary, disposable
 // native stores, and loopback inference only. No credentials or shell tools.
@@ -45,7 +48,7 @@ function completedResponse(id: string): MockResponseEvent[] {
   ];
 }
 
-async function fixture() {
+async function fixture({ disableGoals = false } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "sedes-codex-runtime-fixture-"));
   const home = path.join(root, "home"), workspace = path.join(root, "workspace");
   const provider = await startMockResponsesServer();
@@ -70,6 +73,7 @@ approval_policy = "on-request"
 sandbox_mode = "read-only"
 ${providers}
 [features]
+${disableGoals ? "goals = false" : ""}
 apps = false
 plugins = false
 memories = false
@@ -113,6 +117,43 @@ enabled = true
   };
   return { get client() { return client; }, restart, notifications, provider, configure, start, send, read, waitFor, close };
 }
+
+native("offline 0.172 prepares an empty resident thread and archives its completed cold rollout when goals are disabled", async () => {
+  const f = await fixture({ disableGoals: true });
+  try {
+    const threadId = await f.start();
+    const empty = await f.client.request<{ thread: CodexThread }>("thread/read", { threadId, includeTurns: false });
+    expect(empty.thread).toMatchObject({ id: threadId, status: { type: "idle" }, historyMode: "paginated", preview: "", turns: [] });
+    const disabled = { rpcError: { code: -32600, message: "goals feature is disabled" } };
+    await expect(f.client.request("thread/goal/get", { threadId })).rejects.toMatchObject(disabled);
+    let generation = 1, sequence = 0;
+    const client: Pick<CodexSharedClientFacade, "requestWithReceipt"> = {
+      async requestWithReceipt(method, params, options) {
+        try {
+          const raw = await f.client.request(method.method, method.encodeParams(params), options.timeoutMilliseconds);
+          return { result: method.decodeResult(raw), generation, inboundSequence: ++sequence };
+        } catch (error) {
+          if (!(error instanceof Error) || !("rpcError" in error)) throw error;
+          const rpc = error.rpcError as { code: number; message: string };
+          throw new CodexRpcRemoteError({ ...rpc, method: method.method, generation });
+        }
+      },
+    };
+    const prepare = () => releaseCodexThreadResidency(client, () => ({ state: "ready", generation }), threadId,
+      empty.thread.cwd, { signal: AbortSignal.timeout(10_000), markObserved() {} });
+    await expect(prepare()).resolves.toBe("released");
+    await expect(f.client.request("thread/loaded/list", {})).resolves.toMatchObject({ data: [threadId] });
+    await f.send(threadId, "Complete one offline fixture turn.");
+    await f.waitFor(() => f.notifications.some(notification => notification.method === "turn/completed" &&
+      (notification.params as { threadId: string }).threadId === threadId), "materialized turn");
+    await f.restart();
+    generation++;
+    expect(await f.read(threadId)).toMatchObject({ id: threadId, status: { type: "notLoaded" } });
+    await expect(prepare()).resolves.toBe("released");
+    await expect(f.client.request("thread/archive", { threadId })).resolves.toEqual({});
+    expect(path.basename(path.dirname((await f.read(threadId)).path!))).toBe("archived_sessions");
+  } finally { await f.close(); }
+}, 60_000);
 
 native("offline 0.169 restores a real spawned child archived independently of its parent", async () => {
   const f = await fixture();

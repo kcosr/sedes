@@ -118,6 +118,19 @@ export class CodexRemoteRuntimeSupervisor {
         const connection = new CodexSidecarRuntimeConnection(lease.channel);
         try {
           const runtimeId = await connection.lookup(this.#lookupConfiguration, signal);
+          const verifyTarget = async (inspection: Promise<"busy" | "inconclusive" | "offline" | "released">) => {
+            let outcome: Awaited<typeof inspection>;
+            try { outcome = await inspection; }
+            catch (error) {
+              // An initial policy denial precedes any native read. A lost response or
+              // an authority change during inspection can conceal target-specific work.
+              if (!(error instanceof SidecarOperationError && error.code === "backend_policy_denied")) markObserved();
+              throw error;
+            }
+            if (outcome === "busy" || outcome === "inconclusive") markObserved();
+            signal.throwIfAborted();
+            return { outcome };
+          };
           if (!runtimeId) {
             const previous = this.#retainedIdentity;
             if (previous && this.input.receipts.pending({ scope: this.#scope, runtimeId: previous.runtimeId })
@@ -126,21 +139,14 @@ export class CodexRemoteRuntimeSupervisor {
               return { outcome: "inconclusive" };
             }
             if (this.#lookupConfiguration.connection.ownership === "owned") return { outcome: "offline" };
-            const outcome = await connection.inspectUnregisteredExternalArchive(this.#lookupConfiguration, connectionProfileId, threadId, workspace, signal)
-              .catch(error => { markObserved(); throw error; });
-            signal.throwIfAborted();
-            if (outcome === "busy" || outcome === "inconclusive") markObserved();
-            return { outcome };
+            return await verifyTarget(connection.inspectUnregisteredExternalArchive(this.#lookupConfiguration, connectionProfileId, threadId, workspace, signal));
           }
-          markObserved();
           const previous = this.#retainedIdentity;
           if (previous && (runtimeId !== previous.runtimeId || lease.serviceIncarnation !== previous.serviceIncarnation)) {
             return { outcome: "inconclusive" };
           }
           const authority = { scope: this.#scope, runtimeId, controllerId: String(lease.controllerEpoch) };
-          const outcome = await connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal);
-          signal.throwIfAborted();
-          return { outcome };
+          return await verifyTarget(connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal));
         } finally { connection.close(); lease.release(); }
       },
       pendingInitialization: () => this.#connecting,

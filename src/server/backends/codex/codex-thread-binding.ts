@@ -36,3 +36,14 @@ export function assertThreadBinding(
     throw bindingMismatch();
   }
 }
+
+export function isEmptyPaginatedRoot(thread: CodexThread): boolean {
+  return (
+    thread.historyMode === "paginated" &&
+    thread.status.type === "idle" &&
+    thread.preview === "" &&
+    thread.turns.length === 0 &&
+    thread.forkedFromId === null &&
+    thread.parentThreadId === null
+  );
+}
