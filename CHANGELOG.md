@@ -54,8 +54,8 @@ User-facing changes are collected here before release. See the
 
 - Upgrade the server and browser/packaged clients together for client protocol
   **188**. Upgrade Claude, Antigravity, and Codex sidecars with the server
-  for `claude_persistent_runtime@8`, `antigravity_runtime@7`, and the Codex
-  check for an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
+  for `claude_persistent_runtime@8`, `antigravity_runtime@7`, and `codex_runtime@2`
+  to check an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
   and the early reply subscription for progress updates and final answers. See
   [early reply playback](docs/operator/clients/voice.md#early-reply-playback).
   ([#165](https://github.com/kcosr/sedes/pull/165), [#169](https://github.com/kcosr/sedes/pull/169))
@@ -512,10 +512,8 @@ User-facing changes are collected here before release. See the
 
 - Archive and Rename now finish from the sidebar even when a different chat is
   open. Archive saves retained backend updates first, and Rename keeps an
-  unconfirmed edit available to check after a lost reply. For remote Codex,
-  upgrade the server and execution sidecars together to `codex_runtime` **2**
-  so Archive can inspect an idle thread over the existing connection. Codex
-  threads can also be archived with Goals disabled.
+  unconfirmed edit available to check after a lost reply. Codex Archive can
+  verify an idle thread on its existing remote connection or with Goals disabled.
   See [organizing threads](docs/user/organize-work.md#archive-finished-work).
   ([#177](https://github.com/kcosr/sedes/pull/177))
 

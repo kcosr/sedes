@@ -24,7 +24,7 @@ import { PiConversationBackendDriver } from "../../src/server/backends/pi/pi-con
 import { GrokConversationBackendDriver } from "../../src/server/backends/grok/grok-conversation-driver.js";
 import { DomainError } from "../../src/server/domain/errors.js";
 import { AgentBackendRegistry } from "../../src/server/backends/registry.js";
-import type { AgentConnectionProfile } from "../../src/server/backends/contracts.js";
+import type { AgentConnectionProfile, PrepareConversationArchiveInput } from "../../src/server/backends/contracts.js";
 
 const scope = { tenantId: "tenant", principalId: "principal" };
 
@@ -1175,12 +1175,19 @@ describe("ThreadRuntimeCoordinator", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("records a redacted provider failure when archive verification is inconclusive", async () => {
+  it.each([
+    ["sidecar_recovery_attachment_read_only", "provider_check"],
+    ["backend_policy_denied", "provider_check"],
+    ["backend_inspection_authority_changed", "provider_check"],
+    ["archive_retained_owner_changed", "retained_owner_changed"],
+  ])("records one redacted archive refusal for %s", async (code, stage) => {
     vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const failure = new Error("sidecar_recovery_attachment_read_only", { cause: new Error("private daemon response") });
     const { coordinator } = resetCoordinator([], 60_000, threadId => ({
-      ...runtimeTarget(threadId), driver: { prepareArchive: async () => { throw failure; } },
+      ...runtimeTarget(threadId), driver: { prepareArchive: async (input: PrepareConversationArchiveInput) => {
+        if (stage === "retained_owner_changed") input.markSettled("stale-owner");
+        throw new Error(code, { cause: new Error("private daemon response") });
+      } },
     } as unknown as AcquireConversationActorInput));
     try {
       await expect(runWithArchivedThreadRuntimesRetired({
@@ -1188,10 +1195,10 @@ describe("ThreadRuntimeCoordinator", () => {
         operation: async () => { throw new Error("unexpected archive commit"); },
       })).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
       const entries = log.mock.calls.flat().map(String).filter(line => line.startsWith("[delivery-attachment] "));
-      expect(entries.map(line => JSON.parse(line.slice("[delivery-attachment] ".length)))).toContainEqual(
-        expect.objectContaining({ event: "archive_preparation_refused", applicationThreadId: "archive-diagnostic",
-          stage: "provider_check", errors: [{ name: "Error", code: "sidecar_recovery_attachment_read_only" }, { name: "Error" }] }),
-      );
+      const refusals = entries.map(line => JSON.parse(line.slice("[delivery-attachment] ".length)))
+        .filter(entry => entry.event === "archive_preparation_refused");
+      const errors = stage === "retained_owner_changed" ? [{ name: "Error" }] : [{ name: "Error", code }, { name: "Error" }];
+      expect(refusals).toEqual([expect.objectContaining({ applicationThreadId: "archive-diagnostic", stage, errors })]);
       expect(entries.join("\n")).not.toContain("private daemon response");
     } finally { await coordinator.close(); log.mockRestore(); vi.unstubAllEnvs(); }
   });

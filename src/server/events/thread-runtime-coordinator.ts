@@ -641,20 +641,21 @@ export class ThreadRuntimeCoordinator {
         signal, markObserved, settle,
         get retainedOwner() { return retainedOwner; },
         markRetained(owner) {
-          if (!owner || (retainedOwner !== undefined && retainedOwner !== owner)) throw inconclusive("retained_owner_changed");
+          if (!owner || (retainedOwner !== undefined && retainedOwner !== owner)) throw new Error("archive_retained_owner_changed");
           evidenceToken = obligations?.markRetained(scope, threadId, owner);
           observed = true;
           retainedOwner = owner;
         },
         markSettled(owner) {
-          if (owner !== retainedOwner) throw inconclusive("retained_owner_changed");
+          if (owner !== retainedOwner) throw new Error("archive_retained_owner_changed");
           evidenceToken = obligations?.markSettled(scope, threadId, owner);
           retainedOwner = undefined;
         },
       });
     } catch (error) {
       signal.throwIfAborted();
-      throw inconclusive("provider_check", undefined, error);
+      const stage = error instanceof Error && error.message === "archive_retained_owner_changed" ? "retained_owner_changed" : "provider_check";
+      throw inconclusive(stage, undefined, error);
     }
     signal.throwIfAborted();
     switch (result.outcome) {
