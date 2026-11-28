@@ -438,7 +438,7 @@ export function createThreadSendToolDefinition(
         name: "sedes_thread_send",
         label: "Send Sedes thread message",
         promptSnippet:
-          "Send an independent message to an unbound or idle Sedes thread. This starts model work and never changes its composer draft. Set callback true to receive the terminal result back in this calling thread; omit it for fire-and-forget delivery.",
+          "Send an independent message to a Sedes thread. An idle recipient starts a turn and a busy recipient uses its Steer or Queue preference. Set callback true to receive the consuming turn’s terminal result in the calling thread. Omit it for fire-and-forget delivery.",
       },
       mcp: { name: "sedes_thread_send" },
       http: { invocation: "inline" },

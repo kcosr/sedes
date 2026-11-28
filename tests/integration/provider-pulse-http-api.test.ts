@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { ApiError } from "../../src/server/http/errors.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import type { ProviderPulseGateway } from "../../src/server/provider-pulse/gateway.js";
 import { directThreadExecutionWorkspaceLifecycle } from "../../src/server/pi-sandbox/pi-sandbox-lifecycle-service.js";
 
@@ -22,6 +22,7 @@ function fixture(
     questions: {} as never,
     cannedPrompts: {} as never,
     turnBookmarks: unavailableTurnBookmarks(),
+    turnSummaries: unavailableTurnSummaries(),
     workspaceDiffReviews: {} as never,
     config: {
       authenticationRequired: true, clientResponseCompression: true,

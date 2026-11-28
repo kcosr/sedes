@@ -234,6 +234,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     provenance: "live" | "recovered",
     subscriberWatermark?: number,
     responseVoice?: Parameters<AuthoritativeCompletionObserver>[2]["responseVoice"],
+    correlations?: readonly string[],
   ) => void;
 } = {}) {
   const database = openOverlayDatabase(":memory:");
@@ -557,7 +558,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     );
     if (!observation) return;
     const observed = observation.record;
-    options.onObservedCompletion?.(eventScope, observed, input.provenance, input.voiceSubscriberWatermark, input.responseVoice);
+    options.onObservedCompletion?.(eventScope, observed, input.provenance, input.voiceSubscriberWatermark, input.responseVoice, input.backendCorrelations);
     if (observed.applicationTurnId) options.onCompletion?.(eventScope, applicationThreadId, observed.applicationTurnId);
     // Match the production observer boundary: recovery and inventory wake
     // re-enter the loaded actor and must not be awaited from the actor's

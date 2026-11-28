@@ -1,3 +1,7 @@
+import type { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
+import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../shared/protocol/thread-notifications.js";
+import { listTurnSummariesRequestSchema, listTurnSummariesResultSchema, turnSummaryTextSchema } from "../shared/protocol/turn-summaries.js";
+import type { TurnSummaryService } from "./domain/turn-summary-service.js";
 import { earlyReplyInterestSchema } from "../shared/protocol/early-reply.js";
 import { ClientResponseCompression, sendJsonResponse } from "./http/response-compression.js";
 import { SseResponseWriter } from "./events/sse-response-writer.js";
@@ -115,6 +119,7 @@ import {
   threadSnapshotQuerySchema,
   updateAutomationRequestSchema,
   updateThreadLineagePlacementRequestSchema,
+  updateThreadDeliveryPreferenceRequestSchema,
   updateThreadPinRequestSchema,
 } from "../shared/protocol/api.js";
 import {
@@ -380,6 +385,8 @@ export interface NormalizedAppDependencies {
   readonly threadSnapshots: ThreadSnapshotPublisher;
   readonly lifecycle: ConversationLifecycleService;
   readonly inventory: InventoryService;
+  readonly turnSummaries: Pick<TurnSummaryService, "list" | "read">;
+  readonly threadNotifications?: Pick<ThreadNotificationRouter,"manual">;
   readonly turnBookmarks: Pick<ConversationTurnBookmarkService, "list" | "set">;
   /** Production always supplies turn reply speech; isolated service fixtures may omit it. */
   readonly turnReplySpeech?: Pick<TurnReplySpeechService, "read">;
@@ -2897,12 +2904,39 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     },
   );
 
+  routes.patch("/api/threads/:threadId/delivery-preference", async (request, response) => {
+    const requestScope = await scope(request);
+    const { threadId } = threadRouteParametersSchema.parse(request.params);
+    const update = updateThreadDeliveryPreferenceRequestSchema.parse(request.body);
+    response.json(await dependencies.inventory.setDeliveryPreference(requestScope, threadId, update));
+  });
+
   routes.patch("/api/threads/:threadId/pin", async (request, response) => {
     const requestScope = await scope(request);
     const { threadId } = threadRouteParametersSchema.parse(request.params);
     const body = updateThreadPinRequestSchema.parse(request.body);
     await dependencies.inventory.setPinned(requestScope, threadId, body);
     response.status(204).end();
+  });
+
+  routes.post("/api/threads/:threadId/turn-summaries/query", async (request, response) => {
+    const requestScope = await scope(request);
+    const {threadId} = threadRouteParametersSchema.parse(request.params);
+    const {turnIds} = listTurnSummariesRequestSchema.parse(request.body);
+    response.json(listTurnSummariesResultSchema.parse(dependencies.turnSummaries.list(requestScope,threadId,turnIds)));
+  });
+  routes.get("/api/threads/:threadId/turn-summaries/:turnId", async (request, response) => {
+    const requestScope = await scope(request);
+    const {threadId,turnId} = turnBookmarkRouteParametersSchema.parse(request.params);
+    response.json(turnSummaryTextSchema.parse(dependencies.turnSummaries.read(requestScope,threadId,turnId)));
+  });
+
+  routes.post("/api/threads/:threadId/turns/:turnId/notify", async (request,response) => {
+    const requestScope = await scope(request);
+    const {threadId,turnId} = turnBookmarkRouteParametersSchema.parse(request.params);
+    const {mutationId,expectedRecipientThreadId} = notifyTurnRequestSchema.parse(request.body);
+    if (!dependencies.threadNotifications) throw new DomainError("runtime_unavailable", "Thread notifications are unavailable.");
+    response.json(notifyTurnResultSchema.parse(await dependencies.threadNotifications.manual(requestScope,threadId,turnId,mutationId,expectedRecipientThreadId)));
   });
 
   routes.get("/api/threads/:threadId/bookmarks", async (request, response) => {

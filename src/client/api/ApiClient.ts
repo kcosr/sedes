@@ -1,3 +1,6 @@
+import { listTurnSummariesRequestSchema, listTurnSummariesResultSchema, turnSummaryTextSchema } from "../../shared/protocol/turn-summaries.js";
+import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../../shared/protocol/thread-notifications.js";
+import { threadDeliveryPreferenceSchema } from "../../shared/protocol/conversation.js";
 import {
   toolPolicySetListSchema, toolPolicySetSchema, toolPolicySetMutationResultSchema, toolPolicyOptionsSchema,
   deleteToolPolicySetResultSchema, toolPolicySelectionListSchema,
@@ -226,6 +229,7 @@ import {
   type SetTurnBookmarkRequest,
   type SetTurnBookmarkResult,
   type LoadThreadHistoryRequest,
+  type UpdateThreadDeliveryPreferenceRequest,
   type UpdateThreadPinRequest,
   type UpdateThreadGroupAssignmentRequest,
   type UpdateThreadGroupRequest,
@@ -1103,6 +1107,23 @@ export class ApiClient {
     const parameters = new URLSearchParams({ targetId: query.targetId });
     if (query.agentId) parameters.set("agentId", query.agentId);
     return this.#request(`/api/environment-variables/preview?${parameters}`, { signal }, environmentVariablesPreviewResultSchema);
+  }
+
+  getTurnSummaries(threadId: string, turnIds: readonly string[], signal?: AbortSignal) {
+    const body = listTurnSummariesRequestSchema.parse({ turnIds });
+    return this.#mutation(`/api/threads/${encodeURIComponent(threadId)}/turn-summaries/query`, listTurnSummariesResultSchema,
+      { method: "POST", body: JSON.stringify(body), signal });
+  }
+
+  getTurnSummaryText(threadId: string, turnId: string, signal?: AbortSignal) {
+    return this.#request(`/api/threads/${encodeURIComponent(threadId)}/turn-summaries/${encodeURIComponent(turnId)}`,
+      { signal }, turnSummaryTextSchema);
+  }
+
+  notifyTurn(threadId: string, turnId: string, expectedRecipientThreadId: string, mutationId: string) {
+    const body = notifyTurnRequestSchema.parse({ mutationId, expectedRecipientThreadId });
+    return this.#mutation(`/api/threads/${encodeURIComponent(threadId)}/turns/${encodeURIComponent(turnId)}/notify`,
+      notifyTurnResultSchema, { method: "POST", body: JSON.stringify(body) });
   }
 
   getUsageAvailability(threadId: string, turnIds: readonly string[], signal?: AbortSignal): Promise<UsageAvailability> {
@@ -2464,6 +2485,13 @@ export class ApiClient {
       "/api/thread-inventory/bulk",
       bulkInventoryMutationResultSchema,
       { method: "POST", body: JSON.stringify(request) },
+    );
+  }
+
+  setThreadDeliveryPreference(threadId: string, update: UpdateThreadDeliveryPreferenceRequest) {
+    return this.#mutation(
+      `/api/threads/${encodeURIComponent(threadId)}/delivery-preference`,
+      threadDeliveryPreferenceSchema, { method: "PATCH", body: JSON.stringify(update) },
     );
   }
 

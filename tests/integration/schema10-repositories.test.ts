@@ -2171,6 +2171,7 @@ describe("inactive schema-10 repositories", () => {
         taskReferences: [],
         source: {
           kind: "agent_control",
+          resolvedDeliveryMode: "queue",
           expectedThreadRevision: threadRevision(fixture),
           initiatingAgentThreadId: fixture.secondThreadId,
         },
@@ -2225,6 +2226,7 @@ describe("inactive schema-10 repositories", () => {
           taskReferences: [],
           source: {
             kind: "agent_control",
+            resolvedDeliveryMode: "queue",
             expectedThreadRevision: threadRevision(fixture) - 1,
             initiatingAgentThreadId: fixture.secondThreadId,
           },
@@ -5865,6 +5867,7 @@ describe("inactive schema-10 repositories", () => {
         taskReferences: [],
         source: {
           kind: "agent_control",
+          resolvedDeliveryMode: "queue",
           expectedThreadRevision: threadRevision(fixture),
           initiatingAgentThreadId: fixture.secondThreadId,
         },

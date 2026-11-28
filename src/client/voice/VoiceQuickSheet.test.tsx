@@ -89,7 +89,12 @@ describe("voice quick sheet", () => {
       await waitFor(() => expect(within(sheet).getByRole("combobox", { name: "Read aloud" })).toHaveTextContent(label));
       await waitFor(() => expect(within(sheet).getByRole("combobox", { name: "Read aloud" })).not.toHaveAttribute("aria-disabled"));
     };
-    await choose("Announcements");
+    const announce = within(sheet).getByRole("switch", { name: "Announce events" });
+    expect(announce).toBeChecked();
+    fireEvent.click(announce);
+    await waitFor(() => expect(announce).not.toBeChecked());
+    await waitFor(() => expect(announce).not.toHaveAttribute("aria-disabled"));
+    await choose("None");
     await choose("Messages");
     for (const mode of ["Input", "Off"]) {
       fireEvent.click(within(sheet).getByRole("radio", { name: mode }));
@@ -99,10 +104,10 @@ describe("voice quick sheet", () => {
       await waitFor(() => expect(within(sheet).getByRole("combobox", { name: "Read aloud" })).toHaveTextContent("Messages"));
       await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Speak" })).not.toHaveAttribute("aria-disabled"));
     }
-    await choose("Both");
+    await choose("Summaries");
     expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeChecked();
-    expect(patches(fake)).toEqual([{ speechContent: "announcements" }, { speechContent: "messages" },
-      { audioMode: "input" }, { audioMode: "speak" }, { audioMode: "off" }, { audioMode: "speak" }, { speechContent: "both" }]);
+    expect(patches(fake)).toEqual([{ announceEvents: false }, { readAloud: "none" }, { readAloud: "messages" },
+      { audioMode: "input" }, { audioMode: "speak" }, { audioMode: "off" }, { audioMode: "speak" }, { readAloud: "summaries" }]);
     store.dispose();
   });
   it("switches modes through the store and locks the control, keeping focus, while a write is pending", async () => {

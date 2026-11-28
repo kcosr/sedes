@@ -681,6 +681,52 @@ export class SubmissionCompletionRepository {
     return correlations.some(correlation => statement.get(scope.tenantId, scope.principalId, applicationThreadId, correlation) !== undefined);
   }
 
+  /** A human first send or queued Submit owns its reply, including a model retry
+   * of its confirmed failure. Providers may report a consumed Steer first. */
+  hasHumanRootSubmit(scope: RequestScope, threadId: string, turnId: string, correlations: readonly string[]): boolean {
+    return this.database.prepare(`
+      WITH RECURSIVE consumed(operation_id) AS (
+        SELECT operation_id FROM submission_completion_observations
+        WHERE tenant_id = @tenant AND owner_principal_id = @principal AND application_thread_id = @thread
+          AND application_turn_id = @turn
+        UNION
+        SELECT operation_id FROM submission_completion_observations
+        WHERE tenant_id = @tenant AND owner_principal_id = @principal AND application_thread_id = @thread
+          AND completion_observed_at IS NULL AND backend_correlation IN (SELECT value FROM json_each(@correlations))
+        UNION
+        SELECT previous.operation_id FROM consumed
+        JOIN queued_inputs AS retry ON retry.mutation_id = consumed.operation_id
+          AND retry.tenant_id = @tenant AND retry.owner_principal_id = @principal AND retry.application_thread_id = @thread
+          AND retry.state = 'accepted' AND retry.resolved_delivery_mode = 'submit'
+          AND json_extract(retry.input_origin_json, '$.kind') = 'automatic_retry'
+        JOIN submission_completion_observations AS previous ON previous.tenant_id = @tenant
+          AND previous.owner_principal_id = @principal AND previous.application_thread_id = @thread
+          AND previous.completion_outcome = 'failed' AND previous.application_turn_id = (
+            -- Multiple submissions can share one failure. Conflicting turn identities prove no source.
+            SELECT min(f.application_turn_id) FROM submission_completion_observations AS f
+            WHERE f.tenant_id = @tenant AND f.owner_principal_id = @principal AND f.application_thread_id = @thread
+              AND f.last_completion_identity = json_extract(retry.input_origin_json, '$.sourceFailureIdentity')
+            HAVING count(DISTINCT f.application_turn_id) = 1
+              AND count(*) = count(*) FILTER (WHERE f.application_turn_id IS NOT NULL AND f.completion_outcome = 'failed')
+          )
+      )
+      SELECT 1 FROM consumed JOIN conversation_creation_attempts AS c ON c.mutation_id = consumed.operation_id
+      WHERE c.tenant_id = @tenant AND c.owner_principal_id = @principal AND c.application_thread_id = @thread
+        AND c.creation_kind = 'first_input' AND c.source_kind IN ('composer', 'direct_input')
+        AND c.notification_origin_json IS NULL AND c.phase = 'bound'
+      UNION ALL
+      SELECT 1 FROM consumed JOIN queued_inputs AS q ON q.mutation_id = consumed.operation_id
+      WHERE q.tenant_id = @tenant AND q.owner_principal_id = @principal AND q.application_thread_id = @thread
+        AND q.state = 'accepted' AND q.is_user_input = 1 AND q.resolved_delivery_mode IN ('submit', 'queue')
+        -- Promoting a queued message to Steer retains its original resolution.
+        AND NOT EXISTS (SELECT 1 FROM mutation_receipts AS m
+          WHERE m.tenant_id = @tenant AND m.principal_id = @principal AND m.thread_id = @thread
+            AND m.mutation_id = consumed.operation_id AND m.operation_kind = 'conversation_steer')
+      LIMIT 1
+    `).get({tenant: scope.tenantId, principal: scope.principalId, thread: threadId, turn: turnId,
+      correlations: JSON.stringify(correlations)}) !== undefined;
+  }
+
   /** A scoped accepted root submission precedes every assistant item on its turn.
    * Steers, historical fork copies and pre-upgrade snapshots supply no such proof. */
   rootSubmitParkRevision(scope: RequestScope, threadId: string, correlations: readonly string[]): number | undefined {

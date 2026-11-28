@@ -118,7 +118,7 @@ describe("project registration lifecycle", () => {
     await f.remove();
     expect(() => f.inventory.upsertWorkspace(f.scope, {...f.workspace, available:true, now:500})).toThrow(/removed/);
     expect(() => f.create()).toThrow(/removed/);
-    expect(() => f.queue.enqueue(f.scope, f.thread.id, {mutationId:randomUUID(), text:"Hidden work",contextExcerpts:[], attachmentIds:[],taskReferences:[],source:{kind:"agent_control",expectedThreadRevision:f.inventory.getThread(f.scope,f.thread.id).thread.revision,initiatingAgentThreadId:f.thread.id},now:600})).toThrow(/removed/);
+    expect(() => f.queue.enqueue(f.scope, f.thread.id, {mutationId:randomUUID(), text:"Hidden work",contextExcerpts:[], attachmentIds:[],taskReferences:[],source:{kind:"agent_control",resolvedDeliveryMode: "queue",expectedThreadRevision:f.inventory.getThread(f.scope,f.thread.id).thread.revision,initiatingAgentThreadId:f.thread.id},now:600})).toThrow(/removed/);
     expect(f.inventory.isWorkspaceRemoved(f.scope, f.workspace.id)).toBe(true);
   });
 
@@ -216,7 +216,7 @@ describe("project registration lifecycle", () => {
 
   it("blocks queued work without mutating it", async () => {
     const f=fixture();
-    const item=f.queue.enqueue(f.scope,f.thread.id,{mutationId:randomUUID(),text:"Queued",contextExcerpts:[],attachmentIds:[],taskReferences:[],source:{kind:"agent_control",expectedThreadRevision:f.inventory.getThread(f.scope,f.thread.id).thread.revision,initiatingAgentThreadId:f.thread.id},now:500});
+    const item=f.queue.enqueue(f.scope,f.thread.id,{mutationId:randomUUID(),text:"Queued",contextExcerpts:[],attachmentIds:[],taskReferences:[],source:{kind:"agent_control",resolvedDeliveryMode: "queue",expectedThreadRevision:f.inventory.getThread(f.scope,f.thread.id).thread.revision,initiatingAgentThreadId:f.thread.id},now:500});
     await expect(f.remove()).rejects.toThrow(/queued/);
     expect(f.queue.get(f.scope,f.thread.id,item.item.id).state).toBe("pending");
     expect(f.inventory.isWorkspaceRemoved(f.scope,f.workspace.id)).toBe(false);
@@ -497,7 +497,7 @@ describe("project and location management", () => {
     ) VALUES (?, ?, ?, ?, ?, ?, 'Local', 'Shell', ?, 'running', 1, 24, 80, 24, 80, 1, 1)`)
     .run(f.scope.tenantId, f.scope.principalId, randomUUID(), threadId, workspace.id, workspace.environmentId, workspace.canonicalPath);
   const enqueue = (f: Fixture, threadId: string) => f.queue.enqueue(f.scope, threadId, {mutationId:randomUUID(),text:"Queued",contextExcerpts:[],attachmentIds:[],taskReferences:[],
-    source:{kind:"agent_control",expectedThreadRevision:f.inventory.getThread(f.scope,threadId).thread.revision,initiatingAgentThreadId:threadId},now:500});
+    source:{kind:"agent_control",resolvedDeliveryMode: "queue",expectedThreadRevision:f.inventory.getThread(f.scope,threadId).thread.revision,initiatingAgentThreadId:threadId},now:500});
   /** A project with the fixture location and a second one, each with a thread. */
   const twoLocations = (f: Fixture) => {
     const second = f.location("/tmp/project-management-second", { kind: "existing", projectId: f.workspace.projectId });

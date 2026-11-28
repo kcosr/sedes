@@ -17,9 +17,9 @@ final class NativeVoiceDiagnostics {
     enum ComposerEvent { FOREGROUND_CONTEXT, RECORDING_ROUTE_SELECTED, HANDOFF_OFFERED, HANDOFF_CLAIMED,
         HANDOFF_ACCEPTED, HANDOFF_DECLINED, NATIVE_SUBMISSION_STARTED }
     private static final Set<String> KINDS = new HashSet<>(Arrays.asList("turn.progress", "turn.partial", "turn.completed", "turn.failed",
-        "turn.interrupted", "thread.woke", "automation.started", "automation.failed", "approval.requested",
+        "turn.interrupted", "turn.summary_published", "thread.woke", "automation.started", "automation.failed", "approval.requested",
         "input.requested", "question.requested", "replay", "manual"));
-    private static final Set<String> REASONS = new HashSet<>(Arrays.asList("duplicate", "ineligible", "empty_speech",
+    private static final Set<String> REASONS = new HashSet<>(Arrays.asList("duplicate", "ineligible", "empty_speech", "client_action_superseded",
         "source_changed", "authority_lost", "superseded", "policy_changed", "publication_suppressed", "expired",
         "markup", "item_done", "observation_ended", "limit", "stall", "early_reply_released", "coalesced", "progress_evicted", "overflow", "settings_changed", "stopped", "skipped", "disconnected",
         "service_stopped", "notification_connection_lost", "notification_policy_changed", "invalid_notification_policy",

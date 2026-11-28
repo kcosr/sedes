@@ -29,6 +29,7 @@ export type EnvironmentResourceKind =
 
 export type EnvironmentAuthorityDeclaration =
   | { readonly kind: "source_only" }
+  | { readonly kind: "summary_delivery" }
   | { readonly kind: "public_information" }
   | { readonly kind: "installation_directory" }
   | { readonly kind: "environment_neutral" }
@@ -373,7 +374,9 @@ export class AgentToolEnvironmentAuthorityResolver {
       ...(request.resourceScope?.allowOtherProjects === false
         ? projectScopeRefs(required(this.reader.resolveProject(request.scope, requiredDefaultProjectId(request))), request, "exact") : []),
     ];
-    if (declaration.kind === "source_only") {
+    if (declaration.kind === "source_only" || declaration.kind === "summary_delivery") {
+      // A summary receipt grants its recipient only one cross-project result. The service verifies that exact grant at commit.
+      if (declaration.kind === "summary_delivery" && (request.defaults.kind !== "thread_agent" || typeof input.deliveryId !== "string")) return deny();
       return [
         resourceRef("thread", {
           id: requiredDefaultThreadId(request),

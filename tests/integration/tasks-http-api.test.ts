@@ -4,7 +4,7 @@ import type { Request as ExpressRequest } from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { createNormalizedApp } from "../../src/server/normalized-app.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import type { AppConfig } from "../../src/server/config/config.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
@@ -134,6 +134,7 @@ function fixture() {
     questions: {} as never,
     cannedPrompts: {} as never,
     turnBookmarks: unavailableTurnBookmarks(),
+    turnSummaries: unavailableTurnSummaries(),
     workspaceDiffReviews: {} as never,
     config,
     csrfToken: "tasks-csrf",

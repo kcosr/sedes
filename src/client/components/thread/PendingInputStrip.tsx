@@ -1,3 +1,5 @@
+import { notificationEventLabel } from "../../app/notification-events.js";
+import { inputOriginLabel } from "../conversation/input-origin-label.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Forward, Trash2, Undo } from "lucide-react";
 import type { QueuedInputSummary } from "../../../shared/index.js";
@@ -495,6 +497,7 @@ export function PendingInputStrip({
       userMutable && item.isHead && item.resolvedDeliveryMode !== "steer";
     const stateLabel = statusLabel(item);
     const preview =
+      item.inputOrigin?.kind === "thread_notification" ? notificationEventLabel(item.inputOrigin.event) :
       item.inputOrigin?.kind === "question_response"
         ? item.inputOrigin.answers
             .map(({ question, answer }) => `${question}: ${answer}`)
@@ -515,32 +518,17 @@ export function PendingInputStrip({
       >
         <span
           className="pending-input-origin"
-          title={
-            item.inputOrigin?.kind === "automatic_retry"
-              ? "Automatic retry"
-              : item.inputOrigin?.kind === "question_response"
-              ? "Question answered"
-              : item.inputOrigin?.kind === "page_response"
-                ? `Page response · ${item.inputOrigin.title} · Revision ${item.inputOrigin.revision}`
-              : item.inputOrigin
-                ? `${item.inputOrigin.kind === "agent_message" ? "Agent message" : "Agent result"} · ${item.inputOrigin.sourceThreadLabel.text}`
-                : undefined
-          }
+          title={item.inputOrigin ? inputOriginLabel(item.inputOrigin) : undefined}
         >
-          {item.inputOrigin?.kind === "automatic_retry"
-            ? "Automatic retry"
-            : item.inputOrigin?.kind === "question_response"
-            ? "Question answered"
-            : item.inputOrigin?.kind === "page_response"
-              ? `Page response · ${item.inputOrigin.title} · Revision ${item.inputOrigin.revision}`
+          {item.inputOrigin ? inputOriginLabel(item.inputOrigin)
             : item.origin === "user"
             ? "You"
             : item.origin === "agent_result"
-              ? `Agent result · ${item.inputOrigin?.sourceThreadLabel.text ?? "Agent"}`
+              ? "Agent result · Agent"
             : item.origin === "automation"
               ? "Automation"
               : item.origin === "agent_control"
-                ? `Agent message · ${item.inputOrigin?.sourceThreadLabel.text ?? "Agent"}`
+                ? "Agent message · Agent"
                 : "Tool client"}
         </span>
         <span className="pending-input-preview" title={preview}>

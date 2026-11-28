@@ -1,3 +1,4 @@
+import { notificationTurnPolicy } from "../db/repositories/notification-turn-policy.js";
 import type Database from "better-sqlite3";
 import { AutomaticModelRetryService } from "./automatic-model-retry-service.js";
 import { createModelFailureRetryPolicy } from "../backends/model-failure-retry.js";
@@ -40,10 +41,19 @@ export function createAutomaticModelRetryRuntime(dependencies: {
   readonly queueDispatcher: Pick<QueuedInputDispatcher, "dispatchAdmitted">;
   readonly onPendingChanged?: (scope: RequestScope, threadId: string, pending: boolean) => void;
 }): AutomaticModelRetryService {
+  function routingPolicy(scope: RequestScope, threadId: string, backendInstanceId: string, backendTurnId: string) {
+    const turnId = applicationTurnIdForBackendTurn({backendInstanceId, sourceApplicationThreadId:threadId, backendTurnId});
+    return notificationTurnPolicy(dependencies.database, scope, threadId, turnId,
+      dependencies.actors.observeInputRuntime(scope, threadId, turnId));
+  }
   return new AutomaticModelRetryService({
-      resolvePolicy(eventScope, threadId) {
+      resolvePolicy(eventScope, threadId, failed) {
         const binding = dependencies.bindings.getBinding(eventScope, threadId);
         if (!binding) return undefined;
+        // Native Goal resume creates provider-owned work without a consuming
+        // input to which the failed turn's voice and onward-routing policy can bind.
+        if (failed?.nativeRecovery && routingPolicy(eventScope, threadId, binding.backendInstanceId, failed.backendTurnId).routed)
+          return undefined;
         const policy = createModelFailureRetryPolicy(dependencies.database, {
           ...binding, createdAt: new Date(binding.createdAt).toISOString(),
         });
@@ -77,6 +87,7 @@ export function createAutomaticModelRetryRuntime(dependencies: {
             // already gives the caller this turn's terminal failure; exclude
             // every correlated callback even after its result was delivered.
             if (hasCompletionCallback(dependencies.database, eventScope, threadId, input.sourceFailureIdentity)) return false;
+            if (input.nativeRecovery && routingPolicy(eventScope,threadId,binding.backendInstanceId,input.backendTurnId).routed) return false;
             return true;
           };
           if (input.nativeRecovery) {
@@ -115,10 +126,13 @@ export function createAutomaticModelRetryRuntime(dependencies: {
             const executionSource = previousInput.triggerKind === "automation"
               ? { kind: "automation" as const, automationId: previousInput.automationId!, automationRunId: previousInput.automationRunId! }
               : previous?.automaticRetryExecutionSource ?? { kind: "user" as const };
+            const binding = dependencies.bindings.getBinding(eventScope,threadId)!;
+            const policy = routingPolicy(eventScope,threadId,binding.backendInstanceId,input.backendTurnId);
             dependencies.queueRepository.enqueue(eventScope, threadId, {
               mutationId: input.mutationId, text: input.text, contextExcerpts: [], attachmentIds: [], taskReferences: [],
               source: { kind: "automatic_retry", expectedThreadRevision: aggregate.thread.revision,
-                sourceFailureIdentity: input.sourceFailureIdentity, executionSource }, now: Date.now(),
+                sourceFailureIdentity: input.sourceFailureIdentity, executionSource,
+                ...(policy.routed ? {routedPolicy: {quiet:policy.quiet}} : {}) }, now: Date.now(),
             });
             return true;
           })();

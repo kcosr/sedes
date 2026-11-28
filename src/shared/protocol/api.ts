@@ -518,6 +518,12 @@ export type InventoryTransitionRequest = z.infer<
   typeof inventoryTransitionSchema
 >;
 
+export const updateThreadDeliveryPreferenceRequestSchema = z.strictObject({
+  mode: z.enum(["steer", "queue"]),
+  expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+});
+export type UpdateThreadDeliveryPreferenceRequest = z.infer<typeof updateThreadDeliveryPreferenceRequestSchema>;
+
 export const updateThreadPinRequestSchema = z.strictObject({
   pinned: z.boolean(),
   expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -1208,6 +1214,8 @@ export const threadApplicationOperationSchema = z.discriminatedUnion("kind", [
   z
     .strictObject({
       kind: z.literal("deliver"),
+      /** Present when the selection came from the saved receiving-thread preference. */
+      expectedDeliveryPreferenceRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
       origin: clientOriginSchema.optional(),
       mode: z.enum(["submit", "steer", "queue"]),
       mutationId: mutationIdSchema,
@@ -1335,8 +1343,8 @@ export const queuedInputPresentationSchema = z.strictObject({
     .max(MAXIMUM_USER_MESSAGE_CONTENT_PARTS),
 }).superRefine((input, context) => {
   requireAuthoredThreadReferenceBody(input.content, input.origin === "user" && input.inputOrigin === undefined, context);
-  const expectedOrigin = input.origin === "automatic_retry"
-    ? "automatic_retry"
+  const expectedOrigin = input.origin === "automatic_retry" || input.origin === "thread_notification"
+    ? input.origin
     : input.origin === "agent_result"
     ? "agent_result"
     : input.origin === "agent_control"

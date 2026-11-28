@@ -1,3 +1,4 @@
+import { TurnPresentationSettingsProvider } from "./thread/turn-presentation-settings.js";
 import { useDefaultThread, DefaultThreadResolutionProvider, defaultThreadChoices } from "../app/default-thread.js";
 import { installDefaultThreadShortcut, openDefaultThread } from "../app/default-thread-shortcut.js";
 import { installThreadNavigationShortcut, PREVIOUS_THREAD_OPEN_COMMAND } from "../app/keyboard-shortcuts.js";
@@ -86,7 +87,11 @@ const SettingsView = lazyView(
 );
 
 export function ApplicationShell(props: Parameters<typeof ApplicationShellContent>[0]): React.JSX.Element {
-  return <DefaultThreadResolutionProvider store={props.applicationStore}><ApplicationShellContent {...props} /></DefaultThreadResolutionProvider>;
+  return <DefaultThreadResolutionProvider store={props.applicationStore}>
+    <TurnPresentationSettingsProvider store={props.applicationStore.notifications} snapshot={props.state.snapshot}>
+      <ApplicationShellContent {...props} />
+    </TurnPresentationSettingsProvider>
+  </DefaultThreadResolutionProvider>;
 }
 
 function ApplicationShellContent({

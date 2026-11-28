@@ -26,6 +26,7 @@ import { CodexThreadExecutionSettingsRepository } from "../../src/server/backend
 const databases: Database.Database[] = [];
 const directories: string[] = [];
 const migratedAbandonedAttemptDefaults = {
+  notification_origin_json: null,
   has_thread_reference_body: 0,
   initial_rename_state: "not_sent",
   initial_rename_operation_id: null,

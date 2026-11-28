@@ -32,9 +32,9 @@ final class NativeClientActionQueue {
         if (pending.size() >= 32) throw new IllegalStateException("client_busy");
         pending.put(command.optString("id"), new Action(command, navigationContext, voiceOnly));
     }
-    boolean settle(String id, String replyEventId, String replyStreamId, long expiresAt) {
+    boolean settle(String id, String threadId, String turnId, String replyEventId, String replyStreamId, long expiresAt) {
         Action action = pending.get(id);
-        if (action == null) return false;
+        if (action == null || !action.matches(threadId, turnId)) return false;
         action.settled = true; action.replyEventId = replyEventId; action.replyStreamId = replyStreamId;
         NativeVoiceJson.put(action.command, "expiresAt", expiresAt); return true;
     }

@@ -1,6 +1,8 @@
+import type { RoutedTurnPolicy } from "../db/repositories/notification-turn-policy.js";
 import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { EarlyReplyFrame, EarlyReplyInterest } from "../../shared/protocol/early-reply.js";
+import { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import { readProgressParkState } from "../db/repositories/progress-park-state.js";
 import { EarlyReplyDelivery } from "./early-reply-delivery.js";
 import { EarlyReplyPublication, type EarlyReplyAuthority } from "./early-reply-publication.js";
@@ -74,6 +76,7 @@ export class NotificationService {
   readonly #earlyReplies = new Map<string, EarlyReplyPublication>();
   readonly #pendingProgress = new Set<string>();
   readonly #deferred = new Map<object, RequestScope>();
+  readonly #routing = new Set<Promise<void>>();
   #subscriberSequence = 0;
   #closed = false;
   #scheduled = false;
@@ -81,6 +84,9 @@ export class NotificationService {
   constructor(
     readonly input: {
       readonly repository: NotificationRepository;
+      readonly routedPolicy?: (scope: RequestScope, threadId: string, turnId?: string, correlations?: readonly string[]) => RoutedTurnPolicy;
+      readonly route?: (scope: RequestScope, event: NotificationEventPayload, eventKey: string,
+        dispatch: NotificationDispatchSettings, revision: number|null) => Promise<void> | undefined;
       readonly executor?: typeof executeNotificationScript;
       readonly now?: () => number;
       readonly onError?: (message: string) => void;
@@ -215,11 +221,13 @@ export class NotificationService {
     const {generation, settings} = this.input.repository.readDispatch(scope);
     if (!settings.enabled || settings.silenced || settings.delivery[source.event].voice === "none" ||
         (source.event === "turn.completed" && !settings.assistantResultPhases.includes("final"))) return;
+    if (this.input.routedPolicy?.(scope, threadId, source.applicationTurnId, source.backendCorrelations).quiet) return;
     const authority = captureAuthority();
     if (!authority) return;
     const publication = new EarlyReplyPublication(scope, threadId, source.applicationTurnId, source.applicationItemId,
       source.event, generation, replyId, settings.assistantResultPhases,
       recipients, authority, source.progressParkRevision, () => this.input.repository.readDispatch(scope).generation === generation &&
+        !this.input.routedPolicy?.(scope,threadId,source.applicationTurnId,source.backendCorrelations).quiet &&
         (source.event !== "turn.progress" || this.#progressCurrent(scope, threadId, source.progressParkRevision)),
       () => { if (this.#earlyReplies.get(key) === publication) this.#earlyReplies.delete(key); });
     this.#earlyReplies.set(key, publication);
@@ -286,13 +294,15 @@ export class NotificationService {
     scope: RequestScope,
     input: UpdateNotificationSettingsRequest,
   ): NotificationSettings {
-    const settings = this.input.repository.update(
+    const { settings, dispatchChanged } = this.input.repository.update(
       scope,
       updateNotificationSettingsRequestSchema.parse(input),
       this.#now(),
     );
-    this.#discardPending(scope);
-    this.#publishPolicy(scope);
+    if (dispatchChanged) {
+      this.#discardPending(scope);
+      this.#publishPolicy(scope);
+    }
     return settings;
   }
 
@@ -323,7 +333,7 @@ export class NotificationService {
       );
     }
     return this.#execute(script, {
-      schemaVersion: 5,
+      schemaVersion: 6,
       notificationId: randomUUID(),
       event: "notification.test",
       occurredAt: new Date(this.#now()).toISOString(),
@@ -345,6 +355,8 @@ export class NotificationService {
     voiceContext?: () => VoiceNotificationContext,
     subscriberWatermark?: number,
     responseVoice?: ResponseVoiceFreshness,
+    correlations?: readonly string[],
+    expectedGeneration?: number,
   ): Promise<VoiceNotificationPublication | undefined> {
     const sourceEventId = notificationSourceId(eventKey);
     let claimed = false;
@@ -370,27 +382,56 @@ export class NotificationService {
       if (!dispatch.settings.enabled) { decision("disabled"); return; }
       if (dispatch.settings.silenced) { decision("silenced"); return; }
       const channels = dispatch.settings.delivery[event.event];
+      if (expectedGeneration !== undefined && dispatch.generation !== expectedGeneration) return;
+      const independent = event.event === "thread.woke" || event.event.startsWith("automation.") || event.event === "turn.summary_published";
+      let policy: RoutedTurnPolicy | undefined;
+      const needsTurnPolicy = provenance === "live" && (channels.sendToThread ||
+        (channels.voice !== "none" && this.#subscriberCount(scope) > 0));
+      if (!independent && needsTurnPolicy && event.thread && this.input.routedPolicy) {
+        try { policy = this.input.routedPolicy(scope,event.thread.id,event.turn?.id,correlations); }
+        catch { policy = {routed:true,quiet:true}; }
+      }
+      if (provenance === "live" && channels.sendToThread && this.input.route &&
+          event.event !== "turn.summary_published" && event.thread?.id !== dispatch.settings.recipientThreadId &&
+          !policy?.routed && this.#routing.size < (event.progress ? MAX_PENDING / 2 : MAX_PENDING)) {
+        // The source's script, voice and settlement continue while recipient admission runs.
+        const pending = Promise.resolve().then(() => {
+          if (!this.#closed) return this.input.route?.(scope,event,eventKey,dispatch,responseVoice?.userInputRevision ?? null);
+        }).then(()=>{}, () => this.#report("Thread notification delivery failed."));
+        this.#routing.add(pending);
+        void pending.finally(()=>this.#routing.delete(pending));
+      }
+      const quietReply = policy?.quiet && ["turn.completed","turn.progress","turn.partial"].includes(event.event);
+      const voice = quietReply ? "none" : policy?.quiet && channels.voice === "speakThenListen" ? "speak" : channels.voice;
       const script = channels.script && this.#pending.length < MAX_PENDING;
       const superseded = event.event.startsWith("turn.") && responseVoice?.superseded === true;
       const parkedProgress = event.event === "turn.progress" && !this.#progressCurrent(scope, event.thread?.id, responseVoice?.progressParkRevision);
       // Completion recipients must also predate the first live observation.
-      const recipients = provenance !== "live" || channels.voice === "none" || superseded || parkedProgress ? []
+      const recipients = provenance !== "live" || voice === "none" || superseded || parkedProgress ? []
         : [...this.#subscribers].filter((subscriber) => sameScope(scope, subscriber.scope) &&
           (subscriberWatermark === undefined || subscriber.sequence <= subscriberWatermark));
       const suppressionReason = provenance !== "live" ? "recovered"
         : superseded ? "superseded_by_input" : parkedProgress ? "progress_parked"
-        : channels.voice === "none" ? "voice_disabled" : !recipients.length ? "no_recipients" : undefined;
-      if (!script && !recipients.length) { decision(suppressionReason, 0, channels.voice); return; }
+        : voice === "none" ? "voice_disabled" : !recipients.length ? "no_recipients" : undefined;
+      if (!script && !recipients.length) { decision(suppressionReason, 0, voice); return; }
       const payload = notificationPayload(event, dispatch.settings, assistantResult);
-      if (!payload) { decision("payload_unavailable", recipients.length, channels.voice); return; }
+      if (!payload) { decision("payload_unavailable", recipients.length, voice); return; }
       if (script) {
         this.#pending.push({ scope: { ...scope }, payload, generation: dispatch.generation });
         scriptQueued = true;
         this.#schedule();
       }
-      decision(suppressionReason, recipients.length, channels.voice);
+      decision(suppressionReason, recipients.length, voice);
       if (recipients.length) {
-        return this.#voice(scope, sourceEventId, payload, channels.voice, dispatch.generation, recipients, voiceContext, responseVoice);
+        let directRecipientReply = false;
+        if (event.event === "turn.completed" && event.thread && event.turn && event.thread.id === dispatch.settings.recipientThreadId) {
+          try {
+            directRecipientReply = new SubmissionCompletionRepository(this.input.repository.database)
+              .hasHumanRootSubmit(scope, event.thread.id, event.turn.id, correlations ?? []);
+          } catch { /* Missing attribution leaves ordinary voice delivery available. */ }
+        }
+        return this.#voice(scope, sourceEventId, payload, voice, dispatch.generation, recipients, voiceContext,
+          responseVoice, directRecipientReply);
       }
     } catch {
       decision("processing_failed");
@@ -410,7 +451,7 @@ export class NotificationService {
     for (const subscriber of this.#subscribers) this.#removeSubscriber(subscriber, "service_closed");
     for (const reservation of this.#voiceStreams.keys()) reservation.release();
     for (const controller of this.#active.keys()) controller.abort();
-    await Promise.allSettled(this.#active.values());
+    await Promise.allSettled([...this.#active.values(), ...this.#routing]);
   }
 
   /** Context capture and the strict envelope parse are voice-only; failures never reach the script lane. */
@@ -423,12 +464,14 @@ export class NotificationService {
     recipients: readonly Subscriber[],
     voiceContext: (() => VoiceNotificationContext) | undefined,
     responseVoice: ResponseVoiceFreshness | undefined,
+    directRecipientReply: boolean,
   ): Promise<VoiceNotificationPublication | undefined> {
     try {
       const { settlement, ...context } = voiceContext?.() ?? {};
       const envelope = {
         payload, sourceEventId,
         voice, generation, ...context,
+        ...(directRecipientReply ? { directRecipientReply: true } : {}),
         ...(payload.event === "turn.progress" ? {progressParkRevision: responseVoice?.progressParkRevision} : {}),
         ...(payload.event.startsWith("turn.") && responseVoice ? { userInputRevision: responseVoice.userInputRevision } : {}),
       };
@@ -608,7 +651,7 @@ function notificationPayload(
 ): NotificationPayload | undefined {
   let payload: NotificationPayload = {
     ...structuredClone(event),
-    schemaVersion: 5,
+    schemaVersion: 6,
     notificationId: randomUUID(),
   };
   if (!fitsNotificationBudget(payload)) {

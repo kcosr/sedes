@@ -266,6 +266,14 @@ export class QueuedInputDispatcher {
     });
   }
 
+  findAdmittedInput(scope: RequestScope, threadId: string, mutationId: string) {
+    return this.#repository.findByMutationId(scope, threadId, mutationId);
+  }
+
+  enqueueAdmitted(scope: RequestScope, threadId: string, input: Parameters<QueuedInputRepository["enqueue"]>[2]) {
+    return this.#repository.enqueue(scope, threadId, input);
+  }
+
   /** Publish and schedule an input admitted by another durable transaction. */
   async dispatchAdmitted(
     scope: RequestScope,
@@ -273,6 +281,11 @@ export class QueuedInputDispatcher {
   ): Promise<void> {
     return this.#track(async () => {
       await this.#requireRecovery(scope);
+      if (this.#steerCandidate(scope, applicationThreadId)) {
+        this.#scheduleRequestedSteerHead(scope, applicationThreadId);
+        await this.#emitQueueChanged(scope, applicationThreadId);
+        return;
+      }
       await this.#serialize(scope, applicationThreadId, async () => {
         await this.#emitQueueChanged(scope, applicationThreadId);
         await this.#dispatchAfterDurableTransition(scope, applicationThreadId);

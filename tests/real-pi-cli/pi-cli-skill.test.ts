@@ -1,7 +1,7 @@
 import { testAgentToolExecutionAuthority } from "../support/agent-tool-execution-authority.js";
 import { NO_USAGE_SINK } from "../../src/server/usage/contracts.js";
 import { randomUUID } from "node:crypto";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { cp, mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
@@ -605,6 +605,7 @@ sources, testAgentToolExecutionAuthority);
       const app = createNormalizedApp({
     workpads: {} as never,
         turnBookmarks: unavailableTurnBookmarks(),
+        turnSummaries: unavailableTurnSummaries(),
         config: appConfig,
         csrfToken: "real-pi-cli-csrf",
         identity,

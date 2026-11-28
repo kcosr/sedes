@@ -10,7 +10,7 @@ import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { directThreadExecutionWorkspaceLifecycle } from "../../src/server/pi-sandbox/pi-sandbox-lifecycle-service.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
 import { savedAgentDatabase } from "../support/saved-agent-fixture.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import type { AgentToolRouterDependencies } from "../../src/server/agent-tools/http/agent-tool-router.js";
 import { CanonicalInlineAgentToolService, mapAgentToolDomainError } from "../../src/server/agent-tools/invocation/canonical-inline-agent-tool-service.js";
 import { DomainError } from "../../src/server/domain/errors.js";
@@ -32,6 +32,7 @@ function fixture(agentTools: AgentToolRouterDependencies = unavailableAgentToolR
     cannedPrompts: {} as never,
     workpads,
     turnBookmarks: unavailableTurnBookmarks(),
+    turnSummaries: unavailableTurnSummaries(),
     workspaceDiffReviews: {} as never,
     config: {
       authenticationRequired: true, clientResponseCompression: true,

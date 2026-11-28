@@ -1898,7 +1898,7 @@ Codex may instead recover native autonomous work through its existing Goal
 resume operation. Keep live Goal participation and recovery eligibility
 backend-private and bounded to the current attached turn. A Goal must have
 been observed active for that turn; a blocked or paused baseline alone is not
-proof. Route live terminal Goal outcomes to retry policy independently of
+proof. If the exact failed Goal turn consumed a routed notification, native Resume cannot identify the consuming operation on the resumed turn. Leave the Goal for explicit resume and preserve its retry allowance. Ordinary automatic retry inputs carry the failed turn’s voice and onward-routing decisions. Route live terminal Goal outcomes to retry policy independently of
 submitted-input completion bookkeeping. Resume preserves the existing objective
 and counters, and consumes the same durable allowance. Only terminal success
 restores the allowance for Goal turns. Pauses, clears, replacement, limits,
@@ -3090,9 +3090,7 @@ avoidance of result copying. Partition before bounding with one 16 KiB text
 budget, prioritizing final, then partial, then provisional, then unclassified. The serialized
 64 KiB notification limit can further shorten sections or omit the result
 without dropping otherwise valid metadata; live progress text is shortened the
-same way rather than dropped. When neither the script nor a current voice
-subscriber can deliver an event, skip payload construction, result copying, and
-voice-context capture. Notification version 5 carries these
+same way rather than dropped. When no enabled recipient-thread route, script or voice subscriber can deliver an event, skip payload construction and result copying. Voice context is needed only for voice delivery. Notification version 6 carries these
 selected sections, omitting unselected keys; scripts must not accept obsolete
 shapes as aliases. The principal-owned `assistantResultPhases` selection defaults
 to final and unclassified on new settings and shares notification revision/generation fencing. It is the sole
@@ -3100,7 +3098,7 @@ response-inclusion control; no separate master boolean is accepted. Filtering
 precedes response copying: unselected sections must not be read or cloned. An
 empty phase selection produces metadata-only delivery.
 
-Native voice replay reads one ended turn's frozen sections through
+Agent-requested voice replay reads one ended turn's frozen sections through
 `GET /api/threads/:threadId/turns/:turnId/reply-speech`, which returns
 `{ assistantResult }`. The route derives tenant and principal scope, returns
 404 for an unknown or wrong-scope thread, sends `Cache-Control: no-store`, and
@@ -3218,7 +3216,11 @@ execution policy runs scripts on the server irrespective of thread topology;
 principal-owned settings choose events and a local executable. Observer failure
 must never interrupt conversation, inventory, or automation lifecycle work.
 
-`thread.send@2` completion callbacks are application-owned one-shot consumers.
+Send to thread uses ordinary application lifecycle events and the shared recipient admission path on every backend. Read exact normalized ended turns, including bounded failure metadata. A provider’s phase classification stays inside the adapter. Never infer consumed Steer input from text similarity or turn timing. When the backend cannot prove consumption, use Queue for server-chosen delivery. Route provenance must survive retry and suppress recursive routing even after the recipient setting changes.
+
+Pi SDK, native Pi and Codex can Steer the exact active turn. Claude, OpenCode and Antigravity target the conversation and correlate the consuming turn from native input evidence. Grok uses Queue. All seven support exact settled-history reads. Six expose normalized phase evidence for summary selection. Grok supplies settled unclassified assistant text. The recipient publishes through its ordinary enabled tool presentation. The source and recipient can use different backends.
+
+`thread.send@3` completion callbacks are application-owned one-shot consumers.
 Registration is atomic with admission of the exact send and is authorized only
 for an authenticated thread-agent caller; a principal Tool client has no
 calling thread and fails closed for `callback: true`. Delivery returns to the
@@ -3657,7 +3659,7 @@ normalized excerpt schema in their existing delivery paths. Grok does not
 accept context excerpts. OpenCode restores the excerpt from the shared
 immutable delivery snapshot, which preserves the presentation field without
 parsing it from the native prompt. The field controls the quote border and
-confers no authority to read or navigate to the source.
+confers no authority to read or navigate to the source. Client protocol 191 also carries plain-text summary excerpts with the source thread ID, turn ID, and displayed summary revision. Drafts, delivery, and history retain that captured text through the same supported providers. The IDs are provenance and never authorize a summary lookup.
 
 Signed attachment carriers and replay fingerprints validate staged paths using
 the shared normalized absolute-path contract, including native Windows drive
@@ -4777,7 +4779,7 @@ normal thread/environment policy. Settings use the client's revision and
 device-owned preferences with exact profile/origin/identity thread selections.
 Sedes authentication and input recovery remain connection-scoped; speech
 credentials belong to the device's selected speech provider and endpoint.
-Unsupported voice, including Browser/Electron replay, no active interaction, and local
+Unsupported voice, including browser-only replay, no active interaction, and local
 foreground/permission/setup gates must be reported truthfully. Test all compiled
 backend presentations, explicit foreign targets, stale turn authority across
 approval, wrong principal scope, connection replacement, and the independent

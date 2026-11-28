@@ -577,7 +577,7 @@ public class NativeVoiceE2eTest {
                 "earlyReplyPlayback", required(args, "earlyMode")));
             command("updateSettings", NativeVoiceJson.object("expectedRevision", runtime.snapshot().getLong("settingsRevision"), "patch",
                 NativeVoiceJson.object("speechProvider", "server", "speechEndpoint", endpoint, "ttsModel", "kokoro-local",
-                    "sttModel", "parakeet-local", "ttsVoice", "af_heart", "speechContent", "both", "autoListen", false, "startupPreRollMs", 0)));
+                    "sttModel", "parakeet-local", "ttsVoice", "af_heart", "announceEvents", true, "readAloud", "messages", "autoListen", false, "startupPreRollMs", 0)));
             command("updateSettings", NativeVoiceJson.object("expectedRevision", runtime.snapshot().getLong("settingsRevision"), "patch", NativeVoiceJson.object("audioMode", "speak")));
             await(() -> runtime.snapshot().optBoolean("ready") && idleVoice(runtime.snapshot()), 45000, "foreground service and native policy ready");
             verifyBackgroundEarlyReply(activity, server, required(args, "threadId"), required(args, "initialText"), captures, earlyKind);

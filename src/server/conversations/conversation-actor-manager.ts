@@ -180,6 +180,7 @@ export interface ConversationInputRuntimeObservation {
   readonly sourceTurnId?: string;
   readonly sourceTurnStatus?: string;
   readonly firstInput?: { readonly operationId?: string };
+  readonly inputOperationIds?: readonly string[];
   readonly blockingInteractionIds: readonly string[];
   readonly backendCapabilities: BackendCapabilityDocument;
 }
@@ -500,8 +501,12 @@ export class ConversationActorManager {
     const turnId = sourceTurnId ?? timeline.activeTurnId ?? timeline.orderedTurnIds.at(-1);
     const turn = turnId ? timeline.turnsById[turnId] : undefined;
     let firstInput: ConversationItem | undefined;
+    const inputOperationIds: string[] = [];
     for (const id of turn?.orderedItemIds ?? []) {
-      if (timeline.itemsById[id]?.kind === "user_message") { firstInput = timeline.itemsById[id]; break; }
+      const item = timeline.itemsById[id];
+      if (item?.kind !== "user_message") continue;
+      firstInput ??= item;
+      if (item.deliveryOperationId) inputOperationIds.push(item.deliveryOperationId);
     }
     return {
       generation: `${entry.unprojectedGeneration}:${timeline.generation}`,
@@ -515,6 +520,7 @@ export class ConversationActorManager {
       ...(firstInput?.kind === "user_message" ? { firstInput: {
         ...(firstInput.deliveryOperationId ? { operationId: firstInput.deliveryOperationId } : {}),
       } } : {}),
+      inputOperationIds,
       blockingInteractionIds: observed.blockingInteractionIds,
       backendCapabilities: observed.state.backendCapabilities,
     };

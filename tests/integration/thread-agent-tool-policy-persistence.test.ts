@@ -735,6 +735,7 @@ describe("thread agent tool policy persistence", () => {
         "thread.list",
         "thread.create",
         "thread.messages",
+        "turn.publish_summary",
         "thread.send",
         "thread.fork",
         "thread.archive",

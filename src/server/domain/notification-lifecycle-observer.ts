@@ -1,3 +1,5 @@
+import type { LiveTurnSummary } from "./turn-summary-service.js";
+import type { ClientOrigin } from "../../shared/protocol/thread-input.js";
 import { earlyReplyAnnouncement } from "../../shared/protocol/early-reply.js";
 import { progressNotificationKey, turnNotificationKey } from "./notification-identity.js";
 import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
@@ -27,6 +29,9 @@ export class NotificationLifecycleObserver<Publication = void> {
       recognitionThreadId?: string | null,
       subscriberWatermark?: number,
       responseVoice?: ResponseVoiceFreshness,
+      correlations?: readonly string[],
+      expectedGeneration?: number,
+      origin?: ClientOrigin|null,
     ) => Publication,
   ) {}
 
@@ -48,7 +53,7 @@ export class NotificationLifecycleObserver<Publication = void> {
         message: context.thread.title, ...context, turn: { id: input.applicationTurnId },
         progress: { phase: input.phase, itemId: input.applicationItemId, ...input.text },
       }, progressNotificationKey(threadId, input.applicationTurnId, input.applicationItemId), "live",
-      undefined, undefined, undefined, responseVoice);
+      undefined, undefined, undefined, responseVoice, input.backendCorrelations);
     } catch { /* Passive progress cannot affect provider work. */ }
   }
 
@@ -113,6 +118,7 @@ export class NotificationLifecycleObserver<Publication = void> {
     provenance: "live" | "recovered",
     subscriberWatermark?: number,
     responseVoice?: ResponseVoiceFreshness,
+    correlations?: readonly string[],
   ): Publication | undefined {
     if (
       observation.tenantId !== scope.tenantId ||
@@ -147,10 +153,21 @@ export class NotificationLifecycleObserver<Publication = void> {
         undefined,
         subscriberWatermark,
         responseVoice,
+        correlations,
       );
     } catch {
       // Notifications are best effort and must never disrupt conversation work.
     }
+  }
+
+  summaryPublished(scope: RequestScope, summary: LiveTurnSummary): Publication | undefined {
+    try {
+      const context = this.#context(scope, summary.threadId);
+      return this.emit(scope, {event:"turn.summary_published", occurredAt:new Date().toISOString(),
+        title:"Summary ready", message:context.thread.title, ...context, turn:{id:summary.turnId}, summaryText:summary.summaryText},
+        JSON.stringify(["turn.summary_published",summary.deliveryId,summary.revision]), "live", undefined, undefined,
+        undefined, {userInputRevision:summary.userInputRevision ?? 0,superseded:!summary.voiceCurrent}, undefined, summary.dispatchGeneration, summary.sourceOrigin);
+    } catch { /* The durable overlay is independent of device delivery. */ }
   }
 
   deadlineWake(

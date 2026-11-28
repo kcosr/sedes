@@ -5,7 +5,7 @@ import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { savedAgentBackendTypeIdSchema } from "../../src/shared/protocol/saved-agents.js";
 import { directThreadExecutionWorkspaceLifecycle } from "../../src/server/pi-sandbox/pi-sandbox-lifecycle-service.js";
 
@@ -131,6 +131,7 @@ function fixture(options: { policySets?: ToolPolicyService; requestScope?: {tena
     questions: {} as never,
     cannedPrompts: {} as never,
     turnBookmarks: unavailableTurnBookmarks(),
+    turnSummaries: unavailableTurnSummaries(),
     workspaceDiffReviews: {} as never,
     config: {
       authenticationRequired: true, clientResponseCompression: true,

@@ -217,6 +217,12 @@ class FakeComposerStore {
     return () => this.#listeners.delete(listener);
   };
 
+  updateDeliveryPreference = vi.fn(async (mode: "steer" | "queue", expectedRevision: number) => {
+    const snapshot = this.state.snapshot!;
+    this.replace({snapshot: {...snapshot, thread: {...snapshot.thread, deliveryPreference: {mode, revision: expectedRevision + 1}}}});
+  });
+  refreshDeliveryPreference = vi.fn(async () => undefined);
+
   getSnapshot = () => this.state;
   stageComposerTransfer = vi.fn(
     (
@@ -1688,9 +1694,20 @@ describe("task references", () => {
 });
 
 describe("Composer delivery guards", () => {
+  it("configures future busy input while the thread is idle", async () => {
+    const store = new FakeComposerStore(snapshot(), "draft");
+    render(<Composer store={store as unknown as ThreadClientStore} />);
+    fireEvent.keyDown(screen.getByRole("button", {name: "Delivery mode"}), {key: "ArrowDown"});
+    fireEvent.click(await screen.findByRole("menuitemradio", {name: "Queue"}));
+    expect(store.updateDeliveryPreference).toHaveBeenCalledWith("queue", 0);
+    expect(screen.getByRole("button", {name: "Send message"})).toBeEnabled();
+    expect(store.deliver).not.toHaveBeenCalled();
+  });
+
   it.each(["click", "Enter"] as const)("sends through %s during a retry delay without changing the busy delivery preference", async action => {
-    localStorage.setItem("sedes-composer-delivery-mode", "queue");
-    const store = new FakeComposerStore(retryPendingSnapshot(), "Replace the delayed retry with this input");
+    const pending = retryPendingSnapshot();
+    pending.thread.deliveryPreference = { mode: "queue", revision: 1 };
+    const store = new FakeComposerStore(pending, "Replace the delayed retry with this input");
     render(<Composer store={store as unknown as ThreadClientStore} />);
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /^Stop$/ })).toBeEnabled();
@@ -1700,7 +1717,7 @@ describe("Composer delivery guards", () => {
     else pressEnter(store);
     await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("submit",
       expect.objectContaining({ text: "Replace the delayed retry with this input" }), expect.any(String)));
-    expect(localStorage.getItem("sedes-composer-delivery-mode")).toBe("queue");
+    expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe("queue");
   });
 
   it.each(["", "Send this once"])(
@@ -1719,9 +1736,7 @@ describe("Composer delivery guards", () => {
         key: "ArrowDown",
       });
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "Queue" }));
-      expect(localStorage.getItem("sedes-composer-delivery-mode")).toBe(
-        "queue",
-      );
+      expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe("queue");
       expect(store.deliver).not.toHaveBeenCalled();
       expect(composerText(screen.getByRole("textbox", { name: "Message Pi" }))).toBe(
         text,
@@ -1769,7 +1784,7 @@ describe("Composer delivery guards", () => {
     expect(queue!.querySelector(".lucide-layers")).not.toBeNull();
 
     fireEvent.click(queue!);
-    expect(localStorage.getItem("sedes-composer-delivery-mode")).toBe("queue");
+    expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe("queue");
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     expect(
       await screen.findByRole("menuitemradio", { name: "Queue" }),
@@ -1807,7 +1822,7 @@ describe("Composer delivery guards", () => {
     };
     act(() => store.replace({ snapshot: running }));
     expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
-    expect(localStorage.getItem("sedes-composer-delivery-mode")).toBeNull();
+    expect(store.state.snapshot?.thread.deliveryPreference).toBeUndefined();
   });
 
   const unconfirmedSteerRow = (index: number) => ({
@@ -1887,6 +1902,7 @@ describe("Composer delivery guards", () => {
         "steer",
         expect.objectContaining({ text: "Third steer" }),
         expect.any(String),
+        0,
       ),
     );
   });
@@ -1931,8 +1947,8 @@ describe("Composer delivery guards", () => {
   });
 
   it("uses Queue when Steer is unsupported without replacing the saved preference", async () => {
-    localStorage.setItem("sedes-composer-delivery-mode", "steer");
     const active = snapshot("running");
+    active.thread.deliveryPreference = { mode: "steer", revision: 2 };
     active.capabilities.deliveryModes = [
       { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
     ];
@@ -1950,7 +1966,7 @@ describe("Composer delivery guards", () => {
     expect(
       screen.queryByRole("menuitemradio", { name: "Steer" }),
     ).not.toBeInTheDocument();
-    expect(localStorage.getItem("sedes-composer-delivery-mode")).toBe("steer");
+    expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe("steer");
     view.unmount();
     active.capabilities.deliveryModes.push({
       id: "steer",
@@ -2567,7 +2583,7 @@ describe("Composer delivery guards", () => {
 
   it.each(["submit", "steer", "queue"] as const)("merges a noted excerpt with the draft and uses the composer %s action", async (mode) => {
     const active = snapshot(mode === "submit" ? "idle" : "running");
-    if (mode !== "submit") localStorage.setItem("sedes-composer-delivery-mode", mode);
+    if (mode !== "submit") active.thread.deliveryPreference = { mode, revision: 1 };
     active.capabilities.deliveryModes = mode === "submit"
       ? [{ id: "submit", steerTarget: null, label: { text: "Send" }, available: true }]
       : [
@@ -3890,6 +3906,7 @@ describe("Composer delivery guards", () => {
             selectedSkillId: "skill-review",
           }),
           expect.any(String),
+          0,
         ),
       );
     },
@@ -3926,6 +3943,7 @@ describe("Composer delivery guards", () => {
             contextExcerpts: [conversationContextExcerpt],
           }),
           expect.any(String),
+          0,
         ),
       );
     },
@@ -6331,15 +6349,16 @@ describe("foreground voice composer ownership", () => {
   }
 
   it.each(["queue", "steer"] as const)("uses Submit for native %s auto-send during a retry delay", async mode => {
-    localStorage.setItem("sedes-composer-delivery-mode", mode);
+    const pending = retryPendingSnapshot();
+    pending.thread.deliveryPreference = { mode, revision: 1 };
     const { fake } = await native();
-    const store = new FakeComposerStore(retryPendingSnapshot(), "snippet");
+    const store = new FakeComposerStore(pending, "snippet");
     render(<Composer store={store as unknown as ThreadClientStore} />);
     offer(fake, { mode });
     await accepted(fake);
     await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("submit",
       expect.objectContaining({ text: "Explain this\n\nsnippet" }), expect.any(String)));
-    expect(localStorage.getItem("sedes-composer-delivery-mode")).toBe(mode);
+    expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe(mode);
     expect(screen.queryByText("Speech added to the draft. Resolve the current Send restriction, then press Send.")).toBeNull();
   });
 
@@ -6450,10 +6469,12 @@ describe("foreground voice composer ownership", () => {
 
   it("keeps visible composer intent while loading and reconnecting, marking it ready only after its draft and authority are available", async () => {
     const { voice } = await native();
-    const store = new FakeComposerStore(snapshot(), "saved draft");
+    const saved = snapshot();
+    saved.thread.deliveryPreference = { mode: "queue", revision: 1 };
+    const store = new FakeComposerStore(saved, "saved draft");
     const loadedSnapshot = store.state.snapshot;
     store.replace({ snapshot: undefined, connection: "reconnecting", authoritative: false });
-    const notify = vi.fn();
+    const notify = vi.fn(() => voice.submissionComposerMode("thread-1"));
     voice.subscribeSubmissionComposers(notify);
     const register = vi.spyOn(voice, "registerSubmissionComposer");
     const published = vi.spyOn(voice, "publishComposerDraftFlush");
@@ -6464,6 +6485,7 @@ describe("foreground voice composer ownership", () => {
     const owner = register.mock.calls[0]![3];
     expect(owner).toBeTypeOf("object");
     expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveReturnedWith("steer");
     act(() => store.replace({ connection: "connected" }));
     expect(notify).toHaveBeenCalledOnce();
     act(() => store.replace({ authoritative: true }));
@@ -6473,7 +6495,8 @@ describe("foreground voice composer ownership", () => {
     expect(register).toHaveBeenCalledTimes(2);
     expect(register.mock.calls[1]![3]).toBe(owner);
     expect(published.mock.calls[0]![2]).toBe(owner);
-    expect(notify).toHaveBeenCalledTimes(3);
+    // Loading the thread changes its mode before the draft becomes ready. Registering the ready composer publishes its mode together with readiness.
+    expect(notify.mock.results.map(result => result.value)).toEqual(["steer", "queue", undefined, "queue"]);
     register.mockClear();
     published.mockClear();
     notify.mockClear();

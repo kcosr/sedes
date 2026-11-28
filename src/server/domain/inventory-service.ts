@@ -270,6 +270,15 @@ export class InventoryService {
     return result.state;
   }
 
+  async setDeliveryPreference(scope: RequestScope, threadId: string, input: {mode: "steer" | "queue"; expectedRevision: number}) {
+    const preference = this.repository.setDeliveryPreference(scope, threadId, input);
+    // Both the open thread and the inventory picker expose this setting.
+    // Reuse their joint publication without treating a preference write as a park event.
+    const entry = this.#queuePublication(scope, this.repository.getInventory(scope, threadId), Date.now());
+    await this.#flushPublications([entry]).catch(() => undefined);
+    return preference;
+  }
+
   async setPinned(
     scope: RequestScope,
     applicationThreadId: string,

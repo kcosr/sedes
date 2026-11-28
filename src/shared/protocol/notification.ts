@@ -10,6 +10,7 @@ export const notificationEventKindSchema = z.enum([
   "turn.progress",
   "turn.partial",
   "turn.completed",
+  "turn.summary_published",
   "turn.failed",
   "turn.interrupted",
   "thread.woke",
@@ -25,10 +26,14 @@ export const voiceActionSchema = z.enum(["none", "speak", "speakThenListen"]);
 export type VoiceAction = z.infer<typeof voiceActionSchema>;
 export const eventDeliverySchema = z.strictObject({
   script: z.boolean(),
+  sendToThread: z.boolean(),
   voice: voiceActionSchema,
 });
 export const notificationDeliverySchema = z.record(notificationEventKindSchema, eventDeliverySchema)
   .superRefine((delivery, context) => {
+    if (delivery["turn.summary_published"].sendToThread) context.addIssue({
+      code: "custom", path: ["turn.summary_published", "sendToThread"], message: "Summary results cannot start recipient turns.",
+    });
     for (const event of ["turn.progress", "turn.partial", "approval.requested", "input.requested", "question.requested"] as const) {
       if (delivery[event].voice === "speakThenListen") context.addIssue({
         code: "custom", path: [event, "voice"], message: "This event cannot start recognition.",
@@ -39,7 +44,8 @@ export type NotificationDelivery = z.infer<typeof notificationDeliverySchema>;
 
 export function defaultNotificationDelivery(): NotificationDelivery {
   return Object.fromEntries(notificationEventKindSchema.options.map((event) => [event, {
-    script: false, voice: event === "turn.completed" ? "speakThenListen" : event === "turn.partial" ? "none" : "speak",
+    script: false, sendToThread: false,
+    voice: event === "turn.completed" || event === "turn.summary_published" ? "speakThenListen" : event === "turn.partial" ? "none" : "speak",
   }])) as NotificationDelivery;
 }
 
@@ -76,6 +82,9 @@ const scriptFields = {
 };
 const configFields = {
   enabled: z.boolean(),
+  recipientThreadId: threadIdSchema.nullable(),
+  allowRecipientVoice: z.boolean(),
+  defaultReplyView: z.enum(["full", "summary"]),
   assistantResultPhases: z
     .array(notificationAssistantResultPhaseSchema)
     .max(4)
@@ -93,12 +102,18 @@ const absoluteScriptPath = (value: string) =>
 const validScript = (input: { enabled: boolean; scriptPath: string; delivery: NotificationDelivery }) =>
   !input.enabled || !Object.values(input.delivery).some((entry) => entry.script) || absoluteScriptPath(input.scriptPath);
 
+function hasRecipientForRouting(input: {recipientThreadId: string | null; delivery: NotificationDelivery}): boolean {
+  return input.recipientThreadId !== null || !Object.values(input.delivery).some((entry) => entry.sendToThread);
+}
+const missingRecipientIssue = {message: "Choose a recipient before enabling Send to thread.", path: ["recipientThreadId"]};
+
 export const notificationSettingsSchema = z
   .strictObject({
     ...configFields,
     silenced: z.boolean(),
     revision: z.number().int().nonnegative(),
   })
+  .refine(hasRecipientForRouting, missingRecipientIssue)
   .refine(validScript, {
     message: "Enabled script delivery requires an absolute script path.",
     path: ["scriptPath"],
@@ -110,6 +125,7 @@ export const updateNotificationSettingsRequestSchema = z
     ...configFields,
     expectedRevision: z.number().int().nonnegative(),
   })
+  .refine(hasRecipientForRouting, missingRecipientIssue)
   .refine(validScript, {
     message: "Enabled script delivery requires an absolute script path.",
     path: ["scriptPath"],
@@ -149,6 +165,7 @@ export type NotificationTestResult = z.infer<
 /** Application-owned event data. No provider identities, prompts, or transcripts. */
 export type NotificationEventPayload = {
   readonly event: NotificationEventKind;
+  readonly summaryText?: string;
   readonly occurredAt: string;
   readonly title: string;
   readonly message: string;
@@ -180,7 +197,7 @@ export type NotificationEventPayload = {
 export type NotificationPayload = Omit<NotificationEventPayload, "event"> & {
   /** Selected completion text phases: omitted means excluded; null means unavailable. */
   readonly assistantResult?: Partial<ClassifiedAssistantResult>;
-  readonly schemaVersion: 5;
+  readonly schemaVersion: 6;
   readonly notificationId: string;
   readonly event: NotificationEventKind | "notification.test";
 };
@@ -196,8 +213,16 @@ export type SelectedAssistantResult = z.infer<typeof selectedAssistantResultSche
 
 const identity = z.string().min(1).max(512);
 const noticeText = z.string().max(65_536);
+const summaryEncoder = new TextEncoder();
+export const turnSummaryBodySchema = z.string().min(1).max(16_384).superRefine((value, context) => {
+  if (!value.trim() || summaryEncoder.encode(value).byteLength > 16_384) {
+    context.addIssue({code: "custom", message: "Summary text must be nonblank and at most 16 KiB of UTF-8."});
+  }
+  requireSerializedByteLimit(value, context, 32_768, "Serialized summary text exceeds 32 KiB.");
+});
+
 export const notificationPayloadSchema = z.strictObject({
-  schemaVersion: z.literal(5),
+  schemaVersion: z.literal(6),
   notificationId: identity,
   event: z.union([notificationEventKindSchema, z.literal("notification.test")]),
   occurredAt: z.iso.datetime(), title: noticeText, message: noticeText,
@@ -211,8 +236,16 @@ export const notificationPayloadSchema = z.strictObject({
   automation: z.strictObject({ id: identity, name: noticeText, runId: identity,
     trigger: z.enum(["scheduled", "manual"]), stage: noticeText.optional(), diagnostic: noticeText.optional() }).optional(),
   assistantResult: selectedAssistantResultSchema.optional(),
+  summaryText: turnSummaryBodySchema.optional(),
 }).superRefine((value, context) => {
   requireSerializedByteLimit(value, context, 65_536, "Notification exceeds 64 KiB.");
+  if (value.event === "turn.summary_published") {
+    if (!value.thread || !value.turn || value.summaryText === undefined || value.assistantResult !== undefined) {
+      context.addIssue({code: "custom", message: "A published summary requires its source thread, turn and summary text."});
+    }
+  } else if (value.summaryText !== undefined) {
+    context.addIssue({code: "custom", path: ["summaryText"], message: "Only published summaries carry summary text."});
+  }
   const phase = value.event === "turn.progress" ? "provisional" : value.event === "turn.partial" ? "partial" : undefined;
   if (phase !== undefined && value.progress?.phase !== phase) {
     context.addIssue({ code: "custom", path: ["progress", "phase"], message: "Live reply phase must match its notification event." });
@@ -241,12 +274,17 @@ export const voiceNotificationSchema = z.strictObject({
   generation: z.number().int().nonnegative(),
   userInputRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   progressParkRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  /** The configured recipient completed a turn started by a direct user input. */
+  directRecipientReply: z.literal(true).optional(),
   origin: z.strictObject({ clientId: identity }).optional(),
   recognitionTarget: voiceRecognitionTargetSchema.optional(),
   /** Only state-attention events with the same explicit subject may coalesce. */
   subjectId: identity.optional(),
 }).superRefine((value, context) => {
   const turnEvent = value.payload.event.startsWith("turn.");
+  if (value.directRecipientReply && (value.payload.event !== "turn.completed" || !value.payload.turn)) {
+    context.addIssue({ code: "custom", path: ["directRecipientReply"], message: "A direct recipient reply requires a completed source turn." });
+  }
   if ((value.payload.event === "turn.progress") !== (value.progressParkRevision !== undefined)) {
     context.addIssue({ code: "custom", path: ["progressParkRevision"], message: "Park revision is required exactly for provisional progress." });
   }

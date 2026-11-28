@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
-const metadata = { schemaVersion: 5, event: "turn.completed", notificationId: "test-id", title: "Done", message: "Thread", thread: { title: "Thread" } };
+const metadata = { schemaVersion: 6, event: "turn.completed", notificationId: "test-id", title: "Done", message: "Thread", thread: { title: "Thread" } };
 function run(payload: unknown) {
   return spawnSync("python3", ["scripts/notifications/sedes-notify-assistant.py", "--dry-run"], { input: JSON.stringify(payload), encoding: "utf8" });
 }
@@ -14,6 +14,12 @@ describe("Assistant notification hook", () => {
     expect(run({ ...metadata, schemaVersion: 4 }).status).toBe(1);
     expect(run({ ...metadata, event, progress: { itemId: "item", text: "No phase" } }).status).toBe(1);
     expect(run({ ...metadata, event, progress: { phase: phase === "partial" ? "provisional" : "partial", itemId: "item", text: "Wrong phase" } }).status).toBe(1);
+  });
+  it("speaks the summary on a summary publication", () => {
+    const result = run({ ...metadata, event: "turn.summary_published", summaryText: "Two issues were fixed." });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).ttsText).toMatch(/^Summary ready\..*Two issues were fixed\.$/);
+    expect(run({ ...metadata, schemaVersion: 5 }).status).toBe(1);
   });
   it("speaks selected sections in provisional, partial, unclassified, final order regardless of key order", () => {
     const result = run({ ...metadata, assistantResult: {

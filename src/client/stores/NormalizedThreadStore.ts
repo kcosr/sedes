@@ -643,6 +643,7 @@ export class NormalizedThreadStore {
             ({ id }) => id !== event.interactionId,
           ),
         });
+      case "turn_summary_changed":
       case "usage_revision_changed":
         return { kind: "applied" };
       case "usage_changed":

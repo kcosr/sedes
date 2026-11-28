@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ContextExcerpt } from "../../src/shared/protocol/context-excerpts.js";
@@ -67,12 +68,12 @@ describe("native Pi history", () => {
     };
     const input = history([user("u1", null, "private native envelope"), assistant("a1", "u1", "working", "toolUse"),
       user("u2", "a1", "private native envelope"), assistant("a2", "u2", "done")]);
-    const projected = projectNativeHistory({ ...input, operations: [operation("u1", "submit", "u1"), operation("u2", "steer", "u1", [question])] });
+    const projected = projectNativeHistory({ ...input, operations: [operation("u1", "submit", "u1"), operation("u2", "steer", "u1", [question, turnSummaryExcerpt])] });
     expect(projected.snapshot.orderedBackendTurnIds).toEqual(["u1"]);
     expect(projected.snapshot.turnsById.u1?.completionCorrelations).toEqual(["op-u1", "op-u2"]);
     expect(projected.snapshot.itemsById["u2:user"]).toMatchObject({
       deliveryOperationId: "op-u2",
-      content: [{ kind: "text", text: { text: "Visible u2" } }, { kind: "context_excerpt", excerpt: question }],
+      content: [{ kind: "text", text: { text: "Visible u2" } }, { kind: "context_excerpt", excerpt: question }, { kind: "context_excerpt", excerpt: turnSummaryExcerpt }],
     });
     const untrusted = projectNativeHistory({ ...input, operations: [] });
     expect(untrusted.snapshot.orderedBackendTurnIds).toEqual(["u1", "u2"]);

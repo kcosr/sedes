@@ -106,7 +106,7 @@ public class NativeVoiceDiagnosticsTest {
         assertTrue(failing.add(progress)); assertSame(progress, failing.take());
     }
     private NativeVoiceQueue.Item item(String id, String event) {
-        JSONObject payload = NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", event,
+        JSONObject payload = NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", event,
             "occurredAt", "2026-10-10T00:00:00Z", "title", "private title", "message", "private speech");
         if (event.equals("turn.progress")) NativeVoiceJson.put(payload, "progress", NativeVoiceJson.object("itemId", "private item", "phase", "provisional", "text", "private response"));
         NativeVoiceJson.put(payload, "thread", NativeVoiceJson.object("id", "private-thread", "title", "Private title"));

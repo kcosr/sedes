@@ -1092,7 +1092,7 @@ credentials, operating-system account, and process environment remain managed
 by the server operator. Browser requests derive tenant/principal authority on
 the server; a request cannot select another user's settings.
 
-Each event has independent `script` and `voice` (`none`, `speak`, or
+Each event has independent `sendToThread`, `script` and `voice` (`none`, `speak`, or
 `speakThenListen`) delivery. `turn.progress`, `turn.partial`, `approval.requested`,
 `input.requested`, and `question.requested` cannot use `speakThenListen`;
 settings that request it are rejected. `automation.started` accepts it but
@@ -1100,9 +1100,9 @@ behaves as `speak` in practice: its recognition target, when present, is the
 automation's thread while the run's turn is still in progress, and that turn's
 completion makes the target stale. Fresh settings select no script events, keep
 **Partial** voice off, speak other events, and speak then listen after
-`turn.completed`, with the master notification switch initially disabled.
+`turn.completed` and `turn.summary_published`, with the master notification switch initially disabled.
 **Partial** has independent Script and Voice controls from **Turn progress**.
-Upgrades add Partial with both delivery channels off and preserve existing choices. The former `events` array is removed.
+Upgrades add Partial with both delivery channels off and preserve existing choices. Each routing switch starts off. The principal selects one recipient. A derived `turn.summary_published` event cannot be routed to the recipient.
 The database upgrade preserves existing response-phase choices and script
 selections and applies the fresh voice actions. Disabled settings without a
 script path have never run a script, so the upgrade leaves them with no script
@@ -1122,11 +1122,11 @@ executable paths are accepted; drive-relative paths, device namespaces, and
 alternate data streams are rejected.
 
 Each invocation receives one UTF-8 JSON object on standard input followed by
-EOF. Version 5 uses this shape for a completed turn:
+EOF. Version 6 uses this shape for a completed turn:
 
 ```json
 {
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "notificationId": "92e18aa5-70f7-41ee-afbc-48437f90619c",
   "event": "turn.completed",
   "occurredAt": "2026-09-05T14:32:10.000Z",
@@ -1220,7 +1220,7 @@ still delivered: `progress.text` is shortened, ending in "…", and carries
 truncation metadata with `reason: "byte_limit"`. A notification is dropped only
 when its metadata alone exceeds the limit.
 
-Notification schema version 5 adds the independent `turn.partial` event and
+Notification schema version 6 adds `turn.summary_published`. It carries the source thread and turn plus a dedicated plain-text `summaryText` field. Use that field for summary speech. The same version includes the independent `turn.partial` event and
 Partial result section. `turn.progress` requires `progress.phase: "provisional"`;
 `turn.partial` requires `progress.phase: "partial"`. These notices retain `progress.itemId`,
 `progress.text`, and optional truncation metadata. Scripts can correlate an item
@@ -1261,7 +1261,7 @@ import json
 import sys
 
 notification = json.load(sys.stdin)
-if notification["schemaVersion"] != 5:
+if notification["schemaVersion"] != 6:
     raise SystemExit("Unsupported notification schema")
 # Call your notification API here, using credentials from a server-owned file.
 print(notification["title"] + ": " + notification["message"])

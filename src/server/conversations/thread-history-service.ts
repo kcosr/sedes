@@ -139,14 +139,17 @@ export class ThreadHistoryService {
   #runtimes?: ThreadRuntimeCoordinator;
 
   readonly #usage: Pick<UsageService, "registerVisibleTurns">;
+  readonly #observeProjection?: (scope: RequestScope, threadId: string, page: Pick<HistoryPage, "turnsById" | "itemsById">, ids?: readonly string[]) => void;
   constructor(input: {
     readonly usage: Pick<UsageService, "registerVisibleTurns">;
     readonly inventory: ThreadApplicationInventoryReader;
+    readonly observeProjection?: (scope: RequestScope, threadId: string, page: Pick<HistoryPage, "turnsById" | "itemsById">, ids?: readonly string[]) => void;
     readonly maximumCursors?: number;
     readonly cursorLifetimeMilliseconds?: number;
     readonly now?: () => number;
   }) {
     this.#usage = input.usage;
+    this.#observeProjection = input.observeProjection;
     this.#inventory = input.inventory;
     this.#maximumCursors = input.maximumCursors ?? DEFAULT_MAXIMUM_CURSORS;
     this.#cursorLifetimeMilliseconds =
@@ -329,6 +332,7 @@ export class ThreadHistoryService {
       const state = await runtime.actor.captureSnapshotState();
       const currentTurn = state.timeline.turnsById[targetTurnId];
       if (currentTurn) {
+        this.#observeProjection?.(scope, applicationThreadId, state.timeline, [targetTurnId]);
         this.#usage.registerVisibleTurns(scope, applicationThreadId, [currentTurn]);
         const forkSource = projectedThreadForkSourceCapability({
           branching: state.backendCapabilities.branching,
@@ -373,6 +377,7 @@ export class ThreadHistoryService {
         maximumTurnCandidates: MAXIMUM_TARGETED_TURN_LOOKUP_CANDIDATES,
       });
       if (located.status === "found") {
+        this.#observeProjection?.(scope, applicationThreadId, located.page);
         this.#usage.registerVisibleTurns(scope, applicationThreadId, Object.values(located.page.turnsById));
         return threadHistorySeekResultSchema.parse({
           status: "found",
@@ -508,6 +513,7 @@ export class ThreadHistoryService {
         generation: entry.projectionGeneration,
         page,
       });
+      this.#observeProjection?.(scope, applicationThreadId, page);
       entry.result = envelope;
       return envelope;
     } finally {

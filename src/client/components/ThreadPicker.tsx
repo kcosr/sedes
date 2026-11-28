@@ -15,6 +15,7 @@ type ThreadPickerProps = {
   description?: string;
   layer?: DialogLayer;
   selectedThreadId?: string | null;
+  describeThread?: (thread: NormalizedApplicationThreadSummary) => string | undefined;
   onOpenChange: (open: boolean) => void;
   onSelect: (thread: NormalizedApplicationThreadSummary) => void;
   /** Listed first under its label when it can be chosen. */
@@ -25,7 +26,7 @@ type ThreadPickerProps = {
 });
 
 export function ThreadPicker({ threads, open, onOpenChange, onSelect, pinned, selectedThreadId,
-  title = "Choose target thread", description = "Choose a thread.",
+  title = "Choose target thread", description = "Choose a thread.", describeThread,
   layer = "dialog", presentation = "dialog", anchorRef }: ThreadPickerProps): React.JSX.Element {
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -68,7 +69,9 @@ export function ThreadPicker({ threads, open, onOpenChange, onSelect, pinned, se
               else choiceRefs.current[(index + (event.key === "ArrowDown" ? 1 : -1)) % choices.length]?.focus();
             }
           }}>
-          <span className="truncate">{thread.title.text.trim() || "Untitled thread"}</span>
+          <span className="min-w-0 truncate">{thread.title.text.trim() || "Untitled thread"}
+            {describeThread && <span className="block truncate text-(length:--text-meta) text-muted-foreground">{describeThread(thread)}</span>}
+          </span>
           {thread.id === selectedThreadId ? <span className={menuCheckIndicatorClass}><Check aria-hidden="true" /></span> : null}
         </button>
       </div>

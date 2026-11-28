@@ -1,6 +1,8 @@
+import { notificationEventOptions } from "../app/notification-events.js";
+import { NotificationRecipientField } from "./settings/NotificationRecipientField.js";
+import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useEffect, useId, useRef, useState } from "react";
 import type {
-  NotificationEventKind,
   NotificationSettings,
   VoiceAction,
 } from "../../shared/protocol/notification.js";
@@ -15,6 +17,7 @@ import { Callout } from "@client/components/ui/callout";
 import { Checkbox } from "@client/components/ui/checkbox";
 import { DiscardChangesDialog } from "@client/components/ui/discard-changes-dialog";
 import { Input } from "@client/components/ui/input";
+import { Switch } from "@client/components/ui/switch";
 import { Label } from "@client/components/ui/label";
 import { Textarea } from "@client/components/ui/textarea";
 import { SaveBar } from "./settings/SaveBar.js";
@@ -27,62 +30,6 @@ import { SettingsPage } from "./settings/SettingsPage.js";
 import { SettingsSection } from "./settings/SettingsSection.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
-const eventOptions: ReadonlyArray<{
-  value: NotificationEventKind;
-  label: string;
-  description: string;
-}> = [
-  { value: "turn.progress", label: "Turn progress", description: "A completed live progress update while the agent works." },
-  { value: "turn.partial", label: "Partial", description: "An answer from the agent while its work continues." },
-  {
-    value: "turn.completed",
-    label: "Turn completed",
-    description: "An agent finishes a turn successfully.",
-  },
-  {
-    value: "turn.failed",
-    label: "Turn failed",
-    description: "An agent turn ends with a failure.",
-  },
-  {
-    value: "turn.interrupted",
-    label: "Turn interrupted",
-    description: "An agent turn is stopped.",
-  },
-  {
-    value: "thread.woke",
-    label: "Snooze wake",
-    description:
-      "A snoozed thread reaches its reminder deadline. Completion wakes use the selected turn event.",
-  },
-  {
-    value: "automation.started",
-    label: "Automation started",
-    description:
-      "An automation's agent run is accepted after its pre-check passes.",
-  },
-  {
-    value: "automation.failed",
-    label: "Automation failed before starting",
-    description: "An automation fails before its agent run is accepted.",
-  },
-  {
-    value: "approval.requested",
-    label: "Approval requested",
-    description:
-      "An agent or application action needs approval or confirmation.",
-  },
-  {
-    value: "input.requested",
-    label: "Input requested",
-    description: "An agent needs a blocking answer or other input.",
-  },
-  {
-    value: "question.requested",
-    label: "Nonblocking questions",
-    description: "An agent asks questions while continuing its work.",
-  },
-];
 const assistantResultPhaseOptions = [
   { value: "provisional", label: "Provisional" },
   { value: "partial", label: "Partial" },
@@ -116,9 +63,13 @@ function draftChanged(draft: Draft, saved: NotificationSettings): boolean {
   return (
     draft.settings.enabled !== saved.enabled ||
     draft.settings.scriptPath !== saved.scriptPath ||
+    draft.settings.recipientThreadId !== saved.recipientThreadId ||
+    draft.settings.allowRecipientVoice !== saved.allowRecipientVoice ||
+    draft.settings.defaultReplyView !== saved.defaultReplyView ||
     draft.argumentsText !== base.argumentsText ||
     draft.timeout !== base.timeout ||
-    eventOptions.some(({ value }) =>
+    notificationEventOptions.some(({ value }) =>
+      draft.settings.delivery[value].sendToThread !== saved.delivery[value].sendToThread ||
       draft.settings.delivery[value].script !== saved.delivery[value].script ||
       draft.settings.delivery[value].voice !== saved.delivery[value].voice) ||
     sortedKey(draft.settings.assistantResultPhases) !==
@@ -129,8 +80,9 @@ function draftChanged(draft: Draft, saved: NotificationSettings): boolean {
 class TimeoutInputError extends Error {}
 
 export function NotificationSettingsPage({
-  store,
+  store, applicationStore,
 }: {
+  readonly applicationStore?: ApplicationClientStore;
   readonly store: NotificationSettingsStore;
 }): React.JSX.Element {
   const state = useNotificationSettings(store);
@@ -198,6 +150,9 @@ export function NotificationSettingsPage({
       const result = await store.save({
         ...scriptInput(),
         enabled: draft.settings.enabled,
+        recipientThreadId: draft.settings.recipientThreadId,
+        allowRecipientVoice: draft.settings.allowRecipientVoice,
+        defaultReplyView: draft.settings.defaultReplyView,
         delivery: draft.settings.delivery,
         assistantResultPhases: draft.settings.assistantResultPhases,
         expectedRevision: draft.settings.revision,
@@ -253,7 +208,7 @@ export function NotificationSettingsPage({
   // the store's pending state but saves none of these edits.
   const guard = useDirtyNavigationGuard(dirty && !saving);
   const description =
-    "Choose script and Android voice delivery for each event. Settings apply across your clients. Changes apply when you save.";
+    "Choose how to deliver each event across your clients. Changes apply when you save.";
   if (!draft)
     return (
       <SettingsPage title="Notifications" description={description}>
@@ -304,11 +259,34 @@ export function NotificationSettingsPage({
         <SwitchField
           id="notifications-enabled"
           label="Enable notifications"
-          description="Deliver selected events through the script and voice channels."
+          description="Deliver selected events to the enabled destinations."
           checked={draft.settings.enabled}
           disabled={pending}
           onCheckedChange={(enabled) => patch({ enabled })}
         />
+        {applicationStore && <NotificationRecipientField applicationStore={applicationStore}
+          selectedId={draft.settings.recipientThreadId} disabled={pending} onChange={recipientThreadId => {
+            const delivery = { ...draft.settings.delivery };
+            if (!recipientThreadId) {
+              for (const { value } of notificationEventOptions) delivery[value] = { ...delivery[value], sendToThread: false };
+            }
+            patch({ recipientThreadId, delivery });
+          }} />}
+        <SwitchField id="allow-recipient-voice" label="Allow voice for the recipient’s reply"
+          description="Use the device’s usual voice settings for a turn started by an automatic notification."
+          checked={draft.settings.allowRecipientVoice} disabled={pending || !draft.settings.recipientThreadId}
+          onCheckedChange={allowRecipientVoice => patch({ allowRecipientVoice })} />
+        <SettingsField id="default-reply-view" label="Default reply view">
+          <Select value={draft.settings.defaultReplyView} disabled={pending} onValueChange={value => {
+            if (value === "full" || value === "summary") patch({ defaultReplyView: value });
+          }}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="full">Full</SelectItem>
+              <SelectItem value="summary">Summary when available</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsField>
         <SettingsField id="notification-script" label="Server script path">
           <Input
             value={draft.settings.scriptPath}
@@ -380,38 +358,43 @@ export function NotificationSettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Events"
-        description="Script delivery and voice are independent. Voice also requires an enabled Android voice session."
+        description="Each event can run a script, trigger native voice, or send a message to the recipient thread. Each progress or partial update can start a recipient turn."
         card
       >
-        {eventOptions.map((option) => {
+        {notificationEventOptions.map((option) => {
           const delivery = draft.settings.delivery[option.value];
           const canListen = !["turn.progress", "turn.partial", "approval.requested", "input.requested", "question.requested"].includes(option.value);
+          const patchDelivery = (change: Partial<typeof delivery>) => patch({
+            delivery: { ...draft.settings.delivery, [option.value]: { ...delivery, ...change } },
+          });
           return (
-            <SwitchField
-              key={option.value}
-              id={`notification-${option.value}`}
-              label={`Script: ${option.label}`}
-              description={option.description}
-              checked={delivery.script}
-              disabled={pending}
-              onCheckedChange={(checked) =>
-                patch({
-                  delivery: { ...draft.settings.delivery, [option.value]: { ...delivery, script: checked } },
-                })
-              }
-            >
-              <SettingsField id={`voice-${option.value}`} label={`Voice: ${option.label}`}>
-                <Select value={delivery.voice} disabled={pending} onValueChange={(voice) => patch({
-                  delivery: { ...draft.settings.delivery, [option.value]: { ...delivery, voice: voice as VoiceAction } },
-                })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">Off</SelectItem>
-                    <SelectItem value="speak">Speak</SelectItem>
-                    {canListen ? <SelectItem value="speakThenListen">Speak then listen</SelectItem> : null}
-                  </SelectContent>
-                </Select>
-              </SettingsField>
+            <div className="notification-event" key={option.value} role="group" aria-labelledby={`event-${option.value}`}>
+              <h3 id={`event-${option.value}`}>{option.label}</h3>
+              <p className="settings-field-description">{option.description}</p>
+              <div className="notification-event-channels">
+                <div>
+                  <Label htmlFor={`script-${option.value}`}>Script</Label>
+                  <Switch id={`script-${option.value}`} aria-label={`Script: ${option.label}`} checked={delivery.script}
+                    disabled={pending} onCheckedChange={script => patchDelivery({ script })} />
+                </div>
+                <div>
+                  <Label htmlFor={`voice-${option.value}`}>Voice</Label>
+                  <Select value={delivery.voice} disabled={pending} onValueChange={voice => patchDelivery({ voice: voice as VoiceAction })}>
+                    <SelectTrigger id={`voice-${option.value}`} aria-label={`Voice: ${option.label}`}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">Off</SelectItem>
+                      <SelectItem value="speak">Speak</SelectItem>
+                      {canListen ? <SelectItem value="speakThenListen">Speak then listen</SelectItem> : null}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor={`send-to-thread-${option.value}`}>Send to thread</Label>
+                  <Switch id={`send-to-thread-${option.value}`} aria-label={`Send to thread: ${option.label}`}
+                    checked={delivery.sendToThread} disabled={pending || !draft.settings.recipientThreadId || option.value === "turn.summary_published"}
+                    onCheckedChange={sendToThread => patchDelivery({ sendToThread })} />
+                </div>
+              </div>
               {option.value === "turn.completed" ? (
                 <div
                   className="settings-choice-group"
@@ -449,7 +432,7 @@ export function NotificationSettingsPage({
                   <p className="settings-field-description">Provisional and Partial response text may repeat text already spoken through Turn progress or Partial notifications.</p>
                 </div>
               ) : null}
-            </SwitchField>
+            </div>
           );
         })}
       </SettingsSection>

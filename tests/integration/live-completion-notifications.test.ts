@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { DatabaseApplicationThreadSummaryReader } from "../../src/server/application/database-application-summary-reader.js";
 import type { ConversationActorEvent } from "../../src/server/conversations/conversation-actor.js";
+import { notificationTurnPolicy } from "../../src/server/db/repositories/notification-turn-policy.js";
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import {
   SubmissionCompletionRepository,
@@ -52,10 +53,10 @@ async function fixture(observeNotifications = true) {
       ...new UserInputRevisionRepository(harness.database).capture(scope, threadId, correlations),
       subscriberWatermark: notifications.captureSubscriberWatermark(),
     }),
-    onObservedCompletion(scope, observation, provenance, subscriberWatermark, responseVoice) {
+    onObservedCompletion(scope, observation, provenance, subscriberWatermark, responseVoice, correlations) {
       observations.push({ observation, provenance, responseVoice });
       if (observeNotifications) {
-        const publication = observer.completion(scope, observation, provenance, subscriberWatermark, responseVoice);
+        const publication = observer.completion(scope, observation, provenance, subscriberWatermark, responseVoice, correlations);
         const turnId = observation.applicationTurnId;
         if (publication && turnId) void publication.then(receipt =>
           notifications.finishEarlyReply(scope, observation.applicationThreadId, turnId, receipt));
@@ -67,15 +68,18 @@ async function fixture(observeNotifications = true) {
   });
   notifications = new NotificationService({
     repository: new NotificationRepository(harness.database), executor,
+    routedPolicy: (scope, threadId, turnId, correlations) => notificationTurnPolicy(
+      harness.database, scope, threadId, turnId, harness.actors.observeInputRuntime(scope, threadId, turnId), correlations),
   });
   const publications: Promise<VoiceNotificationPublication | undefined>[] = [];
-  observer = new NotificationLifecycleObserver(harness.inventoryRepository, (scope, payload, key, provenance, result, _recognitionThreadId, subscriberWatermark, responseVoice) => {
+  observer = new NotificationLifecycleObserver(harness.inventoryRepository, (scope, payload, key, provenance, result, _recognitionThreadId, subscriberWatermark, responseVoice, correlations) => {
     const publication = notifications.emit(scope, payload, key, provenance, result, () =>
-      harness.mutations.activity.notificationContext(scope, payload.thread!.id, payload.turn!.id), subscriberWatermark, responseVoice);
+      harness.mutations.activity.notificationContext(scope, payload.thread!.id, payload.turn!.id), subscriberWatermark, responseVoice, correlations);
     publications.push(publication);
     return publication;
   });
   notifications.update(harness.scope, {
+    recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
     enabled: true, scriptPath: "/test/notification-script", arguments: [], timeoutSeconds: 1,
     assistantResultPhases: ["unclassified"], delivery: scriptDelivery(["turn.completed"]), expectedRevision: 0,
   });
@@ -114,6 +118,133 @@ async function fixture(observeNotifications = true) {
 }
 
 describe("live completion notification provenance", { timeout: 30_000 }, () => {
+  it("marks only human-started recipient replies on the voice envelope, including browser input without a device ID", async () => {
+    const current = await fixture();
+    const { harness: h, notifications, completions } = current;
+    const frames: string[] = [];
+    notifications.subscribe(h.scope, frame => frames.push(frame));
+    const configure = (recipientThreadId: string) => {
+      const { revision, silenced: _, ...settings } = notifications.read(h.scope);
+      notifications.update(h.scope, { ...settings, recipientThreadId, expectedRevision: revision });
+    };
+    const create = (initialText: string) => h.lifecycle.createServerDraft(h.scope, {
+      workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title: "Recipient", initialText,
+    });
+    const frameFor = async (operationId: string, threadId: string) => {
+      let turnId: string;
+      await vi.waitFor(() => {
+        turnId = completions.get(h.scope, threadId, operationId).applicationTurnId!;
+        expect(voiceFrames(frames).some(frame => frame.payload.turn?.id === turnId)).toBe(true);
+      }, { timeout: 10_000 });
+      return voiceFrames(frames).find(frame => frame.payload.turn?.id === turnId)!;
+    };
+    try {
+      const recipient = await create("Browser composer input");
+      const id = recipient.applicationThreadId;
+      configure(id);
+      const browser = randomUUID();
+      await h.mutations.mutate(h.scope, id, {
+        kind: "deliver", mode: "submit", mutationId: browser,
+        expectedThreadRevision: h.inventoryRepository.getThread(h.scope, id).thread.revision,
+        expectedDraftRevision: recipient.draft.revision,
+      });
+      const reply = await frameFor(browser, id);
+      expect(reply.directRecipientReply).toBe(true);
+      expect(reply.origin).toBeUndefined();
+      expect(reply.payload).not.toHaveProperty("directRecipientReply");
+      expect(completions.hasHumanRootSubmit({ ...h.scope, principalId: randomUUID() }, id, reply.payload.turn!.id, [browser])).toBe(false);
+      expect(completions.hasHumanRootSubmit(h.scope, id, "another-turn", [browser])).toBe(false);
+
+      const followUp = randomUUID();
+      await h.mutations.admitInput(h.scope, id, { mutationId: followUp, text: "Human follow-up",
+        origin: { clientId: randomUUID() }, runningPolicy: { mode: "queue" } });
+      expect((await frameFor(followUp, id)).directRecipientReply).toBe(true);
+
+      const other = await current.send();
+      const outside = voiceFrames(frames).find(frame => frame.payload.thread?.id === other);
+      expect(outside).toBeDefined();
+      expect(outside).not.toHaveProperty("directRecipientReply");
+
+      const otherRecipient = (await create("")).applicationThreadId;
+      configure(otherRecipient);
+      const notice = randomUUID();
+      await h.lifecycle.startNotificationFirstSend(h.scope, otherRecipient, { mutationId: notice, text: "A thread notice",
+        expectedThreadRevision: h.inventoryRepository.getThread(h.scope, otherRecipient).thread.revision, onAdmission() {},
+        inputOrigin: { kind: "thread_notification", deliveryId: notice, sourceThreadId: id, sourceThreadLabel: { text: "Source" },
+          event: "turn.completed", automatic: true, allowRecipientVoice: true } });
+      expect(await frameFor(notice, otherRecipient)).not.toHaveProperty("directRecipientReply");
+
+      await vi.waitFor(() => expect(current.executor.mock.calls.some(([call]) =>
+        call.payload.turn?.id === reply.payload.turn?.id)).toBe(true));
+      expect(current.executor.mock.calls.every(([call]) => !("directRecipientReply" in call.payload))).toBe(true);
+    } finally { await current.close(); }
+  });
+
+  it.each([true, false])("uses the turn's Submit when a same-turn Steer finishes first (human root = %s)", async humanRoot => {
+    const current = await fixture();
+    const { harness: h, notifications } = current;
+    const responses = vi.spyOn(h.driver, "scheduleScriptedResponse").mockImplementation(() => {});
+    const frames: string[] = [];
+    notifications.subscribe(h.scope, frame => frames.push(frame));
+    try {
+      const created = await h.lifecycle.createServerDraft(h.scope, {
+        workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title: "Recipient", initialText: "Human root",
+      });
+      const id = created.applicationThreadId;
+      const { revision, silenced: _, ...settings } = notifications.read(h.scope);
+      notifications.update(h.scope, { ...settings, recipientThreadId: id, expectedRevision: revision });
+      const root = randomUUID();
+      const steer = randomUUID();
+      const origin = { kind: "thread_notification" as const, deliveryId: humanRoot ? steer : root,
+        sourceThreadId: randomUUID(), sourceThreadLabel: { text: "Source" }, event: "turn.completed" as const,
+        automatic: true, allowRecipientVoice: !humanRoot };
+      const threadRevision = () => h.inventoryRepository.getThread(h.scope, id).thread.revision;
+      if (humanRoot) {
+        await h.mutations.mutate(h.scope, id, { kind: "deliver", mode: "submit", mutationId: root,
+          expectedDraftRevision: created.draft.revision, expectedThreadRevision: threadRevision() });
+      } else {
+        await h.lifecycle.startNotificationFirstSend(h.scope, id, { mutationId: root, text: "Notice root",
+          expectedThreadRevision: threadRevision(), inputOrigin: origin, onAdmission() {} });
+      }
+      const [record, turn] = responses.mock.calls[0]!;
+      const lease = await h.runtimes.acquire(h.scope, id);
+      try {
+        // Model a provider which consumes the Steer on the active turn and reports
+        // the Steer correlation before the original Submit at terminal settlement.
+        for (const handle of record.handles) {
+          vi.spyOn(handle, "steer").mockImplementation(async input => ({
+            status: "accepted", reconciliationToken: input.reconciliationToken,
+            completionCorrelation: input.applicationOperationId, backendTurnId: turn.backendTurnId,
+          }));
+        }
+        const target = (await h.mutations.inputContext(h.scope, id)).steer;
+        expect(target.availability).toBe("available");
+        if (target.availability !== "available") throw new Error("Expected a steerable recipient.");
+        if (humanRoot) {
+          await h.mutations.admitRecipientInput(h.scope, id, { replay: () => undefined,
+            firstSend: async () => { throw new Error("Expected the bound recipient."); },
+            enqueue: delivery => h.queueRepository.enqueue(h.scope, id, { mutationId: steer, text: "Notice steer",
+              contextExcerpts: [], taskReferences: [], attachmentIds: [], now: Date.now(),
+              source: { kind: "thread_notification", inputOrigin: origin, ...delivery } }),
+          });
+        } else {
+          await h.mutations.admitInput(h.scope, id, { mutationId: steer, text: "Human steer",
+            origin: { clientId: randomUUID() }, runningPolicy: { mode: "steer", target: target.target, onUnavailable: "queue" } });
+        }
+        await vi.waitFor(() => expect(current.completions.find(h.scope, id, steer)?.backendCorrelation).toBe(steer));
+        const terminal = { ...turn, status: "completed" as const, endedBy: "agent_settled" as const,
+          completionCorrelations: [steer, root] };
+        record.snapshot.turnsById[turn.backendTurnId] = terminal;
+        record.snapshot.runState = "idle";
+        delete record.snapshot.activeBackendTurnId;
+        h.driver.emit(record, { type: "turn_completed", turn: terminal });
+        h.driver.emit(record, { type: "run_state_changed", state: "idle" });
+        await vi.waitFor(() => expect(voiceFrames(frames)).toHaveLength(1), { timeout: 10_000 });
+        expect(voiceFrames(frames)[0]!.directRecipientReply).toBe(humanRoot ? true : undefined);
+      } finally { lease.release(); }
+    } finally { vi.restoreAllMocks(); await current.close(); }
+  });
+
   it("delivers ordinary progress once after a restored live stream and suppresses the abandoned item at turn settlement", async () => {
     const current = await fixture();
     const { harness, notifications } = current;

@@ -191,7 +191,8 @@ public class NativeVoiceRuntimePolicyTest {
             "expiresAt", 1, "sourceThreadId", "source-thread", "sourceTurnId", "source-turn", "threadId", "thread-a",
             "turnId", "u".repeat(160), "assistantResult", result);
         org.json.JSONObject request = NativeVoiceRuntime.clientReplayRequest(command);
-        assertEquals("Command envelope fields stay out of the replay", 3, request.length());
+        assertEquals("Command envelope fields stay out of the replay", 4, request.length());
+        assertEquals("phases", request.optString("variant"));
         assertEquals("thread-a", request.optString("threadId")); assertEquals("u".repeat(160), request.optString("turnId"));
         assertEquals("Reply", request.getJSONObject("assistantResult").getJSONObject("final").getString("text"));
         assertTrue(request.getJSONObject("assistantResult").isNull("provisional"));

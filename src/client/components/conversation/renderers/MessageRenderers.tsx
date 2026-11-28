@@ -1,3 +1,5 @@
+import { notificationEventLabel } from "../../../app/notification-events.js";
+import { inputOriginLabel } from "../input-origin-label.js";
 import { QuestionTranscriptDisclosure } from "../../thread/QuestionInbox.js";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { ChevronRight, FileText, MessageCircleQuestion, Sparkles } from "lucide-react";
@@ -85,7 +87,7 @@ export function UserMessagePresentation({
             <span className="page-response-revision">Revision {origin.revision}</span>
           </div>
           {selection ? <ConversationMessageSelectionSurface
-            enabled={selection.enabled} itemId={selection.itemId} itemRevision={selection.itemRevision} selectionKind="plain_text"
+            enabled={selection.enabled} source={{ kind: "conversation_message", itemId: selection.itemId, itemRevision: selection.itemRevision }} selectionKind="plain_text"
           >{body}</ConversationMessageSelectionSurface> : body}
         </div>
       </details>
@@ -199,8 +201,7 @@ export function UserMessagePresentation({
     <ConversationMessageSelectionSurface
       className="message-body"
       enabled={selection.enabled}
-      itemId={selection.itemId}
-      itemRevision={selection.itemRevision}
+      source={{ kind: "conversation_message", itemId: selection.itemId, itemRevision: selection.itemRevision }}
       selectionKind="plain_text"
     >
       {body}
@@ -209,8 +210,7 @@ export function UserMessagePresentation({
     <div className="message-body">{body}</div>
   );
   if (origin) {
-    const label =
-      origin.kind === "automatic_retry" ? "Automatic retry" : origin.kind === "agent_message" ? "Agent message" : "Agent result";
+    const label = inputOriginLabel(origin, false);
     return (
       <details
         className="agent-input-disclosure"
@@ -259,6 +259,7 @@ function agentInputPreview(
   content: readonly UserMessagePresentationPart[],
   origin: DeliveryInputOrigin,
 ): string {
+  if (origin.kind === "thread_notification") return notificationEventLabel(origin.event);
   const text = content
     .flatMap((part) =>
       part.kind === "text"
@@ -325,8 +326,7 @@ function AssistantMessage({
       <ConversationMessageSelectionSurface
         className="message-body"
         enabled={item.status !== "streaming" && !presentationActive}
-        itemId={item.id}
-        itemRevision={item.revision}
+        source={{ kind: "conversation_message", itemId: item.id, itemRevision: item.revision }}
         selectionKind="markdown"
         questionNotes={highlightQuestions}
       >

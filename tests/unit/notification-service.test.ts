@@ -8,6 +8,7 @@ import { notificationAssistantResultMigration } from "../../src/server/db/migrat
 import { notificationAssistantResultPhasesMigration } from "../../src/server/db/migrations/105-notification-assistant-result-phases.js";
 import { notificationPhaseSelectionMigration } from "../../src/server/db/migrations/106-notification-phase-selection.js";
 import { notificationDeliveryMigration } from "../../src/server/db/migrations/130-notification-delivery.js";
+import { notificationThreadRoutingMigration } from "../../src/server/db/migrations/182-notification-thread-routing.js";
 import { partialNotificationDeliveryMigration } from "../../src/server/db/migrations/139-partial-notification-delivery.js";
 import { notificationPathlessScriptDeliveryMigration } from "../../src/server/db/migrations/132-notification-pathless-script-delivery.js";
 import type { BoundedText } from "../../src/shared/protocol/payload.js";
@@ -44,6 +45,7 @@ const script = {
 };
 const config = {
   ...script,
+  recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
   enabled: true,
   assistantResultPhases: [] as NotificationAssistantResultPhase[],
   delivery: scriptDelivery(["turn.completed"]),
@@ -139,6 +141,54 @@ const flush = async () => {
 };
 
 describe("notification settings and passive hooks", () => {
+
+  it("upgrades saved per-event channels without enabling a recipient or replaying claimed events", () => {
+    const { service, repository, database } = fixture();
+    enable(service);
+    service.setSilenced(scope, true);
+    repository.consume(scope, "previous-event", 1001);
+    const prior = repository.readDispatch(scope);
+    const oldDelivery = Object.fromEntries(Object.entries(prior.settings.delivery)
+      .filter(([key]) => key !== "turn.summary_published")
+      .map(([key, row]) => [key, { script: key === "turn.failed", voice: row.voice }]));
+    const stored = { enabled: true, ...script, assistantResultPhases: ["final"], delivery: oldDelivery };
+    database.prepare("UPDATE principal_notification_settings SET config_json = ?").run(JSON.stringify(stored));
+
+    database.exec(notificationThreadRoutingMigration.sql);
+
+    const { generation, settings } = repository.readDispatch(scope);
+    expect(settings).toMatchObject({ enabled: true, silenced: true, ...script, assistantResultPhases: ["final"],
+      recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", revision: prior.settings.revision + 1 });
+    expect(generation).toBe(prior.generation + 1);
+    for (const [key, row] of Object.entries(oldDelivery))
+      expect(settings.delivery[key as keyof typeof settings.delivery]).toEqual({ ...row, sendToThread: false });
+    expect(settings.delivery["turn.summary_published"]).toEqual({ script: false, voice: "speakThenListen", sendToThread: false });
+    expect(repository.consume(scope, "previous-event", 1001)).toBeNull();
+  });
+
+  it("requires an owned recipient for per-event routing and keeps derived summaries out of the route", () => {
+    const { database, service } = fixture();
+    database.exec("CREATE TABLE application_threads(tenant_id TEXT, owner_principal_id TEXT, id TEXT)");
+    database.prepare("INSERT INTO application_threads VALUES (?, ?, ?)").run(scope.tenantId, scope.principalId, earlyThreadId);
+    const delivery = scriptDelivery([]);
+    delivery["turn.failed"].sendToThread = true;
+    expect(updateNotificationSettingsRequestSchema.safeParse({ ...config, delivery }).success).toBe(false);
+    const input = { ...config, recipientThreadId: earlyThreadId, delivery };
+    expect(() => service.update(other, input)).toThrow("recipient thread was not found");
+    expect(service.update(scope, input).delivery["turn.failed"].sendToThread).toBe(true);
+    delivery["turn.summary_published"].sendToThread = true;
+    expect(updateNotificationSettingsRequestSchema.safeParse({ ...input, delivery }).success).toBe(false);
+  });
+
+  it("validates a source-bound summary and its byte limits", () => {
+    const summary = { ...event(), event: "turn.summary_published", schemaVersion: 6, notificationId: "summary", summaryText: "雪".repeat(5461) };
+    expect(notificationPayloadSchema.safeParse(summary).success).toBe(true);
+    for (const changed of [
+      { thread: undefined }, { turn: undefined }, { summaryText: "  " },
+      { summaryText: summary.summaryText + "雪" }, { summaryText: "\u0000".repeat(5462) },
+      { event: "turn.completed" }, { schemaVersion: 5 },
+    ]) expect(notificationPayloadSchema.safeParse({ ...summary, ...changed }).success).toBe(false);
+  });
   it("reports only native streams actually handed a voice event in the same scope", async () => {
     const { service } = fixture(); enable(service);
     service.subscribe(scope, () => {}); // Ordinary browser/WebView: no playback barrier.
@@ -272,7 +322,7 @@ describe("notification settings and passive hooks", () => {
   });
 
   it("requires a safe integer freshness revision on turn envelopes and forbids it on attention notices", () => {
-    const turn = { payload: { ...event(), schemaVersion: 5, notificationId: "notification" },
+    const turn = { payload: { ...event(), schemaVersion: 6, notificationId: "notification" },
       sourceEventId: "source", generation: 1, voice: "speak", userInputRevision: 0 };
     expect(voiceNotificationSchema.safeParse(turn).success).toBe(true);
     const { userInputRevision: _revision, ...missing } = turn;
@@ -290,6 +340,17 @@ describe("notification settings and passive hooks", () => {
     expect(voiceNotificationSchema.safeParse({ ...turn, recognitionTarget: { ...recognitionTarget, threadId: "foreign-thread" } }).success).toBe(false);
   });
 
+  it("allows the direct recipient marker only on a completed turn's voice envelope", () => {
+    const payload = { ...event(), schemaVersion: 6, notificationId: "notification" };
+    const envelope = { payload, sourceEventId: "source", generation: 1, voice: "speak", userInputRevision: 0 };
+    expect(voiceNotificationSchema.safeParse({ ...envelope, directRecipientReply: true }).success).toBe(true);
+    expect(voiceNotificationSchema.safeParse({ ...envelope, directRecipientReply: false }).success).toBe(false);
+    for (const invalid of [{ ...payload, event: "turn.failed" }, { ...payload, turn: undefined }]) {
+      expect(voiceNotificationSchema.safeParse({ ...envelope, payload: invalid, directRecipientReply: true }).success).toBe(false);
+    }
+    expect(notificationPayloadSchema.safeParse({ ...payload, directRecipientReply: true }).success).toBe(false);
+  });
+
   it("migrates script selections without changing existing phases, silence or event consumption", () => {
     const { service, database, repository } = fixture();
     enable(service);
@@ -301,9 +362,10 @@ describe("notification settings and passive hooks", () => {
     }));
     database.exec(notificationDeliveryMigration.sql);
     database.exec(partialNotificationDeliveryMigration.sql);
+    database.exec(notificationThreadRoutingMigration.sql);
     const settings = repository.read(scope);
     expect(settings).toMatchObject({ enabled: true, silenced: true, assistantResultPhases: ["provisional"],
-      scriptPath: script.scriptPath, arguments: script.arguments, revision: 3 });
+      scriptPath: script.scriptPath, arguments: script.arguments, revision: 4 });
     expect(settings).not.toHaveProperty("events");
     expect(settings.delivery).toEqual(scriptDelivery(["turn.completed", "question.requested"]));
     expect(repository.consume(scope, "already-consumed", 1001)).toBeNull();
@@ -331,6 +393,7 @@ describe("notification settings and passive hooks", () => {
     }
     database.exec(notificationDeliveryMigration.sql);
     database.exec(partialNotificationDeliveryMigration.sql);
+    database.exec(notificationThreadRoutingMigration.sql);
     const raw = (target: typeof scope) => database.prepare(`SELECT config_json AS configJson, revision,
       dispatch_generation AS generation FROM principal_notification_settings
       WHERE tenant_id = ? AND owner_principal_id = ?`).get(target.tenantId, target.principalId) as
@@ -577,7 +640,7 @@ describe("notification settings and passive hooks", () => {
     await flush();
     expect(executor).toHaveBeenCalledOnce();
     const payload = executor.mock.calls[0]![0].payload;
-    expect(payload).toEqual({ ...progress(), schemaVersion: 5, notificationId: expect.any(String) });
+    expect(payload).toEqual({ ...progress(), schemaVersion: 6, notificationId: expect.any(String) });
     expect(notificationPayloadSchema.parse(payload)).toEqual(payload);
     expect(voiceFrames(frames)).toEqual([{
       payload, voice: "speak", generation: expect.any(Number), origin: { clientId: "phone" }, userInputRevision: 0, progressParkRevision: 0,
@@ -588,7 +651,7 @@ describe("notification settings and passive hooks", () => {
 
   it("delivers a partial answer once while completion and automatic listening remain separate", async () => {
     const { service, executor } = fixture();
-    service.update(scope, { ...config, delivery: { ...scriptDelivery(["turn.completed"]), "turn.partial": { script: true, voice: "speak" } },
+    service.update(scope, { ...config, delivery: { ...scriptDelivery(["turn.completed"]), "turn.partial": { script: true, sendToThread: false, voice: "speak" } },
       assistantResultPhases: ["partial", "final"] });
     const frames: string[] = [];
     service.subscribe(scope, frame => frames.push(frame));
@@ -623,7 +686,7 @@ describe("notification settings and passive hooks", () => {
     service.subscribe(scope, frame => frames.push(frame));
     const partial: NotificationEventPayload = { ...progress(), event: "turn.partial",
       progress: { phase: "partial", itemId: "partial-1", text: "Answer so far." } };
-    expect(service.read(scope).delivery["turn.partial"]).toEqual({ script: false, voice: "none" });
+    expect(service.read(scope).delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, voice: "none" });
     service.update(scope, { ...config, delivery: scriptDelivery(["turn.progress"]) });
     emitFresh(service, scope, partial, "disabled-partial", "live");
     emitFresh(service, scope, progress(), "enabled-progress", "live");
@@ -631,7 +694,7 @@ describe("notification settings and passive hooks", () => {
     expect(executor.mock.calls.map(call => call[0].payload.event)).toEqual(["turn.progress"]);
     expect(voiceFrames(frames).map(frame => frame.payload.event)).toEqual(["turn.progress"]);
     service.update(scope, { ...config, expectedRevision: 1, delivery: {
-      ...scriptDelivery([]), "turn.progress": { script: false, voice: "none" }, "turn.partial": { script: true, voice: "speak" },
+      ...scriptDelivery([]), "turn.progress": { script: false, sendToThread: false, voice: "none" }, "turn.partial": { script: true, sendToThread: false, voice: "speak" },
     } });
     emitFresh(service, scope, partial, "disabled-partial", "live");
     emitFresh(service, scope, progress(), "now-disabled-progress", "live");
@@ -642,7 +705,7 @@ describe("notification settings and passive hooks", () => {
   });
 
   it.each([["turn.progress", "provisional"], ["turn.partial", "partial"]] as const)("requires matching live response phase for %s", (event, phase) => {
-    const payload = { ...progress(), event, notificationId: "notice", schemaVersion: 5,
+    const payload = { ...progress(), event, notificationId: "notice", schemaVersion: 6,
       progress: { phase, itemId: "item", text: "Response" } };
     expect(notificationPayloadSchema.safeParse(payload).success).toBe(true);
     expect(notificationPayloadSchema.safeParse({ ...payload, progress: { ...payload.progress, phase: phase === "partial" ? "provisional" : "partial" } }).success).toBe(false);
@@ -723,7 +786,7 @@ describe("notification settings and passive hooks", () => {
     emitFresh(service, scope, event(1002), "no-recipient", "live", unread, context);
     const frames: string[] = [];
     service.subscribe(scope, frame => frames.push(frame));
-    service.update(scope, { ...voiceOnly, expectedRevision: 2, delivery: { ...scriptDelivery([]), "turn.completed": { script: false, voice: "none" } } });
+    service.update(scope, { ...voiceOnly, expectedRevision: 2, delivery: { ...scriptDelivery([]), "turn.completed": { script: false, sendToThread: false, voice: "none" } } });
     emitFresh(service, scope, event(1003), "voice-none", "live", unread, context);
     service.update(scope, { ...voiceOnly, expectedRevision: 3 });
     service.setSilenced(scope, true);
@@ -1037,7 +1100,7 @@ describe("notification settings and passive hooks", () => {
       JSON.stringify({
         ...metadata,
         message: "",
-        schemaVersion: 5,
+        schemaVersion: 6,
         notificationId: "0".repeat(36),
       }),
     );
@@ -1110,7 +1173,7 @@ describe("notification settings and passive hooks", () => {
     expect(updateNotificationSettingsRequestSchema.safeParse({ ...config, events: ["turn.completed"] }).success).toBe(false);
     for (const kind of ["turn.progress", "turn.partial", "approval.requested", "input.requested", "question.requested"] as const) {
       expect(updateNotificationSettingsRequestSchema.safeParse({ ...config,
-        delivery: { ...delivery, [kind]: { script: true, voice: "speakThenListen" } },
+        delivery: { ...delivery, [kind]: { script: true, sendToThread: false, voice: "speakThenListen" } },
       }).success).toBe(false);
     }
   });
@@ -1212,7 +1275,7 @@ describe("notification settings and passive hooks", () => {
       cwd: process.cwd(),
       payload: {
         ...event(),
-        schemaVersion: 5,
+        schemaVersion: 6,
         notificationId: expect.any(String),
       },
     });
@@ -1413,6 +1476,34 @@ describe("early reply publication", () => {
   function enableEarly(service: NotificationService) {
     service.update(scope, {...config, assistantResultPhases: ["final", "unclassified"]});
   }
+  it("keeps queued deliveries and early speech alive when only the default reply view changes", async () => {
+    const { service, repository, executor, setNow } = fixture();
+    enableEarly(service);
+    const listener = native(service);
+    const reply = service.captureEarlyReply(scope, threadId, source, () => authority)!;
+    reply.observe(opening, []);
+    let settle!: (target: VoiceRecognitionTarget | undefined) => void;
+    emitFresh(service, scope, event(), "deferred-view-change", "live", undefined,
+      () => ({ settlement: new Promise(resolve => { settle = resolve; }) }));
+    const before = repository.readDispatch(scope);
+    const { silenced: _silenced, revision, ...saved } = before.settings;
+    setNow(2000);
+    expect(service.update(scope, { ...saved, defaultReplyView: "summary", expectedRevision: revision }))
+      .toMatchObject({ defaultReplyView: "summary", revision: revision + 1 });
+    expect(repository.readDispatch(scope).generation).toBe(before.generation);
+    expect(repository.consume(scope, "already-observed", 1001)?.generation).toBe(before.generation);
+    settle({ threadId: "thread", activityToken: "original-token", sourceTurnId: "turn" });
+    reply.finish("item_done", opening, []);
+    await flush();
+    expect(executor).toHaveBeenCalledOnce();
+    expect(voiceFrames(listener.frames)).toHaveLength(1);
+    expect(listener.replies()).toMatchObject([{kind: "begin"}, {kind: "append"}, {kind: "yield", reason: "item_done"}]);
+    expect(outgoing(listener.frames, "notification_policy")).toHaveLength(1);
+    service.update(scope, { ...saved, allowRecipientVoice: true, expectedRevision: revision + 1 });
+    expect(repository.readDispatch(scope).generation).toBe(before.generation + 1);
+    expect(repository.consume(scope, "before-policy-change", 1001)).toBeNull();
+    expect(outgoing(listener.frames, "notification_policy")).toHaveLength(2);
+  });
   it("freezes opted-in native recipients, preserves a contiguous per-recipient sequence, and shares the ordinary terminal ID", async () => {
     const {service, executor} = fixture();
     enableEarly(service);

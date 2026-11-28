@@ -116,7 +116,7 @@ test("notification settings persist and passive server scripts follow selected l
   ).toBeVisible();
   await expect.poll(async () => (await payloads()).length).toBe(1);
   expect((await payloads())[0]).toMatchObject({
-    schemaVersion: 5,
+    schemaVersion: 6,
     event: "notification.test",
     notificationId: expect.any(String),
   });
@@ -200,7 +200,7 @@ test("notification settings persist and passive server scripts follow selected l
     (payload) => payload.event === "turn.completed",
   )!;
   expect(completion).toMatchObject({
-    schemaVersion: 5,
+    schemaVersion: 6,
     thread: { id: threadId },
     turn: { id: expect.any(String), outcome: "completed" },
   });
@@ -387,4 +387,26 @@ test("notification settings persist and passive server scripts follow selected l
     .toEqual({ text: partial.progress!.text });
   await threadActions.click();
   await expect(page.getByRole("menu", { name: "Thread actions" }).getByRole("menuitem", { name: "Park", exact: true })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  settings = await openNotifications(page);
+  await expect(settings.getByRole("switch", { name: "Send to thread: Turn completed", exact: true })).toBeDisabled();
+  await settings.getByRole("button", { name: "Choose thread", exact: true }).click();
+  await page.getByRole("dialog", { name: "Recipient thread" }).getByRole("button", { name: /^Partial notification/ }).click();
+  await expect(settings.getByRole("switch", { name: "Send to thread: Turn failed", exact: true })).toBeEnabled();
+  await expect(settings.getByRole("switch", { name: "Send to thread: Summary published", exact: true })).toBeDisabled();
+  await settings.getByRole("switch", { name: "Enable notifications", exact: true }).uncheck();
+  await settings.getByRole("button", { name: "Save notifications", exact: true }).click();
+  await expect(settings.getByRole("button", { name: "Save notifications", exact: true })).toBeDisabled();
+  await page.goto(threadPath);
+  const sourceTurn = page.locator(`.conversation-turn[data-turn-id="${completion.turn!.id}"]`);
+  await sourceTurn.hover();
+  await sourceTurn.getByRole("button", { name: "Notify Partial notification", exact: true }).click();
+  await expect(sourceTurn.getByRole("status").filter({ hasText: /^Notification (admitted|queued)$/ })).toBeVisible();
+  await page.goto(`/threads/${codexThreadId}`);
+  const incoming = page.locator('details[data-message-origin="thread_notification"]').last();
+  await expect(incoming.locator("summary")).toContainText("Thread notification");
+  await expect(incoming.locator("summary")).toContainText("Turn completed");
+  await expect(incoming.locator("summary")).not.toContainText("deliveryId");
+  await expect(incoming).not.toHaveAttribute("open");
+  await expect(page.getByRole("button", { name: "Notify Partial notification" })).toHaveCount(0);
 });

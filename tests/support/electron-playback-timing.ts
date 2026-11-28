@@ -118,10 +118,10 @@ export async function runDesktopTiming(endpoint: string, mode: "responsive" | "o
     const command = { expectedConnectionGeneration: initial.connectionGeneration };
     await runtime.setEarlyReplyPlayback({ ...command, expectedEarlyReplyRevision: 0, earlyReplyPlayback: mode });
     await runtime.updateSettings({ ...command, expectedRevision: initial.settingsRevision, patch: { audioMode: "speak",
-      speechContent: "messages", autoListen: false, speechProvider: "server", speechEndpoint: endpoint, sttModel: "parakeet-local",
+      announceEvents: false, readAloud: "messages", autoListen: false, speechProvider: "server", speechEndpoint: endpoint, sttModel: "parakeet-local",
       ttsModel: "kokoro-local", ttsVoice: "af_heart", speechTextLimit: 28 } });
     callbacks.frame("notification_policy", { generation: 1, settings: { enabled: true, silenced: false, revision: 1,
-      scriptPath: "", arguments: [], timeoutSeconds: 30, assistantResultPhases: ["final"], delivery: defaultNotificationDelivery() } }, stream);
+      scriptPath: "", arguments: [], timeoutSeconds: 30, assistantResultPhases: ["final"], recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", delivery: defaultNotificationDelivery() } }, stream);
     callbacks.notificationsChanged(true);
     const sentences = Array.from({ length: count }, (_, i) => `We are ready for part ${String(i + 1).padStart(2, "0")}.`);
     const began = meter.currentTime * meter.sampleRate;
@@ -139,7 +139,7 @@ export async function runDesktopTiming(endpoint: string, mode: "responsive" | "o
     }
     const completed = waitState(state => state.phase === "idle" && state.active === null && state.queue.count === 0 && receivedAt.length === count);
     callbacks.frame("notification", { sourceEventId: replyId, generation: 1, userInputRevision: 1, voice: "speak",
-      payload: { schemaVersion: 5, notificationId: replyId, event: "turn.completed", title: "Agent finished", message: "Timing",
+      payload: { schemaVersion: 6, notificationId: replyId, event: "turn.completed", title: "Agent finished", message: "Timing",
         thread: { id: threadId, title: "Timing" }, turn: { id: "turn", outcome: "completed" }, occurredAt: new Date().toISOString(),
         assistantResult: { final: { text: sentences.join(" ") } } } }, stream);
     await completed;

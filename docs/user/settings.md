@@ -380,16 +380,16 @@ stores and how threads use it.
 
 ## Notifications
 
-Configure **Settings → Notifications** to choose Script and Voice delivery for
-each event. Each event has a **Script** switch and a **Voice** choice. Script
-delivery invokes one executable on the Sedes server. Enter its absolute
-**Server script path**, optional **Arguments (one per line)**, and **Timeout
-(seconds)** when using that channel. Voice delivery chooses **Off**, **Speak**,
-or **Speak then listen** on Android. Turn on **Enable notifications** and save.
+In **Settings → Notifications**, each event has independent **Script**, **Voice** and **Send to thread** controls. Script runs one server executable with the configured path, arguments and timeout. Voice chooses **Off**, **Speak**, or **Speak then listen** for Android and Electron. Turn on **Enable notifications** and save.
+
+Choose one **Recipient thread** to handle the events you enable. For a summarizer, enable **Send to thread** on **Turn completed**, enable the summary tool on the recipient, and tell it how you want your replies summarized. It receives the turn’s user message and settled reply when available. You can also send failures, progress or other events for different work. Each progress or partial update can start another recipient turn. A busy recipient uses its own Steer or Queue preference.
+
+All **Send to thread** switches and **Allow voice for the recipient’s reply** start off. Clearing the recipient clears the routing switches. **Default reply view** chooses **Full** or **Summary when available** across clients. Changing only the default view preserves notifications and speech already in progress. A published summary appears on the original turn. The **Summary published** event offers Script and Voice delivery. Enable its Voice action to hear automatic summaries.
+
 These settings follow the current Sedes user across clients and server restarts.
 
 Fresh settings select no script events, leave **Partial** voice Off, speak the
-other events, and choose **Speak then listen** for **Turn completed**. Partial
+other events, and choose **Speak then listen** for **Turn completed** and **Summary published**. Partial
 has its own Script and Voice controls for answers delivered while the agent
 continues working. Turn progress controls provisional updates separately.
 Completion notifications include Final and Unclassified text by default; their
@@ -405,7 +405,7 @@ for local audio modes, microphone settings, and target selection.
 Available events are **Turn progress**, **Partial**, **Turn completed**, **Turn failed**,
 **Turn interrupted**, **Snooze wake**, **Automation started**, **Automation
 failed before starting**, **Approval requested**, **Input requested**, and
-**Nonblocking questions**. Turn progress is a completed provisional update from
+**Nonblocking questions**, and **Summary published**. Turn progress is a completed provisional update from
 Codex, Pi, Claude, or OpenCode. Partial is a completed substantive answer from Codex while
 the turn continues. Completion, failure, and interruption notifications
 require an authoritative terminal outcome; a pause in output or a disconnected
@@ -425,7 +425,7 @@ browser; reconnecting or redisplaying the same pending dialog does not notify
 again. Answering, approving, rejecting, or dismissing a request does not send a
 notification or affect an already emitted hook.
 
-The bell in application navigation **silences** automatic script and voice notifications without
+The bell in application navigation **silences** automatic script, voice and recipient-thread notifications without
 changing their configuration. A blue bell indicates notifications are enabled
 and unsilenced; a gray slashed bell indicates they are silenced or disabled in
 Settings. Silence follows the user across clients and
@@ -554,7 +554,7 @@ every category indefinitely.
 - **Smooth streaming** fades in response text and eases live-edge following.
 
 Under **Chat formatting**, **Highlight questions in agent replies** displays
-questions in completed replies in red with a dotted underline. Select a
+questions in completed replies and their published summaries in red with a dotted underline. Select a
 highlighted sentence or its note button to open the quote editor with a red
 border next to the quoted question. The setting is off by default
 and applies to this browser or packaged client.
@@ -653,11 +653,9 @@ app does not wait for voice.
   line below reports what voice still needs, such as microphone permission,
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
-- In **Speak**, **Read aloud** selects Announcements, Messages, or Both. Messages
-  reads progress and response text without a preamble; Announcements reads only
-  the event and thread description. Input silences all automatic speech while
-  keeping voice input and eligible completion auto-listen available. The content
-  choice is remembered when switching to Input or Off.
+- In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear only published summaries. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.
+- In **Summaries**, enable **Read recipient’s direct replies** to hear the final answer to a turn your message starts in the notification recipient thread. The switch defaults to off on each device. If the recipient is already handling a notification, choose **Queue** to start a new turn afterward. Choosing **Steer** adds your message to the existing turn, which follows its usual notification voice settings.
+
 - **Speech provider** selects OpenAI or **Own speech server**.
   OpenAI connects directly to its hosted speech API. For local model setup, see
   [OpenAI-Compatible Speech Server](https://github.com/kcosr/openai-speech-server).

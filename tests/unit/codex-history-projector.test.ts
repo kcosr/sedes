@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -2789,7 +2790,7 @@ describe("Codex 0.172.0 C1 history projector", () => {
     const carrier = codexContextExcerptCarrier({
       toolProvenanceKey,
       clientUserMessageId: clientId,
-      contextExcerpts: [contextExcerpt],
+      contextExcerpts: [contextExcerpt, turnSummaryExcerpt],
     });
     const projection = projectCodexHistory(
       thread([
@@ -2814,6 +2815,7 @@ describe("Codex 0.172.0 C1 history projector", () => {
       semanticKind: "user_message",
       content: [
         { kind: "context_excerpt", excerpt: contextExcerpt },
+        { kind: "context_excerpt", excerpt: turnSummaryExcerpt },
         { kind: "text", text: { text: "Please inspect this." } },
       ],
     });

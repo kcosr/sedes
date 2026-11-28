@@ -3450,6 +3450,7 @@ describe("nonblocking question notifications", () => {
     };
     try {
       service.update(current.scope, {
+        recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
         enabled: true,
         assistantResultPhases: [],
         scriptPath: "/usr/local/bin/notify",
@@ -3475,7 +3476,7 @@ describe("nonblocking question notifications", () => {
       await flush();
       expect(executor).toHaveBeenCalledTimes(1);
       expect(executor.mock.calls[0]![0].payload).toEqual({
-        schemaVersion: 5,
+        schemaVersion: 6,
         notificationId: expect.any(String),
         event: "question.requested",
         occurredAt: request.createdAt,
@@ -3643,6 +3644,7 @@ describe("passive lifecycle notification sources", () => {
     });
     try {
       service.update(current.scope, {
+        recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
         enabled: true,
         assistantResultPhases: [],
         scriptPath: "/usr/local/bin/notify",

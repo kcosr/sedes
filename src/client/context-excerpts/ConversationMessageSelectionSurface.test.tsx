@@ -26,6 +26,41 @@ afterEach(() => {
 });
 
 describe("ConversationMessageSelectionSurface", () => {
+  it("captures multiline summary text across a question and retires a pending note when the summary changes", async () => {
+    const target = stagingTarget();
+    const source = { kind: "turn_summary" as const, threadId: crypto.randomUUID(), turnId: "first-turn", summaryRevision: 1 };
+    const body = (revision: number) => (
+      <ConversationMessageSelectionSurface enabled source={{ ...source, summaryRevision: revision }}
+        selectionKind="plain_text" questionNotes selectionDebounceMilliseconds={0} stagingTarget={target}>
+        <span {...conversationMessageSelectableTextProps}>{"Before.\n\n"}<span data-assistant-question="1">
+          <span data-assistant-question-text="">Which region?</span>
+          <button data-assistant-question-note="" aria-label="Add note" />
+        </span>{"\nAfter."}</span>
+      </ConversationMessageSelectionSurface>
+    );
+    const { rerender } = render(body(1));
+    const question = screen.getByText("Which region?");
+    fireEvent.click(question);
+    const editor = await screen.findByRole("toolbar");
+    expect(within(editor).getByRole("blockquote").textContent).toBe("Which region?");
+    fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "Stale note" } });
+    rerender(body(2));
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    expect(target.stage).not.toHaveBeenCalled();
+
+    const text = document.querySelector("[data-conversation-message-text]")!;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+    fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+    expect(target.stage).toHaveBeenCalledWith(expect.objectContaining({
+      excerpt: "Before.\n\nWhich region?\nAfter.",
+      source: { ...source, summaryRevision: 2 },
+    }));
+  });
+
   it("stages exact settled plain text with normalized item provenance", async () => {
     const target = stagingTarget({
       stage: vi.fn(() => ({ ok: true as const })),
@@ -33,8 +68,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="normalized-user-item-1"
-        itemRevision={7}
+        source={{ kind: "conversation_message", itemId: "normalized-user-item-1", itemRevision: 7 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -85,8 +119,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="normalized-assistant-item-1"
-        itemRevision={9}
+        source={{ kind: "conversation_message", itemId: "normalized-assistant-item-1", itemRevision: 9 }}
         selectionKind="markdown"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -131,8 +164,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="normalized-user-item-1"
-        itemRevision={7}
+        source={{ kind: "conversation_message", itemId: "normalized-user-item-1", itemRevision: 7 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -181,8 +213,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="assistant-question"
-        itemRevision={3}
+        source={{ kind: "conversation_message", itemId: "assistant-question", itemRevision: 3 }}
         selectionKind="markdown"
         questionNotes
         stagingTarget={target}
@@ -249,8 +280,7 @@ describe("ConversationMessageSelectionSurface", () => {
       <>
         <ConversationMessageSelectionSurface
           enabled
-          itemId="assistant-question"
-          itemRevision={1}
+          source={{ kind: "conversation_message", itemId: "assistant-question", itemRevision: 1 }}
           selectionKind="markdown"
           selectionDebounceMilliseconds={0}
           questionNotes
@@ -302,8 +332,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="assistant-question"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "assistant-question", itemRevision: 1 }}
         selectionKind="markdown"
         questionNotes
         selectionDebounceMilliseconds={0}
@@ -332,8 +361,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="assistant-question"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "assistant-question", itemRevision: 1 }}
         selectionKind="markdown"
         questionNotes
         selectionDebounceMilliseconds={0}
@@ -387,8 +415,7 @@ describe("ConversationMessageSelectionSurface", () => {
       <>
         <ConversationMessageSelectionSurface
           enabled
-          itemId="item-one"
-          itemRevision={1}
+          source={{ kind: "conversation_message", itemId: "item-one", itemRevision: 1 }}
           selectionKind="plain_text"
           selectionDebounceMilliseconds={0}
           stagingTarget={target}
@@ -397,8 +424,7 @@ describe("ConversationMessageSelectionSurface", () => {
         </ConversationMessageSelectionSurface>
         <ConversationMessageSelectionSurface
           enabled
-          itemId="item-two"
-          itemRevision={1}
+          source={{ kind: "conversation_message", itemId: "item-two", itemRevision: 1 }}
           selectionKind="plain_text"
           selectionDebounceMilliseconds={0}
           stagingTarget={target}
@@ -417,8 +443,7 @@ describe("ConversationMessageSelectionSurface", () => {
     rerender(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="item-one"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "item-one", itemRevision: 1 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -441,8 +466,7 @@ describe("ConversationMessageSelectionSurface", () => {
     const { rerender } = render(
       <ConversationMessageSelectionSurface
         enabled={false}
-        itemId="streaming-item"
-        itemRevision={2}
+        source={{ kind: "conversation_message", itemId: "streaming-item", itemRevision: 2 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -457,8 +481,7 @@ describe("ConversationMessageSelectionSurface", () => {
     rerender(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="settled-item"
-        itemRevision={3}
+        source={{ kind: "conversation_message", itemId: "settled-item", itemRevision: 3 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -478,8 +501,7 @@ describe("ConversationMessageSelectionSurface", () => {
     rerender(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="settled-item"
-        itemRevision={4}
+        source={{ kind: "conversation_message", itemId: "settled-item", itemRevision: 4 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -500,8 +522,7 @@ describe("ConversationMessageSelectionSurface", () => {
     const view = render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="stable-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "stable-item", itemRevision: 1 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -516,8 +537,7 @@ describe("ConversationMessageSelectionSurface", () => {
     view.rerender(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="stable-item"
-        itemRevision={2}
+        source={{ kind: "conversation_message", itemId: "stable-item", itemRevision: 2 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -534,8 +554,7 @@ describe("ConversationMessageSelectionSurface", () => {
       <>
         <ConversationMessageSelectionSurface
           enabled
-          itemId="stable-item"
-          itemRevision={1}
+          source={{ kind: "conversation_message", itemId: "stable-item", itemRevision: 1 }}
           selectionKind="plain_text"
           selectionDebounceMilliseconds={0}
           stagingTarget={target}
@@ -562,8 +581,7 @@ describe("ConversationMessageSelectionSurface", () => {
     const view = render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="stable-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "stable-item", itemRevision: 1 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={firstTarget}
@@ -578,8 +596,7 @@ describe("ConversationMessageSelectionSurface", () => {
     view.rerender(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="stable-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "stable-item", itemRevision: 1 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={secondTarget}
@@ -599,8 +616,7 @@ describe("ConversationMessageSelectionSurface", () => {
       render(
         <ConversationMessageSelectionSurface
           enabled
-          itemId="copy-item"
-          itemRevision={1}
+          source={{ kind: "conversation_message", itemId: "copy-item", itemRevision: 1 }}
           selectionKind="plain_text"
           selectionDebounceMilliseconds={50}
           stagingTarget={stagingTarget()}
@@ -650,8 +666,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="copy-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "copy-item", itemRevision: 1 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -695,8 +710,7 @@ describe("ConversationMessageSelectionSurface", () => {
         <>
           <ConversationMessageSelectionSurface
             enabled
-            itemId="copy-item"
-            itemRevision={1}
+            source={{ kind: "conversation_message", itemId: "copy-item", itemRevision: 1 }}
             selectionKind="plain_text"
             selectionDebounceMilliseconds={0}
             stagingTarget={stagingTarget()}
@@ -738,8 +752,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="copy-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "copy-item", itemRevision: 1 }}
         selectionKind="plain_text"
         selectionDebounceMilliseconds={0}
         stagingTarget={target}
@@ -768,8 +781,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="multiline-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "multiline-item", itemRevision: 1 }}
         selectionKind="markdown"
         selectionDebounceMilliseconds={5}
         stagingTarget={target}
@@ -830,8 +842,7 @@ describe("ConversationMessageSelectionSurface", () => {
     render(
       <ConversationMessageSelectionSurface
         enabled
-        itemId="touch-item"
-        itemRevision={1}
+        source={{ kind: "conversation_message", itemId: "touch-item", itemRevision: 1 }}
         selectionKind="markdown"
         selectionDebounceMilliseconds={5}
         stagingTarget={target}

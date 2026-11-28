@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { describe, expect, it } from "vitest";
 import {
   ConversationProjector,
@@ -278,7 +279,7 @@ describe("ConversationProjector", () => {
             sourceThreadId: "worker-thread",
             sourceThreadLabel: { text: "Research agent" },
           },
-          contextExcerpts: [question],
+          contextExcerpts: [question, turnSummaryExcerpt],
           taskContexts: [],
           attachments: [
             { descriptor: imageDescriptor, sha256: "a".repeat(64) },
@@ -358,6 +359,7 @@ describe("ConversationProjector", () => {
         { kind: "attachment", attachment: imageDescriptor },
         { kind: "attachment", attachment: fileDescriptor },
         { kind: "context_excerpt", excerpt: question },
+        { kind: "context_excerpt", excerpt: turnSummaryExcerpt },
         { kind: "text", text: { text: "Read both" } },
       ],
     });
@@ -388,6 +390,7 @@ describe("ConversationProjector", () => {
         { kind: "attachment", attachment: imageDescriptor },
         { kind: "attachment", attachment: fileDescriptor },
         { kind: "context_excerpt", excerpt: question },
+        { kind: "context_excerpt", excerpt: turnSummaryExcerpt },
         { kind: "text", text: { text: "Read both" } },
       ],
     });

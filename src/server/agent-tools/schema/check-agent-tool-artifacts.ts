@@ -1,3 +1,4 @@
+import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import { createHash } from "node:crypto";
 import type { WorkpadAgentToolService } from "../tools/workpad-agent-tool-service.js";
 import type { PageAgentToolService } from "../tools/page-agent-tool-service.js";
@@ -32,6 +33,8 @@ const artifactUrls = Object.freeze(
 );
 const historicalArtifactHashes: Readonly<Record<string, string>> =
   Object.freeze({
+    "thread.send.v2.json":
+      "74fcd601875fb8690ab2253b71b812c69814ee9939d0db389280b934f0d2fe27",
     "thread.status.v6.json":
       "c579e59ecbd10b9e486e2c655e82a52045896894cbc93fa0088db9abd90acb89",
     "thread.status.v5.json":
@@ -148,6 +151,7 @@ const artifactThreadWorktrees =
 
 function definitions(): readonly AgentToolDefinition[] {
   return createCanonicalAgentToolDefinitions({
+    turnSummaries: unavailableDomainService<TurnSummaryService>("turn_summary_service"),
     application: artifactReader,
     workpads:
       unavailableDomainService<WorkpadAgentToolService>("workpad_service"),

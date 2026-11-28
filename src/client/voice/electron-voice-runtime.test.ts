@@ -18,14 +18,19 @@ const OPENAI_SETTINGS = { speechProvider: "openai" as const, speechEndpoint: "ht
   sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", ttsSpeed: 1 };
 const REGISTRATION: RegisteredClient = { clientId: CLIENT, connectionToken: "b".repeat(43), resumeToken: "c".repeat(43) };
 const policy = () => ({ generation: 1, settings: { enabled: true, silenced: false, revision: 1,
-  scriptPath: "", arguments: [], timeoutSeconds: 30, assistantResultPhases: ["final"], delivery: defaultNotificationDelivery() } });
+  scriptPath: "", arguments: [], timeoutSeconds: 30, assistantResultPhases: ["final"], recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", delivery: defaultNotificationDelivery() } });
 const context = (threadId = THREAD): ThreadInputContext => ({ threadId, threadTitle: `Thread ${threadId}`, authority: "current",
   activityToken: "activity-1", userInputRevision: 1, progressParkRevision: 0, progressMuted: false, runState: null, sourceTurnId: "turn-1", automaticListenEligible: true, manualListenEligible: true,
   steer: { availability: "available", target: { kind: "turn", turnId: "turn-1" } } });
-const notification = (id: string) => ({ payload: { schemaVersion: 5, notificationId: id, event: "turn.completed", occurredAt: new Date().toISOString(),
+const notification = (id: string) => ({ payload: { schemaVersion: 6, notificationId: id, event: "turn.completed", occurredAt: new Date().toISOString(),
   title: "Done", message: "", thread: { id: THREAD, title: "Thread" }, turn: { id: "turn-1", outcome: "completed" }, assistantResult: { final: { text: "The reply." } } },
   sourceEventId: id, voice: "speakThenListen", generation: 1, origin: { clientId: CLIENT }, userInputRevision: 1,
   recognitionTarget: { threadId: THREAD, activityToken: "activity-1", sourceTurnId: "turn-1" } });
+function summaryNotification(id: string) {
+  const notice = notification(id);
+  const { assistantResult: _result, ...source } = notice.payload;
+  return { ...notice, payload: { ...source, event: "turn.summary_published", title: "Summary ready", summaryText: "Condensed reply." } };
+}
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 const microphonePcm = () => { const values = new Int16Array(2400); values.fill(3000); return new Uint8Array(values.buffer); };
 const runtimes: ElectronVoiceRuntime[] = [];
@@ -135,7 +140,7 @@ describe("Electron app-session voice", () => {
     h.emitPolicy(); await h.begin();
     expect(h.speech.startRecognition).toHaveBeenCalledExactlyOnceWith({ ...binding, requestId: expect.any(String), model: "gpt-live-transcribe" });
     await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: (await h.runtime.getState()).active!.id });
-    await h.runtime.speakReply({ ...await h.command(), threadId: THREAD, turnId: "openai-turn", assistantResult: { final: { text: "OpenAI reply." } } });
+    await h.runtime.speakReply({ ...await h.command(), threadId: THREAD, turnId: "openai-turn", variant: "phases", assistantResult: { final: { text: "OpenAI reply." } } });
     await vi.waitFor(() => expect(h.speech.speak).toHaveBeenCalledExactlyOnceWith({ ...binding, requestId: expect.any(String),
       model: "gpt-4o-mini-tts", voice: "coral", speed: 1, text: "OpenAI reply." }));
   });
@@ -546,6 +551,201 @@ describe("Electron app-session voice", () => {
     expect((await h.runtime.getState()).active?.recognitionThreadId).toBe(THREAD);
   });
 
+  it("reads the live summary in the background and follows it with one listen after drain", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false });
+    h.window(false); h.emitPolicy();
+    h.request(async () => Response.json({ ...context(), runState: "idle" }));
+    h.current().callbacks.frame("notification", notification("finished"), h.current().voiceStreamId!);
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    h.current().callbacks.frame("notification", summaryNotification("summary"), h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["Condensed reply."]);
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+    drained.resolve(); await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledOnce());
+    await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: (await h.runtime.getState()).active!.id });
+    h.current().callbacks.frame("notification", summaryNotification("another-publication"), h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+  });
+
+  it.each(["direct", "summary"] as const)("opens the mic once for a direct reply and its summary when %s drains first", async first => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false, readRecipientDirectReplies: true });
+    h.window(false); h.emitPolicy();
+    h.request(async () => Response.json({ ...context(), runState: "idle" }));
+    const stream = h.current().voiceStreamId!;
+    const completion = notification("direct");
+    const marked = { ...completion, directRecipientReply: true, payload: { ...completion.payload,
+      assistantResult: { partial: { text: "Draft." }, final: { text: "Direct **answer**." } } } };
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    h.current().callbacks.frame("notification", notification("ordinary"), stream);
+    const summary = summaryNotification("publication");
+    const notices = first === "direct" ? [marked, summary] : [summary, marked];
+    h.current().callbacks.frame("notification", notices[0], stream);
+    h.current().callbacks.frame("notification", notices[0], stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    const expectedTexts = first === "direct" ? ["Direct answer.", "Condensed reply."] : ["Condensed reply.", "Direct answer."];
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual([expectedTexts[0]]);
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+    drained.resolve(); await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledOnce());
+    await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: (await h.runtime.getState()).active!.id });
+    h.current().callbacks.frame("notification", notices[1], stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(expectedTexts);
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("requires both the drained body and the live recipient preference after switching from %s", async initial => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: true, readRecipientDirectReplies: initial });
+    h.emitPolicy();
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    h.current().callbacks.frame("notification", { ...notification("marked"), directRecipientReply: true }, h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual([initial ? "Done\n\nThe reply." : "Done"]);
+    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
+      patch: { readRecipientDirectReplies: !initial } });
+    drained.resolve(); await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("does not arm for a recipient body enabled during the start cue after only an announcement drained", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "none", announceEvents: true, recognitionCues: true });
+    h.emitPolicy();
+    const cue = deferred<void>(); h.audio.playCue.mockImplementationOnce(() => cue.promise);
+    h.current().callbacks.frame("notification", { ...notification("marked"), directRecipientReply: true }, h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.audio.playCue).toHaveBeenCalledOnce());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["Done"]);
+    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
+      patch: { readAloud: "summaries", readRecipientDirectReplies: true } });
+    cue.resolve(); await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("speaks the exact settled failed turn but requires separate input authority to open its microphone", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false }); h.emitPolicy();
+    let sourceTurnId = "turn-1";
+    h.request(async () => Response.json({ ...context(), sourceTurnId, runState: "failed", automaticListenEligible: false }));
+    const summary = summaryNotification("failed-summary");
+    summary.payload.turn.outcome = "failed";
+    h.current().callbacks.frame("notification", summary, h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["Condensed reply."]);
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+    sourceTurnId = "turn-2";
+    h.current().callbacks.frame("notification", { ...summary, sourceEventId: "stale-failed-summary" }, h.current().voiceStreamId!);
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.playback.finish).toHaveBeenCalledOnce();
+  });
+
+  it("validates the UTF-8 Full replay limit and speaks its explicit truncation marker", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", autoListen: false, cleanSpeechText: false });
+    const text = "🔈".repeat(16_384);
+    const request = { ...await h.command(), threadId: THREAD, turnId: "long-reply", variant: "full" as const, text, truncated: true as const };
+    await expect(h.runtime.speakReply({ ...request, text: text + "!" })).rejects.toThrow();
+    await h.runtime.speakReply(request);
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    const chunks = h.speech.speak.mock.calls.map(([synth]) => synth.text);
+    expect(chunks.join("").trimEnd()).toMatch(/The remaining response was truncated\.$/);
+    expect(chunks.join("").replace("The remaining response was truncated.", "").trim()).toBe(text);
+  });
+
+  it.each(["new turn", "new input", "unavailable", "busy"] as const)("skips summary speech when source evidence shows %s", async reason => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries" }); h.emitPolicy();
+    h.request(async () => reason === "unavailable" ? new Response(null, { status: 404 })
+      : Response.json({ ...context(), runState: reason === "busy" ? "running" : "idle",
+        sourceTurnId: reason === "new turn" ? "turn-2" : "turn-1", userInputRevision: reason === "new input" ? 2 : 1 }));
+    h.current().callbacks.frame("notification", summaryNotification("stale"), h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.requests.some(request => request.path.endsWith("/input-context"))).toBe(true));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.speak).not.toHaveBeenCalled(); expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the source after summary playback and honors a settled end action", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries" }); h.emitPolicy();
+    let latest = "turn-1";
+    h.request(async () => Response.json({ ...context(), runState: "idle", sourceTurnId: latest }));
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    h.current().callbacks.frame("notification", summaryNotification("summary"), h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    latest = "turn-2"; drained.resolve();
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+    latest = "turn-1";
+    const command: ClientCommand = { id: crypto.randomUUID(), action: "end_interaction", sourceThreadId: THREAD, sourceTurnId: latest, expiresAt: Date.now() + 60_000 };
+    await h.current().callbacks.command(command);
+    await h.current().callbacks.command({ ...command, action: "turn_settled", replyEventId: null, replyStreamIds: [] });
+    h.current().callbacks.frame("notification", summaryNotification("ended-source"), h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it.each(["end_interaction", "switch_thread"] as const)("settling %s releases a playing summary and still waits for the original completion", async action => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", autoListen: false });
+    await h.foreground(); h.emitPolicy(); h.request(async () => Response.json({ ...context(), runState: "idle" }));
+    const opened = vi.fn(); await h.runtime.addListener("openThread", opened);
+    const summaryDrain = deferred<void>(), originalDrain = deferred<void>();
+    h.playback.finish.mockImplementationOnce(() => summaryDrain.promise).mockImplementationOnce(() => originalDrain.promise);
+    const stream = h.current().voiceStreamId!;
+    h.current().callbacks.frame("notification", summaryNotification("playing-summary"), stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    const command: ClientCommand = { id: crypto.randomUUID(), action, sourceThreadId: THREAD, sourceTurnId: "turn-1",
+      ...(action === "switch_thread" ? { threadId: OTHER, listen: false } : {}), expiresAt: Date.now() + 60_000 };
+    expect((await h.current().callbacks.command(command)).status).toBe("accepted");
+    h.current().callbacks.frame("notification", summaryNotification("pending-control-summary"), stream);
+    expect((await h.runtime.getState()).queue.count).toBe(0);
+    await h.current().callbacks.command({ ...command, action: "turn_settled", replyEventId: "original", replyStreamIds: [stream] });
+    await vi.waitFor(() => expect(h.speech.cancel).toHaveBeenCalledOnce());
+    expect((await h.runtime.getState()).active).toBeNull();
+    expect(opened).not.toHaveBeenCalled();
+    h.current().callbacks.frame("notification", notification("original"), stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
+    summaryDrain.resolve();
+    expect((await h.runtime.getState()).active?.id).toBe("original");
+    expect(opened).not.toHaveBeenCalled();
+    originalDrain.resolve();
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(opened).toHaveBeenCalledTimes(action === "switch_thread" ? 1 : 0);
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it("drops queued and incoming source summaries during a deferred switch and preserves another thread’s playback", async () => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", autoListen: false });
+    await h.foreground(); h.emitPolicy();
+    h.request(async path => Response.json({ ...context(decodeURIComponent(path.split("/")[3]!)), runState: "idle" }));
+    const opened = vi.fn(); await h.runtime.addListener("openThread", opened);
+    const unrelatedDrain = deferred<void>(); h.playback.finish.mockImplementationOnce(() => unrelatedDrain.promise);
+    const stream = h.current().voiceStreamId!;
+    const separate = (id: string) => {
+      const notice = summaryNotification(id);
+      notice.payload.thread.id = OTHER; notice.recognitionTarget.threadId = OTHER;
+      return notice;
+    };
+    h.current().callbacks.frame("notification", separate("unrelated-playing"), stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    h.current().callbacks.frame("notification", summaryNotification("queued-before-switch"), stream);
+    expect((await h.runtime.getState()).queue.count).toBe(1);
+    const command: ClientCommand = { id: crypto.randomUUID(), action: "switch_thread", sourceThreadId: THREAD, sourceTurnId: "turn-1",
+      threadId: OTHER, listen: false, expiresAt: Date.now() + 60_000 };
+    await h.current().callbacks.command(command);
+    h.current().callbacks.frame("notification", summaryNotification("summary-after-switch"), stream);
+    expect((await h.runtime.getState()).queue.count).toBe(0);
+    h.current().callbacks.frame("notification", separate("unrelated-queued"), stream);
+    expect((await h.runtime.getState()).queue.count).toBe(1);
+    await h.current().callbacks.command({ ...command, action: "turn_settled", replyEventId: null, replyStreamIds: [] });
+    expect((await h.runtime.getState()).active?.id).toBe("unrelated-playing");
+    expect(h.speech.cancel).not.toHaveBeenCalled();
+    unrelatedDrain.resolve();
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    h.current().callbacks.frame("notification", summaryNotification("summary-after-switch"), stream);
+    expect((await h.runtime.getState()).active).toBeNull();
+    expect(h.playback.finish).toHaveBeenCalledTimes(2);
+  });
+
   it("Stop cancels playback and cannot be undone by a late audio drain callback", async () => {
     const h = harness(); await h.enable({ audioMode: "speak" }); h.emitPolicy();
     const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
@@ -557,7 +757,7 @@ describe("Electron app-session voice", () => {
   });
 
   it("keeps spoken replies in FIFO order and Next advances without listening to the skipped reply", async () => {
-    const h = harness(); await h.enable({ audioMode: "speak", speechContent: "messages", autoListen: false }); h.emitPolicy();
+    const h = harness(); await h.enable({ audioMode: "speak", announceEvents: false, readAloud: "messages", autoListen: false }); h.emitPolicy();
     const first = deferred<void>(), second = deferred<void>();
     h.playback.finish.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     const reply = (id: string, text: string) => {
@@ -783,7 +983,7 @@ describe("early Electron reply playback", () => {
   const finalPreamble = "Agent finished\n\nThread A";
   const append = { ...common, kind: "append", seq: 1, rawStart: opening.rawEnd, rawEnd: opening.rawEnd + secondBody.length + 1, text: secondBody + " ", paragraphEnd: false };
   const setup = async (mode: "balanced" | "responsive" | "natural" = "balanced", patch = {}) => {
-    const h = harness(); await h.enable({ audioMode: "speak", speechContent: "messages", autoListen: false, ...patch }); h.emitPolicy();
+    const h = harness(); await h.enable({ audioMode: "speak", announceEvents: false, readAloud: "messages", autoListen: false, ...patch }); h.emitPolicy();
     await h.runtime.setEarlyReplyPlayback({ ...await h.command(), expectedEarlyReplyRevision: 0, earlyReplyPlayback: mode });
     const early = (frame: unknown) => h.current().callbacks.frame("voice_early_reply", frame, h.current().voiceStreamId!);
     const complete = (final = completeBody, identity = id, revision = 1) => {
@@ -795,7 +995,7 @@ describe("early Electron reply playback", () => {
       const partial = phase === "partial";
       h.current().callbacks.frame("notification", {
         sourceEventId: identity, voice: "speak", generation: 1, userInputRevision: 1, ...(partial ? {} : { progressParkRevision: revision }),
-        payload: { schemaVersion: 5, notificationId: identity, event: partial ? "turn.partial" : "turn.progress", occurredAt: new Date().toISOString(),
+        payload: { schemaVersion: 6, notificationId: identity, event: partial ? "turn.partial" : "turn.progress", occurredAt: new Date().toISOString(),
           title: partial ? "Partial answer" : "Agent progress", message: "Thread A", thread: { id: threadId, title: "Thread A" },
           turn: { id: common.turnId }, progress: { phase, itemId, text } },
       }, h.current().voiceStreamId!);
@@ -819,7 +1019,7 @@ describe("early Electron reply playback", () => {
   });
 
   it.each([opening, commentary])("speaks the preamble while waiting for six Responsive words, then flushes a short tail on $event seal", async frame => {
-    const h = await setup("responsive", { speechContent: "both" });
+    const h = await setup("responsive", { announceEvents: true, readAloud: "messages" });
     const first = "It passed. ", second = "Now we can continue. ", tail = "Done.";
     h.early({ ...frame, text: first, rawEnd: first.length }); await h.waiting();
     const preamble = frame.event === "turn.progress" ? progressPreamble : finalPreamble;
@@ -859,7 +1059,7 @@ describe("early Electron reply playback", () => {
 
   it.each(["matching", "stale", "corrected", "announcements only", "failed stage"] as const)(
     "validates the sealed body prefetched during its preamble (%s)", async outcome => {
-      const h = await setup("responsive", { speechContent: "both" });
+      const h = await setup("responsive", { announceEvents: true, readAloud: "messages" });
       const drain = deferred<void>(), validity = deferred<Response>();
       h.playback.finish.mockImplementationOnce(() => drain.promise);
       h.early(yesOpening);
@@ -883,7 +1083,7 @@ describe("early Electron reply playback", () => {
       expect(h.playback.append).toHaveBeenCalledOnce();
       if (outcome === "announcements only") {
         await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
-          patch: { speechContent: "announcements" } });
+          patch: { announceEvents: true, readAloud: "none" } });
       }
       validity.resolve(Response.json({ ...context(), userInputRevision: outcome === "stale" ? 2 : 1 }));
       await h.idle();
@@ -899,7 +1099,7 @@ describe("early Electron reply playback", () => {
     });
 
   it("plays earlier selected phases first when a staged final body has exactly the same opening", async () => {
-    const h = await setup("responsive", { speechContent: "both" });
+    const h = await setup("responsive", { announceEvents: true, readAloud: "messages" });
     const drain = deferred<void>();
     h.playback.finish.mockImplementationOnce(() => drain.promise);
     h.early(yesOpening);
@@ -978,8 +1178,8 @@ describe("early Electron reply playback", () => {
     expect(h.texts()).toEqual(["It passed.", "Good."]);
   });
 
-  it.each(["messages", "both"] as const)("speaks progress once in %s and keeps successive messages distinct", async speechContent => {
-    const h = await setup("balanced", { speechContent, autoListen: true });
+  it.each([false, true])("speaks progress once with announcements %s and keeps successive messages distinct", async announceEvents => {
+    const h = await setup("balanced", { announceEvents, readAloud: "messages", autoListen: true });
     const second = { ...commentary, replyId: "b".repeat(64), itemId: "next", text: secondBody, rawEnd: secondBody.length };
     h.early(commentary); await h.waiting();
     expect((await h.runtime.getState()).active).toMatchObject({ id, eventKind: "turn.progress" });
@@ -991,7 +1191,7 @@ describe("early Electron reply playback", () => {
     await vi.waitFor(async () => expect((await h.runtime.getState()).active?.id).toBe(second.replyId));
     await h.waiting();
     h.progress(secondBody, second.replyId, second.itemId); await h.idle();
-    expect(h.texts()).toEqual(speechContent === "both"
+    expect(h.texts()).toEqual(announceEvents
       ? [progressPreamble, firstBody, secondBody, "Three.", progressPreamble, secondBody]
       : [firstBody, secondBody, "Three.", secondBody]);
     expect(h.audio.startCapture).not.toHaveBeenCalled();
@@ -1000,12 +1200,12 @@ describe("early Electron reply playback", () => {
     expect((await h.runtime.getState()).active?.eventKind).toBe("turn.completed");
     h.complete(`${firstBody} Answer.`, final.replyId);
     await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledOnce());
-    expect(h.texts().slice(speechContent === "both" ? -3 : -2)).toEqual(speechContent === "both"
+    expect(h.texts().slice(announceEvents ? -3 : -2)).toEqual(announceEvents
       ? [finalPreamble, firstBody, "Answer."] : [firstBody, "Answer."]);
   });
 
   it.each([opening, commentary])("finishes a limited-size preamble once when $event seals during its first request", async frame => {
-    const h = await setup("balanced", { speechContent: "both", speechTextLimit: 18 });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages", speechTextLimit: 18 });
     const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
     h.early({ ...frame, text: "One. ", rawEnd: 5 });
     await vi.waitFor(() => expect(h.speech.speak).toHaveBeenCalledTimes(2));
@@ -1023,14 +1223,14 @@ describe("early Electron reply playback", () => {
   });
 
   it("speaks only the corrected body when the original preamble already drained", async () => {
-    const h = await setup("balanced", { speechContent: "both" });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" });
     h.early(opening); await h.waiting();
     h.complete("Revised answer."); await h.idle();
     expect(h.texts()).toEqual([finalPreamble, firstBody, "Revised answer."]);
   });
 
   it("remains silent after an intervening item when the complete body was already heard", async () => {
-    const h = await setup("balanced", { speechContent: "both" });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" });
     h.early(commentary); await h.waiting();
     h.early({ ...common, seq: 1, kind: "yield", reason: "item_done" });
     h.complete("Other reply.", "other"); await h.idle();
@@ -1053,7 +1253,7 @@ describe("early Electron reply playback", () => {
   });
 
   it("drops the prefetched rest of a progress announcement when Park arrives after its seal", async () => {
-    const h = await setup("responsive", { speechContent: "both", speechTextLimit: 18 });
+    const h = await setup("responsive", { announceEvents: true, readAloud: "messages", speechTextLimit: 18 });
     const drain = deferred<void>();
     h.playback.finish.mockImplementationOnce(() => drain.promise);
     h.early({ ...commentary, ...yesFragment });
@@ -1071,7 +1271,7 @@ describe("early Electron reply playback", () => {
   });
 
   it("checks the park revision before promoting sealed progress prefetched during its preamble", async () => {
-    const h = await setup("responsive", { speechContent: "both" }), drain = deferred<void>();
+    const h = await setup("responsive", { announceEvents: true, readAloud: "messages" }), drain = deferred<void>();
     h.playback.finish.mockImplementationOnce(() => drain.promise);
     h.early({ ...commentary, ...yesFragment });
     await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
@@ -1133,7 +1333,7 @@ describe("early Electron reply playback", () => {
   });
 
   it.each([true, false])("checks progress before even its announcement after a missed park (still parked %s)", async parked => {
-    const h = await setup("balanced", { speechContent: "both" });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" });
     h.request(async () => Response.json({ ...context(), progressMuted: parked, progressParkRevision: 2 }));
     h.early(commentary);
     h.progress("Old progress.", "ordinary");
@@ -1156,7 +1356,7 @@ describe("early Electron reply playback", () => {
     h.playback.finish.mockImplementationOnce(() => drain.promise);
     h.progress("Already speaking.", "ordinary");
     await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
-    await h.runtime.speakReply({ ...await h.command(), threadId: THREAD, turnId: "earlier", assistantResult: { final: { text: "Replay." } } });
+    await h.runtime.speakReply({ ...await h.command(), threadId: THREAD, turnId: "earlier", variant: "phases", assistantResult: { final: { text: "Replay." } } });
     const [{ requestId }] = h.speech.speak.mock.calls[0]!;
     h.current().callbacks.frame("progress_parked", { threadId: THREAD, progressParkRevision: 1 }, h.current().voiceStreamId!);
     expect(h.speech.cancel).toHaveBeenCalledWith({ requestId });
@@ -1175,7 +1375,7 @@ describe("early Electron reply playback", () => {
   });
 
   it.each(["input", "announcements"] as const)("keeps early commentary out of %s", async destination => {
-    const h = await setup("responsive", destination === "input" ? { audioMode: "input", autoListen: true } : { speechContent: "announcements" });
+    const h = await setup("responsive", destination === "input" ? { audioMode: "input", autoListen: true } : { announceEvents: true, readAloud: "none" });
     h.early(commentary); await h.idle(); expect(h.texts()).toEqual([]);
     h.progress(); await h.idle();
     expect(h.texts()).toEqual(destination === "input" ? [] : ["Agent progress\n\nThread A"]);
@@ -1273,7 +1473,7 @@ describe("early Electron reply playback", () => {
   });
 
   it("reintroduces yielded speech in Both when another item reached the speaker first", async () => {
-    const h = await setup("balanced", { speechContent: "both" }); h.early(opening); await h.waiting();
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" }); h.early(opening); await h.waiting();
     h.early({ ...common, seq: 1, kind: "yield", reason: "stall" });
     h.complete("B reply.", "other");
     await vi.waitFor(() => expect(h.texts().at(-1)).toContain("B reply."));
@@ -1294,12 +1494,12 @@ describe("early Electron reply playback", () => {
 
   it("gives urgent blocking input two seconds of starvation, while ordinary replies wait", async () => {
     vi.useFakeTimers();
-    const h = await setup("balanced", { speechContent: "both" }); h.early(opening); await h.waiting();
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" }); h.early(opening); await h.waiting();
     h.early({ ...append, rawEnd: opening.rawEnd + 4, text: "Yes." });
     h.complete("Other reply.", "ordinary"); await vi.advanceTimersByTimeAsync(4_000);
     expect((await h.runtime.getState()).active?.id).toBe(id);
     h.current().callbacks.frame("notification", { sourceEventId: "blocked", generation: 1, voice: "speak",
-      payload: { schemaVersion: 5, notificationId: "blocked", event: "input.requested", title: "Input needed", message: "",
+      payload: { schemaVersion: 6, notificationId: "blocked", event: "input.requested", title: "Input needed", message: "",
         thread: { id: THREAD, title: "Thread" }, occurredAt: new Date().toISOString() } }, h.current().voiceStreamId!);
     await vi.advanceTimersByTimeAsync(1999); expect((await h.runtime.getState()).active?.id).toBe(id);
     await vi.advanceTimersByTimeAsync(1); await h.idle();
@@ -1342,10 +1542,10 @@ describe("early Electron reply playback", () => {
   });
 
   it("lets an independently configured failure speak after the user skipped the early reply", async () => {
-    const h = await setup("balanced", { speechContent: "both" }); h.early(opening); await h.waiting();
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" }); h.early(opening); await h.waiting();
     await h.runtime.skipCurrentPlayback({ ...await h.command(), interactionId: id });
     const failure = { sourceEventId: id, generation: 1, voice: "speak", userInputRevision: 1,
-      payload: { schemaVersion: 5, notificationId: id, event: "turn.failed", title: "Agent turn failed", message: "Thread A",
+      payload: { schemaVersion: 6, notificationId: id, event: "turn.failed", title: "Agent turn failed", message: "Thread A",
         thread: { id: THREAD, title: "Thread A" }, turn: { id: "turn-1", outcome: "failed" }, occurredAt: new Date().toISOString() } };
     h.current().callbacks.frame("notification", failure, h.current().voiceStreamId!);
     h.current().callbacks.frame("notification", failure, h.current().voiceStreamId!);
@@ -1400,7 +1600,7 @@ describe("early Electron reply playback", () => {
   });
 
   it.each(["yield", "reconnect"] as const)("keeps cleanup and Both attribution frozen across %s", async release => {
-    const h = await setup("balanced", { speechContent: "both", cleanSpeechText: true });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages", cleanSpeechText: true });
     h.early(opening); await h.waiting();
     if (release === "yield") {
       h.early({ ...common, seq: 1, kind: "yield", reason: "markup" }); await h.idle();
@@ -1408,32 +1608,32 @@ describe("early Electron reply playback", () => {
       await h.runtime.setConnection({ ...BINDING, reconnect: true }); h.emitPolicy();
     }
     await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
-      patch: { speechContent: "messages", cleanSpeechText: false } });
+      patch: { announceEvents: false, readAloud: "messages", cleanSpeechText: false } });
     h.complete(`${firstBody} Read [the guide](https://example.test/private).`);
     await h.idle();
     expect(h.texts()).toEqual([finalPreamble, firstBody, "Read the guide."]);
   });
 
   it("honors announcements-only at seal without repeating an opening preamble that already played", async () => {
-    const h = await setup("balanced", { speechContent: "both" });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages" });
     h.early(commentary); await h.waiting();
     h.early({ ...common, seq: 1, kind: "yield", reason: "markup" }); await h.idle();
     await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
-      patch: { speechContent: "announcements" } });
+      patch: { announceEvents: true, readAloud: "none" } });
     h.complete("Other reply.", "other"); await h.idle();
     h.progress(`${firstBody} Unread suffix.`); await h.idle();
     expect(h.texts()).toEqual([progressPreamble, firstBody, finalPreamble]);
   });
 
   it.each([false, true])("reconciles an announcement interrupted during its split preamble (intervening speaker %s)", async intervening => {
-    const h = await setup("balanced", { speechContent: "both", speechTextLimit: 23 });
+    const h = await setup("balanced", { announceEvents: true, readAloud: "messages", speechTextLimit: 23 });
     const pendingDrain = deferred<void>();
     h.playback.finish.mockResolvedValueOnce(undefined).mockImplementationOnce(() => pendingDrain.promise);
     h.early({ ...commentary, threadTitle: "First draft thread title" });
     await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledTimes(2));
     expect(h.texts()[0]).toBe("Agent progress\n\nFirst ");
     await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
-      patch: { speechContent: "announcements" } });
+      patch: { announceEvents: true, readAloud: "none" } });
     pendingDrain.resolve(); await h.idle();
     if (intervening) { h.complete("Other reply.", "other"); await h.idle(); }
     const beforeSeal = h.texts().length;

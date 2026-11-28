@@ -1,5 +1,5 @@
 import { usePickerFocus } from "../../lib/use-picker-focus.js";
-import { setComposerDeliveryMode, useComposerDeliveryMode } from "../../app/composer-delivery-mode.js";
+import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
 import { useComposerReasoningFit } from "./use-composer-reasoning-fit.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 import { VoiceComposerTargetContext } from "../../voice/voice-composer-target.js";
@@ -483,7 +483,13 @@ export function Composer({
   const stashOffset = useOffsetAboveStack(composerStack, surfaceStack, stashOpen, 8);
   const stashTitleId = useId();
   const stashDescriptionId = useId();
-  const preferredDeliveryMode = useComposerDeliveryMode();
+  const visibleSummary = application.snapshot?.threads.find(thread => thread.id === store.threadId)
+    ?? Object.values(application.descendantPages ?? {}).flatMap(page => page.descendants).find(({thread}) => thread.id === store.threadId)?.thread;
+  const snapshotPreference = snapshot?.thread.deliveryPreference ?? initialThreadDeliveryPreference;
+  const deliveryPreference = visibleSummary?.deliveryPreference && visibleSummary.deliveryPreference.revision > snapshotPreference.revision
+    ? visibleSummary.deliveryPreference : snapshotPreference;
+  const preferredDeliveryMode = deliveryPreference.mode;
+  const [savingDeliveryMode, setSavingDeliveryMode] = useState(false);
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
   const [dismissedCommandDraft, setDismissedCommandDraft] = useState<string>();
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
@@ -1444,7 +1450,7 @@ export function Composer({
     ({ id }) => id === preferredDeliveryMode,
   )
     ? preferredDeliveryMode
-    : (supportedBusyDeliveryModes[0]?.id ?? preferredDeliveryMode);
+    : supportedBusyDeliveryModes.some(mode => mode.id === "queue") ? "queue" : preferredDeliveryMode;
   const availableDeliveryModes =
     snapshot?.capabilities.deliveryModes.filter(({ available }) => available) ??
     [];
@@ -1987,7 +1993,7 @@ export function Composer({
   // preserves voice-plus-draft intent while readiness controls live adoption.
   useLayoutEffect(() => {
     if (!voice || !voiceSubmissionEligible) return;
-    const unregister = voice.registerSubmissionComposer(store.threadId, event => acceptVoiceHandoff.current(event), voiceComposerReady, voiceComposerOwner.current);
+    const unregister = voice.registerSubmissionComposer(store.threadId, event => acceptVoiceHandoff.current(event), voiceComposerReady, voiceComposerOwner.current, deliveryMode);
     return () => {
       recordVoiceSendDiagnostic("departure_flush_started", { composerInstance: voiceComposerInstance,
         ...voiceDraftCounts(currentDraftValue()) });
@@ -2000,6 +2006,9 @@ export function Composer({
       unregister();
     };
   }, [voice, store, voiceSubmissionEligible, voiceComposerReady]);
+  useLayoutEffect(() => {
+    if (voice && voiceSubmissionEligible) voice.updateSubmissionComposerMode(store.threadId, voiceComposerOwner.current, deliveryMode);
+  }, [voice, store, voiceSubmissionEligible, deliveryMode]);
 
   useEffect(() => {
     if (!stashOpen) return;
@@ -2378,8 +2387,13 @@ export function Composer({
           if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_started", {
             recordingId: options.voiceRecordingId, composerInstance: voiceComposerInstance, source: "live", mode,
             ...voiceDraftCounts(persisted), draftRevision: persisted.revision });
-          authoritative = await store.deliver(mode, persisted, operationId);
+          authoritative = requestedMode === undefined && mode !== "submit"
+            ? await store.deliver(mode, persisted, operationId, deliveryPreference.revision)
+            : await store.deliver(mode, persisted, operationId);
         } catch (error) {
+          if (error instanceof ApiError && error.code === "conflict" && mode !== "submit" && requestedMode === undefined) {
+            void store.refreshDeliveryPreference().catch(() => undefined);
+          }
           if (
             error instanceof ApiError &&
             error.code === "task_reference_unresolved"
@@ -3042,6 +3056,71 @@ export function Composer({
   };
   const promptsAboveComposer = promptsPlacement === "above_composer";
   const promptsInToolbar = promptsPlacement === "toolbar";
+
+  const deliveryMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          className="delivery-split-menu"
+          aria-label="Delivery mode"
+          title="Delivery mode"
+          disabled={
+            savingDeliveryMode || effectiveDisabled ||
+            state.actionPending ||
+            draftMutationPending
+          }
+        >
+          <ChevronDown size={12} aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="end"
+      >
+        <DropdownMenuRadioGroup
+          aria-label="Delivery mode"
+          value={preferredDeliveryMode}
+          onValueChange={(value) => {
+            if (value !== "steer" && value !== "queue") {
+              return;
+            }
+            setSavingDeliveryMode(true);
+            void store.updateDeliveryPreference(value, deliveryPreference.revision)
+              .catch(error => {
+                setPromptInputError(error instanceof Error ? error.message : "Could not save the delivery mode.");
+                void store.refreshDeliveryPreference().catch(() => undefined);
+              })
+              .finally(() => setSavingDeliveryMode(false));
+          }}
+        >
+          {(busy ? supportedBusyDeliveryModes : [{id: "steer", available: true}, {id: "queue", available: true}]).map((mode) => (
+            <DropdownMenuRadioItem
+              key={mode.id}
+              value={mode.id}
+              disabled={!mode.available}
+              title={
+                mode.available
+                  ? undefined
+                  : ("unavailableReason" in mode ? mode.unavailableReason?.text : undefined)
+              }
+            >
+              {mode.id === "steer" ? (
+                <Merge aria-hidden="true" />
+              ) : (
+                <Layers aria-hidden="true" />
+              )}
+              {mode.id === "steer" ? "Steer" : "Queue"}
+              {!mode.available && (
+                <DropdownMenuValue>
+                  Unavailable
+                </DropdownMenuValue>
+              )}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   return (
     <div className={`composer-wrap${tuiActive ? " tui-dock" : ""}`}>
@@ -4031,62 +4110,7 @@ export function Composer({
                                 <Layers size={16} aria-hidden="true" />
                               )}
                             </button>
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <button
-                                  className="delivery-split-menu"
-                                  aria-label="Delivery mode"
-                                  title="Delivery mode"
-                                  disabled={
-                                    effectiveDisabled ||
-                                    state.actionPending ||
-                                    draftMutationPending
-                                  }
-                                >
-                                  <ChevronDown size={12} aria-hidden="true" />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent
-                                side="top"
-                                align="end"
-                              >
-                                <DropdownMenuRadioGroup
-                                  aria-label="Delivery mode"
-                                  value={deliveryMode}
-                                  onValueChange={(value) => {
-                                    if (value !== "steer" && value !== "queue") {
-                                      return;
-                                    }
-                                    setComposerDeliveryMode(value);
-                                  }}
-                                >
-                                  {supportedBusyDeliveryModes.map((mode) => (
-                                    <DropdownMenuRadioItem
-                                      key={mode.id}
-                                      value={mode.id}
-                                      disabled={!mode.available}
-                                      title={
-                                        mode.available
-                                          ? undefined
-                                          : mode.unavailableReason?.text
-                                      }
-                                    >
-                                      {mode.id === "steer" ? (
-                                        <Merge aria-hidden="true" />
-                                      ) : (
-                                        <Layers aria-hidden="true" />
-                                      )}
-                                      {mode.id === "steer" ? "Steer" : "Queue"}
-                                      {!mode.available && (
-                                        <DropdownMenuValue>
-                                          Unavailable
-                                        </DropdownMenuValue>
-                                      )}
-                                    </DropdownMenuRadioItem>
-                                  ))}
-                                </DropdownMenuRadioGroup>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                            {deliveryMenu}
                           </div>
                         )}
                         <button
@@ -4125,6 +4149,7 @@ export function Composer({
                         >
                           <ArrowUp size={15} strokeWidth={1.8} />
                         </button>
+                        {deliveryMenu}
                       </>
                     )}
                   </div>

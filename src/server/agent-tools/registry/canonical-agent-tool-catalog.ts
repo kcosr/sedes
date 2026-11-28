@@ -1,3 +1,5 @@
+import { createTurnPublishSummaryToolDefinition } from "../tools/turn-publish-summary-tool.js";
+import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
 import { createAutomationListToolDefinition, createAutomationDeleteToolDefinition } from "../tools/automation-management-tools.js";
 import { createExecutionConfigurationToolDefinitions } from "../tools/execution-configuration-management-tools.js";
 import type { ExecutionConfigurationTools } from "../execution/execution-configuration-tools.js";
@@ -115,6 +117,7 @@ export function orderCanonicalAgentToolDefinitions(
  */
 export function createCanonicalAgentToolDefinitions(input: {
   readonly application: AgentToolApplicationReader;
+  readonly turnSummaries?: Pick<TurnSummaryService, "publish">;
   readonly clientControls?: ClientControlToolService;
   readonly management?: AgentManagementService;
   readonly workpads?: WorkpadAgentToolService;
@@ -201,6 +204,7 @@ export function createCanonicalAgentToolDefinitions(input: {
           createThreadGroupCreateToolDefinition(input.threadControl),
         ]
       : []),
+    ...(input.turnSummaries ? [createTurnPublishSummaryToolDefinition(input.turnSummaries)] : []),
     ...serviceBackedDefinitions,
     ...(input.executionConfiguration ? createExecutionConfigurationToolDefinitions(input.executionConfiguration) : []),
     ...(input.executionRuntime ? createRuntimeManagementToolDefinitions(input.executionRuntime) : []),

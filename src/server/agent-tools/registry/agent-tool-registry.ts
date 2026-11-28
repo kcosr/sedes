@@ -234,6 +234,7 @@ function validateEnvironmentAuthority(definition: AgentToolDefinition): void {
   }
   if (
     authority.kind === "source_only" ||
+    authority.kind === "summary_delivery" ||
     authority.kind === "public_information" ||
     authority.kind === "installation_directory" ||
     authority.kind === "environment_neutral" ||

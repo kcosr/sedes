@@ -1,3 +1,4 @@
+import { TurnSummaryRepository } from "../../src/server/db/repositories/turn-summary-repository.js";
 import { MAXIMUM_THREAD_INPUT_BYTES } from "../../src/shared/protocol/context-excerpts.js";
 import { MAXIMUM_DRAFT_REQUEST_BYTES } from "../../src/shared/protocol/api.js";
 import { ClientControlService } from "../../src/server/domain/client-control-service.js";
@@ -1337,6 +1338,7 @@ async function fixture(
     cannedPrompts: new CannedPromptService(
       new CannedPromptRepository(database),
     ),
+    turnSummaries: new TurnSummaryRepository(database, repository),
     turnBookmarks: new ConversationTurnBookmarkService(
       new ConversationTurnBookmarkRepository(database, repository),
       {
@@ -2206,7 +2208,7 @@ describe("normalized HTTP application contract", () => {
       current.bindThread(thread);
       new QueuedInputRepository(current.database).enqueue(current.owner, thread, {
         mutationId: randomUUID(), text: "Queued", contextExcerpts: [], attachmentIds: [], taskReferences: [],
-        source: { kind: "agent_control", expectedThreadRevision: current.repository.getThread(current.owner, thread,
+        source: { kind: "agent_control", resolvedDeliveryMode: "queue", expectedThreadRevision: current.repository.getThread(current.owner, thread,
             ).thread.revision, initiatingAgentThreadId: thread,
           },
         now: Date.now(),
@@ -3547,6 +3549,7 @@ describe("normalized HTTP application contract", () => {
         revision: 0,
       });
       const config = {
+        recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
         enabled: true,
         assistantResultPhases: [],
         scriptPath: "/usr/local/bin/sedes-notify",
@@ -3582,7 +3585,7 @@ describe("normalized HTTP application contract", () => {
         .expect(400);
       await current
         .mutate(request(current.app).put(route))
-        .send({ ...config, expectedRevision: 1, delivery: { ...scriptDelivery([]), "read.receipt": { script: true, voice: "none" },
+        .send({ ...config, expectedRevision: 1, delivery: { ...scriptDelivery([]), "read.receipt": { script: true, sendToThread: false, voice: "none" },
           },
         })
         .expect(400);
@@ -5755,7 +5758,7 @@ describe("normalized HTTP application contract", () => {
       await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
       const { revision, silenced: _silenced, ...settings } = current.notifications.read(current.owner);
       current.notifications.update(current.owner, { ...settings, enabled: true, expectedRevision: revision,
-        delivery: { ...settings.delivery, "turn.completed": { script: false, voice: "speak" },
+        delivery: { ...settings.delivery, "turn.completed": { script: false, sendToThread: false, voice: "speak" },
         },
       });
       const input = { platform: "android", capabilities: { navigate: true, voice: true, voiceSettings: true },
@@ -6119,7 +6122,7 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
-  it("lists and explicitly sets principal-owned turn bookmarks", async () => {
+  it("reads principal-owned turn summaries and explicitly sets turn bookmarks", async () => {
     const current = await fixture();
     try {
       const workspace = await current
@@ -6140,6 +6143,16 @@ describe("normalized HTTP application contract", () => {
         })
         .expect(201);
       const threadId = created.body.threadId as string;
+      const summaries = `/api/threads/${threadId}/turn-summaries`;
+      const absent = {turnId: "turn-durable-one", available: false, revision: 0, origin: null};
+      await current.mutate(request(current.app).post(`${summaries}/query`))
+        .send({turnIds: [absent.turnId]}).expect(200, {summaries: [absent]});
+      await current.mutate(request(current.app).post(`${summaries}/query`))
+        .send({turnIds: Array.from({length: 33}, (_, index) => String(index))}).expect(400);
+      await current.withHost(request(current.app).get(`${summaries}/${absent.turnId}`))
+        .expect(200, {...absent, text: null});
+      await current.withHost(request(current.app).get(`${summaries}/${absent.turnId}`).set("X-Test-Foreign-Principal", "yes"))
+        .expect(404);
       const mutationId = randomUUID();
       const body = {
         bookmarked: true,

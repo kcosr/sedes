@@ -4,6 +4,23 @@ import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voi
 
 test.use({ hasTouch: true });
 
+test("summary playback offers direct recipient replies on the mobile Voice settings page", async ({ page }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/settings/voice");
+  const readAloud = page.getByRole("combobox", { name: "Read aloud" });
+  const directReplies = page.getByRole("switch", { name: "Read recipient’s direct replies" });
+  await expect(readAloud).toContainText("Messages");
+  await expect(directReplies).toHaveCount(0);
+  await readAloud.click();
+  await page.getByRole("option", { name: "Summaries" }).click();
+  await expect(directReplies).not.toBeChecked();
+  await directReplies.click();
+  await expect(directReplies).toBeChecked();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-settings-direct-recipient-replies.png");
+});
+
 test("Android upload quality follows optional model capabilities and preserves an unsupported selection until changed", async ({ page }, testInfo) => {
   await installVoiceFixture(page);
   await page.setViewportSize({ width: 360, height: 800 });
@@ -88,11 +105,11 @@ test("Early reply playback keeps one device preference when its voice settings a
     { method: "setEarlyReplyPlayback", args: { expectedConnectionGeneration: 1, expectedEarlyReplyRevision: 0, earlyReplyPlayback: "balanced" } },
   ]);
   const { settings } = voiceFixtureState();
-  for (const [audioMode, speechContent] of [["speak", "announcements"], ["input", "both"], ["off", "messages"]] as const) {
-    await publishVoiceState(page, { settings: { ...settings, audioMode, speechContent } });
+  for (const [audioMode, readAloud] of [["speak", "none"], ["speak", "summaries"], ["input", "messages"], ["off", "messages"]] as const) {
+    await publishVoiceState(page, { settings: { ...settings, audioMode, readAloud } });
     await expect(early).toHaveCount(0);
   }
-  await publishVoiceState(page, { settings: { ...settings, audioMode: "speak", speechContent: "messages" } });
+  await publishVoiceState(page, { settings: { ...settings, audioMode: "speak", readAloud: "messages" } });
   await expect(early).toHaveText("Balanced");
   await early.scrollIntoViewIfNeeded();
   await expectNoPageOverflow(page);

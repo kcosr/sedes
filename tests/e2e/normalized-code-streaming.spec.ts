@@ -1,9 +1,12 @@
+import { readFile } from "node:fs/promises";
 import { test, expect } from "./fixtures";
 import {
   capture,
   createDraftThread,
   fillAndPersistDraft,
   openSedesWorkspace,
+  openSettingsPage,
+  returnFromSettings,
   sendCurrentDraft,
 } from "./helpers";
 
@@ -136,4 +139,154 @@ test("streaming code fades literally before a closed fence gains syntax colors",
       delete target.__sedesCodeFadeProbe;
     });
   }
+});
+
+test.describe("turn summary text", () => {
+  test.use({ hasTouch: true });
+
+  test("highlights and quotes the displayed questions and copies selected summary text into the composer", async ({ page, context }, testInfo) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openSedesWorkspace(page);
+    const threadPath = await createDraftThread(page, "Rollout review");
+    const threadId = threadPath.split("/").at(-1)!;
+    await fillAndPersistDraft(page, "Show a question for the note shortcut.");
+    await sendCurrentDraft(page);
+    const turn = page.locator('.conversation-turn[data-turn-status="completed"]');
+    await expect(turn).toHaveCount(1, { timeout: 15_000 });
+    const turnId = (await turn.getAttribute("data-turn-id"))!;
+    const fullQuestion = "Should I run the full browser suite?";
+    const questions = ["Which region should go first?", "Should we keep <fallback> enabled?"];
+    const statement = "Use **both** regions for the rollout.";
+    const text = `Rollout plan — ${statement}\n\n${questions.join("\n")}`;
+    const metadata = { turnId, origin: "manual", available: true, revision: 3 };
+    const summariesPath = `/api${threadPath}/turn-summaries`;
+    // Supply a published summary for this real turn; the transcript, footer, composer and draft writes use their ordinary paths.
+    await page.route(`**${summariesPath}/query`, async route => {
+      const response = await route.fetch();
+      const { summaries } = await response.json();
+      await route.fulfill({ response, json: { summaries: summaries.map((state: { turnId: string }) => state.turnId === turnId ? metadata : state) } });
+    });
+    await page.route(`**${summariesPath}/${encodeURIComponent(turnId)}`, route => route.fulfill({ json: { ...metadata, text } }));
+
+    await page.reload();
+    const showSummary = turn.getByRole("button", { name: "Show summary", exact: true });
+    await showSummary.click();
+    const summary = turn.getByLabel("Turn summary", { exact: true });
+    const body = summary.locator(".turn-summary-text");
+    const highlighted = body.locator("[data-assistant-question-text]");
+    await expect.poll(() => body.textContent()).toBe(text);
+    await expect(highlighted).toHaveCount(0);
+    await openSettingsPage(page, "appearance");
+    await page.getByRole("switch", { name: "Highlight questions in agent replies" }).click();
+    await returnFromSettings(page);
+    await expect(turn.getByRole("button", { name: /^Show (summary|full reply)$/u })).toBeVisible();
+    if (!await showSummary.isVisible()) await turn.getByRole("button", { name: "Show full reply", exact: true }).click();
+    const outgoing = turn.locator("[data-assistant-question-text]").filter({ hasText: fullQuestion });
+    await expect(outgoing).toHaveText(fullQuestion);
+    const outgoingBounds = (await outgoing.boundingBox())!;
+    await showSummary.click();
+    await expect(highlighted).toHaveText(questions);
+    await expect(highlighted.first()).toHaveCSS("text-decoration-line", "underline");
+    await expect(highlighted.first()).toHaveCSS("color", "rgb(163, 47, 72)");
+    await expect.poll(() => body.textContent()).toBe(text);
+    await expect(body.locator("strong, fallback")).toHaveCount(0);
+    await summary.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished)); });
+    const bodyBounds = (await body.boundingBox())!;
+    const belowSummary = Math.ceil(bodyBounds.y + bodyBounds.height);
+    const oldBottom = Math.ceil(outgoingBounds.y + outgoingBounds.height) + 6;
+    expect(belowSummary).toBeLessThan(oldBottom);
+    const screenshot = "turn-summary-highlighted-questions.png";
+    await capture(page, testInfo, screenshot, { animations: "allow" });
+    const png = await readFile(testInfo.attachments.find(attachment => attachment.name === screenshot)!.path!);
+    // DOM hit testing misses stale compositor paint. Inspect the former question area beneath the shorter summary.
+    const strayQuestionInk = await page.evaluate(async ({ data, x, y, width, height }) => {
+      const bitmap = await createImageBitmap(await (await fetch(data)).blob());
+      const canvas = document.createElement("canvas");
+      canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+      const pixels = ctx.getImageData(0, 0, width, height).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i]! > pixels[i + 1]! + 30 && pixels[i]! > pixels[i + 2]! + 25) return true;
+      }
+      return false;
+    }, { data: `data:image/png;base64,${png.toString("base64")}`, x: Math.floor(outgoingBounds.x), y: belowSummary,
+      width: Math.ceil(outgoingBounds.width), height: oldBottom - belowSummary });
+    expect(strayQuestionInk, "The outgoing question underline should clear after the animated toggle").toBe(false);
+
+    // Select across the title, blank lines and both note controls. The native keyboard copy must preserve the published plain text.
+    await body.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+
+    const toolbar = page.getByRole("toolbar", { name: "Selected message text actions" });
+    const note = toolbar.getByRole("textbox", { name: "Note about selected message text" });
+    const nextSaved = (length: number) => page.waitForResponse(response => response.ok() &&
+      response.request().method() === "PUT" && new URL(response.url()).pathname === `/api${threadPath}/draft` &&
+      response.request().postDataJSON().contextExcerpts?.length === length);
+    const source = { kind: "turn_summary", threadId, turnId, summaryRevision: metadata.revision };
+    await highlighted.first().tap();
+    await expect(note).toBeFocused();
+    await expect(toolbar.getByRole("blockquote")).toHaveText(questions[0]!);
+    await note.fill("Start with the east region.");
+    const questionSaved = nextSaved(1);
+    await toolbar.getByRole("button", { name: "Add", exact: true }).click();
+    const [questionQuote] = (await questionSaved).request().postDataJSON().contextExcerpts;
+    expect(questionQuote).toMatchObject({ excerpt: questions[0], note: "Start with the east region." });
+    expect(questionQuote.source).toEqual({ ...source, quoteKind: "question" });
+
+    const ordinary = "**both** regions";
+    const selectOrdinary = async () => {
+      const bounds = await body.evaluate((element, selected) => {
+        const node = element.firstChild!;
+        const start = node.textContent!.indexOf(selected);
+        if (start < 0) throw new Error("Summary statement missing");
+        const range = document.createRange();
+        range.setStart(node, start); range.setEnd(node, start + selected.length);
+        const { left, right, top, height } = range.getBoundingClientRect();
+        return { left, right, y: top + height / 2 };
+      }, ordinary);
+      await page.mouse.move(bounds.left + 0.1, bounds.y);
+      await page.mouse.down();
+      await page.mouse.move(bounds.right - 0.1, bounds.y, { steps: 5 });
+      await page.mouse.up();
+    };
+    await selectOrdinary();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(ordinary);
+    const composer = page.getByRole("textbox", { name: "Message Scripted agent" });
+    await composer.click();
+    await composer.press("ControlOrMeta+v");
+    await expect(composer).toHaveText(ordinary);
+    await selectOrdinary();
+    await expect(toolbar.getByRole("blockquote")).toHaveText(ordinary);
+    const selectionSaved = nextSaved(2);
+    await toolbar.getByRole("button", { name: "Add", exact: true }).click();
+    const [, selectionQuote] = (await selectionSaved).request().postDataJSON().contextExcerpts;
+    expect(selectionQuote.excerpt).toBe(ordinary);
+    expect(selectionQuote.source).toEqual(source);
+
+    await turn.getByRole("button", { name: "Show full reply", exact: true }).click();
+    await expect(summary).toHaveCount(0);
+    const full = turn.locator('[data-item-kind="assistant_message"][data-item-status="completed"]').last();
+    await full.getByRole("button", { name: `Add note to question “${fullQuestion}”` }).tap();
+    await expect(toolbar.getByRole("blockquote")).toHaveText(fullQuestion);
+    const fullSaved = nextSaved(3);
+    await toolbar.getByRole("button", { name: "Add", exact: true }).click();
+    const excerpts = (await fullSaved).request().postDataJSON().contextExcerpts;
+    expect(excerpts[0]).toEqual(questionQuote);
+    expect(excerpts[1]).toEqual(selectionQuote);
+    expect(excerpts[2]).toMatchObject({ excerpt: fullQuestion, source: { kind: "conversation_message", quoteKind: "question" } });
+    await showSummary.click();
+    await expect(highlighted).toHaveText(questions);
+    await summary.getByRole("button", { name: `Add note to question “${questions[1]}”` }).tap();
+    await expect(toolbar.getByRole("blockquote")).toHaveText(questions[1]!);
+  });
 });

@@ -1319,6 +1319,7 @@ describe("ApiClient normalized contract", () => {
     const delivery = defaultNotificationDelivery();
     delivery["turn.completed"].script = true;
     const settings = {
+      recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full" as const,
       enabled: true,
       scriptPath,
       arguments: [],

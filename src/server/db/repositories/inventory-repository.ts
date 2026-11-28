@@ -1992,6 +1992,31 @@ export class InventoryRepository {
     })();
   }
 
+  getDeliveryPreference(scope: RequestScope, threadId: string): { mode: "steer" | "queue"; revision: number } {
+    const row = prepareCached(this.database, `
+      SELECT delivery_mode AS mode, delivery_mode_revision AS revision FROM thread_principal_state
+      WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+    `).get(scope.tenantId, scope.principalId, threadId) as { mode: "steer" | "queue"; revision: number } | undefined;
+    if (!row) throw new DomainError("not_found", "The thread was not found.");
+    return row;
+  }
+
+  setDeliveryPreference(scope: RequestScope, threadId: string, input: {mode: "steer" | "queue"; expectedRevision: number}) {
+    return this.database.transaction(() => {
+      const current = this.getDeliveryPreference(scope, threadId);
+      if (current.mode === input.mode) return current;
+      if (current.revision !== input.expectedRevision) {
+        throw new DomainError("conflict", "The thread delivery preference changed in another client.");
+      }
+      prepareCached(this.database, `
+        UPDATE thread_principal_state SET delivery_mode = ?, delivery_mode_revision = delivery_mode_revision + 1
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+      `).run(input.mode, scope.tenantId, scope.principalId, threadId);
+      this.#bumpGeneration(scope);
+      return { mode: input.mode, revision: current.revision + 1 };
+    })();
+  }
+
   setThreadPinned(
     scope: RequestScope,
     threadId: string,

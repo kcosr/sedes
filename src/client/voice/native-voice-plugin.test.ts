@@ -66,7 +66,9 @@ describe("native voice bridge helpers", () => {
     for (const audioMode of ["manual", "response"]) {
       expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, audioMode } }).success).toBe(false);
     }
-    const { speechContent: _content, ...missingContent } = state.settings;
+    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 18 }).success).toBe(false);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, readRecipientDirectReplies: undefined } }).success).toBe(false);
+    const { readAloud: _content, ...missingContent } = state.settings;
     expect(nativeVoiceStateSchema.safeParse({ ...state, settings: missingContent }).success).toBe(false);
     expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, readNotificationContext: true } }).success).toBe(false);
     const { canRecordDuringPlayback: _record, ...missingRecord } = state.actions;
@@ -93,7 +95,7 @@ describe("native voice bridge helpers", () => {
     expect(nativeVoiceStateSchema.safeParse({ ...state, speech: withoutQuality }).success).toBe(false);
     expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, audioQuality: "original" } }).success).toBe(false);
   });
-  it("requires device-owned early playback mode and revision on the v17 snapshot", () => {
+  it("requires device-owned early playback mode and revision on the native snapshot", () => {
     const state = voiceSnapshot({ phase: "waiting_for_reply_text" });
     for (const earlyReplyPlayback of ["off", "responsive", "balanced", "natural"]) {
       expect(nativeVoiceStateSchema.parse({ ...state, speech: { ...state.speech, earlyReplyPlayback } }).speech.earlyReplyPlayback).toBe(earlyReplyPlayback);

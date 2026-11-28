@@ -10,6 +10,42 @@ public class NativeVoicePreferencesTest {
     private static final String ACCOUNT = NativeVoiceStore.binding("phone", "https://a.example", "b".repeat(64));
     private static final String PROFILE = NativeVoiceStore.binding("other-phone", "https://a.example", "a".repeat(64));
 
+    @Test public void upgradesEachVersionNineSelectionAndPreservesBindingAndDeviceSettings() {
+        for (String legacy : new String[]{"announcements", "messages", "both"}) {
+            NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
+            JSONObject old = prefs.update(A, prefs.settings(A).patch(0, NativeVoiceJson.object("ttsSpeed", 1.5, "voiceThreadId", "thread-a"))).record();
+            NativeVoiceJson.put(old, "settingsVersion", 9);
+            JSONObject settings = old.optJSONObject("preferences");
+            settings.remove("readRecipientDirectReplies"); settings.remove("announceEvents"); settings.remove("readAloud"); NativeVoiceJson.put(settings, "speechContent", legacy);
+            NativeVoicePreferences upgraded = NativeVoicePreferences.upgradeRecord(old);
+            NativeVoiceSettings restored = NativeVoicePreferences.fromRecord(upgraded.record()).settings(A);
+            assertEquals(!legacy.equals("messages"), restored.flag("announceEvents"));
+            assertEquals(legacy.equals("announcements") ? "none" : "messages", restored.text("readAloud"));
+            assertEquals(1, restored.revision); assertEquals("thread-a", restored.text("voiceThreadId"));
+            assertEquals(1.5, restored.decimal("ttsSpeed"), 0.0);
+            assertFalse(upgraded.record().optJSONObject("preferences").has("speechContent"));
+            NativeVoiceJson.put(settings, "speechContent", "other");
+            assertThrows(IllegalArgumentException.class, () -> NativeVoicePreferences.upgradeRecord(old));
+        }
+    }
+    @Test public void versionTenKeepsSummariesModeAndStartsDirectRecipientRepliesOff() {
+        NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
+        NativeVoiceSettings selected = prefs.settings(A).patch(0,
+            NativeVoiceJson.object("readAloud", "summaries", "announceEvents", false, "voiceThreadId", "kept", "ttsSpeed", 1.5));
+        JSONObject record = prefs.update(A, selected).record(); NativeVoiceJson.put(record, "settingsVersion", 10);
+        JSONObject preferences = record.optJSONObject("preferences"); preferences.remove("readRecipientDirectReplies");
+        NativeVoicePreferences upgraded = NativeVoicePreferences.upgradeRecord(record);
+        NativeVoiceSettings before = NativeVoicePreferences.fromRecord(upgraded.record()).settings(A);
+        assertEquals(1, before.revision); assertEquals("summaries", before.text("readAloud")); assertFalse(before.flag("announceEvents"));
+        assertFalse(before.flag("readRecipientDirectReplies")); assertEquals("kept", before.text("voiceThreadId"));
+        assertEquals(1.5, before.decimal("ttsSpeed"), 0.0);
+        NativeVoicePreferences saved = upgraded.update(A, before.patch(1, NativeVoiceJson.object("readRecipientDirectReplies", true)));
+        assertTrue(NativeVoicePreferences.fromRecord(saved.record()).settings(B).flag("readRecipientDirectReplies"));
+        for (Object invalid : new Object[]{"true", 0, JSONObject.NULL})
+            assertThrows(IllegalArgumentException.class, () -> before.patch(1, NativeVoiceJson.object("readRecipientDirectReplies", invalid)));
+        NativeVoiceJson.put(preferences, "readRecipientDirectReplies", true);
+        assertThrows(IllegalArgumentException.class, () -> NativeVoicePreferences.upgradeRecord(record));
+    }
     @Test public void ordinaryPreferencesFollowDeviceWhileThreadsBelongToTheExactConnectionAfterRestart() throws Exception {
         NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
         prefs = prefs.update(A, prefs.settings(A).patch(0, NativeVoiceJson.object("audioMode", "speak", "autoListen", false,

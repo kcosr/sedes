@@ -89,8 +89,11 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange }: {
               <Icon className="size-(--icon-md)" aria-hidden="true" />{label}</SegmentedControlItem>)}
           </SegmentedControl>
           <p className="voice-sheet-help"><strong>{mode[1]}</strong> {blocked ? "pauses voice. Set up speech in All voice settings first." : mode[3]}</p>
-          {settings.audioMode === "speak" ? <VoiceSpeechContent value={settings.speechContent} pending={state.pending}
-            onChange={speechContent => update({ speechContent })} /> : null}
+          {settings.audioMode === "speak" ? <>
+            <SwitchRow icon={<Volume2 aria-hidden="true" />} label="Announce events" description="Speak the event and thread title"
+              checked={settings.announceEvents} locked={locked} onCheckedChange={announceEvents => update({ announceEvents })} />
+            <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
+          </> : null}
           {settings.audioMode !== "off" && native?.actions.canResume ? <Button className={cn("h-(--control-touch) w-full", lockedClass)} aria-disabled={locked}
             onClick={() => { if (!state.pending) void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
           {native?.readiness === "storageUnavailable" ? <Button className={cn("h-(--control-touch) w-full", lockedClass)} aria-disabled={locked}

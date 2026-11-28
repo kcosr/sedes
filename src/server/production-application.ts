@@ -1,3 +1,7 @@
+import { notificationTurnPolicy } from "./db/repositories/notification-turn-policy.js";
+import { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
+import { TurnSummaryService } from "./domain/turn-summary-service.js";
+import { TurnSummaryRepository } from "./db/repositories/turn-summary-repository.js";
 import { recoverParkedTurns, type ParkedTurnRetry } from "./conversations/parked-turn-recovery.js";
 import { storedFileRootBinding } from "./db/repositories/workspace-file-root-authority.js";
 import { canonicalLocalWorkspaceRoots } from "./execution/local-workspace-roots.js";
@@ -578,8 +582,18 @@ export async function startProductionApplication(
       new OutputImageArtifactRepository(database),
     );
     await outputArtifacts.initialize();
+    let threadNotifications: ThreadNotificationRouter | undefined;
+    const notificationRepository = new NotificationRepository(database);
     const notifications = new NotificationService({
-      repository: new NotificationRepository(database),
+      repository: notificationRepository,
+      routedPolicy: (eventScope, threadId, turnId, correlations) => {
+        const observed = actors?.observeInputRuntime(eventScope, threadId, turnId);
+        return notificationTurnPolicy(notificationRepository.database,eventScope,threadId,turnId ?? observed?.activeTurnId,observed,correlations);
+      },
+      route: (eventScope, event, key, dispatch, revision) => threadNotifications?.automatic(
+        eventScope,event,key,dispatch,revision,event.thread && event.turn
+          ? mutations?.activity.originForTurn(eventScope,event.thread.id,event.turn.id) ?? null : null),
+
       onError: (message) =>
         reportBackgroundError("Notification script")(new Error(message)),
     });
@@ -657,15 +671,15 @@ export async function startProductionApplication(
     resources.defer("client controls", () => clientControls.close());
     const notificationLifecycle = new NotificationLifecycleObserver(
       inventoryRepository,
-      (eventScope, payload, eventKey, provenance, assistantResult, recognitionThreadId, subscriberWatermark, responseVoice) => {
+      (eventScope, payload, eventKey, provenance, assistantResult, recognitionThreadId, subscriberWatermark, responseVoice, correlations, expectedGeneration, sourceOrigin) => {
         // Captured only after dedup, policy and recipient checks admit voice delivery.
         return notifications.emit(eventScope, payload, eventKey, provenance, assistantResult, () => {
           const target = recognitionThreadId === undefined ? payload.thread?.id : recognitionThreadId;
           const context = target ? mutations?.activity.notificationContext(eventScope, target, payload.turn?.id) : undefined;
           const subjectId = payload.interaction?.id ?? payload.question?.id ??
             (payload.event === "thread.woke" ? payload.occurredAt : undefined);
-          return { ...context, ...(subjectId ? { subjectId } : {}) };
-        }, subscriberWatermark, responseVoice);
+          return { ...context, ...(sourceOrigin === undefined ? {} : {origin:sourceOrigin ?? undefined}), ...(subjectId ? { subjectId } : {}) };
+        }, subscriberWatermark, responseVoice, correlations, expectedGeneration);
       },
     );
     const terminalVoice = new TurnVoiceCompletion(notifications, clientControls);
@@ -1466,7 +1480,31 @@ export async function startProductionApplication(
       actionPersistence,
       attachmentDelivery,
     });
-    const history = new ThreadHistoryService({ usage, inventory: threadInventory });
+    const turnSummaries = new TurnSummaryService(new TurnSummaryRepository(database, inventoryRepository), {
+      async source(eventScope, threadId, turnId) {
+        inventoryRepository.getInventory(eventScope, threadId);
+        if (!runtimes) throw new DomainError("runtime_unavailable", "Turn history is unavailable.");
+        const runtime = await runtimes.acquire(eventScope, threadId);
+        try { return await runtime.actor.readSummarySource(turnId); } finally { runtime.release(); }
+      },
+      assertPublishEnabled(eventScope, threadId) {
+        const policy = agentToolPolicies.getDurable(eventScope, threadId);
+        if (!policy.enabled || !policy.enabledToolIds.includes("turn.publish_summary")) {
+          throw new DomainError("not_found", "Summary publication is disabled for this agent.");
+        }
+      },
+      onChanged(eventScope, threadId, summary) {
+        const hub = threadHubs.thread(eventScope, threadId);
+        if (hub.projectionGeneration) hub.publish({type: "turn_summary_changed", generation: hub.projectionGeneration, summary});
+      },
+      dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
+      summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
+        mutations?.activity.summaryVoiceCurrent(eventScope, threadId, turnId, revision) ?? false,
+      onLiveSummary: (eventScope, summary) => notificationLifecycle.summaryPublished(eventScope, summary),
+      onError: reportBackgroundError("Turn summary publication"),
+    });
+    const observeSummaryProjection = turnSummaries.observeProjection.bind(turnSummaries);
+    const history = new ThreadHistoryService({ usage, inventory: threadInventory, observeProjection: observeSummaryProjection });
     threads.bindHistory(history);
     const agentToolApplication = new DatabaseAgentToolApplicationReader(
       database,
@@ -1514,7 +1552,7 @@ export async function startProductionApplication(
       isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       actors,
       targets: actorTargets,
-      bridge: new ConversationEventBridge(new ThreadEventPresentation(threads), (scope, threadId, turns) => usage.registerVisibleTurns(scope, threadId, turns)),
+      bridge: new ConversationEventBridge(new ThreadEventPresentation(threads), (scope, threadId, turns) => usage.registerVisibleTurns(scope, threadId, turns), observeSummaryProjection),
       interactions,
       hubs: threadHubs,
       retentionMilliseconds: config.conversationRetentionMilliseconds,
@@ -2038,7 +2076,7 @@ export async function startProductionApplication(
     ): void {
       const observed = observation?.record;
       resolveVoice(observed ? () => notificationLifecycle.completion(eventScope, observed, input.provenance,
-        input.voiceSubscriberWatermark, input.responseVoice) : undefined);
+        input.voiceSubscriberWatermark, input.responseVoice, input.backendCorrelations) : undefined);
       if (observation ? observation.changed : input.nativeRecovery) {
         automaticModelRetries?.onCompletion(eventScope, applicationThreadId, input);
       }
@@ -2099,6 +2137,8 @@ export async function startProductionApplication(
         return publishApplicationThread!.publish(eventScope, applicationThreadId);
       },
     });
+    threadNotifications = new ThreadNotificationRouter({notifications:notificationRepository, inventory:inventoryRepository,
+      queue:queueRepository, lifecycle, mutations, summaries:turnSummaries});
     resources.defer("thread mutations", () => mutations?.close(), {
       mode: "ownership_critical",
     });
@@ -2228,6 +2268,7 @@ export async function startProductionApplication(
     const clientControlTools = new ClientControlToolService(clientControls, actors, mutations.activity, agentToolSources, turnReplySpeech);
     const executionManagementAccess = new ExecutionManagementAccess(agentToolSources, agentToolPolicies);
     const canonicalAgentTools = new CanonicalInlineAgentToolService({
+      turnSummaries,
       clientControls: clientControlTools,
       workpads: new WorkpadAgentToolService({ workpads, authorityReader: agentToolSources }),
       images: new ImageShowAgentToolService({ images,
@@ -4063,6 +4104,8 @@ export async function startProductionApplication(
       lifecycle,
       inventory,
       turnBookmarks,
+      threadNotifications,
+      turnSummaries,
       turnReplySpeech,
       threadGroups,
       threadArchives,

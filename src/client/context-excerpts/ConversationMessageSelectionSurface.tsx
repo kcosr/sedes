@@ -38,13 +38,14 @@ const UNAVAILABLE: ContextExcerptStagingSnapshot = Object.freeze({
   reason: "The message composer is unavailable.",
 });
 
+type SelectionSource = Extract<ContextExcerpt["source"], { kind: "conversation_message" | "turn_summary" }>;
+
 interface PendingConversationSelection {
   readonly captureId: number;
   readonly excerpt: string;
   readonly locator: Extract<ContextExcerpt["locator"], { kind: "text_quote" }>;
   readonly anchor: DOMRect;
-  readonly itemId: string;
-  readonly itemRevision: number;
+  readonly sourceKey: string;
   readonly targetThreadId?: string;
   readonly targetWorkspaceId?: string;
   readonly noteTrigger?: HTMLButtonElement;
@@ -56,8 +57,7 @@ interface QuoteInteraction {
 }
 
 export function ConversationMessageSelectionSurface({
-  itemId,
-  itemRevision,
+  source,
   selectionKind,
   enabled,
   className,
@@ -66,8 +66,7 @@ export function ConversationMessageSelectionSurface({
   stagingTarget,
   selectionDebounceMilliseconds = DEFAULT_SELECTION_DEBOUNCE_MILLISECONDS,
 }: {
-  readonly itemId: string;
-  readonly itemRevision: number;
+  readonly source: SelectionSource;
   readonly selectionKind: "plain_text" | "markdown";
   readonly enabled: boolean;
   readonly className?: string;
@@ -77,6 +76,8 @@ export function ConversationMessageSelectionSurface({
   /** Exposed for deterministic tests; product callers should use the default. */
   readonly selectionDebounceMilliseconds?: number;
 }): React.JSX.Element {
+  // Keep selection listeners and pending notes stable across renders of the same source revision.
+  const sourceKey = JSON.stringify(source);
   const contextTarget = useComposerDraftStaging();
   const target = stagingTarget ?? contextTarget;
   const targetSnapshot = useSyncExternalStore(
@@ -105,15 +106,14 @@ export function ConversationMessageSelectionSurface({
   useEffect(clearPending, [
     clearPending,
     enabled,
-    itemId,
-    itemRevision,
+    sourceKey,
     questionNotes,
     target?.threadId,
     target?.workspaceId,
   ]);
   useEffect(
     () => setCopyConfirmation(undefined),
-    [enabled, itemId, itemRevision],
+    [enabled, sourceKey],
   );
   useEffect(() => {
     if (!copyConfirmation) return;
@@ -156,15 +156,14 @@ export function ConversationMessageSelectionSurface({
         ...captured,
         captureId: ++nextCaptureId.current,
         anchor: safeRangeRect(range),
-        itemId,
-        itemRevision,
+        sourceKey,
         targetThreadId: target?.threadId,
         targetWorkspaceId: target?.workspaceId,
         noteTrigger,
       });
       setActionError(undefined);
     },
-    [clearPending, itemId, itemRevision, root, selectionKind, target?.threadId, target?.workspaceId],
+    [clearPending, sourceKey, root, selectionKind, target?.threadId, target?.workspaceId],
   );
 
   useEffect(() => {
@@ -267,8 +266,7 @@ export function ConversationMessageSelectionSurface({
         !pending ||
         !target ||
         !available ||
-        pending.itemId !== itemId ||
-        pending.itemRevision !== itemRevision ||
+        pending.sourceKey !== sourceKey ||
         pending.targetThreadId !== target.threadId ||
         pending.targetWorkspaceId !== target.workspaceId
       ) {
@@ -283,9 +281,7 @@ export function ConversationMessageSelectionSurface({
         excerpt: pending.excerpt,
         ...(normalizedNote ? { note: normalizedNote } : {}),
         source: {
-          kind: "conversation_message",
-          itemId,
-          itemRevision,
+          ...source,
           ...(pending.noteTrigger ? { quoteKind: "question" } : {}),
         },
         locator: pending.locator,
@@ -302,8 +298,8 @@ export function ConversationMessageSelectionSurface({
     [
       available,
       clearPending,
-      itemId,
-      itemRevision,
+      source,
+      sourceKey,
       pending,
       root,
       target,
@@ -313,7 +309,7 @@ export function ConversationMessageSelectionSurface({
 
   return (
     <div
-      aria-label="Selectable conversation message"
+      aria-label={source.kind === "turn_summary" ? "Selectable turn summary" : "Selectable conversation message"}
       className={className}
       data-selection-enabled={enabled ? "true" : "false"}
       data-question-notes={questionNotes && available ? "true" : undefined}
@@ -383,7 +379,7 @@ export function ConversationMessageSelectionSurface({
   );
 }
 
-/** Marks the only plain user-message DOM whose visible text can be captured. */
+/** Marks visible plain text that can be selected independently of its surrounding controls. */
 export const conversationMessageSelectableTextProps = {
   [SELECTABLE_TEXT_ATTRIBUTE]: "true",
 } as const;
@@ -403,9 +399,7 @@ export function capturePlainConversationSelection(
   if (
     range.collapsed ||
     !root.contains(range.startContainer) ||
-    !root.contains(range.endContainer) ||
-    !(range.startContainer instanceof Text) ||
-    !(range.endContainer instanceof Text)
+    !root.contains(range.endContainer)
   ) {
     return undefined;
   }
@@ -450,6 +444,7 @@ function closestSelectableText(
   root: HTMLElement,
 ): HTMLElement | undefined {
   const element = node instanceof Element ? node : node.parentElement;
+  if (element?.closest("button")) return undefined;
   const selectable = element?.closest<HTMLElement>(SELECTABLE_TEXT_SELECTOR);
   return selectable && root.contains(selectable) ? selectable : undefined;
 }

@@ -619,7 +619,7 @@ public class NativeVoiceRuntimeTest {
     @Test public void automaticSpeechChecksUserAdmissionBeforePlaybackWithoutUsingListenAuthority() throws Exception {
         for (String response : new String[] { "fresh", "stale", "network", "server", "rate_limited", "missing", "malformed" }) {
             try (Fixture f = new Fixture(false, false)) {
-                f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("speechContent", "messages"));
+                f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("announceEvents", false, "readAloud", "messages"));
                 f.policy(true, false, "speak"); f.holdPlaybackValidation = true;
                 String id = f.receiveReply("Old answer", false);
                 Object original = field(f.runtime, "active");
@@ -667,7 +667,7 @@ public class NativeVoiceRuntimeTest {
     @Test public void automaticPlaybackRetainsItsDestinationOnlyWhenFreshnessPermitsSpeech() throws Exception {
         for (String outcome : new String[] { "stale", "fresh", "temporary_failure" }) {
             try (Fixture f = new Fixture(false, false)) {
-                f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false, "speechContent", "messages"));
+                f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false, "announceEvents", false, "readAloud", "messages"));
                 f.policy(true, false, "speak"); f.holdPlaybackValidation = true;
                 String previousThread = UUID.randomUUID().toString();
                 f.replay(false, previousThread, "previous-turn", "Previous reply");
@@ -735,7 +735,7 @@ public class NativeVoiceRuntimeTest {
     @Test public void autoListenOffSettingsEditsKeepPendingSpeechAndSuppressOnlyItsFollowup() throws Exception {
         for (boolean initiallyListening : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {
-                f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("autoListen", initiallyListening, "speechContent", "messages"));
+                f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("autoListen", initiallyListening, "announceEvents", false, "readAloud", "messages"));
                 f.policy(true, false, "speakThenListen"); f.holdPlaybackValidation = true;
                 f.receiveReply("Advisory answer", true);
                 Object original = field(f.runtime, "active"); NativeVoiceHttp.Result validation = f.takeClientTarget(f.target);
@@ -2202,10 +2202,10 @@ public class NativeVoiceRuntimeTest {
             f.earlySpan(id, "turn.progress", "comment", 0, 0, OPENING);
             assertTrue(f.speech.speechRequests.isEmpty()); assertTrue(f.runtime.snapshot().isNull("active"));
             f.policy(true, false, "none", new JSONArray(), "turn.progress");
-            f.settings(NativeVoiceJson.object("speechContent", "announcements"));
+            f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "none"));
             f.earlySpan(id, "turn.progress", "comment", 0, 0, OPENING);
             assertTrue(f.speech.speechRequests.isEmpty()); assertTrue(f.runtime.snapshot().isNull("active"));
-            f.settings(NativeVoiceJson.object("audioMode", "input", "speechContent", "messages"));
+            f.settings(NativeVoiceJson.object("audioMode", "input", "announceEvents", false, "readAloud", "messages"));
             f.earlySpan(id, "turn.progress", "comment", 0, 0, OPENING);
             assertTrue(f.speech.speechRequests.isEmpty()); assertTrue(f.runtime.snapshot().isNull("active"));
             f.settings(NativeVoiceJson.object("audioMode", "speak"));
@@ -2255,7 +2255,7 @@ public class NativeVoiceRuntimeTest {
     }
     @Test public void parkingCancelsAnEarlyProgressAnnouncementAndSelectivelyRemovesQueuedProgress() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both"));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages"));
             f.policy(true, false, "speak", new JSONArray().put("final"), "turn.progress", "turn.partial");
             String openingId = "abba".repeat(16);
             f.earlySpan(openingId, "turn.progress", "opening", 0, 0, OPENING);
@@ -2278,7 +2278,7 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void parkDuringTerminalPreflightRetiresTheSealedShortProgressSpool() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both"));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages"));
             f.policy(true, false, "speak", new JSONArray().put("final"), "turn.progress");
             String id = "aafa".repeat(16), text = "Yes. This is a test.";
             f.earlySpan(id, "turn.progress", "comment", 0, 0, "Yes.");
@@ -2309,7 +2309,7 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void progressChecksParkBeforeFirstAnnouncementAndAgainForAnOrdinaryItemAfterUnpark() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both"));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages"));
             f.policy(true, false, "speak", new JSONArray().put("final"), "turn.progress");
             f.holdPlaybackValidation = true;
             String progress = "dada".repeat(16);
@@ -2357,7 +2357,7 @@ public class NativeVoiceRuntimeTest {
     }
     @Test public void bothReintroducesYieldedReplyWhenQueuedPlaybackReachesSpeakerAfterTerminalArrival() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both"));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages"));
             String id = "eefa".repeat(16); f.earlySpan(id, 0, 0, OPENING);
             SpeechJob title = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(title); assertEquals("Agent finished\n\nEarly", title.text);
             f.runtime.playbackSubmitted(title.id); f.runtime.drained(title.id); f.flush();
@@ -2379,7 +2379,7 @@ public class NativeVoiceRuntimeTest {
     }
     @Test public void approvalsAndBlockingInputReleaseAfterTwoSecondsOrdinaryRepliesWaitSixty() throws Exception {
         for (String kind : new String[]{"approval.requested", "input.requested", "turn.completed"}) try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both"));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages"));
             java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(10000);
             f.onOwner(() -> set(f.runtime, "earlyClock", (java.util.function.LongSupplier)clock::get));
             String id = "cede".repeat(16); f.earlySpan(id, 0, 0, OPENING);
@@ -2395,7 +2395,7 @@ public class NativeVoiceRuntimeTest {
             else {
                 String urgent = UUID.randomUUID().toString();
                 f.wire("notification", NativeVoiceJson.object("sourceEventId", urgent, "generation", f.policyGeneration, "voice", "speak",
-                    "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", urgent, "event", kind,
+                    "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", urgent, "event", kind,
                         "occurredAt", "2026-11-26T14:00:00Z", "title", "Urgent", "message", "Needs action",
                         "thread", NativeVoiceJson.object("id", f.target, "title", "Another thread"))));
             }
@@ -2515,7 +2515,7 @@ public class NativeVoiceRuntimeTest {
     }
     @Test public void matchingPrefetchedBodySurvivesSealAndWaitsForFreshnessBeforePromotion() throws Exception {
         for (boolean fresh : new boolean[]{true, false}) try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both", "startupPreRollMs", 0));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages", "startupPreRollMs", 0));
             String id = "dceb".repeat(16), body = "Yes. This is a test.";
             f.earlySpan(id, 0, 0, "Yes.");
             SpeechJob header = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(header);
@@ -2543,9 +2543,45 @@ public class NativeVoiceRuntimeTest {
             assertTrue(f.speech.transcriptions.isEmpty());
         }
     }
+    @Test public void switchingToDirectSummariesAfterEarlySealPlaysOnlyTheOwedBodyBeforeListening() throws Exception {
+        for (String outcome : new String[] { "suffix", "alreadyPlayed", "silentSuffix", "turnedOff" }) {
+            try (Fixture f = new Fixture(false, false)) {
+                f.readyEarlyVoice();
+                f.settings(NativeVoiceJson.object("autoListen", true, "readRecipientDirectReplies", true));
+                f.policy(true, false, "speakThenListen", new JSONArray().put("final"));
+                String id = "aacd".repeat(16);
+                f.earlySpan(id, 0, 0, OPENING);
+                SpeechJob early = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(early);
+                assertEquals(OPENING, early.text);
+                boolean complete = outcome.equals("alreadyPlayed");
+                f.earlyTerminal(id, complete ? OPENING : OPENING + " Tail.", true, true);
+                f.settings(NativeVoiceJson.object("readAloud", "summaries"));
+                assertTrue(f.speech.speechRequests.isEmpty());
+                f.runtime.playbackSubmitted(early.id); f.runtime.drained(early.id); f.flush();
+                if (!complete) {
+                    SpeechJob suffix = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(suffix);
+                    assertEquals("Tail.", suffix.text); assertTrue(f.contexts.isEmpty());
+                    if (!outcome.equals("silentSuffix")) f.runtime.playbackSubmitted(suffix.id);
+                    if (outcome.equals("turnedOff")) f.settings(NativeVoiceJson.object("readRecipientDirectReplies", false));
+                    f.runtime.drained(suffix.id); f.flush();
+                }
+                assertTrue(f.speech.speechRequests.isEmpty());
+                if (outcome.equals("suffix") || complete) {
+                    JSONObject current = f.automaticContext();
+                    f.takeClientTarget(f.target).done(200, current, null); f.flush();
+                    f.takeClientTarget(f.target).done(200, current, null); f.flush();
+                    assertNotNull(f.speech.transcriptions.poll(10, TimeUnit.SECONDS));
+                } else {
+                    assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.speech.transcriptions.isEmpty());
+                    assertTrue(f.contexts.isEmpty());
+                }
+            }
+        }
+    }
+
     @Test public void discardedEarlyPreviewGetsOneAuthoritativeRequestAfterThePreamble() throws Exception {
         for (String reason : new String[]{"changed", "failed", "spool_lost"}) try (Fixture f = new Fixture(false, false)) {
-            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("speechContent", "both"));
+            f.readyEarlyVoice(); f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "messages"));
             String id = "deac".repeat(16);
             f.earlySpan(id, 0, 0, OPENING);
             SpeechJob header = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(header);
@@ -3427,6 +3463,120 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void deferredControlDiscardsOnlyItsSourceSummaryInEitherArrivalOrder() throws Exception {
+        for (boolean controlFirst : new boolean[]{false, true}) for (boolean switchThread : new boolean[]{false, true}) {
+            try (Fixture f = new Fixture(false, false)) {
+                f.readyClientVoice("speak"); f.foreground(f.target);
+                f.settings(NativeVoiceJson.object("announceEvents", false, "readAloud", "summaries"));
+                f.policy(true, false, "speak", new JSONArray(), "turn.summary_published");
+                f.replay(false, f.target, "unrelated", "Active replay.");
+                SpeechJob unrelated = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(unrelated);
+                String destination = UUID.randomUUID().toString();
+                JSONObject command = f.clientSwitch(destination, false);
+                if (!switchThread) { NativeVoiceJson.put(command, "action", "end_interaction"); command.remove("listen"); command.remove("threadId"); command.remove("threadTitle"); }
+                if (controlFirst) assertEquals("accepted", f.clientCommand(command).getString("status"));
+                f.summaryNotice("source-summary", "client-source-turn", "Suppressed.", "speak");
+                f.summaryNotice("other-summary", "another-turn", "Another summary.", "speak");
+                if (!controlFirst) {
+                    assertEquals(2, f.queued());
+                    assertEquals("accepted", f.clientCommand(command).getString("status"));
+                }
+                assertEquals(1, f.queued()); assertFalse(unrelated.cancelled);
+                assertEquals("accepted", f.settleClientSwitch(command, null).getString("status"));
+                if (switchThread) {
+                    f.takeClientTarget(destination).done(200, Fixture.inputContext(destination), null);
+                    f.flush();
+                }
+                assertTrue(f.stagedClientActions().isEmpty());
+                f.holdPlaybackValidation = true;
+                f.runtime.drained(unrelated.id); f.flush();
+                JSONObject current = Fixture.inputContext(f.target); NativeVoiceJson.put(current, "sourceTurnId", "another-turn");
+                f.takeClientTarget(f.target).done(200, current, null); f.flush();
+                SpeechJob other = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(other);
+                assertEquals("Another summary.", other.text); assertEquals(0, f.queued());
+                f.runtime.drained(other.id); f.flush(); assertTrue(f.speech.speechRequests.isEmpty());
+            }
+        }
+    }
+
+    @Test public void activeSummaryYieldsOnlyAtItsOwnSourceSettlement() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.foreground(f.target);
+            f.settings(NativeVoiceJson.object("announceEvents", false, "readAloud", "summaries"));
+            f.policy(true, false, "speak", new JSONArray(), "turn.summary_published"); f.holdPlaybackValidation = true;
+            f.summaryNotice("active-summary", "client-source-turn", "Already active.", "speak");
+            NativeVoiceHttp.Result playback = f.takeClientTarget(f.target);
+            JSONObject action = f.clientSwitch(UUID.randomUUID().toString(), false);
+            assertEquals("accepted", f.clientCommand(action).getString("status"));
+            JSONObject current = Fixture.inputContext(f.target); NativeVoiceJson.put(current, "sourceTurnId", "client-source-turn");
+            playback.done(200, current, null); f.flush();
+            SpeechJob active = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(active);
+            JSONObject otherTurn = NativeVoiceJson.copy(action); NativeVoiceJson.put(otherTurn, "sourceTurnId", "different-turn");
+            assertEquals("noop", f.settleClientSwitch(otherTurn, null).getString("status")); assertFalse(active.cancelled);
+            assertEquals("accepted", f.settleClientSwitch(action, null).getString("status")); assertTrue(active.cancelled);
+        }
+    }
+
+    @Test public void backgroundSummaryChecksItsExactSettledSourceAtPlaybackAndListen() throws Exception {
+        for (String outcome : new String[] {"unavailable", "newerTurn", "changedBeforeListen"}) {
+            try (Fixture f = new Fixture(false, false)) {
+                f.readyClientVoice("speak");
+                f.settings(NativeVoiceJson.object("announceEvents", false, "readAloud", "summaries", "autoListen", true));
+                f.policy(true, false, "speakThenListen", new JSONArray(), "turn.summary_published");
+                f.holdPlaybackValidation = true;
+                f.receiveReply("Long reply", true);
+                assertTrue(f.contexts.isEmpty()); assertTrue(f.speech.speechRequests.isEmpty());
+                f.summaryNotice("summary-event", "turn-one", "Short reply.", "speakThenListen");
+                JSONObject current = Fixture.inputContext(f.target);
+                NativeVoiceJson.put(current, "automaticListenEligible", true);
+                NativeVoiceJson.put(current, "sourceTurnId", outcome.equals("newerTurn") ? "turn-two" : "turn-one");
+                f.takeClientTarget(f.target).done(outcome.equals("unavailable") ? 503 : 200, outcome.equals("unavailable") ? null : current, null);
+                f.flush();
+                if (outcome.equals("changedBeforeListen")) {
+                    SpeechJob spoken = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(spoken); assertEquals("Short reply.", spoken.text);
+                    f.runtime.playbackSubmitted(spoken.id); f.runtime.drained(spoken.id); f.flush();
+                    NativeVoiceJson.put(current, "sourceTurnId", "turn-two");
+                    f.takeClientTarget(f.target).done(200, current, null); f.flush();
+                }
+                assertTrue(f.runtime.snapshot().isNull("active"));
+                assertTrue(f.speech.speechRequests.isEmpty()); assertTrue(f.speech.transcriptions.isEmpty());
+            }
+        }
+    }
+    @Test public void directRecipientFollowupNeedsAnAudibleFinalAndCurrentDevicePermission() throws Exception {
+        for (String outcome : new String[] { "listen", "noAudio", "enabledDuringSpeech", "disabledDuringSpeech", "disabledBeforeArming" }) {
+            try (Fixture f = new Fixture(false, false)) {
+                boolean initiallyEnabled = !outcome.equals("enabledDuringSpeech");
+                f.readyClientVoice("speak");
+                f.settings(NativeVoiceJson.object("announceEvents", true, "readAloud", "summaries",
+                    "readRecipientDirectReplies", initiallyEnabled, "autoListen", true));
+                f.policy(true, false, "speakThenListen");
+                f.receiveReply("Direct response.", true, true);
+                SpeechJob spoken = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(spoken);
+                String announcement = "Queued reply\n\nSpeak after the current interaction";
+                assertEquals(initiallyEnabled ? announcement + "\n\nDirect response." : announcement, spoken.text);
+                if (outcome.equals("enabledDuringSpeech") || outcome.equals("disabledDuringSpeech"))
+                    f.settings(NativeVoiceJson.object("readRecipientDirectReplies", !initiallyEnabled));
+                if (!outcome.equals("noAudio")) f.runtime.playbackSubmitted(spoken.id);
+                f.runtime.drained(spoken.id); f.flush();
+
+                if (outcome.equals("listen") || outcome.equals("disabledBeforeArming")) {
+                    NativeVoiceHttp.Result fresh = f.takeClientTarget(f.target);
+                    JSONObject current = f.automaticContext();
+                    if (outcome.equals("disabledBeforeArming")) f.settings(NativeVoiceJson.object("readRecipientDirectReplies", false));
+                    fresh.done(200, current, null); f.flush();
+                    if (outcome.equals("listen")) {
+                        f.takeClientTarget(f.target).done(200, current, null); f.flush();
+                        assertNotNull(f.speech.transcriptions.poll(10, TimeUnit.SECONDS));
+                        continue;
+                    }
+                }
+                assertTrue(outcome, f.runtime.snapshot().isNull("active"));
+                assertTrue(outcome, f.contexts.isEmpty()); assertTrue(outcome, f.speech.transcriptions.isEmpty());
+            }
+        }
+    }
+
     @Test public void speechContentEditsPreserveActivePlaybackAndRebuildQueuedSpeech() throws Exception {
         for (String content : new String[] { "announcements", "messages" }) {
             try (Fixture f = new Fixture(false, false)) {
@@ -3438,7 +3588,7 @@ public class NativeVoiceRuntimeTest {
                 assertEquals("speaking", f.runtime.snapshot().getString("phase"));
                 String queued = f.receiveReply("Queued answer", false); assertEquals(1, f.queued());
 
-                f.settings(NativeVoiceJson.object("speechContent", content));
+                f.settings(NativeVoiceJson.object("announceEvents", !content.equals("messages"), "readAloud", content.equals("announcements") ? "none" : "messages"));
                 assertFalse("Changing content must not cancel the current TTS request", spoken.cancelled);
                 assertEquals(current, f.runtime.snapshot().getJSONObject("active").getString("id"));
                 assertEquals("speaking", f.runtime.snapshot().getString("phase"));
@@ -5569,7 +5719,7 @@ public class NativeVoiceRuntimeTest {
                     if (gate.equals("credential")) set(f.runtime, "speechCredential", null);
                     if (gate.equals("binding")) set(f.runtime, "binding", null);
                 });
-                assertEquals(gate, "invalid_turnId", f.command("speakReply", NativeVoiceJson.object("threadId", f.target, "assistantResult", new JSONObject())));
+                assertEquals(gate, "invalid_turnId", f.command("speakReply", NativeVoiceJson.object("variant", "phases", "threadId", f.target, "assistantResult", new JSONObject())));
                 assertEquals(gate, "voice_not_ready", f.speakReply(f.target, "turn-1", "Reply text"));
                 assertTrue(gate, f.runtime.snapshot().isNull("active")); assertEquals(gate, 0, f.queued());
                 assertTrue(gate, f.speech.speechRequests.isEmpty());
@@ -5577,13 +5727,13 @@ public class NativeVoiceRuntimeTest {
         }
         try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("speak");
-            JSONObject extra = NativeVoiceJson.object("threadId", f.target, "turnId", "turn-1", "title", "Title", "assistantResult", new JSONObject());
+            JSONObject extra = NativeVoiceJson.object("variant", "phases", "threadId", f.target, "turnId", "turn-1", "title", "Title", "assistantResult", new JSONObject());
             assertEquals("unknown_field", f.command("speakReply", extra));
             for (Object title : new Object[] { 42, "", "T".repeat(513) })
-                assertEquals(String.valueOf(title), "invalid_threadTitle", f.command("speakReply", NativeVoiceJson.object("threadId", f.target,
+                assertEquals(String.valueOf(title), "invalid_threadTitle", f.command("speakReply", NativeVoiceJson.object("variant", "phases", "threadId", f.target,
                     "turnId", "turn-1", "threadTitle", title, "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", "Reply")))));
-            assertEquals("invalid_assistantResult", f.command("speakReply", NativeVoiceJson.object("threadId", f.target, "turnId", "turn-1")));
-            assertEquals("unknown_field", f.command("speakReply", NativeVoiceJson.object("threadId", f.target, "turnId", "turn-1",
+            assertEquals("invalid_assistantResult", f.command("speakReply", NativeVoiceJson.object("variant", "phases", "threadId", f.target, "turnId", "turn-1")));
+            assertEquals("unknown_field", f.command("speakReply", NativeVoiceJson.object("variant", "phases", "threadId", f.target, "turnId", "turn-1",
                 "assistantResult", NativeVoiceJson.object("summary", NativeVoiceJson.object("text", "Reply")))));
             assertEquals("voice_reply_empty", f.speakReply(f.target, "turn-1", "---"));
             assertTrue(f.runtime.snapshot().isNull("active")); assertEquals(0, f.queued()); assertTrue(f.speech.speechRequests.isEmpty());
@@ -6309,7 +6459,7 @@ public class NativeVoiceRuntimeTest {
                 SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
                 assertEquals("Replying to Current destination.", announcement.text);
                 JSONObject state = f.runtime.snapshot(), actions = state.getJSONObject("actions");
-                assertEquals("announcing", state.getString("phase")); assertEquals(17, state.getInt("version"));
+                assertEquals("announcing", state.getString("phase")); assertEquals(19, state.getInt("version"));
                 assertEquals("Current destination", state.getJSONObject("active").getString("recognitionThreadTitle"));
                 assertFalse(actions.getBoolean("canSkip")); assertFalse(actions.getBoolean("canRecordDuringPlayback")); assertTrue(actions.getBoolean("canStop"));
                 assertNull(field(field(f.runtime, "active"), "recordingId"));
@@ -6556,7 +6706,7 @@ public class NativeVoiceRuntimeTest {
         for (boolean agent : new boolean[] { false, true }) for (String end : new String[] { "drain", "skip", "stop" }) {
             try (Fixture f = new Fixture(false, false)) {
                 f.readyClientVoice("input");
-                f.settings(NativeVoiceJson.object("autoListen", false, "speechContent", "both"));
+                f.settings(NativeVoiceJson.object("autoListen", false, "announceEvents", true, "readAloud", "messages"));
                 f.runtime.nativeVisibility(true);
                 assertNull(f.command("setForegroundContext", NativeVoiceJson.object("composerAvailable", false, "visible", true, "threadId", f.target, "threadTitle", "Visible thread")));
                 f.replay(agent, f.target, "turn-1", "**Replayed** reply.");
@@ -6894,7 +7044,7 @@ public class NativeVoiceRuntimeTest {
     }
     /** Plays one replay with an optional threadTitle argument (omitted when null), checks its active title, and skips it. */
     private static void assertReplayTitle(Fixture f, String threadId, Object title, String expected) throws Exception {
-        JSONObject args = NativeVoiceJson.object("threadId", threadId, "turnId", UUID.randomUUID().toString(),
+        JSONObject args = NativeVoiceJson.object("variant", "phases", "threadId", threadId, "turnId", UUID.randomUUID().toString(),
             "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", "Titled reply")));
         if (title != null) NativeVoiceJson.put(args, "threadTitle", title);
         assertNull(f.command("speakReply", args));
@@ -6932,9 +7082,9 @@ public class NativeVoiceRuntimeTest {
         for (String boundary : new String[] { "validating", "listening", "adopted", "submitting" }) {
             try (Fixture f = new Fixture(false, false)) {
                 f.readyClientVoice("speak"); f.settings(NativeVoiceJson.object("autoListen", true));
-                f.replay(false, f.target, "historical-turn", "Original answer");
+                f.replay(true, f.target, "historical-turn", "Original answer");
                 SpeechJob spoken = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(spoken);
-                assertClientResult(f.clientCommand(f.clientReplay(f.target, "historical-turn", "Hear that again")), "noop", "replay_already_queued");
+                assertClientResult(f.clientCommand(f.clientReplay(f.target, "historical-turn", "Original answer")), "noop", "replay_already_queued");
                 assertEquals(0, f.queued());
                 f.runtime.drained(spoken.id); f.flush();
                 NativeVoiceHttp.Result admission = null;
@@ -6956,8 +7106,7 @@ public class NativeVoiceRuntimeTest {
                 String interaction = f.runtime.snapshot().getJSONObject("active").getString("id");
                 assertEquals(boundary.equals("adopted") ? "listening" : boundary, f.runtime.snapshot().getString("phase"));
                 assertClientResult(f.clientCommand(f.clientReplay(f.target, "historical-turn", "Hear that again")), "applied", "replay_queued");
-                assertNull("The speaker button shares pending-speech deduplication", f.speakReply(f.target, "historical-turn", "Duplicate"));
-                assertClientResult(f.clientCommand(f.clientReplay(f.target, "historical-turn", "Duplicate")), "noop", "replay_already_queued");
+                assertClientResult(f.clientCommand(f.clientReplay(f.target, "historical-turn", "Hear that again")), "noop", "replay_already_queued");
                 assertEquals(1, f.queued()); assertTrue(f.speech.speechRequests.isEmpty());
                 assertEquals("Queueing replay preserves the current recording", interaction, f.runtime.snapshot().getJSONObject("active").getString("id"));
                 if (admission != null) {
@@ -6987,15 +7136,15 @@ public class NativeVoiceRuntimeTest {
             assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-1", "Queued reply")), "applied", "replay_queued");
             assertEquals("Queueing behind the active item publishes", 1, f.queued());
             assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-0", "**Agent** reply")), "noop", "replay_already_queued");
-            assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-1", "Different text")), "noop", "replay_already_queued");
-            // One identity for the speaker button and the agent, in either order.
+            assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-1", "Queued reply")), "noop", "replay_already_queued");
+            // Footer full text and agent phase-selected replay each have their own identity.
             assertNull(f.speakReply(f.target, "turn-1", "Queued reply"));
             assertNull(f.speakReply(f.target, "turn-2", "Button reply"));
-            assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-2", "Button reply")), "noop", "replay_already_queued");
-            assertEquals(2, f.queued()); assertEquals(id, f.runtime.snapshot().getJSONObject("active").getString("id"));
+            assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-2", "Button reply")), "applied", "replay_queued");
+            assertEquals(4, f.queued()); assertEquals(id, f.runtime.snapshot().getJSONObject("active").getString("id"));
 
             assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-empty", "---")), "failed", "voice_reply_empty");
-            for (int i = 3; i <= NativeVoiceQueue.MAX_ITEMS; i++) f.replay(true, f.target, "turn-" + i, "Queued " + i);
+            for (int i = 5; i <= NativeVoiceQueue.MAX_ITEMS; i++) f.replay(true, f.target, "turn-" + i, "Queued " + i);
             assertEquals(NativeVoiceQueue.MAX_ITEMS, f.queued());
             assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-overflow", "Too many")), "failed", "voice_queue_full");
             assertClientResult(f.clientCommand(f.clientReplay(f.target, "turn-1", "Queued reply")), "noop", "replay_already_queued");
@@ -7333,7 +7482,7 @@ public class NativeVoiceRuntimeTest {
         }
         void readyEarlyVoice() throws Exception {
             readyClientVoice("speak");
-            settings(NativeVoiceJson.object("speechContent", "messages", "cleanSpeechText", true));
+            settings(NativeVoiceJson.object("announceEvents", false, "readAloud", "messages", "cleanSpeechText", true));
             policy(true, false, "speak", new JSONArray().put("final"));
             assertNull(command("setEarlyReplyPlayback", NativeVoiceJson.object("expectedEarlyReplyRevision", 0, "earlyReplyPlayback", "responsive")));
             wire(NativeVoiceSse.EARLY_SESSION, NativeVoiceJson.object("voiceStreamId", voiceStream, "revision", 0, "token", "A".repeat(43)));
@@ -7371,19 +7520,30 @@ public class NativeVoiceRuntimeTest {
             SpeechJob staged = speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(staged); return staged;
         }
         void earlyTerminal(String id, String text) throws Exception { earlyTerminal(id, text, false); }
-        void earlyTerminal(String id, String text, boolean followUp) throws Exception {
-            JSONObject payload = NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", "turn.completed",
+        void earlyTerminal(String id, String text, boolean followUp) throws Exception { earlyTerminal(id, text, followUp, false); }
+        void earlyTerminal(String id, String text, boolean followUp, boolean directRecipientReply) throws Exception {
+            JSONObject payload = NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "turn.completed",
                 "occurredAt", "2026-11-26T14:00:00Z", "title", "Agent finished", "message", "Early",
                 "thread", NativeVoiceJson.object("id", target, "title", "Early"), "turn", NativeVoiceJson.object("id", "early-turn", "outcome", "completed"),
                 "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", text)));
             JSONObject notice = NativeVoiceJson.object("sourceEventId", id, "generation", policyGeneration,
                 "voice", followUp ? "speakThenListen" : "speak", "userInputRevision", 0, "payload", payload);
+            if (directRecipientReply) NativeVoiceJson.put(notice, "directRecipientReply", true);
             if (followUp) NativeVoiceJson.put(notice, "recognitionTarget", NativeVoiceJson.object("threadId", target,
                 "sourceTurnId", "early-turn", "activityToken", "epoch"));
             wire("notification", notice);
         }
+        void summaryNotice(String id, String turn, String text, String voice) throws Exception {
+            JSONObject notice = NativeVoiceJson.object("sourceEventId", id, "generation", policyGeneration, "voice", voice, "userInputRevision", 0,
+                "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "turn.summary_published",
+                    "occurredAt", "2026-11-28T00:00:00Z", "title", "Summary ready", "message", "Thread",
+                    "thread", NativeVoiceJson.object("id", target, "title", "Thread"), "turn", NativeVoiceJson.object("id", turn), "summaryText", text));
+            if (voice.equals("speakThenListen")) NativeVoiceJson.put(notice, "recognitionTarget",
+                NativeVoiceJson.object("threadId", target, "activityToken", "client-switch-epoch", "sourceTurnId", turn));
+            wire("notification", notice);
+        }
         void itemNotice(String event, String id, String item, String text) throws Exception {
-            JSONObject payload = NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", event,
+            JSONObject payload = NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", event,
                 "occurredAt", "2026-11-26T14:00:00Z", "title", event.equals("turn.partial") ? "Partial answer" : "Agent progress",
                 "message", "Early", "thread", NativeVoiceJson.object("id", target, "title", "Early"),
                 "turn", NativeVoiceJson.object("id", "early-turn"), "progress", NativeVoiceJson.object(
@@ -7458,7 +7618,7 @@ public class NativeVoiceRuntimeTest {
                 NativeVoiceQueue.Item notification = new NativeVoiceQueue.Item(NativeVoiceJson.object("sourceEventId", id, "userInputRevision", 0,
                     "generation", 1, "voice", "speakThenListen",
                     "recognitionTarget", NativeVoiceJson.object("threadId", target, "activityToken", "source-epoch", "sourceTurnId", "client-source-turn"),
-                    "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", "turn.completed",
+                    "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "turn.completed",
                         "occurredAt", "2026-10-06T00:00:00Z", "title", "Completed", "message", "Ready for the next thread",
                         "thread", NativeVoiceJson.object("id", target, "title", "Source"),
                         "turn", NativeVoiceJson.object("id", "client-source-turn", "outcome", "completed"))), configured);
@@ -7470,14 +7630,16 @@ public class NativeVoiceRuntimeTest {
             return id;
         }
         String receiveReply() throws Exception { return receiveReply(null, false); }
-        String receiveReply(String text, boolean followUp) throws Exception {
+        String receiveReply(String text, boolean followUp) throws Exception { return receiveReply(text, followUp, false); }
+        String receiveReply(String text, boolean followUp, boolean directRecipientReply) throws Exception {
             String id = UUID.randomUUID().toString();
-            JSONObject payload = NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", "turn.completed",
+            JSONObject payload = NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "turn.completed",
                 "occurredAt", "2026-10-06T00:00:00Z", "title", "Queued reply", "message", "Speak after the current interaction",
                 "thread", NativeVoiceJson.object("id", target, "title", "Other thread"),
                 "turn", NativeVoiceJson.object("id", "unrelated-turn", "outcome", "completed"));
             if (text != null) NativeVoiceJson.put(payload, "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", text)));
             JSONObject frame = NativeVoiceJson.object("sourceEventId", id, "userInputRevision", 0, "generation", policyGeneration, "voice", followUp ? "speakThenListen" : "speak", "payload", payload);
+            if (directRecipientReply) NativeVoiceJson.put(frame, "directRecipientReply", true);
             if (followUp) NativeVoiceJson.put(frame, "recognitionTarget", NativeVoiceJson.object("threadId", target,
                 "activityToken", "queued-reply-epoch", "sourceTurnId", "unrelated-turn"));
             onOwner(() -> invoke("receive", new Class<?>[] { String.class, JSONObject.class }, "notification", frame)); flush();
@@ -7487,7 +7649,7 @@ public class NativeVoiceRuntimeTest {
         void receiveNotice(String threadId, String originClientId) throws Exception {
             String id = UUID.randomUUID().toString();
             JSONObject frame = NativeVoiceJson.object("sourceEventId", id, "userInputRevision", 0, "generation", policyGeneration, "voice", "speak",
-                "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", "turn.completed",
+                "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "turn.completed",
                     "occurredAt", "2026-10-08T00:00:00Z", "title", "Automatic notice", "message", "Filtered by automatic voice",
                     "thread", NativeVoiceJson.object("id", threadId, "title", "Notice thread"),
                     "turn", NativeVoiceJson.object("id", "notice-turn", "outcome", "completed")));
@@ -7497,7 +7659,7 @@ public class NativeVoiceRuntimeTest {
         void receiveThreadlessNotice() throws Exception {
             String id = UUID.randomUUID().toString();
             JSONObject frame = NativeVoiceJson.object("sourceEventId", id, "generation", policyGeneration, "voice", "speak",
-                "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", "automation.started",
+                "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "automation.started",
                     "occurredAt", "2026-10-10T00:00:00Z", "title", "Threadless notice", "message", "General update"));
             onOwner(() -> invoke("receive", new Class<?>[] { String.class, JSONObject.class }, "notification", frame)); flush();
         }
@@ -7508,7 +7670,7 @@ public class NativeVoiceRuntimeTest {
             JSONObject frame = NativeVoiceJson.object("sourceEventId", id, "userInputRevision", 0, "generation", policyGeneration,
                 "voice", event.equals("turn.completed") ? "speakThenListen" : "speak",
                 "recognitionTarget", NativeVoiceJson.object("threadId", target, "activityToken", "source-epoch", "sourceTurnId", "client-source-turn"),
-                "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", event,
+                "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", event,
                     "occurredAt", "2026-10-10T00:00:00Z", "title", "Turn update", "message", "Agent reply",
                     "thread", NativeVoiceJson.object("id", target, "title", "Source thread"), "turn", turn));
             if (event.equals("turn.progress")) NativeVoiceJson.put(frame, "progressParkRevision", 0);
@@ -7522,7 +7684,7 @@ public class NativeVoiceRuntimeTest {
             boolean completion = spokenThread.equals(automaticTarget) || ((NativeVoiceSettings) field(runtime, "settings")).mode().equals("input");
             JSONObject frame = NativeVoiceJson.object("sourceEventId", id, "userInputRevision", 0, "generation", policyGeneration, "voice", "speakThenListen",
                 "recognitionTarget", NativeVoiceJson.object("threadId", automaticTarget, "activityToken", "historical-notice-epoch", "sourceTurnId", "notice-turn"),
-                "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", completion ? "turn.completed" : "automation.started",
+                "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", completion ? "turn.completed" : "automation.started",
                     "occurredAt", "2026-10-10T00:00:00Z", "title", "Completed", "message", "Spoken answer",
                     "thread", NativeVoiceJson.object("id", completion ? automaticTarget : spokenThread, "title", "Spoken thread"),
                     "turn", NativeVoiceJson.object("id", "notice-turn", "outcome", "completed")));
@@ -7531,8 +7693,7 @@ public class NativeVoiceRuntimeTest {
         }
         /** The bridge's speakReply through the owner-thread command path; returns its error code or null. */
         String speakReply(String threadId, String turnId, String text) throws Exception {
-            return command("speakReply", NativeVoiceJson.object("threadId", threadId, "turnId", turnId,
-                "assistantResult", NativeVoiceJson.object("final", NativeVoiceJson.object("text", text))));
+            return command("speakReply", NativeVoiceJson.object("variant", "full", "threadId", threadId, "turnId", turnId, "text", text));
         }
         /** An agent's replay_turn command, sent from clientSwitch's source turn, for one turn's final reply text. */
         JSONObject clientReplay(String threadId, String turnId, String text) {
@@ -7597,7 +7758,7 @@ public class NativeVoiceRuntimeTest {
         JSONObject composerOfferWithQueuedReply() throws Exception {
             NativeVoiceAudioTest.grant(context, "android.permission.RECORD_AUDIO");
             foregroundComposer(target, true, "queue"); String capture = recognizing(false);
-            settings(NativeVoiceJson.object("audioMode", "speak", "speechContent", "messages", "autoListen", true));
+            settings(NativeVoiceJson.object("audioMode", "speak", "announceEvents", false, "readAloud", "messages", "autoListen", true));
             policy(true, false, "speakThenListen"); holdPlaybackValidation = true;
             receiveReply("Previous answer", true);
             assertEquals("The previous turn completes while recording remains active", 1, queued());
@@ -7648,7 +7809,7 @@ public class NativeVoiceRuntimeTest {
                 NativeVoiceQueue.Item notification = new NativeVoiceQueue.Item(NativeVoiceJson.object(
                     "sourceEventId", id, "userInputRevision", 0, "generation", policyGeneration, "voice", "speakThenListen",
                     "recognitionTarget", NativeVoiceJson.object("threadId", target, "activityToken", "automatic-retry-epoch"),
-                    "payload", NativeVoiceJson.object("schemaVersion", 5, "notificationId", id, "event", "turn.completed",
+                    "payload", NativeVoiceJson.object("schemaVersion", 6, "notificationId", id, "event", "turn.completed",
                         "occurredAt", "2026-10-04T00:00:00Z", "title", "Completed", "message", "Ready for a reply",
                         "thread", NativeVoiceJson.object("id", target, "title", "Target"))), settings);
                 Constructor<?> constructor = Class.forName("dev.sedes.local.NativeVoiceRuntime$Active")
@@ -7730,9 +7891,11 @@ public class NativeVoiceRuntimeTest {
         void policy(boolean enabled, boolean silenced, String completionVoice, JSONArray phases, String... spokenEvents) throws Exception {
             long generation = ++policyGeneration;
             JSONObject delivery = new JSONObject();
-            for (String event : NativeVoiceProtocol.EVENTS) NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false,
-                "voice", event.equals("turn.completed") ? completionVoice : java.util.Arrays.asList(spokenEvents).contains(event) ? "speak" : "none"));
+            for (String event : NativeVoiceProtocol.EVENTS) NativeVoiceJson.put(delivery, event, NativeVoiceJson.object("script", false, "sendToThread", false,
+                "voice", event.equals("turn.completed") ? completionVoice : java.util.Arrays.asList(spokenEvents).contains(event)
+                    ? (event.equals("turn.summary_published") ? completionVoice : "speak") : "none"));
             JSONObject value = NativeVoiceJson.object("generation", generation, "settings", NativeVoiceJson.object("enabled", enabled, "silenced", silenced,
+                "recipientThreadId", null, "allowRecipientVoice", false, "defaultReplyView", "full",
                 "revision", generation, "delivery", delivery, "assistantResultPhases", phases, "scriptPath", "", "arguments", new JSONArray(), "timeoutSeconds", 30));
             onOwner(() -> invoke("receive", new Class<?>[] { String.class, JSONObject.class }, "notification_policy", value)); flush();
         }

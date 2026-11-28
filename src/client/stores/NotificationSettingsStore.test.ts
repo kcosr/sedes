@@ -6,6 +6,7 @@ import { NotificationSettingsStore } from "./NotificationSettingsStore.js";
 const settings: NotificationSettings = {
   enabled: true,
   silenced: false,
+  recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full",
   revision: 1,
   scriptPath: "/notify",
   arguments: [],

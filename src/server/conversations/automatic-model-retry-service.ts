@@ -61,7 +61,7 @@ function threadKey(scope: RequestScope, threadId: string): string {
  * delay. Restart and historical replay never resurrect a delayed follow-up.
  */
 export class AutomaticModelRetryService {
-  readonly #resolvePolicy: (scope: RequestScope, threadId: string) => ModelFailureRetryPolicy | undefined;
+  readonly #resolvePolicy: (scope: RequestScope, threadId: string, failed?: AutomaticModelRetryCompletion) => ModelFailureRetryPolicy | undefined;
   readonly #enqueue: (scope: RequestScope, threadId: string, input: AutomaticModelRetryInput) => Promise<void>;
   readonly #onPendingChanged: (scope: RequestScope, threadId: string, pending: boolean) => void;
   readonly #onError: (error: unknown) => void;
@@ -72,7 +72,7 @@ export class AutomaticModelRetryService {
   #closed = false;
 
   constructor(input: {
-    readonly resolvePolicy: (scope: RequestScope, threadId: string) => ModelFailureRetryPolicy | undefined;
+    readonly resolvePolicy: (scope: RequestScope, threadId: string, failed?: AutomaticModelRetryCompletion) => ModelFailureRetryPolicy | undefined;
     /**
      * Owns ordinary Send admission: exact failed head, no newer/pending input,
      * no interactions or recovery, writable binding, and current revision.
@@ -104,7 +104,7 @@ export class AutomaticModelRetryService {
     const previous = this.#pending.get(key);
     if (previous?.completion.completionIdentity === completion.completionIdentity) return;
     this.cancel(scope, threadId);
-    const policy = this.#resolvePolicy(scope, threadId);
+    const policy = this.#resolvePolicy(scope, threadId, completion);
     if (!policy?.enabled() || !policy.claim(completion.completionIdentity)) return;
     const pending: PendingRetry = { scope, threadId, completion, policy };
     this.#pending.set(key, pending);

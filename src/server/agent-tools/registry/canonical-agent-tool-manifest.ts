@@ -555,6 +555,12 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
     catalog: { groupId: "threads", label: "Create thread", order: 30 },
     effects: { application: "write", modelUsage: "none", external: "none" },
   }),
+  "turn.publish_summary": threadOnlyManifestEntry({
+    id: "turn.publish_summary", schemaVersion: 1, environmentAuthority: {kind: "summary_delivery"},
+    description: "Publish plain-text summary wording for an ended turn delivered to this agent, or mark its original wording sufficient. The exact delivery ID grants only this result on the source turn. A delivery accepts one decision.",
+    catalog: {groupId: "threads",label: "Publish turn summary",order: 45},
+    effects: {application: "write",modelUsage: "none",external: "none"},
+  }),
   "thread.messages": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.messages",
@@ -567,9 +573,9 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.send": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.send",
-    schemaVersion: 2,
+    schemaVersion: 3,
     description:
-      "Durably sends an independent message to an unbound or idle Sedes thread and starts model work without reading or changing its composer draft, optionally returning its completion to the calling thread agent.",
+      "Durably sends a message to a Sedes thread using its Steer or Queue preference while busy. Starts work when idle and optionally returns the consuming turn’s result to the calling thread agent.",
     catalog: {
       groupId: "threads",
       label: "Send message (starts model work)",

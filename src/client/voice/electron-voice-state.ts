@@ -4,17 +4,29 @@ import { nativeEarlyReplyPlaybackModeSchema, nativeVoiceSettingsSchema, type Nat
 
 export interface ElectronVoiceBinding { profileId: string; serverOrigin: string; identity: string }
 export interface VoicePreferenceStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
+// Keep the storage location stable across record schema upgrades.
 const SETTINGS_KEY = "sedes.electron.voice.preferences.v1";
 const EARLY_KEY = "sedes.electron.voice.early-reply.v1";
 const earlyPreferenceSchema = z.strictObject({ version: z.literal(1), mode: nativeEarlyReplyPlaybackModeSchema,
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
 const selectionSchema = z.strictObject({ scope: z.string(), threadId: z.string().nullable(), threadTitle: z.string().nullable() });
-const preferencesSchema = z.strictObject({ version: z.literal(1), revision: z.number().int().nonnegative(),
+const preferencesSchema = z.strictObject({ version: z.literal(3), revision: z.number().int().nonnegative(),
   settings: nativeVoiceSettingsSchema, selections: z.array(selectionSchema).max(256) });
+
+const v2PreferencesSchema = preferencesSchema.extend({
+  version: z.literal(2), settings: nativeVoiceSettingsSchema.omit({ readRecipientDirectReplies: true }),
+});
+const v1PreferencesSchema = v2PreferencesSchema.extend({
+  version: z.literal(1),
+  settings: v2PreferencesSchema.shape.settings.omit({ announceEvents: true, readAloud: true })
+    .extend({ speechContent: z.enum(["announcements", "messages", "both"]) }),
+});
+
+const storedPreferencesSchema = z.discriminatedUnion("version", [v1PreferencesSchema, v2PreferencesSchema, preferencesSchema]);
 
 export function electronVoiceDefaults(): NativeVoiceSettings {
   return {
-    audioMode: "off", speechContent: "both", autoListen: true, keepListeningByDefault: false,
+    audioMode: "off", announceEvents: true, readAloud: "messages", readRecipientDirectReplies: false, autoListen: true, keepListeningByDefault: false,
     announceRecordingThread: false, ignoreOtherDevices: true, cleanSpeechText: true,
     speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral",
     ttsSpeed: 1, speechTextLimit: 4096, voiceThreadId: null, voiceThreadTitle: null,
@@ -59,7 +71,7 @@ export function desktopVoiceSettings(value: unknown): NativeVoiceSettings {
 
 /** Only preferences are persisted. Audio, transcripts, pending sends and connection tokens never enter this record. */
 export class ElectronVoicePreferences {
-  #record: z.infer<typeof preferencesSchema> = { version: 1, revision: 0, settings: electronVoiceDefaults(), selections: [] };
+  #record: z.infer<typeof preferencesSchema> = { version: 3, revision: 0, settings: electronVoiceDefaults(), selections: [] };
   #early: z.infer<typeof earlyPreferenceSchema> = { version: 1, mode: "off", revision: 0 };
   readonly reset: boolean;
   constructor(readonly storage?: VoicePreferenceStorage) {
@@ -67,9 +79,19 @@ export class ElectronVoicePreferences {
     const raw = storage?.getItem(SETTINGS_KEY);
     if (raw) {
       try {
-        const record = preferencesSchema.parse(JSON.parse(raw));
-        record.settings = desktopVoiceSettings(record.settings);
-        this.#record = record;
+        const stored = storedPreferencesSchema.parse(JSON.parse(raw));
+        let settings: NativeVoiceSettings;
+        if (stored.version === 1) {
+          const { speechContent, ...preserved } = stored.settings;
+          settings = { ...preserved, announceEvents: speechContent !== "messages",
+            readAloud: speechContent === "announcements" ? "none" : "messages", readRecipientDirectReplies: false };
+        } else if (stored.version === 2) settings = { ...stored.settings, readRecipientDirectReplies: false };
+        else settings = stored.settings;
+        this.#record = { ...stored, version: 3, settings: desktopVoiceSettings(settings) };
+        if (stored.version !== 3) {
+          try { storage?.setItem(SETTINGS_KEY, JSON.stringify(this.#record)); }
+          catch { /* Keep the mapped preferences in memory. A later save or startup retries persistence. */ }
+        }
       } catch { reset = true; }
     }
     const early = storage?.getItem(EARLY_KEY);
@@ -98,7 +120,7 @@ export class ElectronVoicePreferences {
     const selections = this.#record.selections.filter(item => item.scope !== scope);
     selections.push({ scope, threadId: validated.voiceThreadId, threadTitle: validated.voiceThreadTitle });
     if (selections.length > 256) throw new Error("Too many saved voice connections.");
-    const record = { version: 1 as const, revision: this.#record.revision + 1,
+    const record = { version: 3 as const, revision: this.#record.revision + 1,
       settings: { ...validated, voiceThreadId: null, voiceThreadTitle: null }, selections };
     this.storage?.setItem(SETTINGS_KEY, JSON.stringify(record));
     this.#record = record;
@@ -107,7 +129,7 @@ export class ElectronVoicePreferences {
 
 export function emptyElectronVoiceState(settings = electronVoiceDefaults(), early: Pick<NativeVoiceState["speech"], "earlyReplyRevision" | "earlyReplyPlayback"> = { earlyReplyPlayback: "off", earlyReplyRevision: 0 }): NativeVoiceState {
   return {
-    version: 17, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
+    version: 19, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
     originClientId: null, clientConnectionToken: null, settingsRevision: 0, settings,
     speech: { ...early, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null },
     phase: "off", ready: false, readiness: "disconnected",

@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { directThreadExecutionWorkspaceLifecycle } from "../../src/server/pi-sandbox/pi-sandbox-lifecycle-service.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
-import { unavailableTurnBookmarks } from "../support/unavailable-turn-bookmarks.js";
+import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 
 const scope = { tenantId: "tenant-1", principalId: "principal-1" } as const;
 const INDEX_HTML = "<!doctype html><title>Sedes</title><div id=\"root\"></div>\n";
@@ -47,6 +47,7 @@ function createApp(clientDirectory: string) {
     questions: {} as never,
     cannedPrompts: {} as never,
     turnBookmarks: unavailableTurnBookmarks(),
+    turnSummaries: unavailableTurnSummaries(),
     workspaceDiffReviews: {} as never,
     config: {
       authenticationRequired: false, clientResponseCompression: true,

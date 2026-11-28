@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { navigate } from "../app/router.js";
 import type { NotificationSettings } from "../../shared/protocol/notification.js";
 import type { ApiClient } from "../api/ApiClient.js";
+import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { NotificationSettingsStore } from "../stores/NotificationSettingsStore.js";
 import { NotificationSettingsPage } from "./NotificationSettingsPage.js";
 import { NotificationSilenceButton } from "./NotificationSilenceButton.js";
@@ -20,6 +21,7 @@ import { NotificationSilenceButton } from "./NotificationSilenceButton.js";
 const initial: NotificationSettings = {
   enabled: false,
   silenced: true,
+  recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full",
   scriptPath: "",
   arguments: [],
   timeoutSeconds: 30,
@@ -71,6 +73,33 @@ async function expectSaved(): Promise<void> {
   );
 }
 describe("notification settings", () => {
+  it("saves the recipient and independent row choices, then clears routing when the recipient is removed", async () => {
+    const { store } = fixture();
+    const snapshot = { threads: [{ id: "receiver", title: { text: "Summarizer" }, available: true, inventoryState: "active", workspaceId: "ws",
+      deliveryPreference: { mode: "queue", revision: 1 } }],
+      workspaces: [{ id: "ws", environmentId: "env", projectId: "project" }],
+      environments: [{ id: "env", label: { text: "Local" } }], projects: [{ id: "project", name: "Release" }] };
+    const appState = { snapshot };
+    const app = { subscribe: () => () => {}, getSnapshot: () => appState } as unknown as ApplicationClientStore;
+    render(<NotificationSettingsPage store={store} applicationStore={app} />);
+    const route = await screen.findByRole("switch", { name: "Send to thread: Turn failed" });
+    expect(route).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Choose thread" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Summarizer.*Release.*Local.*Queue/ }));
+    expect(route).toBeEnabled();
+    expect(screen.getByRole("switch", { name: "Send to thread: Summary published" })).toBeDisabled();
+    fireEvent.click(route);
+    fireEvent.click(screen.getByRole("switch", { name: "Allow voice for the recipient’s reply" }));
+    fireEvent.click(screen.getByText("Save notifications"));
+    await expectSaved();
+    expect(store.getSnapshot().settings).toMatchObject({ recipientThreadId: "receiver", allowRecipientVoice: true,
+      delivery: { "turn.failed": { script: false, sendToThread: true }, "turn.completed": { script: true, sendToThread: false } } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear recipient" }));
+    fireEvent.click(screen.getByText("Save notifications"));
+    await waitFor(() => expect(store.getSnapshot().settings?.recipientThreadId).toBeNull());
+    expect(Object.values(store.getSnapshot().settings!.delivery).every(entry => !entry.sendToThread)).toBe(true);
+  });
+
   it("saves literal arguments and selected events, and tests unsaved values while silenced", async () => {
     const { api, store } = fixture();
     render(<NotificationSettingsPage store={store} />);

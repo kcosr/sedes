@@ -93,6 +93,25 @@ describe("ContextExcerptCard", () => {
     expect(preview).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("displays a captured summary question and its note with the usual quote controls", () => {
+    const view = render(<ContextExcerptCard excerpt={{
+      ...conversationExcerpt,
+      source: {
+        kind: "turn_summary", threadId: "1e205c2a-f279-412b-9fec-8dc7dea26ea9",
+        turnId: "source-turn", summaryRevision: 4, quoteKind: "question",
+      },
+    }} />);
+    const card = within(view.container);
+    const toggle = card.getByRole("button", { name: /^Quote/ });
+    expect(toggle.querySelector("[data-quote-kind=question]")).toBeVisible();
+    expect(card.getByText("Run it first.")).toBeVisible();
+    fireEvent.click(toggle);
+    const expanded = card.getByRole("blockquote");
+    expect(expanded).toHaveAttribute("data-quote-kind", "question");
+    expect(expanded.textContent).toBe(conversationExcerpt.excerpt);
+    view.unmount();
+  });
+
   it("bounds accessible labels and supports editing and removing a conversation quote", () => {
     const quotedText = "This long conversation quote ".repeat(8).trim();
     const name = `“${quotedText.slice(0, 80)}…”`;

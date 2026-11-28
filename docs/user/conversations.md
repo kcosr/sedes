@@ -113,7 +113,7 @@ first, the message queues. An unavailable thread produces an error rather than
 redirecting the message elsewhere.
 
 Speak mode reads selected notifications and may listen afterward. Its **Read aloud**
-selector chooses Announcements, Messages without preambles, or Both. Input
+selector chooses None, Messages, or Summaries. **Announce events** independently adds the event and thread description. Input
 mode keeps all automatic notification speech silent but can still listen after
 an eligible completion. Automatic listening
 requires both the event's **Speak then listen** setting and **Auto-listen**,
@@ -477,12 +477,12 @@ The selector shows only modes the current backend supports; temporarily
 unavailable modes remain visible but disabled. A temporary change in thread
 state does not replace your selected Steer mode with Queue. You can select
 Queue whenever it is available. For a backend without Steer, the composer uses
-Queue without overwriting your saved preference for other backends.
+Queue without overwriting the thread’s saved preference.
 
 While a turn is active, the split submit button shows merge arrows for Steer
 or stacked layers for Queue. The main button submits with the remembered mode.
 The chevron opens **Steer** and **Queue**: choosing either changes and remembers
-the mode locally without submitting the draft. Tap the main button to submit. The adjacent Stop button interrupts the active turn.
+the mode on the server for this thread without submitting the draft. The selector is available while idle, and your other clients, incoming thread notifications and ordinary agent sends use the same preference. Tap the main button to submit. The adjacent Stop button interrupts the active turn.
 
 Sedes checks the current server state when it admits an action. If a turn
 finishes between clicking and admission, an ordinary delivery intent becomes
@@ -744,6 +744,12 @@ available to the browser. It excludes hidden controls and content that was not
 loaded in activity-summary mode. If you need tool details to be searchable,
 enable detailed activity first. A just-submitted optimistic message becomes
 eligible only after confirmed provider history replaces it.
+
+## Notify a thread or read a turn summary
+
+After choosing a recipient in Notifications, use **Notify** in an ended turn’s footer to send that turn, including one from history. You can send it with automatic notifications off or silenced. The recipient’s own turns are excluded. The recipient can publish a summary, keep the original wording, or do other work.
+
+Automatic summaries switch the displayed reply when **Summary when available** is your default. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
 
 ## Bookmark important turns
 

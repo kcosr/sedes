@@ -1,3 +1,7 @@
+import { notificationThreadRoutingMigration } from "./migrations/182-notification-thread-routing.js";
+import { turnSummariesMigration } from "./migrations/181-turn-summaries.js";
+import { threadDeliveryPreferenceMigration } from "./migrations/180-thread-delivery-preference.js";
+import { notificationInputOriginMigration } from "./migrations/183-notification-input-origin.js";
 import { rejectedConversationOperationsMigration } from "./migrations/179-rejected-conversation-operations.js";
 import { firstSendRenameMigration } from "./migrations/178-first-send-rename.js";
 import { threadArchiveObligationsMigration } from "./migrations/177-thread-archive-obligations.js";
@@ -372,6 +376,10 @@ export const backendNormalizedMigrations = [
   threadArchiveObligationsMigration,
   firstSendRenameMigration,
   rejectedConversationOperationsMigration,
+  threadDeliveryPreferenceMigration,
+  turnSummariesMigration,
+  notificationThreadRoutingMigration,
+  notificationInputOriginMigration,
 ] as const;
 
 export type DatabaseMigration = {

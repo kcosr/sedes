@@ -8,7 +8,7 @@ import * as windowsOwnership from "../../src/server/execution/windows-owned-proc
 import { executeNotificationScript } from "../../src/server/runtime/notification-script-executor.js";
 
 const payload: NotificationPayload = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   notificationId: "windows-notification",
   event: "notification.test",
   occurredAt: "2026-10-15T00:00:00.000Z",

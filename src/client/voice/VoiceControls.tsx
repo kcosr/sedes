@@ -3,7 +3,6 @@ import { ArrowUp, AudioLines, ChevronDown, Infinity as InfinityIcon, LoaderCircl
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, parseRoute, settingsPath, useRoute } from "../app/router.js";
 import { openThreadRoute } from "../workspace-panels/thread-panel-navigation.js";
-import { useComposerDeliveryMode } from "../app/composer-delivery-mode.js";
 import { useNativeVoice, useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
@@ -29,7 +28,6 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
   const state = useVoiceState(store);
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
-  const composerMode = useComposerDeliveryMode();
   const [showWhenOff] = useShowVoiceBarWhenOff();
   const [picker, setPicker] = useState<"start" | "retarget" | "next" | null>(null);
   const pickerAnchor = useRef<HTMLButtonElement>(null);
@@ -62,6 +60,8 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
   const threadId = route.name === "thread" ? route.threadId : null;
   const composerAvailable = useSyncExternalStore(store.subscribeSubmissionComposers, () => store.hasSubmissionComposer(threadId));
   const viewedThread = threads.find(thread => thread.id === threadId);
+  const composerMode = useSyncExternalStore(store.subscribeSubmissionComposers, () =>
+    store.submissionComposerMode(threadId) ?? viewedThread?.deliveryPreference?.mode ?? (viewedThread ? "steer" : "queue"));
   const threadTitle = nativeThreadTitle(viewedThread?.title.text ?? "");
   const viewedThreadAvailable = viewedThread?.available && (viewedThread.inventoryState === "active" || viewedThread.inventoryState === "parked");
   const targetThisThreadLabel = `Target this thread: ${threadTitle ?? "Untitled thread"}`;
@@ -407,7 +407,7 @@ function cardReadiness(readiness: string): string {
 /** Native `active.eventKind` values that speak; explicit recording ("manual") and unknown kinds get no label. */
 const eventLabels = new Map([["turn.completed", "Response"], ["turn.progress", "Progress"], ["turn.partial", "Partial"], ["turn.failed", "Turn failed"], ["turn.interrupted", "Interrupted"],
   ["thread.woke", "Snooze wake"], ["automation.started", "Automation"], ["automation.failed", "Automation"], ["approval.requested", "Approval"],
-  ["input.requested", "Input request"], ["question.requested", "Question"], ["replay", "Replay"]]);
+  ["input.requested", "Input request"], ["question.requested", "Question"], ["turn.summary_published", "Summary ready"], ["replay", "Replay"]]);
 function phaseLabel(phase: string): string {
   return ({ starting: "Starting…", synthesizing: "Preparing speech…", speaking: "Speaking", waiting_for_reply_text: "Waiting for reply text…", validating: "Checking thread…", announcing: "Announcing thread…", arming: "Preparing microphone…", listening: "Listening", recognizing: "Recognizing…", submitting: "Sending…", cancelling: "Stopping…", recovering: "Checking submission…", recordingRecovery: "Needs attention", error: "Needs attention" } as Record<string, string>)[phase] ?? phase;
 }

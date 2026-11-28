@@ -1,3 +1,4 @@
+import { turnSummaryExcerpt } from "../support/turn-summary-excerpt.js";
 import { getSessionMessages, type SessionMessage, type SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -588,7 +589,7 @@ describe("Claude context excerpt envelopes", () => {
     const envelope = claudeContextExcerptEnvelope(
       {
         operationId: uuid(1),
-        contextExcerpts: [excerpt, { ...excerpt, id: uuid(99) }],
+        contextExcerpts: [excerpt, turnSummaryExcerpt],
         prompt: "Explain the consequence.",
       },
       markerAuthentication,
@@ -597,7 +598,7 @@ describe("Claude context excerpt envelopes", () => {
       inspectClaudeContextExcerptEnvelope(envelope, markerAuthentication),
     ).toEqual({
       type: "envelope",
-      contextExcerpts: [excerpt, { ...excerpt, id: uuid(99) }],
+      contextExcerpts: [excerpt, turnSummaryExcerpt],
       prompt: "Explain the consequence.",
     });
   });
