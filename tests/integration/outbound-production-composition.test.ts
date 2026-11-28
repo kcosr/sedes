@@ -612,12 +612,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
       await reconnect;
       return start.call(this);
     });
-    const nativeArchive = ThreadNativeArchiveService.prototype.archive;
-    const postcommit = vi.spyOn(ThreadNativeArchiveService.prototype, "archive").mockImplementation(function(this: ThreadNativeArchiveService, scope, ids) {
-      if (ids.includes(idleId)) resumeNormal();
-      return nativeArchive.call(this, scope, ids);
-    });
-    cleanups.push(async () => { resumeNormal(); postcommit.mockRestore(); normal.mockRestore(); });
+    cleanups.push(async () => { resumeNormal(); normal.mockRestore(); });
     await fixture.startMain();
     await fixture.waitFor(async () => (await fixture.snapshot()).executionTargets.some(row => row.id === target && row.available));
 
@@ -632,13 +627,25 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
       const recorded = database.prepare(`SELECT kind FROM codex_runtime_receipts
         WHERE tenant_id = ? AND principal_id = ? AND application_thread_id = ?
           AND state = 'recorded' AND json_extract(outcome_json, '$.status') = 'completed' ORDER BY kind`);
-      expect(recorded.all(scope.tenantId, scope.principalId, idleId)).toEqual([{ kind: "create" }, { kind: "start" }]);
+      const idleReceipts = () => recorded.all(scope.tenantId, scope.principalId, idleId);
+      expect(idleReceipts()).toEqual([{ kind: "create" }, { kind: "start" }]);
+      let receiptsAtCommit: unknown[] | undefined;
+      const nativeArchive = ThreadNativeArchiveService.prototype.archive;
+      const postcommit = vi.spyOn(ThreadNativeArchiveService.prototype, "archive").mockImplementation(function(this: ThreadNativeArchiveService, requestScope, ids) {
+        if (ids.includes(idleId)) {
+          receiptsAtCommit = idleReceipts();
+          resumeNormal();
+        }
+        return nativeArchive.call(this, requestScope, ids);
+      });
+      cleanups.push(async () => { postcommit.mockRestore(); });
       codex.activeGoalThreadId = busyNative;
       const offset = codex.requests.length;
       const success = await fixture.archiveFromSidebar(idleId);
       const receipt = await success.json();
       expect(success.status, JSON.stringify(receipt)).toBe(200);
       expect(receipt).toEqual({ archivedThreadIds: [idleId] });
+      expect(receiptsAtCommit).toEqual([]);
       expect(inventory.getInventory(scope, idleId).inventoryState).toBe("archived");
       expect(obligations.read(scope, idleId)).toBeUndefined();
 
@@ -652,6 +659,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
         expect(probes).toContainEqual(expect.objectContaining({ method: "thread/goal/get", params: { threadId } }));
         expect(probes).not.toContainEqual(expect.objectContaining({ method: "thread/resume", params: expect.objectContaining({ threadId }) }));
       }
+      expect(probes).toContainEqual(expect.objectContaining({ method: "thread/archive", params: { threadId: idleNative } }));
       expect(probes).not.toContainEqual(expect.objectContaining({ method: "thread/archive", params: { threadId: busyNative } }));
       // A prior failed archive left a durable observation. An idle provider
       // on the next attempt clears it through the same sidebar request.
