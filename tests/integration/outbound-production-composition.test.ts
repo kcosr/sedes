@@ -4,6 +4,8 @@ import Database from "better-sqlite3";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { ThreadArchiveObligationRepository } from "../../src/server/db/repositories/thread-archive-obligation-repository.js";
+import { ThreadNativeArchiveService } from "../../src/server/domain/thread-native-archive-service.js";
+import { CodexRuntimeClient } from "../../src/server/backends/codex/runtime/codex-runtime-client.js";
 import { threadArchiveImpactSchema } from "../../src/shared/protocol/api.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
 import { loadOrCreateToolProvenanceKey, deriveSidecarInstallationIdentity } from "../../src/server/security/installation-secret.js";
@@ -597,9 +599,25 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
       await fixture.waitFor(async () => (await summary(id))?.runState === "idle");
       return id;
     };
-    const idleId = await complete("Archive from the sidebar");
     const busyId = await complete("Continue a goal in Codex");
+    const idleId = await complete("Archive from the sidebar");
     await fixture.stopMain();
+    // Leave the final submission's real receipts in their pre-reconnect state.
+    // The ordinary runtime can catch up after the archive commits. The HTTP
+    // request must first verify the native thread and its own SQLite evidence.
+    let resumeNormal!: () => void;
+    const reconnect = new Promise<void>(resolve => { resumeNormal = resolve; });
+    const start = CodexRuntimeClient.prototype.start;
+    const normal = vi.spyOn(CodexRuntimeClient.prototype, "start").mockImplementation(async function(this: CodexRuntimeClient) {
+      await reconnect;
+      return start.call(this);
+    });
+    const nativeArchive = ThreadNativeArchiveService.prototype.archive;
+    const postcommit = vi.spyOn(ThreadNativeArchiveService.prototype, "archive").mockImplementation(function(this: ThreadNativeArchiveService, scope, ids) {
+      if (ids.includes(idleId)) resumeNormal();
+      return nativeArchive.call(this, scope, ids);
+    });
+    cleanups.push(async () => { resumeNormal(); postcommit.mockRestore(); normal.mockRestore(); });
     await fixture.startMain();
     await fixture.waitFor(async () => (await fixture.snapshot()).executionTargets.some(row => row.id === target && row.available));
 
@@ -611,6 +629,10 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
       const obligations = new ThreadArchiveObligationRepository(database);
       const idleNative = bindings.getBinding(scope, idleId)!.backendConversationId;
       const busyNative = bindings.getBinding(scope, busyId)!.backendConversationId;
+      const recorded = database.prepare(`SELECT kind FROM codex_runtime_receipts
+        WHERE tenant_id = ? AND principal_id = ? AND application_thread_id = ?
+          AND state = 'recorded' AND json_extract(outcome_json, '$.status') = 'completed' ORDER BY kind`);
+      expect(recorded.all(scope.tenantId, scope.principalId, idleId)).toEqual([{ kind: "create" }, { kind: "start" }]);
       codex.activeGoalThreadId = busyNative;
       const offset = codex.requests.length;
       const success = await fixture.archiveFromSidebar(idleId);

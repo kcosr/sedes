@@ -196,6 +196,32 @@ describe("durable Codex critical receipt handoff", () => {
     expect(store.reconcileRecordedApplicationState(authority)).toBe(1);
   });
 
+  it("reconciles only the archived thread's recorded native outcomes against existing application proof", () => {
+    const store = setup();
+    applicationState(store);
+    store.database.exec(`INSERT INTO application_threads VALUES ('tenant','principal','sibling','bound','backend','environment');
+      INSERT INTO conversation_bindings VALUES ('tenant','principal','sibling','backend','environment','native-sibling');
+      INSERT INTO submission_completion_observations (tenant_id,owner_principal_id,application_thread_id,operation_id,backend_correlation)
+      VALUES ('tenant','principal','sibling','send','send'), ('tenant','principal','app-thread','send','send');`);
+    store.reserve(authority, reservation);
+    store.recordOutcome(authority, observation);
+    for (const thread of ["sibling", "app-thread"]) {
+      const operationId = `send-${thread}`;
+      store.reserve(authority, { ...reservation, operationId, method: "turn/start",
+        correlation: { applicationThreadId: thread, applicationOperationId: "send", kind: "start" } });
+      store.recordOutcome(authority, { ...observation, operationId, method: "turn/start",
+        receipt: { result: { turn: { id: "native-turn" } }, generation: 1, inboundSequence: 2 } });
+    }
+    expect(store.reconcileRecordedApplicationState({ ...authority, runtimeId: "replacement" }, "app-thread")).toBe(0);
+    expect(store.reconcileRecordedApplicationState(authority, "app-thread")).toBe(2);
+    expect(store.hasPendingForThread(authority.scope, "app-thread")).toBe(false);
+    expect(store.pending(authority)).toMatchObject([{ operationId: "send-sibling", state: "recorded" }]);
+    store.reserve(authority, { ...reservation, operationId: "unconfirmed", method: "turn/start",
+      correlation: { applicationThreadId: "app-thread", applicationOperationId: "pending", kind: "start" } });
+    expect(store.reconcileRecordedApplicationState(authority, "app-thread")).toBe(0);
+    expect(store.hasPendingForThread(authority.scope, "app-thread")).toBe(true);
+  });
+
   it("compacts only positively retired fully reconciled incarnations and permanently fences replay", () => {
     const store = setup({ maximumRecords: 3, maximumRecordsPerRuntime: 2 });
     const proof = { disposition: "confirmed_retired" as const, runtimeId: "incarnation", retirementOperationId: "stop-operation", retiredAt: 10 };

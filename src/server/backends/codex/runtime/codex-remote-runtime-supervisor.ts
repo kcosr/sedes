@@ -160,7 +160,13 @@ export class CodexRemoteRuntimeSupervisor {
             return { outcome: "inconclusive" };
           }
           const authority = { scope: this.#scope, runtimeId, controllerId: String(lease.controllerEpoch) };
-          return await verifyTarget(connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal));
+          const result = await verifyTarget(connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal));
+          if (result.outcome === "released") {
+            // A cold main may already hold both a native success receipt and durable
+            // application acceptance even before the normal controller reconnects.
+            this.input.receipts.reconcileRecordedApplicationState(authority, applicationThreadId);
+          }
+          return result;
         } finally { connection.close(); lease.release(); }
       },
       pendingInitialization: options => this.#connecting ?? (options?.includeScheduledReconnect ? this.#retry?.completion : undefined),

@@ -28,10 +28,11 @@ import { CodexRuntimeClient } from "../../src/server/backends/codex/runtime/code
 import { CODEX_RUNTIME_PROTOCOL_VERSION } from "../../src/server/backends/codex/runtime/codex-runtime-protocol.js";
 import type { SidecarRuntimeChannel } from "../../src/server/sidecar/runtime-channel.js";
 
-it.each(["offline", "missing", "ready", "policy denied", "target grant denied", "target grant changed", "carrier lost after lookup"] as const)(
+it.each(["offline", "missing", "ready", "released", "policy denied", "target grant denied", "target grant changed", "carrier lost after lookup"] as const)(
   "checks a cold target using existing-only host evidence: %s", async condition => {
     const acquire = vi.fn();
     const release = vi.fn();
+    const reconcile = vi.fn(() => 0);
     const acquireExisting = vi.fn(async () => {
       if (condition === "offline") throw new Error("outbound_connector_offline");
       if (condition === "policy denied") throw new Error("backend_policy_denied");
@@ -43,7 +44,7 @@ it.each(["offline", "missing", "ready", "policy denied", "target grant denied", 
       if (condition === "carrier lost after lookup") throw new Error("outbound_disconnected");
       if (condition === "target grant denied") throw new SidecarOperationError("backend_policy_denied");
       if (condition === "target grant changed") throw new SidecarOperationError("backend_inspection_authority_changed");
-      return "busy";
+      return condition === "released" ? "released" : "busy";
     });
     const ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure"), wake = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "wake");
     const supervisor = new CodexRemoteRuntimeSupervisor({
@@ -52,7 +53,7 @@ it.each(["offline", "missing", "ready", "policy denied", "target grant denied", 
         { id: "cp", enabled: true, templateId: "target" } as CodexRuntimeConfiguration["connections"][number],
       ] }, serverRequests: new CodexServerRequestRouter(), receipts: {
         reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [],
-        reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false,
+        reconcileRecordedApplicationState: reconcile, compactRetiredRuntime: () => 0, releaseRejected: () => false,
       },
     });
     const markObserved = vi.fn(), signal = AbortSignal.timeout(1000);
@@ -60,11 +61,13 @@ it.each(["offline", "missing", "ready", "policy denied", "target grant denied", 
       const result = supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "cp",
         threadId: "native", workspace: "/workspace", signal, markObserved });
       if (["carrier lost after lookup", "policy denied", "target grant denied", "target grant changed"].includes(condition)) await expect(result).rejects.toThrow();
-      else await expect(result).resolves.toEqual({ outcome: condition === "ready" ? "busy" : "offline" });
+      else await expect(result).resolves.toEqual({ outcome: condition === "released" ? "released" : condition === "ready" ? "busy" : "offline" });
       expect(markObserved).toHaveBeenCalledTimes(["ready", "carrier lost after lookup", "target grant changed"].includes(condition) ? 1 : 0);
       expect(lookup).toHaveBeenCalledTimes(condition === "offline" || condition === "policy denied" ? 0 : 1);
       if (condition === "ready") expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "retained" }),
         { applicationThreadId: "app", threadId: "native", targetId: "target", workspace: "/workspace" }, signal);
+      if (condition === "released") expect(reconcile).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "retained" }), "app");
+      else expect(reconcile).not.toHaveBeenCalled();
       expect(acquire).not.toHaveBeenCalled();
       expect(ensure).not.toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
