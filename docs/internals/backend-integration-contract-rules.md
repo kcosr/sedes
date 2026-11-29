@@ -288,9 +288,11 @@ Application inventory catch-up is implemented for all compiled backends
 through the shared scoped publication boundary. Backend adapters continue to
 publish normalized changes; they must not create private inventory projections
 or replay policies. The boundary folds validated deltas before fanout and uses
-current checkpoints for large reconnect gaps. Any mutation that changes group
-counts, bounded fork selection, lineage, targets or other multi-entity facts
-must admit an authoritative replacement. Bulk structural hints must be admitted
+current checkpoints for large reconnect gaps. Ordinary group membership transactions
+publish changed assignments and absolute group counts together in commit order.
+This shared path covers all compiled backends. Changes to bounded fork selection,
+lineage, targets, or group counts outside that transaction require an authoritative
+replacement. Bulk structural hints must be admitted
 before per-thread runtime waits. Capture-equivalence tests must cover these
 facts; matching the client reducer alone cannot prove producer completeness.
 
@@ -2575,7 +2577,7 @@ the exact native identity is durably associated with the creating thread and
 before first input. A response proves acceptance; a proved-unsent request may
 be attempted later; a sent request with a lost response remains unresolved and
 must be reconciled from authoritative native title metadata before any retry.
-Client protocol 194 submits Rename with the thread ID in the route and the
+Client protocol 195 submits Rename with the thread ID in the route and the
 mutation ID and new title in the request. The thread mailbox orders fresh
 renames. When a reply is lost, check the original mutation ID and title.
 A different current native title is ambiguous after an external edit.

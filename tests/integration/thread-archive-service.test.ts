@@ -295,7 +295,7 @@ function agentInventory(current: ReturnType<typeof fixture>) {
   );
   const resourceScope = { allowOtherEnvironments: false, allowOtherProjects: false };
   const groupAssignments = new ThreadGroupRepository(current.database);
-  const publishGroups = vi.fn(async () => {});
+  const publishGroups = vi.fn();
   const publishPin = vi.fn(async () => {});
   const service = new AgentThreadInventoryControlService({
     inventory: current.inventory,
@@ -303,7 +303,10 @@ function agentInventory(current: ReturnType<typeof fixture>) {
     lineage: current.lineage,
     archives: current.service,
     groupAssignments,
-    groups: new ThreadGroupService(groupAssignments, { publishAuthoritativeReplacement: publishGroups }),
+    groups: new ThreadGroupService(groupAssignments, {
+      handoffThreadGroupChange: publishGroups,
+      publishAuthoritativeReplacement: vi.fn(),
+    }),
     transitions: new InventoryService(current.inventory, {
       publishMany: () => undefined,
       publishApplicationThread: publishPin,

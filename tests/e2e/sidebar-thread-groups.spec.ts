@@ -4,6 +4,8 @@ import {
   normalizedApplicationSessionSchema,
   normalizedApplicationSnapshotSchema,
   applicationPreferencesSchema,
+  type ApplicationEventEnvelope,
+  type NormalizedApplicationEvent,
   taskMutationResultSchema,
   threadGroupMutationResultSchema,
 } from "../../src/shared/index.js";
@@ -353,6 +355,26 @@ async function chooseThreadGroups(page: Page, sidebar: Locator): Promise<void> {
 }
 
 test("dragging individual threads creates a group and adds to its stack", async ({ page, browserDiagnostics }, testInfo) => {
+  const groupChanges: Extract<NormalizedApplicationEvent, { type: "thread_groups_changed" }>[] = [];
+  // Start each observation at its PATCH. A client that rejects the delta
+  // can still render the correct stack after reopening the application stream.
+  let refreshesSinceGroupPatch: string[] | undefined;
+  const network = await page.context().newCDPSession(page);
+  await network.send("Network.enable");
+  network.on("Network.requestWillBeSent", ({ request }) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === "PATCH" && /^\/api\/threads\/[^/]+\/group$/u.test(path)) {
+      refreshesSinceGroupPatch = [];
+    } else if (path === "/api/application/events") {
+      refreshesSinceGroupPatch?.push("application stream opened");
+    }
+  });
+  network.on("Network.eventSourceMessageReceived", ({ eventName, data }) => {
+    if (eventName !== "application") return;
+    const { event } = JSON.parse(data) as ApplicationEventEnvelope;
+    if (event.type === "snapshot") refreshesSinceGroupPatch?.push("snapshot received");
+    if (event.type === "thread_groups_changed") groupChanges.push(event);
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSedesWorkspace(page);
   // Native discovery titles include the checkout name, so use a unique search marker.
@@ -469,6 +491,10 @@ test("dragging individual threads creates a group and adds to its stack", async 
     const stack = sidebar.locator(`[data-testid="thread-group-stack"][data-group-id="${groupId}"]`);
     await expect(stack).toBeVisible();
     await expect(stack).toHaveAttribute("draggable", "false");
+    await expect.poll(() => groupChanges[0]?.memberships.map(({ threadId }) => threadId).sort())
+      .toEqual([sourceId, targetId].sort());
+    expect(groupChanges[0]?.groups).toMatchObject([{ id: groupId, memberCount: 2 }]);
+    expect(refreshesSinceGroupPatch).toEqual([]);
 
     // A concurrent group change must be visible inside the viewport, including
     // when the application shell clips its contents to the screen height.
@@ -507,13 +533,15 @@ test("dragging individual threads creates a group and adds to its stack", async 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.unroute(assignmentRoute);
     await sidebar.locator(`[data-thread-id="${thirdId}"]`).dragTo(stack);
-    await expect.poll(async () => {
-      const snapshot = await currentSnapshot(page);
-      return snapshot.groups.find(({ id }) => id === groupId)?.memberCount;
-    }).toBe(3);
+    await expect.poll(() => groupChanges[1]).toMatchObject({
+      groups: [{ id: groupId, memberCount: 3 }],
+      memberships: [{ threadId: thirdId, groupId }],
+    });
     await stack.hover();
     const roster = page.getByTestId("thread-group-roster");
     await expect(roster.getByTestId("thread-group-member")).toHaveCount(3);
+    expect(refreshesSinceGroupPatch).toEqual([]);
+    expect((await currentSnapshot(page)).groups.find(({ id }) => id === groupId)?.memberCount).toBe(3);
     await capture(page, testInfo, "thread-drag-group-members.png");
     await message.click();
     await page.setViewportSize({ width: 390, height: 844 });

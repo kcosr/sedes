@@ -16,6 +16,7 @@ import {
   type AssociatedTask,
   type NormalizedApplicationSnapshot,
   type NormalizedApplicationThreadSummary,
+  type ThreadGroupsChangedEvent,
 } from "../../src/shared/index.js";
 import { SEDES_VERSION } from "../../src/shared/version.js";
 
@@ -542,6 +543,70 @@ describe("NormalizedApplicationStore", () => {
     expect(changed).toHaveBeenCalledTimes(4);
   });
 
+  it("installs new group memberships and counts atomically in database order, including on replay", () => {
+    const store = new NormalizedApplicationStore();
+    const oldGroup = { id: hub, name: "😀", revision: 5, memberCount: 1, activeMemberCount: 1 };
+    const nextGroup = { ...oldGroup, id: "00000000-0000-4000-8000-000000000002", name: "\uE000", revision: 0, memberCount: 2, activeMemberCount: 2 };
+    seedStore(store, {
+      ...snapshot(), groups: [oldGroup],
+      threads: [thread({ groupId: oldGroup.id, groupAssignmentRevision: 8 }), thread({ id: "thread-2" }), thread({ id: "thread-3" })],
+    });
+    const before = store.state.snapshot!;
+    const inventory = vi.fn();
+    const summaries = vi.fn();
+    const unrelated = vi.fn();
+    store.subscribe(inventory);
+    store.subscribeThreadSummaryChanges(summaries);
+    store.subscribeWorkpadChanges(unrelated);
+    store.subscribeAutomationChanges(unrelated);
+    const moved = envelope(5, {
+      type: "thread_groups_changed", generation: "application-1",
+      groups: [{ ...oldGroup, memberCount: 0, activeMemberCount: 0 }, nextGroup],
+      memberships: [
+        { threadId: "thread-1", groupId: nextGroup.id, groupAssignmentRevision: 9 },
+        { threadId: "thread-2", groupId: nextGroup.id, groupAssignmentRevision: 1 },
+      ],
+    });
+    expect(store.apply(moved)).toEqual({ kind: "applied" });
+    expect(store.apply(moved)).toEqual({ kind: "ignored" });
+    expect(store.replayCursor).toBe(`${hub}.5`);
+    expect(inventory).toHaveBeenCalledTimes(1);
+    expect(summaries.mock.calls).toEqual([["thread-1"], ["thread-2"]]);
+    expect(unrelated).not.toHaveBeenCalled();
+    const after = store.state.snapshot!;
+    expect(after.groups).toEqual([nextGroup, { ...oldGroup, memberCount: 0, activeMemberCount: 0 }]);
+    expect(after.threads.slice(0, 2)).toEqual([
+      { ...before.threads[0], groupId: nextGroup.id, groupAssignmentRevision: 9 },
+      { ...before.threads[1], groupId: nextGroup.id, groupAssignmentRevision: 1 },
+    ]);
+    expect(after.threads[2]).toBe(before.threads[2]);
+    expect(after.tasks).toBe(before.tasks);
+  });
+
+  it("requires a replacement for a missing base or conflict without installing a partial group update", () => {
+    const group = { id: hub, name: "Group", revision: 5, memberCount: 3, activeMemberCount: 2 };
+    const membership = { threadId: "thread-1", groupId: group.id, groupAssignmentRevision: 3 };
+    const base: ThreadGroupsChangedEvent = {
+      type: "thread_groups_changed", generation: "application-1", groups: [group], memberships: [membership],
+    };
+    for (const event of [
+      { ...base, memberships: [membership, { ...membership, threadId: "missing" }] },
+      { ...base, memberships: [{ ...membership, groupAssignmentRevision: 1 }] },
+      { ...base, memberships: [{ ...membership, groupAssignmentRevision: 2 }] },
+      { ...base, groups: [{ ...group, revision: 4 }] },
+      { ...base, groups: [{ ...group, name: "Different" }] },
+      { ...base, memberships: [{ ...membership, groupId: "00000000-0000-4000-8000-000000000003" }] },
+    ]) {
+      const store = new NormalizedApplicationStore();
+      seedStore(store, { ...snapshot(), groups: [group], threads: [thread({ groupAssignmentRevision: 2 })] });
+      const before = store.state.snapshot;
+      expect(store.apply(envelope(5, event))).toMatchObject({ kind: "resnapshot_required" });
+      expect(store.state.authoritative).toBe(false);
+      expect(store.state.snapshot).toBe(before);
+      expect(store.replayCursor).toBe(`${hub}.4`);
+    }
+  });
+
   it("delivers sequenced Workpad invalidations without replacing inventory", () => {
     const store = new NormalizedApplicationStore();
     seedStore(store);
@@ -988,7 +1053,6 @@ describe("normalized application store incremental events", () => {
     }
     const store = new NormalizedApplicationStore();
     seedStore(store, seeded());
-    const seededBytes = serializedUtf8Bytes(seeded());
     let sequence = 5;
     const apply = (event: ApplicationEventEnvelope["event"]) =>
       store.apply(envelope(sequence++, event));
@@ -1000,6 +1064,20 @@ describe("normalized application store incremental events", () => {
     expect(
       apply({ type: "task_upsert", generation: "application-1", task: tasks[0]! }),
     ).toEqual({ kind: "applied" });
+
+    // The first group, another group separator, a count replacement, and
+    // the thread's nullable group reference all contribute to the same ledger.
+    const group = { id: hub, name: "日本", revision: 0, memberCount: 1, activeMemberCount: 1 };
+    const membership = { threadId: "thread-1", groupId: group.id, groupAssignmentRevision: 1 };
+    expect(apply({ type: "thread_groups_changed", generation: "application-1", groups: [group], memberships: [membership] }))
+      .toEqual({ kind: "applied" });
+    const nextGroup = { ...group, id: "00000000-0000-4000-8000-000000000002", name: "Other" };
+    expect(apply({
+      type: "thread_groups_changed", generation: "application-1",
+      groups: [nextGroup, { ...group, memberCount: 0, activeMemberCount: 0 }],
+      memberships: [{ ...membership, groupId: nextGroup.id, groupAssignmentRevision: 2 }],
+    })).toEqual({ kind: "applied" });
+    const seededBytes = serializedUtf8Bytes(store.state.snapshot);
 
     // An appended entry adds its bytes and one separator.
     const boundaryIndex = tasks.length + 1;

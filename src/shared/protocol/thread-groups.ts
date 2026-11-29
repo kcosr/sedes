@@ -31,6 +31,25 @@ export type NormalizedThreadGroup = z.infer<
   typeof normalizedThreadGroupSchema
 >;
 
+export function threadGroupNameKey(normalizedName: string): string {
+  return normalizedName.toLocaleLowerCase("en-US");
+}
+
+const utf8Encoder = new TextEncoder();
+
+/** SQLite orders the stored name key and ID with its binary UTF-8 collation. */
+export function compareThreadGroups(left: NormalizedThreadGroup, right: NormalizedThreadGroup): number {
+  const leftKey = utf8Encoder.encode(threadGroupNameKey(left.name));
+  const rightKey = utf8Encoder.encode(threadGroupNameKey(right.name));
+  for (let index = 0; index < Math.min(leftKey.length, rightKey.length); index++) {
+    const difference = leftKey[index]! - rightKey[index]!;
+    if (difference !== 0) return difference;
+  }
+  if (leftKey.length !== rightKey.length) return leftKey.length - rightKey.length;
+  if (left.id === right.id) return 0;
+  return left.id < right.id ? -1 : 1;
+}
+
 export const updateThreadGroupAssignmentRequestSchema = z.discriminatedUnion(
   "action",
   [
