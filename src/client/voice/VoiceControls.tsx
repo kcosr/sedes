@@ -411,7 +411,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         }
       }} />
     {/* Beside the card, so choosing Off in the sheet keeps it open even when Off hides the card. */}
-    <VoiceQuickSheet store={store} threads={inventory} open={sheet} onOpenChange={setSheet} closeDrawer={closeDrawer} />
+    <VoiceQuickSheet store={store} threads={threads} open={sheet} onOpenChange={setSheet} closeDrawer={closeDrawer} />
     <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} layer={closeDrawer ? "over-dialog" : "dialog"} />
   </>;
 }

@@ -302,6 +302,29 @@ describe("voice controls card", () => {
     }));
     expect(read).toHaveBeenCalledOnce();
   });
+  it("starts from the quick sheet in the fork selected on the voice bar", async () => {
+    const target = thread("fork", "Selected fork");
+    const applicationStore = {
+      getSnapshot: () => ({ snapshot: { threads }, descendantPages: { root: { descendants: [{ thread: target }] } } }),
+      normalized: { subscribeThreadSummaryChanges: () => () => {} },
+      api: { readThreadSummary: vi.fn().mockResolvedValue(target) },
+    } as unknown as ApplicationClientStore;
+    const native = ready({
+      nextRecordingTarget: { threadId: target.id, threadTitle: target.title.text },
+      recordingRecovery: recordingRecovery({ stage: "admitting", hasUnrecognizedAudio: false,
+        admission: { mutationId: "older-dictation", status: "uncertain", cancelled: false } }),
+    });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    voice.fake.plugin.startManualListen.mockResolvedValue({ ...native, stateRevision: 2 });
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <VoiceControls threads={threads} applicationStore={applicationStore} backgroundWorkCurrent />
+    </VoiceProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open voice controls" }));
+    const sheet = await screen.findByRole("dialog", { name: "Voice" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Start new recording" }));
+    await waitFor(() => expect(voice.fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, threadId: target.id, threadTitle: target.title.text }));
+  });
   it("refreshes a deep-linked voice destination after dismissing the picker", async () => {
     const target = thread("outside", "Older conversation");
     let changed!: (id: string | undefined) => void;
