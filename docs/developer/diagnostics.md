@@ -532,6 +532,24 @@ Full view needs zero historical summary reads. Ten simultaneously visible availa
 turns in cold Summary view fit in one body batch. A live publication carries its text.
 Keep summary text out of diagnostic reports.
 
+The table compares protocol 192 (`f555d4f9c`) with protocol 193 in the same
+Chromium fixture. Each cell shows the earlier and later value. Response and
+checkpoint sizes are decoded JSON bytes. Retained bytes come from the
+inactive-store budget. Display timing measures the first animation frame
+containing the correct DOM. Counts and byte totals repeated across two runs.
+Timings are one sequential sample per revision and varied between runs.
+
+| Thread and view | Summary requests | Summary response bytes | Checkpoint bytes | Retained bytes | First SSE (ms) | First / all displayed (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty, cold Full | 0 → 0 | 0 → 0 | 44,166 → 44,173 | 43,958 → 43,965 | 42 → 49 | 85 / 85 → 118 / 118 |
+| Ten original replies, cold Full | 1 → 0 | 975 → 0 | 57,738 → 57,745 | 57,539 → 57,546 | 38 → 24 | 116 / 116 → 95 / 95 |
+| Ten summaries, cold Full | 1 → 0 | 1,035 → 0 | 57,738 → 58,674 | 57,539 → 58,475 | 29 → 48 | 103 / 103 → 125 / 125 |
+| Ten summaries, cold Summary | 11 → 1 | 2,695 → 1,473 | 57,738 → 58,674 | 57,539 → 59,755 | 27 → 27 | 170 / 190 → 174 / 174 |
+| Ten summaries, warm Summary | 11 → 0 | 2,695 → 0 | 0 → 0 | 57,539 → 59,755 | 66 → 70 | 123 / 135 → 93 / 93 |
+
+The warm reopen resumed with a current cursor. Both runs delivered zero replay
+event bytes in this fixture.
+
 The trace starts at the first accepted in-app navigation, before route
 publication, store retention, and React work. It records navigation source,
 store start or reuse, EventSource creation, response headers, snapshot receipt
