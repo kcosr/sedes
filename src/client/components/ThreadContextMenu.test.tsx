@@ -1148,14 +1148,18 @@ describe("ThreadContextMenu content per thread state", () => {
 
   it("updates the long-press playback action when native voice is toggled", async () => {
     stubTouchDensity();
-    const setMode = await testThreadPlaybackVoice("speak");
-    const sheet = await openTouchSheet(renderMenu(makeThread(), makeStore()));
+    const setMode = await testThreadPlaybackVoice("off");
+    const store = makeStore();
+    const readOverrides = vi.spyOn(store.threadPlayback.api, "readThreadPlaybackOverrides");
+    const sheet = await openTouchSheet(renderMenu(makeThread(), store));
     const action = () => within(sheet).queryByRole("menuitem", { name: "Voice playback…" });
-    expect(action()).toHaveAccessibleDescription("Use default");
-    act(() => setMode("off"));
     expect(action()).toBeNull();
+    expect(readOverrides).not.toHaveBeenCalled();
     act(() => setMode("input"));
     await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(readOverrides).toHaveBeenCalled();
+    act(() => setMode("off"));
+    expect(action()).toBeNull();
   });
 
   it("restores an archived thread’s playback default from its own menu", async () => {

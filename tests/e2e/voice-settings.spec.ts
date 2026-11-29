@@ -36,6 +36,10 @@ async function toggleDeviceVoice(page: Page, enabled: boolean) {
 }
 
 test("web omits device voice from Settings, Quick settings and both thread menus", async ({ page }) => {
+  const playbackRequests: string[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/application/thread-playback") playbackRequests.push(request.url());
+  });
   await openSedesWorkspace(page);
   await createDraftThread(page, "Browser visibility");
   await expectDesktopThreadMenus(page, "Browser visibility", false);
@@ -50,6 +54,7 @@ test("web omits device voice from Settings, Quick settings and both thread menus
   await expect(page.getByTestId("settings-page").and(page.locator('[data-page="voice"]'))).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Voice", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Reset thread overrides…" })).toHaveCount(0);
+  expect(playbackRequests).toEqual([]);
 });
 
 test("thread playback shares overrides between Android and Electron and follows each device's live audio mode", async ({ page, browser }, testInfo) => {
