@@ -308,7 +308,7 @@ it.each([false, true])("wakes a parked provider under the latest saved launch co
     provider: { acquireExisting: vi.fn(), acquire: async () => ({ channel: carrier.mainChannel, controllerEpoch: f.epoch,
       serviceIncarnation: f.services.serviceIncarnation, closed: new Promise<void>(() => {}), release() {} }) },
     receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending,
-      reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: compact, releaseRejected: () => false },
+      reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, compactRetiredRuntime: compact, releaseRejected: () => false },
   });
   try {
     await carrier.start();
@@ -396,7 +396,7 @@ it("reads the applied owned PATH across pending startup edits and changes it onl
     const replacement = new CodexRemoteRuntimeSupervisor({ scope: authority().scope, configuration: desired,
       provider: { acquireExisting: async () => { throw new Error("unused_existing_carrier_admission"); }, acquire: async () => ({ channel: carrier.mainChannel, controllerEpoch: f.epoch, serviceIncarnation: f.services.serviceIncarnation, closed: new Promise<void>(() => {}), release() {} }) },
       serverRequests: new CodexServerRequestRouter(),
-      receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false },
+      receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, compactRetiredRuntime: () => 0, releaseRejected: () => false },
     });
     try {
       expect((await replacement.attachment()).runtimeId).toBe(host.runtimeId);

@@ -756,6 +756,10 @@ durable recovered output on an earlier member.
 
 Codex checks its existing native thread and releases its subscription when
 safe. An inactive, unmaterialized rollout must retain its only in-memory copy.
+When several runtime incarnations can claim the same application operation,
+ordinary and archive reconciliation must establish a unique receipt owner
+before atomically transferring its replay proof. Provider release and receipt
+ownership are independently verified.
 OpenCode checks unresolved local input before probing the existing service.
 Pi SDK, local Claude and Grok release handle-owned resources during ordinary
 retirement. Tool-policy and presentation changes require confirmed release via

@@ -1,3 +1,4 @@
+import { codexReceiptApplicationOperationIndexMigration } from "./migrations/185-codex-receipt-application-operation-index.js";
 import { threadPlaybackMigration } from "./migrations/184-thread-playback.js";
 import { notificationThreadRoutingMigration } from "./migrations/182-notification-thread-routing.js";
 import { turnSummariesMigration } from "./migrations/181-turn-summaries.js";
@@ -382,6 +383,7 @@ export const backendNormalizedMigrations = [
   notificationThreadRoutingMigration,
   notificationInputOriginMigration,
   threadPlaybackMigration,
+  codexReceiptApplicationOperationIndexMigration,
 ] as const;
 
 export type DatabaseMigration = {

@@ -5,6 +5,9 @@ import { ConversationBindingRepository } from "../../src/server/db/repositories/
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { ThreadArchiveObligationRepository } from "../../src/server/db/repositories/thread-archive-obligation-repository.js";
 import { ThreadNativeArchiveService } from "../../src/server/domain/thread-native-archive-service.js";
+import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
+import { CodexRemoteRuntimeSupervisor } from "../../src/server/backends/codex/runtime/codex-remote-runtime-supervisor.js";
+import { CodexRuntimeReceiptStore } from "../../src/server/backends/codex/runtime/codex-runtime-receipt-store.js";
 import { CodexRuntimeClient } from "../../src/server/backends/codex/runtime/codex-runtime-client.js";
 import { threadArchiveImpactSchema } from "../../src/shared/protocol/api.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
@@ -674,6 +677,127 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     } finally { database.close(); }
   }, 120_000);
 
+  it("recovers an old Codex start only for the released thread with matching application evidence", async () => {
+    const fixture = await OutboundFixture.create();
+    cleanups.push(() => fixture.close());
+    await fixture.startBusyHost("outbound");
+    const ensure = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "ensure");
+    cleanups.push(async () => { ensure.mockRestore(); });
+    const target = await fixture.addCodexBackend();
+    const workspace = await fixture.json("/api/workspaces/open", "POST", { path: fixture.workspace, environmentId: fixture.environmentId,
+      project: { kind: "new", name: "Historical starts" } }) as { id: string };
+    const complete = async (title: string) => {
+      const id = await fixture.submit(workspace.id, target, title);
+      fixture.codex!.completeTurn();
+      await fixture.waitFor(async () => (await fixture.snapshot()).threads.some(thread => thread.id === id && thread.runState === "idle"));
+      return id;
+    };
+    const externalId = await complete("Archive before the replacement runtime starts");
+    const registeredId = await complete("Archive after the replacement runtime starts");
+    const runtimeA = await ensure.mock.results[0]!.value;
+    const database = new Database(path.join(fixture.stateDirectory, "overlay.sqlite"));
+    cleanups.push(async () => { database.close(); });
+    expect(database.pragma("foreign_keys", { simple: true })).toBe(1);
+    const scope = new SingleUserIdentityProvider(database).getScope();
+    const binding = new ConversationBindingRepository(database).getBinding(scope, externalId)!;
+    const authorityScope = { ...scope, executionEnvironmentId: binding.executionEnvironmentId, backendInstanceId: binding.backendInstanceId };
+    const receipts = new CodexRuntimeReceiptStore(database);
+    const observations = new SubmissionCompletionRepository(database);
+    const inventory = new InventoryRepository(database);
+    const obligations = new ThreadArchiveObligationRepository(database);
+    const start = (runtimeId: string, applicationThreadId: string) => {
+      const authority = { scope: authorityScope, runtimeId };
+      const applicationOperationId = randomUUID(), operationId = randomUUID(), nativeTurnId = randomUUID();
+      const reservation = { operationId, method: "turn/start", requestFingerprint: "a".repeat(64),
+        correlation: { kind: "start" as const, applicationThreadId, applicationOperationId } };
+      receipts.reserve(authority, reservation);
+      receipts.recordOutcome(authority, { method: reservation.method, operationId, status: "completed",
+        receipt: { generation: 1, inboundSequence: 2, result: { turn: { id: nativeTurnId } } } });
+      return {
+        accept(completed: boolean) {
+          observations.recordAccepted(scope, applicationThreadId, { operationId: applicationOperationId, backendCorrelation: applicationOperationId, acceptedAt: Date.now() });
+          if (completed) observations.observeCompletion(scope, applicationThreadId, applicationOperationId, {
+            completionIdentity: nativeTurnId, observedAt: Date.now(), createAttention: false,
+            finalized: { applicationTurnId: randomUUID(), outcome: "completed", result: { text: "Done" }, classifiedResult: null },
+          });
+        },
+        replay: () => receipts.reserve(authority, { ...reservation, operationId: randomUUID() }),
+        operationId,
+      };
+    };
+    receipts.reconcileRecordedApplicationState({ scope: authorityScope, runtimeId: runtimeA });
+    const external = start(runtimeA, externalId);
+    const sibling = start(runtimeA, registeredId);
+    const missing = start(runtimeA, registeredId);
+    // Retire the original service while Sedes still only has the native half
+    // of these receipts. Its external Codex endpoint survives the replacement.
+    await fixture.stopMain();
+    await fixture.stopSidecar();
+    external.accept(false);
+    sibling.accept(true);
+
+    // A cold controller can inspect the operator's endpoint before its usual
+    // background attachment has started. Schedule that startup at local commit.
+    const startSupervisor = CodexRemoteRuntimeSupervisor.prototype.start;
+    let startColdSupervisor!: () => Promise<void>;
+    const deferredStart = vi.spyOn(CodexRemoteRuntimeSupervisor.prototype, "start").mockImplementation(async function(this: CodexRemoteRuntimeSupervisor) {
+      startColdSupervisor = () => startSupervisor.call(this);
+    });
+    cleanups.push(async () => { deferredStart.mockRestore(); });
+    const externalProbe = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "inspectUnregisteredExternalArchive");
+    const registeredProbe = vi.spyOn(CodexSidecarRuntimeConnection.prototype, "prepareThreadArchive");
+    const archiveNative = ThreadNativeArchiveService.prototype.archive;
+    const postcommit = vi.spyOn(ThreadNativeArchiveService.prototype, "archive").mockImplementation(async function(this: ThreadNativeArchiveService, requestScope, ids) {
+      if (ids.includes(externalId)) await startColdSupervisor();
+      return archiveNative.call(this, requestScope, ids);
+    });
+    cleanups.push(async () => { externalProbe.mockRestore(); registeredProbe.mockRestore(); postcommit.mockRestore(); });
+    await fixture.startMain();
+    await fixture.waitFor(async () => deferredStart.mock.calls.length > 0 &&
+      (await fixture.snapshot()).environments.some(environment => environment.id === fixture.environmentId && environment.available));
+    const configuration = await fixture.configuration();
+    const environment = configuration.runtimes.find(row => row.resourceId === fixture.environmentId)!;
+    if (environment.connectionState !== "connected") {
+      await fixture.json("/api/configuration/lifecycle", "POST", { mutationId: randomUUID(), resourceKind: "environment",
+        resourceId: fixture.environmentId, action: "connect", expectedRevision: configuration.revision,
+        expectedIncarnation: environment.incarnation, impactToken: null });
+    }
+    const externalArchive = await fixture.archiveFromSidebar(externalId);
+    expect(await externalArchive.json()).toEqual({ archivedThreadIds: [externalId] });
+    expect(externalArchive.status).toBe(200);
+    expect(externalProbe.mock.calls.map(([, , nativeId]) => nativeId)).toEqual([binding.backendConversationId]);
+    expect(external.replay()).toMatchObject({ state: "reconciled", operationId: external.operationId });
+    expect(sibling.replay()).toMatchObject({ state: "recorded", operationId: sibling.operationId });
+
+    await fixture.waitFor(async () => ensure.mock.calls.length >= 2);
+    const runtimeB = await ensure.mock.results[1]!.value;
+    expect(runtimeB).not.toBe(runtimeA);
+    const replacement = start(runtimeB, registeredId);
+    replacement.accept(true);
+    receipts.reconcileRecordedApplicationState({ scope: authorityScope, runtimeId: runtimeB });
+    const replacementProof = replacement.replay();
+    expect(replacementProof).toMatchObject({ state: "reconciled", operationId: replacement.operationId });
+    expect(sibling.replay().state).toBe("recorded");
+    const refused = await fixture.archiveFromSidebar(registeredId);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: { code: "invalid_transition", retryable: true } });
+    expect(inventory.getInventory(scope, registeredId).inventoryState).toBe("active");
+    expect(obligations.read(scope, registeredId)).toBeUndefined();
+    expect(missing.replay().state).toBe("recorded");
+
+    missing.accept(true);
+    const recovered = await fixture.archiveFromSidebar(registeredId);
+    expect(await recovered.json()).toEqual({ archivedThreadIds: [registeredId] });
+    expect(recovered.status).toBe(200);
+    expect(registeredProbe.mock.calls.map(([authority]) => authority.runtimeId)).toEqual([runtimeB, runtimeB]);
+    expect(inventory.getInventory(scope, registeredId).inventoryState).toBe("archived");
+    expect(obligations.read(scope, registeredId)).toBeUndefined();
+    expect(missing.replay()).toMatchObject({ state: "reconciled", operationId: missing.operationId });
+    expect(replacement.replay()).toEqual(replacementProof);
+    expect(receipts.pending({ scope: authorityScope, runtimeId: runtimeA })).toEqual([]);
+    expect(database.prepare("SELECT 1 FROM codex_retired_runtime_receipt_fences WHERE runtime_id = ?").get(runtimeA)).toBeUndefined();
+  }, 120_000);
+
   it("shows Codex turns that ran or ended while main was down without a client opening their threads", async () => {
     const fixture = await OutboundFixture.create("offline");
     cleanups.push(() => fixture.close());
@@ -1021,6 +1145,25 @@ else process.exit(64);
     while (Date.now() < deadline) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, pollMilliseconds)); }
     throw new Error(`outbound_fixture_timeout\n${this.logs}\nThread SSE: ${this.threadStreamDiagnostics.join("\n")}\nThread stream errors: ${this.threadStreamErrors.join("\n")}\nCodex:${JSON.stringify(this.codex?.requests.slice(-32).map(request => request.method))} Errors:${this.codex?.errors.map(String).join(", ")}\nService:${JSON.stringify(await this.serviceStatus())}\nSnapshot:${JSON.stringify(await this.snapshot())}\n${JSON.stringify(await this.configuration())}`);
   }
+  async stopSidecar() {
+    const scope = this.serviceScope;
+    if (!scope) return;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const status = await this.serviceStatus();
+      if (!status || status.state === "stopped") return;
+      const stream = sidecarSocketByteStream(connect(persistentSidecarPaths(this.hostHome, process.getuid!(), scope).endpointPath));
+      try {
+        const requestId = randomUUID();
+        await writeSidecarManagementRecord(stream, { managementVersion: 1, requestId, scope, operation: "stop",
+          expectedServiceIncarnation: status.serviceIncarnation, controllerEpoch: status.controllerEpoch,
+          expectedConfiguration: status.desiredConfiguration, expectedResourcesFingerprint: status.resourcesFingerprint, force: true });
+        const response = await readSidecarManagementRecord(stream, sidecarManagementResponseSchema, AbortSignal.timeout(5_000));
+        if (response.value.outcome === "ok") return;
+        if (response.value.outcome !== "error" || response.value.code !== "sidecar_service_confirmation_stale" || attempt === 19) throw new Error(`fixture_stop_failed:${JSON.stringify(response.value)}`);
+      } finally { await stream.close("fixture_stop"); }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
   async close() {
     const failures: unknown[] = [];
     const attempt = async (step: () => Promise<unknown>) => {
@@ -1037,25 +1180,7 @@ else process.exit(64);
     await attempt(() => this.stopConnector());
     await attempt(() => this.stopMain());
     const scope = this.serviceScope;
-    if (scope) await attempt(async () => {
-      for (let attempt = 0; attempt < 20; attempt++) {
-      const status = await this.serviceStatus();
-      if (!status || status.state === "stopped") break;
-      {
-        const stream = sidecarSocketByteStream(connect(persistentSidecarPaths(this.hostHome, process.getuid!(), scope).endpointPath));
-        try {
-          const requestId = randomUUID();
-          await writeSidecarManagementRecord(stream, { managementVersion: 1, requestId, scope, operation: "stop",
-            expectedServiceIncarnation: status.serviceIncarnation, controllerEpoch: status.controllerEpoch,
-            expectedConfiguration: status.desiredConfiguration, expectedResourcesFingerprint: status.resourcesFingerprint, force: true });
-          const response = await readSidecarManagementRecord(stream, sidecarManagementResponseSchema, AbortSignal.timeout(5_000));
-          if (response.value.outcome === "ok") break;
-          if (response.value.outcome !== "error" || response.value.code !== "sidecar_service_confirmation_stale" || attempt === 19) throw new Error(`fixture_stop_failed:${JSON.stringify(response.value)}`);
-        } finally { await stream.close("fixture_cleanup"); }
-      }
-      await new Promise(resolve => setTimeout(resolve, 50));
-      }
-    });
+    await attempt(() => this.stopSidecar());
     // A failed, unconfirmed, or never-attempted stop (the binding may not have
     // been written yet) must not leave the detached `sedes service daemon`
     // running with ppid 1: every fixture process runs from this directory.

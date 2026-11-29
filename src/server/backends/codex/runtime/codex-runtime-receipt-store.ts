@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import { CodexSpeedPublicationRepository } from "../codex-speed-publication-repository.js";
@@ -16,6 +17,7 @@ const correlationSchema = z.strictObject({
 const methodForKind = { create: "thread/start", fork: "thread/fork", start: "turn/start", steer: "turn/steer", speed: "turn/settings/update" } as const;
 export type CodexRuntimeReceiptCorrelation = z.infer<typeof correlationSchema>;
 export type CodexRuntimeReceiptAuthority = Readonly<{ scope: ProviderTransportScope; runtimeId: string }>;
+type ReleasedThread = Readonly<{ applicationThreadId: string; nativeThreadId: string; connectionProfileId: string }>;
 export type CodexRuntimeReceiptRetirementProof = Readonly<{
   disposition: "confirmed_retired";
   runtimeId: string;
@@ -65,18 +67,28 @@ export interface CodexRuntimeReceiptSink {
   compactRetiredRuntime(authority: CodexRuntimeReceiptAuthority, proof: CodexRuntimeReceiptRetirementProof): number;
   pending(authority: CodexRuntimeReceiptAuthority): readonly CodexRuntimeReceipt[];
   reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority, archiveThreadId?: string): number;
+  reconcileReleasedThread(scope: ProviderTransportScope, target: ReleasedThread, currentRuntimeId?: string): boolean;
 }
 
 const authoritySchema = z.strictObject({
   tenantId: id, principalId: id, executionEnvironmentId: id, backendInstanceId: id,
 });
-function key(authority: CodexRuntimeReceiptAuthority): string[] {
-  const scope = authoritySchema.parse(authority.scope);
-  return [scope.tenantId, scope.principalId, scope.executionEnvironmentId,
-    scope.backendInstanceId, id.parse(authority.runtimeId)];
+function scopeKey(input: ProviderTransportScope): string[] {
+  const scope = authoritySchema.parse(input);
+  return [scope.tenantId, scope.principalId, scope.executionEnvironmentId, scope.backendInstanceId];
 }
-const where = `tenant_id = ? AND principal_id = ? AND execution_environment_id = ?
-  AND backend_instance_id = ? AND runtime_id = ?`;
+function key(authority: CodexRuntimeReceiptAuthority): string[] {
+  return [...scopeKey(authority.scope), id.parse(authority.runtimeId)];
+}
+const whereScope = `tenant_id = ? AND principal_id = ? AND execution_environment_id = ? AND backend_instance_id = ?`;
+const where = `${whereScope} AND runtime_id = ?`;
+// The application's proof slot is unique across every backend, environment and runtime.
+const competingSubmission = `SELECT 1 FROM codex_runtime_receipts AS contender
+  WHERE contender.tenant_id = candidate.tenant_id AND contender.principal_id = candidate.principal_id
+    AND contender.application_thread_id = candidate.application_thread_id
+    AND contender.application_operation_id = candidate.application_operation_id AND contender.kind = candidate.kind
+    AND (contender.execution_environment_id, contender.backend_instance_id, contender.runtime_id, contender.operation_id)
+      != (candidate.execution_environment_id, candidate.backend_instance_id, candidate.runtime_id, candidate.operation_id)`;
 const columns = `operation_id AS operationId, method, request_fingerprint AS requestFingerprint,
   application_operation_id AS applicationOperationId, application_thread_id AS applicationThreadId,
   kind, native_generation AS nativeGeneration, state, outcome_json AS outcomeJson, outcome_fingerprint AS outcomeFingerprint`;
@@ -225,51 +237,69 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
   }
 
   pending(authority: CodexRuntimeReceiptAuthority, threadId?: string): readonly CodexRuntimeReceipt[] {
+    return this.#pendingRows(authority, threadId).map(receipt);
+  }
+
+  #pendingRows(authority: CodexRuntimeReceiptAuthority, threadId?: string): Row[] {
     const target = threadId === undefined ? [] : [id.parse(threadId)];
-    return (this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts WHERE ${where}
+    return this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts WHERE ${where}
       ${target.length ? "AND application_thread_id = ?" : ""} AND state != 'reconciled' ORDER BY operation_id`)
-      .all(...key(authority), ...target) as Row[]).map(receipt);
+      .all(...key(authority), ...target) as Row[];
+  }
+
+  #binding(scope: ProviderTransportScope, threadId: string): Pick<ReleasedThread, "nativeThreadId" | "connectionProfileId"> | undefined {
+    return this.database.prepare(`SELECT binding.backend_conversation_id AS nativeThreadId,
+        binding.connection_profile_id AS connectionProfileId
+      FROM conversation_bindings AS binding JOIN application_threads AS thread
+        ON thread.tenant_id = binding.tenant_id AND thread.owner_principal_id = binding.owner_principal_id
+        AND thread.id = binding.application_thread_id AND thread.backing_state = 'bound'
+        AND thread.backend_instance_id = binding.backend_instance_id
+        AND thread.environment_id = binding.execution_environment_id
+        AND thread.connection_profile_id = binding.connection_profile_id
+      WHERE binding.tenant_id = ? AND binding.owner_principal_id = ? AND binding.execution_environment_id = ?
+        AND binding.backend_instance_id = ? AND binding.application_thread_id = ?`)
+      .get(...scopeKey(scope), id.parse(threadId)) as Pick<ReleasedThread, "nativeThreadId" | "connectionProfileId"> | undefined;
+  }
+
+  /** A released native inspection applies to precisely this binding. Historical
+   * starts are settled locally under their own runtime IDs. The coordinator
+   * still checks for any remaining durable work before committing Archive. */
+  reconcileReleasedThread(scope: ProviderTransportScope, target: ReleasedThread, currentRuntimeId?: string): boolean {
+    return this.database.transaction(() => {
+      const binding = this.#binding(scope, target.applicationThreadId);
+      if (!binding || binding.nativeThreadId !== target.nativeThreadId || binding.connectionProfileId !== target.connectionProfileId) return false;
+      if (currentRuntimeId !== undefined) {
+        this.reconcileRecordedApplicationState({ scope, runtimeId: currentRuntimeId }, target.applicationThreadId);
+      }
+      const rows = this.database.prepare(`SELECT ${columns}, runtime_id AS runtimeId FROM codex_runtime_receipts
+        WHERE ${whereScope} AND application_thread_id = ? AND state = 'recorded' AND kind = 'start' AND method = 'turn/start'
+          AND runtime_id IS NOT ?`)
+        .all(...scopeKey(scope), target.applicationThreadId, currentRuntimeId ?? null) as (Row & { runtimeId: string })[];
+      for (const { runtimeId, ...row } of rows) this.#transferApplicationProof({ scope, runtimeId }, row);
+      return true;
+    }).immediate();
   }
 
   /** Observe committed application acceptance; never synthesize it from provider
    * success. Native history can still be unavailable while a receipt is pending.
    * Codex completionCorrelation is the exact application operation identity. */
   reconcileRecordedApplicationState(authority: CodexRuntimeReceiptAuthority, archiveThreadId?: string): number {
-    key(authority);
     return this.database.transaction(() => {
       let reconciled = 0;
-      for (const value of this.pending(authority, archiveThreadId)) {
-        if (value.correlation.kind === "speed") {
-          const row = this.#row(key(authority), value.operationId);
-          if (row && this.#refineSpeed(authority, row, archiveThreadId === undefined)) { this.reconcile(authority, value.operationId, () => {}); reconciled++; }
+      for (const row of this.#pendingRows(authority, archiveThreadId)) {
+        if (row.state !== "recorded") continue;
+        if (row.kind === "start" || row.kind === "steer") {
+          if (this.#transferApplicationProof(authority, row)) reconciled++;
           continue;
         }
-        if (value.outcome?.status !== "completed") continue;
-        const { scope } = authority;
-        const binding = this.database.prepare(`SELECT binding.backend_conversation_id AS nativeThreadId
-          FROM conversation_bindings AS binding JOIN application_threads AS thread
-            ON thread.tenant_id = binding.tenant_id AND thread.owner_principal_id = binding.owner_principal_id
-            AND thread.id = binding.application_thread_id AND thread.backing_state = 'bound'
-            AND thread.backend_instance_id = binding.backend_instance_id
-            AND thread.environment_id = binding.execution_environment_id
-          WHERE binding.tenant_id = ? AND binding.owner_principal_id = ?
-            AND binding.execution_environment_id = ? AND binding.backend_instance_id = ?
-            AND binding.application_thread_id = ?`)
-          .get(scope.tenantId, scope.principalId, scope.executionEnvironmentId, scope.backendInstanceId,
-            value.correlation.applicationThreadId) as { nativeThreadId: string } | undefined;
-        if (!binding) continue;
-        let accepted = false;
-        if (value.correlation.kind === "create" || value.correlation.kind === "fork") {
-          accepted = binding.nativeThreadId === value.outcome.nativeThreadId;
+        if (row.kind === "speed") {
+          if (!this.#refineSpeed(authority, row, archiveThreadId === undefined)) continue;
         } else {
-          accepted = !!this.database.prepare(`SELECT 1 FROM submission_completion_observations
-            WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
-              AND operation_id = ? AND backend_correlation = ?`)
-            .get(scope.tenantId, scope.principalId, value.correlation.applicationThreadId,
-              value.correlation.applicationOperationId, value.correlation.applicationOperationId);
+          const { outcome } = receipt(row);
+          if (outcome?.status !== "completed" || !outcome.nativeThreadId ||
+              this.#binding(authority.scope, row.applicationThreadId)?.nativeThreadId !== outcome.nativeThreadId) continue;
         }
-        if (!accepted) continue;
-        this.reconcile(authority, value.operationId, () => {});
+        this.reconcile(authority, row.operationId, () => {});
         reconciled++;
       }
       this.#compactApplicationReceipts(authority, archiveThreadId);
@@ -292,7 +322,11 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
       if (fences.count >= (this.limits.maximumRetiredRuntimes ?? 4_096)) {
         throw new Error("codex_runtime_receipt_retirement_capacity_exhausted");
       }
-      const removed = this.database.prepare(`DELETE FROM codex_runtime_receipts WHERE ${where}`).run(...scope).changes;
+      // Older builds could leave a reconciled submission in the ledger. Its
+      // identity still matters if an outstanding row claims the same proof.
+      const removed = this.database.prepare(`DELETE FROM codex_runtime_receipts AS candidate WHERE ${where}
+        AND (kind NOT IN ('start', 'steer') OR NOT EXISTS (${competingSubmission} AND contender.state != 'reconciled'))`)
+        .run(...scope).changes;
       const total = this.database.prepare("SELECT count(*) AS count FROM codex_runtime_receipts").get() as { count: number };
       if (total.count + fences.count >= this.limits.maximumRecords) throw new Error("codex_runtime_receipt_capacity_exhausted");
       this.database.prepare(`INSERT INTO codex_retired_runtime_receipt_fences
@@ -435,31 +469,53 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
    * Unresolved rows and rows without an authoritative application owner stay. */
   #compactApplicationReceipts(authority: CodexRuntimeReceiptAuthority, threadId?: string): void {
     const target = threadId === undefined ? [] : [id.parse(threadId)];
-    const rows = this.database.prepare(`SELECT ${columns}, tenant_id AS tenantId, principal_id AS principalId,
-      execution_environment_id AS executionEnvironmentId, backend_instance_id AS backendInstanceId,
-      runtime_id AS runtimeId FROM codex_runtime_receipts WHERE ${where} ${target.length ? "AND application_thread_id = ?" : ""}
-      AND state = 'reconciled'`).all(...key(authority), ...target) as
-      (Row & { tenantId: string; principalId: string; executionEnvironmentId: string; backendInstanceId: string; runtimeId: string })[];
-    for (const row of rows) {
-      const creation = row.kind === "create" || row.kind === "fork";
-      const table = row.kind === "speed" ? "codex_speed_publications" : creation ? "conversation_creation_attempts" : "submission_completion_observations";
-      const operation = creation || row.kind === "speed" ? "mutation_id" : "operation_id";
-      const accepted = row.kind === "speed" ? "phase = 'settled'" : creation ? "phase = 'bound' AND execution_environment_id = ? AND backend_instance_id = ?" : "backend_correlation = ?";
-      const acceptance = row.kind === "speed" ? [] : creation ? [row.executionEnvironmentId, row.backendInstanceId] : [row.applicationOperationId];
-      const predicate = `tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND ${operation} = ? AND ${accepted}`;
-      const args = [row.tenantId, row.principalId, row.applicationThreadId, row.applicationOperationId, ...acceptance];
-      const owner = this.database.prepare(`SELECT codex_runtime_receipts_json AS proofs FROM ${table} WHERE ${predicate}`)
-        .get(...args) as { proofs: string } | undefined;
-      if (!owner) continue;
-      const proofs = JSON.parse(owner.proofs) as Record<string, unknown>;
-      const { tenantId, principalId, ...proof } = row;
-      if (proofs[row.kind] && JSON.stringify(proofs[row.kind]) !== JSON.stringify(proof)) continue;
-      proofs[row.kind] = proof;
-      this.database.prepare(`UPDATE ${table} SET codex_runtime_receipts_json = ? WHERE ${predicate}`)
-        .run(JSON.stringify(proofs), ...args);
-      this.database.prepare(`DELETE FROM codex_runtime_receipts WHERE ${where} AND operation_id = ?`)
-        .run(tenantId, principalId, row.executionEnvironmentId, row.backendInstanceId, row.runtimeId, row.operationId);
+    const rows = this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts WHERE ${where}
+      ${target.length ? "AND application_thread_id = ?" : ""} AND state = 'reconciled'`)
+      .all(...key(authority), ...target) as Row[];
+    for (const row of rows) this.#transferApplicationProof(authority, row);
+  }
+
+  /** The caller holds an immediate transaction. A submission can consume its
+   * single application proof slot only when its own claim is unambiguous. */
+  #transferApplicationProof(authority: CodexRuntimeReceiptAuthority, row: Row): boolean {
+    const { tenantId, principalId, executionEnvironmentId, backendInstanceId } = authority.scope;
+    const ledgerKey = [...key(authority), row.operationId];
+    if (row.kind === "start" || row.kind === "steer") {
+      if (row.method !== methodForKind[row.kind]) return false;
+      if (row.state === "recorded") {
+        if (!row.outcomeJson || digest(row.outcomeJson) !== row.outcomeFingerprint) return false;
+        const outcome = outcomeSchema.safeParse(JSON.parse(row.outcomeJson));
+        if (!outcome.success || outcome.data.status !== "completed" || !outcome.data.nativeTurnId) return false;
+      }
+      if (!this.#binding(authority.scope, row.applicationThreadId)) return false;
+      const competitor = this.database.prepare(`SELECT 1 FROM codex_runtime_receipts AS candidate
+        WHERE ${where} AND operation_id = ? AND EXISTS (${competingSubmission})`).get(...ledgerKey);
+      if (competitor) return false;
     }
+    const creation = row.kind === "create" || row.kind === "fork";
+    const table = row.kind === "speed" ? "codex_speed_publications" : creation ? "conversation_creation_attempts" : "submission_completion_observations";
+    const operation = creation || row.kind === "speed" ? "mutation_id" : "operation_id";
+    const accepted = row.kind === "speed" ? "phase = 'settled'" : creation ? "phase = 'bound' AND execution_environment_id = ? AND backend_instance_id = ?" : "backend_correlation = ?";
+    const acceptance = row.kind === "speed" ? [] : creation ? [executionEnvironmentId, backendInstanceId] : [row.applicationOperationId];
+    const predicate = `tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND ${operation} = ? AND ${accepted}`;
+    const args = [tenantId, principalId, row.applicationThreadId, row.applicationOperationId, ...acceptance];
+    const owner = this.database.prepare(`SELECT codex_runtime_receipts_json AS proofs FROM ${table} WHERE ${predicate}`)
+      .get(...args) as { proofs: string } | undefined;
+    if (!owner) return false;
+    const proofs = JSON.parse(owner.proofs) as Record<string, unknown>;
+    const proof = { ...row, state: "reconciled", outcomeJson: null, executionEnvironmentId, backendInstanceId, runtimeId: authority.runtimeId };
+    if (Object.hasOwn(proofs, row.kind)) {
+      if (!isDeepStrictEqual(proofs[row.kind], proof)) return false;
+    } else {
+      proofs[row.kind] = proof;
+      const updated = this.database.prepare(`UPDATE ${table} SET codex_runtime_receipts_json = ? WHERE ${predicate}`)
+        .run(JSON.stringify(proofs), ...args);
+      if (updated.changes !== 1) throw new Error("codex_runtime_receipt_proof_write_failed");
+    }
+    const removed = this.database.prepare(`DELETE FROM codex_runtime_receipts WHERE ${where} AND operation_id = ? AND state = ?`)
+      .run(...ledgerKey, row.state);
+    if (removed.changes !== 1) throw new Error("codex_runtime_receipt_proof_transfer_failed");
+    return true;
   }
 
   #row(scope: readonly string[], operationId: string): Row | undefined {

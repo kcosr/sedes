@@ -89,7 +89,7 @@ it("limits remote archive to B while a native mutation on A is awaiting its repl
   }
 });
 
-const sink: CodexRuntimeReceiptSink = { reserve: () => { throw new Error("not used"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, releaseRejected: () => false, compactRetiredRuntime: () => 0 };
+const sink: CodexRuntimeReceiptSink = { reserve: () => { throw new Error("not used"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, releaseRejected: () => false, compactRetiredRuntime: () => 0 };
 
 describe("persistent Codex runtime ownership", () => {
   it("preserves an approval's wake identity across controller reconnect and distinguishes a fresh provider request", async () => {

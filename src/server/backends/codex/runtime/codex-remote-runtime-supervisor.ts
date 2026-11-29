@@ -41,6 +41,7 @@ export class CodexRemoteRuntimeSupervisor {
   #retry: { timer: ReturnType<typeof setTimeout>; completion: Promise<void>; settle(): void } | undefined;
   #subscriptions: (() => void)[] = [];
   #attachmentAttempt = 0;
+  #confirmedStops = 0;
   constructor(readonly input: {
     scope: ProviderTransportScope; provider: SidecarRuntimeProvider;
     configuration: CodexRuntimeConfiguration;
@@ -50,29 +51,28 @@ export class CodexRemoteRuntimeSupervisor {
   }) {
     this.#scope = input.scope;
     this.#lookupConfiguration = input.configuration;
+    const stopRuntime: BackendRuntimeAdministration["stop"] = async ({ expectedRevision, force }) => {
+      const attachment = await this.attachment();
+      const authority = { scope: this.#scope, runtimeId: attachment.runtimeId, controllerId: String(attachment.controllerEpoch) };
+      const retirementOperationId = randomUUID();
+      await this.#connection!.stop(authority, expectedRevision, force);
+      this.#confirmedStops++;
+      this.input.receipts.reconcileRecordedApplicationState(authority);
+      if (this.input.receipts.pending(authority).length === 0) this.input.receipts.compactRetiredRuntime(authority, {
+        disposition: "confirmed_retired", runtimeId: attachment.runtimeId, retirementOperationId, retiredAt: Date.now(),
+      });
+    };
     this.administration = {
       inspect: async () => {
         const attachment = await this.attachment();
         return await this.#connection!.inspect({ scope: this.#scope, runtimeId: attachment.runtimeId, controllerId: String(attachment.controllerEpoch) });
       },
-      stop: async ({ expectedRevision, force }) => {
-        const attachment = await this.attachment();
-        const authority = { scope: this.#scope, runtimeId: attachment.runtimeId, controllerId: String(attachment.controllerEpoch) };
-        const retirementOperationId = randomUUID();
-        await this.#connection!.stop(authority, expectedRevision, force);
-        if (this.input.receipts.pending(authority).length === 0) this.input.receipts.compactRetiredRuntime(authority, {
-          disposition: "confirmed_retired", runtimeId: attachment.runtimeId, retirementOperationId, retiredAt: Date.now(),
-        });
+      stop: async options => {
+        await stopRuntime(options);
         await this.close();
       },
-      restart: async ({ expectedRevision, force }) => {
-        const attachment = await this.attachment();
-        const authority = { scope: this.#scope, runtimeId: attachment.runtimeId, controllerId: String(attachment.controllerEpoch) };
-        const retirementOperationId = randomUUID();
-        await this.#connection!.stop(authority, expectedRevision, force);
-        if (this.input.receipts.pending(authority).length === 0) this.input.receipts.compactRetiredRuntime(authority, {
-          disposition: "confirmed_retired", runtimeId: attachment.runtimeId, retirementOperationId, retiredAt: Date.now(),
-        });
+      restart: async options => {
+        await stopRuntime(options);
         const remote = this.#remote;
         this.#discardAttachment("operator_restart");
         // Closing also clears client timers and listeners on a reused carrier.
@@ -108,6 +108,7 @@ export class CodexRemoteRuntimeSupervisor {
       inspectExistingArchive: async ({ applicationThreadId, connectionProfileId, threadId, workspace, signal, markObserved }) => {
         signal.throwIfAborted();
         const lookupConfiguration = this.#lookupConfiguration;
+        const confirmedStops = this.#confirmedStops;
         // The registered owner's launch configuration may predate newly
         // installed profiles. The module exposes the current scoped roster.
         const findTarget = (profiles: CodexRuntimeConfiguration["connections"]) => profiles.find(profile =>
@@ -116,7 +117,8 @@ export class CodexRemoteRuntimeSupervisor {
           profile.backendInstanceId === this.#scope.backendInstanceId && profile.executionEnvironmentId === this.#scope.executionEnvironmentId);
         const target = findTarget(this.input.configuration.connections);
         if (!target) return { outcome: "inconclusive" };
-        const targetIsCurrent = () => findTarget(this.input.configuration.connections)?.templateId === target.templateId;
+        const targetIsCurrent = () => !this.#closed && this.#confirmedStops === confirmedStops && this.#lookupConfiguration === lookupConfiguration &&
+          findTarget(this.input.configuration.connections)?.templateId === target.templateId;
         let lease: SidecarRuntimeLease;
         try { lease = await this.input.provider.acquireExisting(signal); }
         catch (error) {
@@ -128,7 +130,9 @@ export class CodexRemoteRuntimeSupervisor {
         try {
           const runtimeId = await connection.lookup(lookupConfiguration, signal);
           if (!targetIsCurrent()) return { outcome: "inconclusive" };
-          const verifyTarget = async (inspection: Promise<"busy" | "inconclusive" | "offline" | "released">) => {
+          const previous = this.#retainedIdentity;
+          const attachedConnection = this.#connection;
+          const verifyTarget = async (inspection: Promise<"busy" | "inconclusive" | "offline" | "released">, ownerIsCurrent: () => boolean) => {
             let outcome: Awaited<typeof inspection>;
             try { outcome = await inspection; }
             catch (error) {
@@ -140,12 +144,23 @@ export class CodexRemoteRuntimeSupervisor {
             if (!targetIsCurrent()) outcome = "inconclusive";
             if (outcome === "busy" || outcome === "inconclusive") markObserved();
             signal.throwIfAborted();
+            if (!ownerIsCurrent() || this.#replacingParkedLaunch || (attachedConnection && this.#connection !== attachedConnection)) {
+              return { outcome: "inconclusive" as const };
+            }
+            if (outcome === "released") {
+              try { lease.channel.assertReady(); }
+              catch { return { outcome: "inconclusive" as const }; }
+              if (!this.input.receipts.reconcileReleasedThread(this.#scope,
+                { applicationThreadId, nativeThreadId: threadId, connectionProfileId }, runtimeId)) {
+                return { outcome: "inconclusive" as const };
+              }
+            }
             return { outcome };
           };
           if (!runtimeId) {
-            const previous = this.#retainedIdentity;
-            if (previous && this.input.receipts.pending({ scope: this.#scope, runtimeId: previous.runtimeId })
-              .some(receipt => receipt.correlation.applicationThreadId === applicationThreadId)) {
+            const retainedTargetPending = () => previous && this.input.receipts.pending({ scope: this.#scope, runtimeId: previous.runtimeId })
+              .some(receipt => receipt.correlation.applicationThreadId === applicationThreadId);
+            if (retainedTargetPending()) {
               markObserved();
               return { outcome: "inconclusive" };
             }
@@ -161,21 +176,24 @@ export class CodexRemoteRuntimeSupervisor {
             };
             const source = currentSource();
             if (!source) return { outcome: "inconclusive" };
-            const result = await verifyTarget(connection.inspectUnregisteredExternalArchive(source, connectionProfileId, threadId, workspace, signal));
-            return currentSource() ? result : { outcome: "inconclusive" };
+            const attempt = this.#attachmentAttempt;
+            const serviceReplaced = this.#serviceReplaced;
+            return await verifyTarget(connection.inspectUnregisteredExternalArchive(source, connectionProfileId, threadId, workspace, signal),
+              () => !this.#connecting && this.#attachmentAttempt === attempt && this.#retainedIdentity === previous &&
+                this.#serviceReplaced === serviceReplaced &&
+                currentSource() !== undefined && !retainedTargetPending());
           }
-          const previous = this.#retainedIdentity;
-          if (previous && (runtimeId !== previous.runtimeId || lease.serviceIncarnation !== previous.serviceIncarnation)) {
-            return { outcome: "inconclusive" };
-          }
+          const ownerIsCurrent = () => {
+            const retained = this.#retainedIdentity;
+            if (this.#serviceReplaced) return false;
+            if (!retained) return !previous;
+            return runtimeId === retained.runtimeId && lease.serviceIncarnation === retained.serviceIncarnation;
+          };
+          if (!ownerIsCurrent()) return { outcome: "inconclusive" };
           const authority = { scope: this.#scope, runtimeId, controllerId: String(lease.controllerEpoch) };
-          const result = await verifyTarget(connection.prepareThreadArchive(authority, { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal));
-          if (result.outcome === "released") {
-            // A cold main may already hold both a native success receipt and durable
-            // application acceptance even before the normal controller reconnects.
-            this.input.receipts.reconcileRecordedApplicationState(authority, applicationThreadId);
-          }
-          return result;
+          return await verifyTarget(connection.prepareThreadArchive(authority,
+            { applicationThreadId, threadId, workspace, targetId: target.templateId }, signal),
+            () => ownerIsCurrent() && (!this.#connecting || this.#retainedIdentity !== undefined));
         } finally { connection.close(); lease.release(); }
       },
       pendingInitialization: options => this.#connecting ?? (options?.includeScheduledReconnect ? this.#retry?.completion : undefined),
