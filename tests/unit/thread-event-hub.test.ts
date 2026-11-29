@@ -7,7 +7,8 @@ import type {
 } from "../../src/shared/protocol/conversation.js";
 import { MAXIMUM_NORMALIZED_TIMELINE_TURNS, normalizedThreadSnapshotSchema, pageItemSchema, threadEventEnvelopeSchema, type PageItem } from "../../src/shared/protocol/conversation.js";
 import { ScopedThreadEventHubRegistry } from "../../src/server/events/thread-runtime-coordinator.js";
-import { ThreadEventHub } from "../../src/server/events/thread-event-hub.js";
+import { ThreadEventHub, THREAD_SSE_SMALL_REPLAY_BYTES } from "../../src/server/events/thread-event-hub.js";
+import { threadEventFrame } from "../../src/server/events/thread-event-frames.js";
 import type { ScopedTurnSummaryProjection } from "../../src/server/domain/turn-summary-service.js";
 import type { TurnSummaryDescriptor } from "../../src/shared/protocol/turn-summaries.js";
 import { showAutomaticModelRetryNotice } from "../../src/server/events/automatic-model-retry-notice.js";
@@ -227,6 +228,104 @@ function applicationState(
 }
 
 describe("ThreadEventHub", () => {
+  function addCompletedTurns(source: NormalizedThreadSnapshot, ids: string[]): void {
+    for (const id of ids) {
+      source.orderedTurnIds.push(id);
+      source.turnsById[id] = { id, status: "completed", endedBy: "agent_settled", revision: 0, orderedItemIds: [] };
+      source.forksByTurnId[id] = { sourceTurnId: id, expectedTurnRevision: 0,
+        available: false, unavailableReason: { text: "Unavailable" } };
+    }
+  }
+
+  it("fits escaped turn keys at the exact snapshot limit through publication and clearing in both activity modes", () => {
+    const { source } = snapshotAtPageBoundary();
+    const page = previewItem();
+    const turn = source.turnsById[page.turnId]!;
+    const reasoning = { id: "reasoning", turnId: turn.id, kind: "reasoning" as const, status: "completed" as const,
+      revision: 0, markdown: { text: "private detail".repeat(100) } };
+    source.itemsById[reasoning.id] = reasoning;
+    turn.orderedItemIds.push(reasoning.id);
+    source.history = { hasOlder: true, olderCursor: "earlier-turns" };
+    addCompletedTurns(source, ['turn"\\雪', "turn\n🐦", "turn\tend"]);
+    const largest = { revision: Number.MAX_SAFE_INTEGER, available: false, origin: "automatic" } as const;
+    const largestMap = Object.fromEntries(source.orderedTurnIds.map(id => [id, largest]));
+    // Derive the boundary from the actual JSON, independently of the admission reserve.
+    const excess = serializedUtf8Bytes({ ...source, summariesByTurnId: largestMap }) - MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES;
+    const answer = source.itemsById["native-answer"];
+    if (answer?.kind !== "assistant_message" || excess <= 0) throw new Error("unexpected boundary fixture");
+    answer.markdown.text = answer.markdown.text.slice(0, -excess);
+    const admittedItems = Object.keys(source.itemsById).sort();
+    const overflowPage = { ...page, id: "overflow-page" };
+    source.itemsById[overflowPage.id] = overflowPage;
+    turn.orderedItemIds.push(overflowPage.id);
+    turn.revision++;
+
+    const hub = new ThreadEventHub();
+    const initial = hub.publish({ type: "snapshot", generation: "capacity", snapshot: source });
+    const initialBytes = {
+      full: serializedUtf8Bytes(hub.snapshot),
+      summary: serializedUtf8Bytes(projectThreadSnapshotActivity(hub.snapshot!, "summary")),
+    };
+    expect(initialBytes.full + serializedUtf8Bytes(largestMap) - 2).toBe(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES);
+    expect(initialBytes.summary).toBeLessThan(initialBytes.full);
+    const events: ThreadEventEnvelope[] = [];
+    const subscription = hub.subscribe(event => events.push(event), initial.eventId);
+    const fitting = vi.spyOn(pageProjection, "fitApplicationItemsToSnapshot");
+    try {
+      const published = { revision: Number.MAX_SAFE_INTEGER - 1, available: true, origin: "manual" } as const;
+      for (const descriptor of [published, largest]) {
+        for (const turnId of source.orderedTurnIds) {
+          hub.publishSummaryChange(descriptor.available
+            ? { ...descriptor, turnId, text: "live text only" }
+            : { ...descriptor, turnId });
+        }
+        const expected = Object.fromEntries(source.orderedTurnIds.map(id => [id, descriptor]));
+        const checkpoint = hub.currentCheckpoint()!;
+        expect(checkpoint.eventId).toBe(events.at(-1)!.eventId);
+        for (const mode of ["full", "summary"] as const) {
+          const view = projectThreadSnapshotActivity(checkpoint.snapshot, mode);
+          expect(view.orderedTurnIds).toEqual(source.orderedTurnIds);
+          expect(view.history).toEqual(source.history);
+          expect(Object.keys(view.itemsById).sort()).toEqual(admittedItems);
+          expect(view.summariesByTurnId).toEqual(expected);
+          expect(serializedUtf8Bytes(view)).toBe(initialBytes[mode] + serializedUtf8Bytes(expected) - 2);
+          expect(hub.replayBytesAfter(initial.eventId)).toBe(events.reduce((bytes, event) => bytes + threadEventFrame(event, mode).bytes, 0));
+        }
+      }
+      expect(events.map(value => value.event.type)).toEqual(Array(source.orderedTurnIds.length * 2).fill("turn_summary_changed"));
+      expect(fitting).not.toHaveBeenCalled();
+    } finally { fitting.mockRestore(); subscription.close(); }
+  });
+
+  it("evicts replay against the actual sparse snapshot bytes, including only populated descriptor keys", () => {
+    const source = snapshot();
+    addCompletedTurns(source, Array.from({ length: 40 }, (_, n) => `turn"\\雪${n}`));
+    const hub = new ThreadEventHub();
+    hub.publish({ type: "snapshot", generation: "actual-size", snapshot: source });
+    for (const turnId of source.orderedTurnIds.slice(0, 10)) {
+      hub.publishSummaryChange({ turnId, available: true, origin: "manual", revision: 1, text: "a" });
+    }
+    const anchor = hub.eventIdAt(hub.watermark);
+    const snapshotBytes = Buffer.byteLength(JSON.stringify(hub.currentCheckpoint()!.snapshot));
+    const budget = THREAD_SSE_SMALL_REPLAY_BYTES + 2 * (snapshotBytes + serializedUtf8Bytes([]));
+    let spent = 0;
+    function append(bodyLength: number): void {
+      const envelope = hub.publish({ type: "turn_summary_changed", generation: "actual-size",
+        summary: { turnId: "outside", available: true, revision: hub.watermark + 1, origin: "manual", text: "x".repeat(bodyLength) } });
+      spent += threadEventFrame(envelope, "full").bytes;
+    }
+    while (budget - spent > 15_000) append(7_000);
+    const next = hub.watermark + 1;
+    const empty = { eventId: hub.eventIdAt(next), projectionGeneration: "actual-size", event: {
+      type: "turn_summary_changed", generation: "actual-size",
+      summary: { turnId: "outside", available: true, revision: next, origin: "manual", text: "" },
+    } } as const;
+    append(budget - spent - threadEventFrame(empty, "full").bytes);
+    expect(hub.replayBytesAfter(anchor)).toBe(budget);
+    append(1);
+    expect(hub.canReplay(anchor)).toBe(false);
+  });
+
   it("projects admissions and clears a changed completed reply before exposing its items", () => {
     let descriptor: TurnSummaryDescriptor = { revision: 1, available: true, origin: "automatic" };
     const read = vi.fn<ScopedTurnSummaryProjection>((projection, ids) => {
