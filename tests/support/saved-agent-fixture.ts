@@ -51,14 +51,28 @@ export function savedAgentDatabase(
   latestVersion = latestBackendNormalizedVersion,
   localWorkspaceRoots = ["/tmp"],
 ) {
-  const { database, data: scope } = savedAgentDatabaseSnapshot(latestVersion, localWorkspaceRoots);
+  const { database, data: scope } = migratedSavedAgentDatabase(latestVersion);
+  if (latestVersion === latestBackendNormalizedVersion) {
+    importLegacyDatabaseConfigurationFixture(database, {
+      configuration, localWorkspaceRoots, sourceLabel: "saved-agent-fixture",
+    }, 100);
+  } else if (latestVersion >= 93) {
+    // This fixture contains a single local Pi backend. Its historical desired document already existed
+    // alongside the normalized rows, before the live-policy and workspace-grant projections were introduced.
+    const {document} = convertLegacyConfiguration({configuration, localWorkspaceRoots, sourceLabel:"saved-agent-fixture"});
+    database.prepare("INSERT INTO principal_execution_configuration (tenant_id,owner_principal_id,revision,configuration_json,updated_at) VALUES (?,?,0,?,100)")
+      .run(scope.tenantId,scope.principalId,JSON.stringify(document));
+    database.prepare("UPDATE agent_backend_instances SET owner_principal_id = ? WHERE tenant_id = ? AND owner_principal_id IS NULL")
+      .run(scope.principalId, scope.tenantId);
+  }
+  if (latestVersion >= 93) {
+    new InventoryRepository(database).updateEnvironmentAvailability(scope, configuration.executionEnvironments[0]!.id, { available: true, now: 100 });
+  }
   return { database, scope };
 }
 
-const savedAgentDatabaseSnapshot = databaseSnapshotFixture((
-  latestVersion: number,
-  localWorkspaceRoots: readonly string[],
-) => {
+/** The migrated schema at one version; each copy then receives its own workspace roots. */
+const migratedSavedAgentDatabase = databaseSnapshotFixture((latestVersion: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   applyBackendNormalizationMigration(database, {
@@ -72,22 +86,6 @@ const savedAgentDatabaseSnapshot = databaseSnapshotFixture((
       (migration) => migration.version <= latestVersion,
     ),
   );
-  if (latestVersion === latestBackendNormalizedVersion) {
-    importLegacyDatabaseConfigurationFixture(database, {
-      configuration, localWorkspaceRoots: [...localWorkspaceRoots], sourceLabel: "saved-agent-fixture",
-    }, 100);
-  } else if (latestVersion >= 93) {
-    // This fixture contains a single local Pi backend. Its historical desired document already existed
-    // alongside the normalized rows, before the live-policy and workspace-grant projections were introduced.
-    const {document} = convertLegacyConfiguration({configuration, localWorkspaceRoots: [...localWorkspaceRoots], sourceLabel:"saved-agent-fixture"});
-    database.prepare("INSERT INTO principal_execution_configuration (tenant_id,owner_principal_id,revision,configuration_json,updated_at) VALUES (?,?,0,?,100)")
-      .run(scope.tenantId,scope.principalId,JSON.stringify(document));
-    database.prepare("UPDATE agent_backend_instances SET owner_principal_id = ? WHERE tenant_id = ? AND owner_principal_id IS NULL")
-      .run(scope.principalId, scope.tenantId);
-  }
-  if (latestVersion >= 93) {
-    new InventoryRepository(database).updateEnvironmentAvailability(scope, configuration.executionEnvironments[0]!.id, { available: true, now: 100 });
-  }
   return { database, data: scope };
 });
 
