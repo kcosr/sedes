@@ -528,6 +528,7 @@ User-facing changes are collected here before release. See the
   during its initial check. An idle thread can then be archived from the sidebar
   without opening it first. Running work and unverified output still block Archive.
   See [Claude session ownership](docs/operator/backends/claude.md#topology-and-ownership).
+  ([#186](https://github.com/kcosr/sedes/pull/186))
 
 - Archive can now recover an accepted Codex turn start after its remote runtime
   has been replaced. Unknown delivery or conflicting proof keeps the thread visible.
