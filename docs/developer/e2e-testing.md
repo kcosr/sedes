@@ -26,13 +26,13 @@ outputs exist, not that they are current.
 
 The regression targets on the reference development host are:
 
-- about 210 seconds for `npm run test:e2e`, including its build;
-- about 200 seconds for `npm run test:e2e:parallel:prebuilt`, after a known
+- about 450 seconds for `npm run test:e2e`, including its build;
+- about 430 seconds for `npm run test:e2e:parallel:prebuilt`, after a known
   current build.
 
 A fresh worktree uses the committed rounded timing baseline, while successful
 local runs can refine those estimates without changing tracked files. These
-figures reflect the stable default four-lane schedule. They are same-host
+figures reflect the default eight lanes on this 32-processor host. They are same-host
 regression signals, not acceptance gates, portable
 Playwright timeouts, or a reason to weaken coverage or assertions on a slower machine.
 Compare runs on an otherwise quiet host and use the `result.json` beneath the
@@ -56,9 +56,10 @@ requirements; the timing numbers guide engineering judgment.
 In parallel mode, every `tests/e2e/*.spec.ts` file is one indivisible job with
 its own server, browser, operating-system-selected loopback port, application
 state, workspace fixtures, screenshots, logs, and Playwright output. The
-coordinator uses four lanes by default and schedules longer known jobs first.
+coordinator uses one lane per four logical processors by default, from four
+lanes up to eight, and schedules longer known jobs first.
 Focused discovery caps the effective count to the number of matching jobs;
-`--lanes=N` accepts an explicit value from 1 through 12 when a host or
+`--lanes=N` accepts an explicit value from 1 through 16 when a host or
 diagnostic run calls for a different level of parallelism. Its estimate
 precedence is the median of recent successful local per-file timings, then the
 rounded values in
@@ -101,7 +102,7 @@ env -u NODE_ENV npm run test:e2e:prebuilt -- --grep "exact test name"
 existence, not freshness; build again whenever source may have changed.
 
 Before handoff, run the ordinary coordinator so the build boundary and the
-complete default four-lane suite are both exercised:
+complete default-lane suite are both exercised:
 
 ```sh
 env -u NODE_ENV npm run test:e2e

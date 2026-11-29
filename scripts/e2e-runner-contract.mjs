@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 
 export const requiredPrebuiltArtifacts = [
@@ -7,6 +8,13 @@ export const requiredPrebuiltArtifacts = [
 ];
 
 export const timingBaselineFormat = "sedes-e2e-timing-baseline-v1";
+
+export const maximumLaneCount = 16;
+
+/** One lane per four logical processors, from four lanes up to eight. */
+export function defaultLaneCount(processors = os.availableParallelism()) {
+  return Math.min(8, Math.max(4, Math.floor(processors / 4)));
+}
 
 const scrubbedEnvironmentVariables = [
   "NODE_ENV",
@@ -38,7 +46,7 @@ export function createE2EEnvironment(inherited, additions = {}) {
   return { ...environment, ...additions };
 }
 
-export function parseRunnerArguments(arguments_) {
+export function parseRunnerArguments(arguments_, processors = os.availableParallelism()) {
   const playwrightArguments = [];
   let prebuilt = false;
   let requestedLaneCount;
@@ -58,7 +66,7 @@ export function parseRunnerArguments(arguments_) {
         throw new Error("e2e_lanes_option_repeated");
       }
       const value = argument.slice("--lanes=".length);
-      if (!/^(?:[1-9]|1[0-2])$/.test(value)) {
+      if (!/^[1-9][0-9]?$/.test(value) || Number(value) > maximumLaneCount) {
         throw new Error("e2e_lanes_option_invalid");
       }
       requestedLaneCount = Number(value);
@@ -67,7 +75,7 @@ export function parseRunnerArguments(arguments_) {
     parsingRunnerOptions = false;
     playwrightArguments.push(argument);
   }
-  const laneCount = requestedLaneCount ?? 4;
+  const laneCount = requestedLaneCount ?? defaultLaneCount(processors);
   assertPlaywrightArguments(playwrightArguments, laneCount);
   return { prebuilt, laneCount, playwrightArguments };
 }

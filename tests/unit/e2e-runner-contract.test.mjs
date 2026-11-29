@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import path from "node:path";
 import {
   createE2EEnvironment,
+  defaultLaneCount,
   createTimingBaselineFromResult,
   discoveryJobs,
   effectiveLaneCount,
@@ -53,25 +54,30 @@ describe("E2E runner contract", () => {
     });
   });
 
-  it("keeps Playwright arguments intact with the four-lane default", () => {
-    expect(parseRunnerArguments(["--grep", "mobile sheet"])).toEqual({
+  it("keeps Playwright arguments intact with the host-sized lane default", () => {
+    expect(parseRunnerArguments(["--grep", "mobile sheet"], 32)).toEqual({
       prebuilt: false,
-      laneCount: 4,
+      laneCount: 8,
       playwrightArguments: ["--grep", "mobile sheet"],
     });
+  });
+
+  it("uses one default lane per four processors from four lanes up to eight", () => {
+    expect([1, 8, 16, 20, 24, 32, 64].map(processors => defaultLaneCount(processors)))
+      .toEqual([4, 4, 4, 5, 6, 8, 8]);
   });
 
   it("consumes leading runner options and accepts an explicit lane count", () => {
     expect(
       parseRunnerArguments([
         "--prebuilt",
-        "--lanes=12",
+        "--lanes=16",
         "--project",
         "chromium",
       ]),
     ).toEqual({
       prebuilt: true,
-      laneCount: 12,
+      laneCount: 16,
       playwrightArguments: ["--project", "chromium"],
     });
   });
@@ -79,7 +85,8 @@ describe("E2E runner contract", () => {
   it("bounds and de-duplicates runner options", () => {
     for (const arguments_ of [
       ["--lanes=0"],
-      ["--lanes=13"],
+      ["--lanes=17"],
+      ["--lanes=08"],
       ["--lanes=two"],
       ["--lanes=2", "--lanes=3"],
       ["--prebuilt", "--prebuilt"],
@@ -89,12 +96,12 @@ describe("E2E runner contract", () => {
   });
 
   it("honors the runner delimiter and never consumes Playwright values", () => {
-    expect(parseRunnerArguments(["--grep", "--prebuilt"])).toEqual({
+    expect(parseRunnerArguments(["--grep", "--prebuilt"], 16)).toEqual({
       prebuilt: false,
       laneCount: 4,
       playwrightArguments: ["--grep", "--prebuilt"],
     });
-    expect(parseRunnerArguments(["--", "--prebuilt", "--lanes=2"])).toEqual({
+    expect(parseRunnerArguments(["--", "--prebuilt", "--lanes=2"], 16)).toEqual({
       prebuilt: false,
       laneCount: 4,
       playwrightArguments: ["--prebuilt", "--lanes=2"],

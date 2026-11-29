@@ -100,8 +100,8 @@ runnable; never depend on another spec's warmed process, state, workspace, or
 execution order. Treat each spec file as one indivisible scheduled job, reserve
 serial suites for genuine same-server state chains, and split long independent
 chains without creating tiny files solely for parallelism. On this reference
-host, target 210 seconds for the full build-inclusive suite and 200 seconds for
-the parallel prebuilt suite under the stable default four-lane schedule. These
+host, target 450 seconds for the full build-inclusive suite and 430 seconds for
+the parallel prebuilt suite under the default eight-lane schedule. These
 are regression signals, not acceptance
 gates or portable test timeouts. Never weaken coverage or assertions, split a
 genuine same-server state chain, introduce shared state, or use an unrealistic
