@@ -561,10 +561,6 @@ test("published HTML keeps revisions, downloads, target viewport, local images, 
     await capture(page, testInfo, "generative-ui-saved-pages.png");
     await library.getByRole("button", { name: "Close Pages panel", exact: true }).click();
     await expect(library).toHaveCount(0);
-    await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: /^Published pages/ })).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
     // Reader input relinquishes the streaming transcript's live-edge follow.
     // A programmatic scroll alone deliberately does not change that ownership.
     const messages = page.getByRole("region", { name: "Messages", exact: true });
@@ -858,9 +854,6 @@ test.describe("mobile inline preview interaction", () => {
       const frame = card.locator("iframe");
       await expect(frame).toBeVisible();
       await expect(frame).toHaveAttribute("inert", "");
-      await expect(
-        card.getByRole("button", { name: "Run interactive preview" }),
-      ).toHaveCount(0);
       await page.evaluate(() => {
         document.documentElement.dataset.theme = "dark";
       });

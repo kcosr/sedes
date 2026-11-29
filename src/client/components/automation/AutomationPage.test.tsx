@@ -165,7 +165,6 @@ describe("automation resource page", () => {
     const fixture = automationStore([{ inventoryState: "snoozed", snoozedUntil: "2099-01-02T12:00:00.000Z", automation: value }]);
     render(<AutomationPage store={fixture.store} threadRegistry={fixture.threadRegistry} automationId={value.id} />);
     expect(await screen.findByText(/a one-time reminder still runs once/)).toBeInTheDocument();
-    expect(screen.queryByText(/Scheduled runs are skipped/)).not.toBeInTheDocument();
   });
 
 
@@ -192,7 +191,6 @@ describe("automation page navigation", () => {
     mount(sourced());
     await screen.findByRole("heading", { name: "Nightly dependency audit" });
     expect(document.querySelectorAll('[data-slot="settings-page-back"]')).toHaveLength(1);
-    expect(screen.queryByRole("navigation", { name: "Automation navigation" })).toBeNull();
     expect(backLink()).toHaveTextContent("Automations");
     expect(backLink()).toHaveAttribute("href", automationsPath(THREAD_ID));
     const length = window.history.length;

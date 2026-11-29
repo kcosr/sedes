@@ -443,9 +443,8 @@ describe("TasksPanel scope", () => {
       within(panel()).getByRole("banner", { name: "Tasks panel header" }),
     ).toHaveTextContent("Tasks2");
     expect(titles()).toEqual(["Audit checkout error states", "Add retry to the payment call"]);
-    // One control: no destination pickers and no nested-scope checkbox.
+    // One control: no destination pickers.
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(screen.queryByText("Include nested scopes")).not.toBeInTheDocument();
     expect(addInput()).toHaveAttribute("placeholder", "Add a task to this thread…");
   });
 
@@ -600,18 +599,12 @@ describe("TasksPanel scope", () => {
     expect(screen.queryByRole("button", { name: "Reset view options" })).not.toBeInTheDocument();
   });
 
-  it("offers no grouping in All's View options", async () => {
+  it("offers no thread-tasks option in All's View options", async () => {
     const user = userEvent.setup();
     renderPanel(seededStore());
     await user.click(segment("All"));
     await user.click(screen.getByRole("button", { name: "View options" }));
-    expect(screen.queryByRole("menuitemcheckbox", { name: "Group by project" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitemcheckbox", { name: "Include thread tasks" })).not.toBeInTheDocument();
-    await user.keyboard("{Escape}");
-    // Nor anything to collapse in the panel's menu.
-    await user.click(screen.getByRole("button", { name: "Tasks panel actions" }));
-    expect(screen.getByRole("menuitem", { name: "Add a task with notes" })).toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: /all groups$/ })).not.toBeInTheDocument();
   });
 });
 
@@ -2433,7 +2426,6 @@ describe("TasksPanel on a phone", () => {
     await waitFor(() => expect(announced("Added “Add retry to the payment call” to the prompt.")).toBe(true));
     const status = within(panel()).getByRole("status");
     expect(status).toHaveClass("sr-only");
-    expect(status.querySelector('[data-slot="callout"]')).not.toBeInTheDocument();
     expect(status).toHaveAttribute("aria-live", "polite");
 
     await user.click(within(panel()).getByRole("button", { name: "Back to tasks" }));
@@ -2447,7 +2439,6 @@ describe("TasksPanel on a phone", () => {
     expect(titles()).toEqual(["Audit checkout error states", "Add retry to the payment call"]);
     await waitFor(() => expect(announced("Added “Audit checkout error states” to the prompt.")).toBe(true));
     expect(status).toHaveClass("sr-only");
-    expect(status.querySelector('[data-slot="callout"]')).not.toBeInTheDocument();
     await user.click(segment("Global"));
     expect(status).toBeEmptyDOMElement();
     expect(status).toHaveClass("sr-only");
@@ -2567,7 +2558,6 @@ describe("TasksPanelContent docked", () => {
     expect(within(header).getByRole("button", { name: "Show only pinned tasks" })).toBeInTheDocument();
     expect(within(header).getByRole("button", { name: "View options" })).toBeInTheDocument();
     // One overflow menu: the panel's, carrying the Tasks items too.
-    expect(within(header).queryByRole("button", { name: "Tasks panel options" })).not.toBeInTheDocument();
     await user.click(within(header).getByRole("button", { name: "Tasks panel actions" }));
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitemradio", { name: "Right" })).toBeChecked();

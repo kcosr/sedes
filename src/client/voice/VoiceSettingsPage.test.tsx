@@ -223,7 +223,6 @@ describe("voice settings page", () => {
   });
   it.each(["input", "speak"])("enables voice through Audio mode in %s only once speech setup is complete", async audioMode => {
     const { fake, store } = await renderPage(voiceSnapshot({ settings: voiceSettings({ sttModel: "" }) }));
-    expect(screen.queryByRole("button", { name: "Enable voice" })).toBeNull();
     expect(screen.getByRole("option", { name: "Input" })).toBeDisabled();
     expect(screen.getByRole("option", { name: "Speak" })).toBeDisabled();
     expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveAccessibleDescription("Add a speech credential below.");
@@ -609,7 +608,6 @@ describe("voice settings page", () => {
         return native;
       });
     });
-    expect(document.querySelector("datalist, input[list]")).toBeNull();
     const trigger = screen.getByRole("combobox", { name: "Speech voice" });
     await user.pointer([{ keys: "[TouchA>]", target: trigger }, { keys: "[/TouchA]", target: trigger }]);
     const dialog = screen.getByRole("dialog", { name: "Choose speech voice" });

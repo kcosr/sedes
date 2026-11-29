@@ -922,7 +922,6 @@ describe("InventorySidebar view modes", () => {
         name: "Archive 2 threads in Design review",
       }),
     ).toBeInTheDocument();
-    expect(screen.queryByTestId("thread-stack-actions-sheet")).toBeNull();
     expect(screen.queryByTestId("thread-stack-context-menu")).toBeNull();
   });
 
@@ -957,7 +956,6 @@ describe("InventorySidebar view modes", () => {
       expect(within(sheet).getAllByTestId("thread-group-member")).toHaveLength(
         2,
       );
-      expect(screen.queryByTestId("thread-stack-actions-sheet")).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -1299,7 +1297,6 @@ describe("InventorySidebar view modes", () => {
     fireEvent.contextMenu(within(stack).getByTestId("thread-row-link"));
     const sheet = await screen.findByTestId("thread-group-sheet");
     expect(within(sheet).getAllByTestId("thread-group-member")).toHaveLength(2);
-    expect(screen.queryByTestId("thread-stack-actions-sheet")).toBeNull();
   });
 
   it("opens a mobile group representative on tap and the combined sheet on context", async () => {
@@ -1326,7 +1323,6 @@ describe("InventorySidebar view modes", () => {
     fireEvent.contextMenu(within(stack).getByTestId("thread-row-link"));
     const sheet = await screen.findByTestId("thread-group-sheet");
     expect(within(sheet).getAllByTestId("thread-group-member")).toHaveLength(2);
-    expect(screen.queryByTestId("thread-stack-actions-sheet")).toBeNull();
   });
 
   it("moves environment color from rows to the sidebar as scope narrows", () => {

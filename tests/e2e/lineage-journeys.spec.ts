@@ -172,7 +172,6 @@ test.describe.serial("normalized lineage browser journeys", () => {
       await expect(activeFooter.getByRole("button", { name: "Bookmark response" })).toBeEnabled();
       await expect(activeFooter.locator("time, .turn-throughput")).toHaveCount(0);
       await expect(activeFooter.getByRole("button", { name: /Fork from here|Copy response|Turn usage and cost|Play response aloud/ })).toHaveCount(0);
-      await expect(page.getByText("Current turn", { exact: true })).toHaveCount(0);
       await capture(page, testInfo, "running-turn-actions.png");
 
       await page.getByRole("button", { name: "Thread actions" }).click();

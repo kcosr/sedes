@@ -459,7 +459,6 @@ test.describe.serial("normalized Codex thread state", () => {
     await expect(fastToggle).toBeVisible();
     await expect(fastToggle).toHaveAttribute("aria-pressed", "true");
     await expect(fastToggle).toHaveAttribute("data-accelerated", "true");
-    await expect(fastToggle).not.toHaveAttribute("data-application-state");
     await expect(fastToggle.locator("svg")).toHaveAttribute(
       "fill",
       "currentColor",
@@ -584,7 +583,6 @@ test.describe.serial("normalized Codex thread state", () => {
       name: "Speed, Ultrafast saved",
       exact: true,
     });
-    await expect(ultrafastTrigger).not.toHaveAttribute("data-application-state");
     await expect(ultrafastTrigger).toHaveAttribute("data-accelerated", "true");
     await expect(
       ultrafastTrigger.locator('svg[data-speed-icon="ultrafast"]'),

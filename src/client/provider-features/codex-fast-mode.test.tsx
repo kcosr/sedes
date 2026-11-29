@@ -109,7 +109,6 @@ describe("Codex Speed composer", () => {
     fixture({ ...initial, saved: { selection: "fast", desiredRevision: 8 }, currentRun: { target: { ...target }, startingSelection: "standard", requestedSelection: "standard", publicationState },
       lastChange: result({ status: "rejected", target, selection: "fast", reason: "provider_rejected", message: { text: "Rejected" } }) }, "available", true);
     const trigger = screen.getByRole("button", { name: "Speed, Fast saved" });
-    expect(trigger).not.toHaveAttribute("data-application-state");
     await userEvent.click(trigger);
     expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
     expect(screen.getByRole("menuitemradio", { name: /^Fast/ })).toHaveAttribute("aria-checked", "true");

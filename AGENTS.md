@@ -88,6 +88,11 @@ React's production build, which fails most client component tests with
 with `env -u NODE_ENV npm ci` and rerun the sequence with `env -u NODE_ENV`
 prefixed to each command.
 
+Do not add tests that only assert that intentionally removed UI copy, controls,
+icons, or CSS classes stay absent. Test current behavior and contracts instead.
+Negative assertions remain appropriate for state-dependent visibility,
+permission denial, and data that must not leak.
+
 The E2E coordinator uses invocation-scoped disposable state and writes
 screenshots beneath the run directory it prints, normally at
 `test-results/e2e-runs/run-*/jobs/*/screenshots/` and at

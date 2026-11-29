@@ -133,7 +133,6 @@ describe("notification settings", () => {
     const { api, store } = fixture();
     render(<NotificationSettingsPage store={store} />);
     await screen.findByRole("group", { name: "Response text" });
-    expect(screen.queryByLabelText("Include assistant response text")).toBeNull();
     const phases = ["Provisional", "Partial", "Unclassified", "Final"].map(label =>
       screen.getByRole("checkbox", { name: label }) as HTMLButtonElement);
     expect(phases.every(phase => phase.getAttribute("aria-checked") === "false")).toBe(true);

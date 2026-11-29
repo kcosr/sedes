@@ -421,7 +421,6 @@ test("dragging individual threads creates a group and adds to its stack", async 
     await expect(dropped).toContainText(sourceTitle);
     await expect(message).toHaveText(new RegExp(`^${sourceTitle}\\s*Compare both\\.$`, "u"));
     await message.fill("Compare ");
-    await expect(composer.getByRole("button", { name: "Reference a thread", exact: true })).toHaveCount(0);
     await message.pressSequentially("@");
     const desktopPicker = page.getByRole("dialog", { name: "Reference a thread" }).and(page.locator('[data-state="open"]'));
     const choices = desktopPicker.getByRole("option");
@@ -545,9 +544,6 @@ test("dragging individual threads creates a group and adds to its stack", async 
     await capture(page, testInfo, "thread-drag-group-members.png");
     await message.click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: "Reference a thread…" })).toHaveCount(0);
-    await page.keyboard.press("Escape");
     await message.fill("Compare ");
     await message.pressSequentially(`@${sourceMarker}`);
     const picker = page.getByRole("dialog", { name: "Reference a thread" }).and(page.locator('[data-state="open"]'));
@@ -1099,9 +1095,6 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(
     sheet.getByTestId("thread-stack-header-park"),
   ).toHaveAccessibleName("Park 3 threads in Focus cluster");
-  await expect(
-    page.getByTestId("thread-stack-actions-sheet"),
-  ).toHaveCount(0);
   await expect(
     page.getByTestId("thread-stack-context-menu"),
   ).toHaveCount(0);

@@ -180,7 +180,6 @@ describe("PanelChrome", () => {
     expect(header.textContent).toContain("Thread titleFind");
     expect(screen.getByRole("button", { name: "Chat panel actions" })).toBeTruthy();
     expect(header.querySelector(".lucide-ellipsis-vertical")).not.toBeNull();
-    expect(header.querySelector(".lucide-ellipsis")).toBeNull();
   });
 
   it("checks the current region in Move to and moves only to another", () => {

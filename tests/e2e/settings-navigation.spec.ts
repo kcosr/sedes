@@ -59,9 +59,8 @@ test("settings routes preserve the mounted composer through category history and
   await expect(navigation).toBeVisible();
   await expect(navigation.getByRole("link", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(settings.getByRole("heading", { name: "General", level: 1 })).toBeVisible();
-  // Categories are listed once: no in-page nav, picker or list.
+  // Categories are listed once: no in-page nav or list.
   await expect(settings.getByRole("navigation")).toHaveCount(0);
-  await expect(settings.getByRole("combobox", { name: "Settings category" })).toHaveCount(0);
   await expect(settings.getByTestId("settings-page")).toHaveCount(0);
   // The inventory is retained under the nav, same width, and inert.
   await expect(inventory).toHaveAttribute("inert", "");

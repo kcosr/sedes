@@ -46,25 +46,22 @@ describe("turn usage popover", () => {
     await screen.findByText("9,007,199,254,740,993");
     expect(screen.getByText("Cost unavailable")).toBeVisible();
     expect(screen.getByText("Partial")).toBeVisible();
-    expect(screen.queryByText(/SDK-normalized/)).toBeNull();
     fireEvent.click(trigger); expect(trigger).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(trigger); await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
     expect(getUsage).toHaveBeenCalledOnce();
   });
-  it("keeps the summary compact without explanatory paragraphs or redundant fields", () => {
+  it("keeps the summary compact without redundant fields", () => {
     const report = usageReport();
     for (const [key, value] of Object.entries({input: "20178", output: "249", cacheRead: "18496", cacheWrite: "0", reasoning: "0", total: "20427"})) {
       report.summary.metrics[key as keyof typeof report.summary.metrics] = { value, quality: "partial", basis: ["sdk_normalized"], providerPresence: "unknown" };
     }
     report.summary.models = [{model: null, provider: null}];
-    render(<UsageDetails report={report} />);
+    const { container } = render(<UsageDetails report={report} />);
     expect(screen.getByText("20,178")).toBeVisible();
     expect(screen.getByText("18,496")).toBeVisible();
     expect(screen.queryByText("Cache write")).toBeNull();
     expect(screen.queryByText("Total tokens")).toBeNull();
-    expect(screen.queryByText(/Unknown model|Unknown provider|SDK-normalized/)).toBeNull();
-    expect(screen.queryByText("About these numbers")).toBeNull();
-    expect(screen.queryByText(/Includes recorded intervals|Only captured usage|Other agent work/)).toBeNull();
+    expect(container.querySelector(".recorded-usage-model")).toBeNull();
   });
   it("previews on hover without stealing focus and stays open across trigger/content", async () => {
     const { cache } = fixture();

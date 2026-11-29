@@ -228,10 +228,6 @@ function fixture(
   environmentCount: number,
   options: {
     readonly environmentKind?: "local" | "ssh";
-    readonly forkOrigins?: readonly {
-      readonly childThreadId: string;
-      readonly sourceThreadId: string;
-    }[];
     readonly projects?: readonly CatalogProject[];
     readonly workspaces?: readonly CatalogWorkspace[];
   } = {},
@@ -272,7 +268,7 @@ function fixture(
         options.workspaces ??
         (environmentCount === 0 ? [] : [firstLocation, secondLocation]),
       threads: [],
-      forkOrigins: options.forkOrigins ?? [],
+      forkOrigins: [],
       lineagePlacements: [],
       lineageFamilies: [],
       executionTargets: [],
@@ -427,7 +423,6 @@ function renderHeader({
   park,
   withPanelControls = false,
   available = true,
-  forkOrigins,
   projects,
   workspaces,
   automations = false,
@@ -451,17 +446,12 @@ function renderHeader({
   /** "phone": what a phone layout passes Chat, which has no ✕ there. */
   readonly withPanelControls?: boolean | "phone";
   readonly available?: boolean;
-  readonly forkOrigins?: readonly {
-    readonly childThreadId: string;
-    readonly sourceThreadId: string;
-  }[];
   readonly park?: HeaderParkCapability;
   readonly runState?:
     "idle" | "running" | "failed" | "reconciling" | "disconnected";
 } = {}) {
   const { applicationStore, threadStore, publishPin } = fixture(environmentCount, {
     environmentKind,
-    ...(forkOrigins === undefined ? {} : { forkOrigins }),
     ...(projects === undefined ? {} : { projects }),
     ...(workspaces === undefined ? {} : { workspaces }),
   });
@@ -673,13 +663,11 @@ describe("ThreadHeader panel chrome", () => {
       name: "Thread actions",
     });
     expect(threadActions.querySelector(".lucide-settings-2")).not.toBeNull();
-    expect(threadActions.querySelector(".lucide-ellipsis")).toBeNull();
     expect(
       threadActions.compareDocumentPosition(
         screen.getByRole("button", { name: "Maximize Chat panel" }),
       ),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(header.querySelector(".thread-panel-identity")).toBeNull();
     expect(header.querySelector(".thread-panel-brand svg")).not.toBeNull();
     expect(header).not.toHaveTextContent("Chat");
     expect(screen.getByTestId("thread-heading").children).toHaveLength(2);
@@ -1008,8 +996,8 @@ describe("ThreadHeader project context row", () => {
     );
   });
 
-  it("renders the workspace label with a folder icon and no chip styling hooks", () => {
-    const { container } = renderHeader();
+  it("renders the workspace label with a folder icon", () => {
+    renderHeader();
 
     const project = screen.getByTestId("thread-context");
     expect(project).toHaveClass("thread-project");
@@ -1017,9 +1005,6 @@ describe("ThreadHeader project context row", () => {
     expect(project).toHaveAttribute("title", "sedes · Pi");
     expect(screen.getByTestId("thread-target-context")).toHaveTextContent("Pi");
     expect(project.querySelector("svg")).not.toBeNull();
-    // The old badge/chip format is gone entirely.
-    expect(container.querySelector(".ws-chip")).toBeNull();
-    expect(container.querySelector(".ws-chip-label")).toBeNull();
   });
 
   it("omits the environment suffix when only one environment exists", () => {
@@ -1180,18 +1165,6 @@ describe("ThreadHeader project context row", () => {
     expect(remoteChoices[1]).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("does not render a fork provenance icon for forked threads", () => {
-    const { container } = renderHeader({
-      forkOrigins: [
-        { childThreadId: "thread-1", sourceThreadId: "thread-source" },
-      ],
-    });
-
-    expect(container.querySelector(".thread-provenance")).toBeNull();
-    expect(container.querySelector(".fork-split-icon")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Forked from/ })).toBeNull();
-  });
-
   it("keeps a healthy per-thread connection silent", () => {
     const { container } = renderHeader({ connection: "connected" });
 
@@ -1260,7 +1233,6 @@ describe("ThreadHeader agent tools", () => {
     expect(
       screen.queryByRole("switch", { name: "Enable agent tools" }),
     ).toBeNull();
-    expect(within(menu).queryByRole("menuitem", { name: "Published pages…" })).toBeNull();
     for (const name of ["Environment variables…"]) {
       const option = within(menu).getByRole("menuitem", { name });
       expect(option.textContent).toBe(name);
@@ -1629,10 +1601,8 @@ describe("ThreadHeader automation chip", () => {
     }
     const chip = screen.getByRole("button", { name: "Automations" });
     expect(chip).toHaveAttribute("data-health", health);
-    expect(chip).not.toHaveAttribute("data-status");
     expect(chip.getAttribute("title")).toMatch(title);
     expect(chip.querySelector(icon)).not.toBeNull();
-    expect(chip.querySelector(".lucide-clock")).toBeNull();
   });
 
   it("omits the status icon for finished one-shots while keeping their collection accessible", async () => {
@@ -1679,7 +1649,6 @@ describe("ThreadHeader automation chip", () => {
     const menu = await openThreadActions();
     const item = within(menu).getByRole("menuitem", { name: "Automations…" });
     expect(item.querySelector(".lucide-repeat")).not.toBeNull();
-    expect(item.querySelector(".lucide-calendar-clock")).toBeNull();
     await userEvent.click(item);
     expect(window.location.pathname).toBe("/threads/thread-1/automations");
   });

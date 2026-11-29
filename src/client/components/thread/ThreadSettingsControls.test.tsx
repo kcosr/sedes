@@ -783,7 +783,7 @@ describe("ThreadSettingsControls", () => {
     expect(screen.getByRole("menuitemradio", { name: "High" })).toBeVisible();
   });
 
-  it("keeps the effective value visible while a desired change is pending", () => {
+  it("shows a pending setting's desired value as the selection", () => {
     render(
       <ThreadSettingsControls
         store={{ perform: vi.fn() } as unknown as ThreadClientStore}
@@ -833,10 +833,9 @@ describe("ThreadSettingsControls", () => {
     expect(
       screen.getByRole("combobox", { name: "Model" }),
     ).toHaveTextContent("Model B");
-    expect(screen.queryByText(/Current:|applies next turn/i)).toBeNull();
   });
 
-  it("does not repeat draft application timing beneath the selected value", () => {
+  it("shows a draft setting's desired value as the selection", () => {
     render(
       <ThreadSettingsControls
         store={{ perform: vi.fn() } as unknown as ThreadClientStore}
@@ -881,7 +880,6 @@ describe("ThreadSettingsControls", () => {
     expect(
       screen.getByRole("combobox", { name: "Model" }),
     ).toHaveTextContent("Model A");
-    expect(screen.queryByText(/applies when this thread starts/i)).toBeNull();
   });
 
   it("disables a setting according to normalized availability", () => {

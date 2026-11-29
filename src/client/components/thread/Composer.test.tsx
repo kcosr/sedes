@@ -971,7 +971,6 @@ describe("thread references", () => {
     const input = await openReferenceSuggestions();
     expect(input).toHaveFocus();
     expect(screen.queryByRole("searchbox", { name: "Search threads" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Reference a thread" })).not.toBeInTheDocument();
     const dialog = screen.getByRole("dialog", { name: "Reference a thread" });
     expect(dialog).not.toHaveTextContent(referencedThread.id);
     const first = within(dialog).getByRole("option", { name: "Other thread" });
@@ -1245,7 +1244,6 @@ describe("thread references", () => {
     await userEvent.keyboard("npm i @types/node");
     expect(composerText(screen.getByRole("textbox"))).toBe("npm i @types/node");
     expect(screen.queryByRole("dialog", { name: "Reference a thread" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Reference a thread" })).not.toBeInTheDocument();
   });
 
   it("copies a thread drag into the composer without grouping or navigating", () => {

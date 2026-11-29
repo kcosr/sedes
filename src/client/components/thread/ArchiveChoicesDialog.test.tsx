@@ -243,9 +243,6 @@ describe("ArchiveChoicesDialog", () => {
     // Archiving is reversible: a neutral primary, not the destructive style.
     expect(archiveOnly).toHaveAttribute("data-variant", "default");
     expect(archiveOnly.querySelector("svg")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /Archive thread and/ }),
-    ).not.toBeInTheDocument();
     await waitFor(() => expect(archiveOnly).not.toBeDisabled());
     await userEvent.click(archiveOnly);
 
