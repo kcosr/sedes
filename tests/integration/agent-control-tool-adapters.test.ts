@@ -235,6 +235,7 @@ function fixture() {
         });
         return {
           status: "delivery_accepted" as const,
+          deliveryMode: "submit" as const,
           operationId: input.mutationId,
           ...(input.callback
             ? { callbackId: `callback-${input.mutationId}` }
@@ -506,7 +507,7 @@ describe("agent control tools through canonical adapters", () => {
         )
         .send({
           toolId: "thread.messages",
-          schemaVersion: 5,
+          schemaVersion: 6,
           requestId: `messages-${backend}`,
           input: { threadId: childThreadId },
         })
@@ -544,7 +545,7 @@ describe("agent control tools through canonical adapters", () => {
           value.canonical.invoke(
             {
               toolId: "thread.messages",
-              schemaVersion: 5,
+              schemaVersion: 6,
               requestId: "pi-native-messages",
               input: { threadId: childThreadId },
             },
@@ -625,9 +626,9 @@ describe("agent control tools through canonical adapters", () => {
             toolId === "thread.create"
               ? 6
               : toolId === "thread.messages"
-                ? 5
+                ? 6
                 : toolId === "thread.send"
-                  ? 3
+                  ? 4
                 : 1,
           requestId,
           input,
@@ -658,6 +659,7 @@ describe("agent control tools through canonical adapters", () => {
           state: "completed",
           output: {
             status: "delivery_accepted",
+            deliveryMode: "submit",
             callbackId:
               "callback-019196f7-a0a8-7bc4-a89b-8cf013978430",
           },
@@ -729,7 +731,7 @@ describe("agent control tools through canonical adapters", () => {
     const sourceThreadId = sourceThreadIds.codex_app_server;
     const input = {
       toolId: "thread.send",
-      schemaVersion: 3,
+      schemaVersion: 4,
       requestId: "denial-check",
       input: { threadId: targetThreadId, message: "Do not deliver" },
     };
@@ -851,6 +853,7 @@ describe("agent control tools through canonical adapters", () => {
       );
       expect(sent).toMatchObject({
         status: "delivery_accepted",
+        deliveryMode: "submit",
       });
       const messages = JSON.parse(
         (

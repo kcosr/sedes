@@ -564,18 +564,18 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.messages": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.messages",
-    schemaVersion: 5,
+    schemaVersion: 6,
     description:
-      "Returns the newest bounded page of settled terminal turns and, on a fresh read, text-finalized ordinary messages from the active turn; continuation moves toward older settled history.",
+      "Reads settled turns and finalized messages in the active turn. Pass afterOperationId from thread.send to read messages after that input in its consuming turn.",
     catalog: { groupId: "threads", label: "Thread messages", order: 40 },
     effects: { application: "read", modelUsage: "none", external: "none" },
   }),
   "thread.send": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.send",
-    schemaVersion: 3,
+    schemaVersion: 4,
     description:
-      "Durably sends a message to a Sedes thread using its Steer or Queue preference while busy. Starts work when idle and optionally returns the consuming turn’s result to the calling thread agent.",
+      "Sends to an idle thread or uses its Steer/Queue preference while busy. Reports the delivery mode on admission. Request a callback for one terminal report per consuming turn to your calling thread, or read subsequent messages using the returned operationId.",
     catalog: {
       groupId: "threads",
       label: "Send message (starts model work)",

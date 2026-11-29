@@ -128,4 +128,12 @@ describe("classified completion result", () => {
     expect(result.unclassified).toMatchObject({ text: "", truncation: { truncated: true, retainedBytes: 0 } });
     expect(Object.values(result).reduce((n, part) => n + Buffer.byteLength(part?.text ?? ""), 0)).toBeLessThanOrEqual(16_384);
   });
+  it("retains an unclassified answer after long progress when there is no usable final", () => {
+    const result = projectClassifiedAssistantResult([
+      message("p".repeat(30_000), "provisional"), message("The answer."), message(" ", "final"),
+    ]);
+    expect(result.unclassified).toEqual({ text: "The answer." });
+    expect(result.provisional?.truncation?.truncated).toBe(true);
+    expect(Object.values(result).reduce((n, part) => n + Buffer.byteLength(part?.text ?? ""), 0)).toBeLessThanOrEqual(16_384);
+  });
 });

@@ -37,7 +37,7 @@ export interface QueuedInputConversation {
   steer?(
     input: ApplicationSteerTurnInput,
   ): Promise<SteerTurnResult>;
-  replayAuthoritativeCompletions(): Promise<void>;
+  replayAuthoritativeCompletions(acceptedCorrelations?: ReadonlySet<string>): Promise<void>;
 }
 
 /**
@@ -143,8 +143,8 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
             : null;
         },
         steer: (input) => acquired.actor.steer(input),
-        replayAuthoritativeCompletions: () =>
-          acquired.actor.replayAuthoritativeCompletions(),
+        replayAuthoritativeCompletions: correlations =>
+          acquired.actor.replayAuthoritativeCompletions(correlations),
       });
     } finally {
       acquired.release();

@@ -109,6 +109,17 @@ export type QueuedInputRecord = {
   readonly cancellationRequestFingerprint: string | null;
 };
 
+export function queuedSendDisposition(item: QueuedInputRecord): "admitted" | "unconfirmed" | "aborted" {
+  if (item.state === "cancelled") return "aborted";
+  if (item.state === "failed") {
+    // Dismissal closes the operation. An unacknowledged failed dispatch without proof
+    // of nonacceptance can still have reached the provider, including historical rows.
+    return item.failureAcknowledgedAt !== null || item.failureReason === "not_sent" || item.dispatchStartedAt === null
+      ? "aborted" : "unconfirmed";
+  }
+  return item.state === "uncertain" ? "unconfirmed" : "admitted";
+}
+
 export type QueueRetryPolicy = {
   readonly maximumRetries: number;
   readonly baseDelayMilliseconds: number;
@@ -651,6 +662,11 @@ export class QueuedInputRepository {
         assertAutomationDispatchClaim(this.database, scope, {
           ...input.source, mutationId: input.mutationId, targetThreadId: applicationThreadId,
         });
+      }
+      if (input.source.kind === "completion_callback") {
+        const existing = this.#callbacks.reuseTurnDelivery(scope, applicationThreadId, input.source.callbackId,
+          input.source.completionIdentity, input.now);
+        if (existing !== undefined) return { item: this.get(scope, applicationThreadId, existing), replayed: true };
       }
       const threadRevision = this.#boundThreadRevision(
         scope,
@@ -1210,6 +1226,7 @@ export class QueuedInputRepository {
           input.expectedState,
           input.diagnostic,
           input.now,
+          "not_accepted",
           input.failureReason,
         );
       }
@@ -1834,7 +1851,7 @@ export class QueuedInputRepository {
           "The queued input changed before its unknown outcome was recorded.",
         );
       }
-      return this.#markFailed(scope, applicationThreadId, item, "uncertain", input.diagnostic, input.now);
+      return this.#markFailed(scope, applicationThreadId, item, "uncertain", input.diagnostic, input.now, "unknown");
     })();
   }
 
@@ -2528,6 +2545,19 @@ export class QueuedInputRepository {
     return row ? this.#hydrate(scope, row) : undefined;
   }
 
+  hasFailedSteerReceipt(scope: RequestScope, applicationThreadId: string, queuedInputId: string): boolean {
+    // A queued input can be promoted to Steer under a distinct operation ID.
+    return prepareCached(this.database, `
+      SELECT 1 FROM mutation_receipts
+      WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+        AND operation_kind = 'conversation_steer' AND result_code = 'failed_unknown'
+        AND json_extract(result_json, '$.source') = 'queued_input'
+        AND json_extract(result_json, '$.queuedInputId') = ?
+        AND json_extract(result_json, '$.applicationOperationId') = mutation_id
+      LIMIT 1
+    `).get(scope.tenantId, scope.principalId, applicationThreadId, queuedInputId) !== undefined;
+  }
+
   findComposerDeliveryReplay(
     scope: RequestScope,
     applicationThreadId: string,
@@ -2581,6 +2611,7 @@ export class QueuedInputRepository {
         expectedState,
         diagnostic,
         now,
+        "not_accepted",
       );
     }
     const exponent = Math.min(item.retryCount, 30);
@@ -2716,12 +2747,15 @@ export class QueuedInputRepository {
     expectedState: "dispatching" | "uncertain",
     diagnostic: string,
     now: number,
+    acceptance: "not_accepted" | "unknown",
     failureReason?: "not_sent",
   ): QueuedInputRecord {
+    // Like a clean requeue, retire the dispatch claim when nonacceptance is proven.
+    // Keep the attempt on an unknown outcome even after tracking ends.
     const changed = prepareCached(this.database,
         `
           UPDATE queued_inputs
-          SET state = 'failed', resolved_at = ?, next_attempt_at = NULL,
+          SET state = 'failed', resolved_at = ?, dispatch_started_at = ?, next_attempt_at = NULL,
             reconciliation_token = NULL, retry_anchor = NULL,
             delivery_mode = NULL,
             backend_correlation = NULL,
@@ -2733,6 +2767,7 @@ export class QueuedInputRepository {
       )
       .run(
         now,
+        acceptance === "unknown" ? item.dispatchStartedAt : null,
         diagnostic,
         failureReason ?? null,
         scope.tenantId,

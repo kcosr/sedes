@@ -2246,6 +2246,7 @@ export async function startProductionApplication(
     });
     const threadControlAgentTools = {
       messages: new ThreadMessagesService({
+        sendRecords: { queue: queueRepository, creation, completions: completion },
         inventory: threadInventory,
         runtimes,
       }),

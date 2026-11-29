@@ -451,17 +451,18 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     states.push(loaded.runState);
     applicationRunStates.set(applicationThreadId, states);
   };
+  const threadInventory = new DatabaseThreadApplicationInventoryReader({
+    inventory: inventoryRepository,
+    queue: queueRepository,
+    completion,
+    ...threadAgentToolPolicyReaderDependencies(database),
+    directoryBrowsingAvailability: () => "unavailable",
+    executionWorkspaces: directThreadExecutionWorkspaceReader,
+  });
   const threads = new ThreadApplicationService({
     isAutomaticModelRetryPending: options.isAutomaticModelRetryPending,
     usage,
-    inventory: new DatabaseThreadApplicationInventoryReader({
-      inventory: inventoryRepository,
-      queue: queueRepository,
-      completion,
-      ...threadAgentToolPolicyReaderDependencies(database),
-      directoryBrowsingAvailability: () => "unavailable",
-      executionWorkspaces: directThreadExecutionWorkspaceReader,
-    }),
+    inventory: threadInventory,
     conversations: new ActorBackedThreadApplicationConversationReader({
       actors,
       targets: actorTargets,
@@ -595,6 +596,9 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     scope,
     workspaceRecord,
     connection,
+    threadInventory,
+    creation,
+    completion,
     driver,
     usage,
     inventoryRepository,

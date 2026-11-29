@@ -1215,6 +1215,7 @@ export class ConversationLifecycleService {
       });
       this.#finalizeAccepted(scope, applicationThreadId, current.attemptId, acceptedAt);
     }).immediate();
+    await this.#actors.replayRetainedCompletion(scope, applicationThreadId, backendCorrelation);
     return true;
   }
 
@@ -1256,12 +1257,7 @@ export class ConversationLifecycleService {
           "The accepted attempt has no acceptance anchor.",
         );
       }
-      return this.#finalizeAccepted(
-        scope,
-        applicationThreadId,
-        attemptId,
-        attempt.acceptedAt,
-      );
+      return this.#finalizeRecoveredAcceptance(scope, attempt, attempt.acceptedAt);
     }
     if (attempt.phase === "prepared") {
       return this.#beginCreate(scope, attempt);
@@ -1481,12 +1477,7 @@ export class ConversationLifecycleService {
           error,
         );
       }
-      return this.#finalizeAccepted(
-        scope,
-        applicationThreadId,
-        attemptId,
-        acceptedAt,
-      );
+      return this.#finalizeRecoveredAcceptance(scope, attempt, acceptedAt);
     }
     if (result.status === "not_accepted" && result.retryable) {
       let authorized;
@@ -2387,6 +2378,16 @@ export class ConversationLifecycleService {
       throw error;
     }
     transition("uncertain", "accepted");
+  }
+
+  async #finalizeRecoveredAcceptance(
+    scope: RequestScope,
+    attempt: ConversationCreationAttemptRecord,
+    acceptedAt: number,
+  ): Promise<LifecycleBoundResult> {
+    const result = this.#finalizeAccepted(scope, attempt.applicationThreadId, attempt.attemptId, acceptedAt);
+    await this.#actors.replayRetainedCompletion(scope, attempt.applicationThreadId, attempt.mutationId);
+    return result;
   }
 
   #finalizeAccepted(
