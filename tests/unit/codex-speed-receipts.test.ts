@@ -19,14 +19,14 @@ function fixture() {
   cleanups.push(() => db.close());
   db.exec(codexRuntimeReceiptsMigration.sql);
   db.exec(`CREATE TABLE application_threads(tenant_id TEXT, owner_principal_id TEXT, id TEXT, backing_state TEXT,
-    backend_instance_id TEXT, environment_id TEXT, PRIMARY KEY(tenant_id,owner_principal_id,id));
-    CREATE TABLE conversation_bindings(tenant_id TEXT,owner_principal_id TEXT,application_thread_id TEXT,backend_instance_id TEXT,execution_environment_id TEXT,backend_conversation_id TEXT);
+    backend_instance_id TEXT, environment_id TEXT, connection_profile_id TEXT, PRIMARY KEY(tenant_id,owner_principal_id,id));
+    CREATE TABLE conversation_bindings(tenant_id TEXT,owner_principal_id TEXT,application_thread_id TEXT,backend_instance_id TEXT,execution_environment_id TEXT,backend_conversation_id TEXT,connection_profile_id TEXT);
     CREATE TABLE conversation_creation_attempts(tenant_id TEXT,owner_principal_id TEXT,application_thread_id TEXT,mutation_id TEXT,phase TEXT,execution_environment_id TEXT,backend_instance_id TEXT);
     CREATE TABLE submission_completion_observations(tenant_id TEXT,owner_principal_id TEXT,application_thread_id TEXT,operation_id TEXT,backend_correlation TEXT);
     CREATE TABLE provider_feature_mutation_receipts(tenant_id TEXT,owner_principal_id TEXT,mutation_id TEXT,expected_feature_revision INTEGER,result_json TEXT,PRIMARY KEY(tenant_id,owner_principal_id,mutation_id));
     CREATE TABLE codex_thread_execution_settings(tenant_id TEXT,owner_principal_id TEXT,application_thread_id TEXT,revision INTEGER,
       desired_model TEXT,desired_reasoning_effort TEXT,desired_service_tier TEXT,desired_sandbox_mode TEXT,desired_network_access TEXT,desired_approval_policy TEXT,desired_approval_reviewer TEXT);
-    INSERT INTO application_threads VALUES('tenant','principal','thread','bound','backend','environment');
+    INSERT INTO application_threads VALUES('tenant','principal','thread','bound','backend','environment','profile');
     INSERT INTO provider_feature_mutation_receipts VALUES('tenant','principal','mutation',4,'{"saved":"immutable"}');`);
   db.exec(codexApplicationReceiptProofsMigration.sql);
   db.exec(codexActiveSpeedMigration.sql);

@@ -1,3 +1,10 @@
+import codexUdsConfiguration from "../../config/legacy-import/server.codex-uds.example.json";
+import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { BackendConfigurationRepository } from "../../src/server/db/repositories/backend-configuration-repository.js";
+import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
+import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
+import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
 import { launchAdmission } from "../../src/server/backends/provider-policy-admission.js";
 import { EnvironmentEndpointUnreachableError } from "../../src/server/execution/environment-channel.js";
 import { SidecarClientSession } from "../../src/server/sidecar/sidecar-client-session.js";
@@ -38,7 +45,7 @@ it.each([1, 2])("reports protocol %s mismatch through the actual sidecar wire pa
     return { ...snapshot, protocolVersion: protocolVersion as typeof snapshot.protocolVersion };
   });
   const proxy = new CodexRuntimeClient({ connection: f.connection, authority: f.authority,
-    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
+    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
   try {
     await expect(proxy.start()).rejects.toThrow("codex_runtime_protocol_mismatch");
     expect(proxy.client.lifecycleSnapshot().state).not.toBe("ready");
@@ -69,7 +76,7 @@ it.each([codexRuntimeEnsureOperation, codexRuntimeLookupOperation])(
 it("rejects unadvertised human approvals before sidecar retention while preserving unowned commands", async () => {
   const f = await threadFixture();
   const proxy = new CodexRuntimeClient({ connection: f.connection, authority: f.authority, generationOffset: 41,
-    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
+    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
   const controller = new AbortController();
   const handler = f.host.serverRequests.handlersForGeneration(1)["item/commandExecution/requestApproval"]!;
   const invoke = (id: string, kind: "command" | "humanCommand") => Promise.resolve(handler({
@@ -118,7 +125,7 @@ it("rejects unsupported or invalid MCP elicitation before retention and replays 
       reserve: () => { throw new Error("unused"); },
       recordOutcome: () => "untracked",
       pending: () => [],
-      reconcileRecordedApplicationState: () => 0,
+      reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true,
       compactRetiredRuntime: () => 0,
       releaseRejected: () => false,
     },
@@ -181,7 +188,7 @@ it.each((["mcp", "command"] as const).flatMap(kind =>
 ))("handles $ending after remote $kind response settlement", async ({ kind, ending }) => {
   const f = await threadFixture();
   const proxy = new CodexRuntimeClient({ connection: f.connection, authority: f.authority, generationOffset: 41,
-    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
+    receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
   let settled = false;
   const attach = f.connection.attach.bind(f.connection);
   vi.spyOn(f.connection, "attach").mockImplementation((authority, listener) => attach(authority, event => {
@@ -1040,7 +1047,7 @@ it("recovers administration after proxy close without ensuring a provider, and d
   };
   try {
     expect(() => codexRuntimeEnsureOperation.requestSchema.parse({ configuration: { ...runtimeConfiguration, instance: { ...runtimeConfiguration.instance, enabled: true } } })).not.toThrow();
-    const proxy = new CodexRuntimeClient({ connection: f.connection, authority: { scope, runtimeId: host.runtimeId, controllerId: String(f.epoch) }, receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
+    const proxy = new CodexRuntimeClient({ connection: f.connection, authority: { scope, runtimeId: host.runtimeId, controllerId: String(f.epoch) }, receipts: { reserve: () => { throw new Error("unused"); }, recordOutcome: () => "untracked", pending: () => [], reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, compactRetiredRuntime: () => 0, releaseRejected: () => false } });
     await proxy.start();
     await proxy.close();
     const authority = { scope, runtimeId: host.runtimeId, controllerId: String(f.epoch) };
@@ -1081,6 +1088,8 @@ it("recovers administration after proxy close without ensuring a provider, and d
     expect(cleanupError).not.toBeInstanceOf(BackendRuntimeControlRejectedError);
     stop.mockClear();
     await admin!.stop({ expectedRevision: "confirmed", force: false });
+    expect(receipts.pending(authority)).toMatchObject([{ state: "recorded", outcome: { status: "failed" } }]);
+    expect(database.prepare("SELECT runtime_id FROM codex_retired_runtime_receipt_fences").all()).toEqual([]);
     expect(stop).toHaveBeenCalledOnce();
     await expect(recoverCodexRuntimeAdministration({ context, configuration: runtimeConfiguration })).resolves.toBeUndefined();
     await admin!.stop({ expectedRevision: "confirmed", force: false });
@@ -1088,6 +1097,52 @@ it("recovers administration after proxy close without ensuring a provider, and d
     await expect(recoverCodexRuntimeAdministration({ context: { ...context, sidecarRuntime: { acquireRecovery: async () => { throw new Error("host_unavailable"); } } }, configuration: runtimeConfiguration })).rejects.toThrow("host_unavailable");
     expect(ensure).not.toHaveBeenCalled();
   } finally { await f.close(); database.close(); }
+});
+
+it("transfers a start first recovered during detached Stop before fencing the retired runtime", async () => {
+  const database = new Database(":memory:");
+  try {
+    initializeEmptyBackendNormalizedDatabase(database);
+    const config = parseResolvedBackendConfiguration(codexUdsConfiguration);
+    const { scope: owner } = importLegacyDatabaseConfigurationFixture(database,
+      { configuration: config, localWorkspaceRoots: ["/tmp"], sourceLabel: "detached-stop-fixture" }, 200);
+    const profile = new BackendConfigurationRepository(database).listProfiles(owner)[0]!;
+    const inventory = new InventoryRepository(database);
+    const environment = inventory.updateEnvironmentAvailability(owner, profile.executionEnvironmentId, { available: true, now: 210 });
+    const workspace = inventory.upsertWorkspace(owner, { environmentId: profile.executionEnvironmentId,
+      canonicalPath: "/tmp/stop-fixture", displayName: "Stop fixture", project: { kind: "new", name: "Stop fixture" },
+      available: true, trustState: "trusted", environmentConfigurationRevision: environment.configurationRevision, now: 211 });
+    const bindings = new ConversationBindingRepository(database);
+    const thread = bindings.createUnboundThread(owner, { id: "app", connectionProfileId: profile.id, workspaceId: workspace.id, title: "Recovered start", now: 220 });
+    bindings.bindDiscoveredConversation(owner, thread.id, { backendConversationId: "native-thread", now: 221 });
+    new SubmissionCompletionRepository(database).recordAccepted(owner, thread.id,
+      { operationId: "submission", backendCorrelation: "submission", acceptedAt: 230 });
+    const authority = { scope: { ...owner, executionEnvironmentId: profile.executionEnvironmentId, backendInstanceId: profile.backendInstanceId },
+      runtimeId: "retained", controllerId: "1" };
+    const receipts = new CodexRuntimeReceiptStore(database);
+    receipts.reserve(authority, { operationId: "wire", method: "turn/start", requestFingerprint: "a".repeat(64),
+      correlation: { kind: "start", applicationOperationId: "submission", applicationThreadId: thread.id } });
+    const configuration = { ...runtimeConfiguration, instance: { ...runtimeConfiguration.instance, id: profile.backendInstanceId, tenantId: owner.tenantId },
+      connections: [{ ...profile, enabled: profile.enabled === 1 }] };
+    const acquireRecovery = async () => ({ channel: {} as SidecarRuntimeChannel, controllerEpoch: 1,
+      serviceIncarnation: "service", closed: new Promise<void>(() => {}), release: () => {} });
+    const connection = CodexSidecarRuntimeConnection.prototype;
+    vi.spyOn(connection, "lookup").mockResolvedValue(authority.runtimeId);
+    // Construction inspects once. The host retains the outcome on the subsequent Stop request.
+    vi.spyOn(connection, "recoverOutcomes").mockResolvedValueOnce([]).mockResolvedValueOnce([{ status: "completed", operationId: "wire", method: "turn/start" }]);
+    vi.spyOn(connection, "recoverOutcome").mockResolvedValue({ status: "completed", operationId: "wire", method: "turn/start",
+      receipt: { generation: 1, inboundSequence: 2, result: { turn: { id: "native-turn" } } } });
+    vi.spyOn(connection, "acknowledgeRecoveredOutcome").mockResolvedValue();
+    vi.spyOn(connection, "stop").mockImplementation(async () => {
+      expect(receipts.pending(authority)).toMatchObject([{ operationId: "wire", state: "recorded", outcome: { nativeTurnId: "native-turn" } }]);
+    });
+    const administration = await recoverCodexRuntimeAdministration({ configuration,
+      context: { database, scope: owner, instance: configuration.instance, connections: configuration.connections, sidecarRuntime: { acquireRecovery } } });
+    await administration!.stop({ expectedRevision: "confirmed", force: false });
+    expect(receipts.pending(authority)).toEqual([]);
+    expect(database.prepare(`SELECT json_extract(codex_runtime_receipts_json, '$.start.operationId') FROM submission_completion_observations`).pluck().get()).toBe("wire");
+    expect(database.prepare("SELECT runtime_id FROM codex_retired_runtime_receipt_fences").pluck().all()).toEqual([authority.runtimeId]);
+  } finally { vi.restoreAllMocks(); database.close(); }
 });
 
 class Queue implements AsyncIterable<SidecarFrame> {

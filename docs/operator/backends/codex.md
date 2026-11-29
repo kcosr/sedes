@@ -511,6 +511,12 @@ execution resumes. Starting with Codex 0.166.0, native unarchive also restores
 spawned descendants, including children archived independently of the parent.
 Their Sedes inventory state remains independently controlled by Sedes.
 
+If the runtime for a remote Codex backend was replaced after accepting a turn,
+retry **Archive**.
+Once the provider verifies release, Sedes can automatically match the earlier
+start receipt to the accepted submission. Unknown delivery, conflicting
+receipts or outstanding output keep the thread visible.
+
 Set `SEDES_CODEX_ARCHIVE_SYNC=false` in the main server's environment and restart
 to disable future native archive requests. The default is `true`; these are the
 only accepted values. This installation-owned setting does not disable native

@@ -11637,7 +11637,7 @@ tr.diff-hunk td {
   height: 10px;
 }
 .quick-settings-trigger[aria-expanded="true"] .quick-settings-chevron { transform: rotate(180deg); }
-.quick-settings-panel { width: min(19rem, calc(100vw - 16px)); }
+.quick-settings-panel { width: min(22rem, calc(100vw - 16px)); }
 .quick-settings-panel fieldset { margin: 0; min-width: 0; padding: 0; border: 0; }
 .quick-settings-panel fieldset + fieldset { border-top: 1px solid var(--border); }
 .quick-settings-panel legend {

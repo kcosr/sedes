@@ -372,10 +372,15 @@ With an empty remote registry this uses `codex_runtime/2 runtime.inspect_externa
 A verified absence of the configured Unix socket or a refused native connection
 can establish that the endpoint is offline. If Sedes cannot reach the sidecar,
 authenticate the connection, or verify the endpoint identity, archive remains
-pending until it can inspect the thread. When the original runtime confirms
-release, Sedes reconciles that thread's recorded successful operations against
-the persisted binding and submission evidence. Unresolved receipts still block
-archive across a main-server restart.
+pending until it can inspect the thread. Once a registered runtime or the
+verified external endpoint confirms release, the main server rechecks the
+inspected binding. It can then settle a successful turn start from an earlier
+runtime of the same backend. The submission observation must identify the
+exact application operation in both its operation ID and backend correlation.
+Competing claims or a conflicting stored proof keep the receipt pending.
+Ordinary receipt processing uses the same checks. The database transfers the
+replay proof under the original runtime and wire operation IDs atomically.
+The final archive check covers outstanding receipts across every runtime.
 
 After the local commit, native archive synchronization can use a ready normal
 connection or wait within its deadline for a normal connection already being

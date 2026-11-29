@@ -65,6 +65,8 @@ export async function recoverCodexRuntimeAdministration(input: {
       const authority = { scope, runtimeId, controllerId };
       const retirementOperationId = randomUUID();
       await connection.stop(authority, expectedRevision, force);
+      // Recovery can have recorded new host outcomes since the initial scan.
+      receipts.reconcileRecordedApplicationState(authority);
       if (receipts.pending(authority).length === 0) receipts.compactRetiredRuntime(authority, {
         disposition: "confirmed_retired", runtimeId, retirementOperationId, retiredAt: Date.now(),
       });

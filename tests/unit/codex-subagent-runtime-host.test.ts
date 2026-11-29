@@ -14,7 +14,7 @@ const authority = { scope, runtimeId: "runtime", controllerId: "1" };
 const binding = { tenantId: scope.tenantId, ownerPrincipalId: scope.principalId, applicationThreadId: "application", backendConversationId: "root",
   backendInstanceId: scope.backendInstanceId, executionEnvironmentId: scope.executionEnvironmentId, connectionProfileId: "connection", createdAt: "2026-09-22T00:00:00Z" };
 const receipts: CodexRuntimeReceiptSink = { reserve: () => { throw new Error("not used"); }, recordOutcome: () => "untracked", pending: () => [],
-  reconcileRecordedApplicationState: () => 0, releaseRejected: () => false, compactRetiredRuntime: () => 0 };
+  reconcileRecordedApplicationState: () => 0, reconcileReleasedThread: () => true, releaseRejected: () => false, compactRetiredRuntime: () => 0 };
 
 function resumeResult(active: boolean) {
   return codexRuntimeMethod("thread/resume").decodeResult({

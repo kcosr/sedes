@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -40,9 +41,9 @@ function initialize(database: Database.Database) {
       mutation_id TEXT, codex_runtime_receipts_json TEXT NOT NULL DEFAULT '{}');`);
   database.exec(`CREATE TABLE application_threads (
     tenant_id TEXT, owner_principal_id TEXT, id TEXT, backing_state TEXT,
-    backend_instance_id TEXT, environment_id TEXT);
+    backend_instance_id TEXT, environment_id TEXT, connection_profile_id TEXT);
     CREATE TABLE conversation_bindings (tenant_id TEXT, owner_principal_id TEXT,
-    application_thread_id TEXT, backend_instance_id TEXT, execution_environment_id TEXT, backend_conversation_id TEXT);
+    application_thread_id TEXT, backend_instance_id TEXT, execution_environment_id TEXT, backend_conversation_id TEXT, connection_profile_id TEXT);
     CREATE TABLE submission_completion_observations (tenant_id TEXT, owner_principal_id TEXT,
     application_thread_id TEXT, operation_id TEXT, backend_correlation TEXT);
     CREATE TABLE conversation_creation_attempts (tenant_id TEXT, owner_principal_id TEXT,
@@ -50,11 +51,30 @@ function initialize(database: Database.Database) {
   database.exec(codexApplicationReceiptProofsMigration.sql);
 }
 function applicationState(store: CodexRuntimeReceiptStore) {
-  store.database.exec(`INSERT INTO application_threads VALUES ('tenant', 'principal', 'app-thread', 'bound', 'backend', 'environment');
-    INSERT INTO conversation_bindings VALUES ('tenant', 'principal', 'app-thread', 'backend', 'environment', 'native-thread');
+  store.database.exec(`INSERT INTO application_threads VALUES ('tenant', 'principal', 'app-thread', 'bound', 'backend', 'environment', 'profile');
+    INSERT INTO conversation_bindings VALUES ('tenant', 'principal', 'app-thread', 'backend', 'environment', 'native-thread', 'profile');
     INSERT INTO conversation_creation_attempts
       (tenant_id, owner_principal_id, application_thread_id, mutation_id, phase, execution_environment_id, backend_instance_id)
       VALUES ('tenant', 'principal', 'app-thread', 'app-operation', 'bound', 'environment', 'backend');`);
+}
+
+const releasedThread = { applicationThreadId: "app-thread", nativeThreadId: "native-thread", connectionProfileId: "profile" };
+const replacement = { ...authority, runtimeId: "replacement" };
+
+function acceptedTurn(kind: "start" | "steer" = "start") {
+  const store = setup();
+  applicationState(store);
+  store.database.exec(`INSERT INTO submission_completion_observations
+    (tenant_id, owner_principal_id, application_thread_id, operation_id, backend_correlation)
+    VALUES ('tenant', 'principal', 'app-thread', 'app-operation', 'app-operation')`);
+  const input = { ...reservation, method: `turn/${kind}`, correlation: { ...reservation.correlation, kind } };
+  const success = { ...observation, method: input.method, receipt: {
+    result: kind === "start" ? { turn: { id: "native-turn" } } : { turnId: "native-turn" }, generation: 1, inboundSequence: 1,
+  } };
+  store.reserve(authority, input);
+  store.recordOutcome(authority, success);
+  const ownerProof = () => store.database.prepare("SELECT codex_runtime_receipts_json FROM submission_completion_observations").pluck().get() as string;
+  return { store, input, success, ownerProof };
 }
 
 describe("durable Codex critical receipt handoff", () => {
@@ -199,8 +219,8 @@ describe("durable Codex critical receipt handoff", () => {
   it("reconciles only the archived thread's recorded native outcomes against existing application proof", () => {
     const store = setup();
     applicationState(store);
-    store.database.exec(`INSERT INTO application_threads VALUES ('tenant','principal','sibling','bound','backend','environment');
-      INSERT INTO conversation_bindings VALUES ('tenant','principal','sibling','backend','environment','native-sibling');
+    store.database.exec(`INSERT INTO application_threads VALUES ('tenant','principal','sibling','bound','backend','environment','profile');
+      INSERT INTO conversation_bindings VALUES ('tenant','principal','sibling','backend','environment','native-sibling','profile');
       INSERT INTO submission_completion_observations (tenant_id,owner_principal_id,application_thread_id,operation_id,backend_correlation)
       VALUES ('tenant','principal','sibling','send','send'), ('tenant','principal','app-thread','send','send');`);
     store.reserve(authority, reservation);
@@ -220,6 +240,143 @@ describe("durable Codex critical receipt handoff", () => {
       correlation: { applicationThreadId: "app-thread", applicationOperationId: "pending", kind: "start" } });
     expect(store.reconcileRecordedApplicationState(authority, "app-thread")).toBe(0);
     expect(store.hasPendingForThread(authority.scope, "app-thread")).toBe(true);
+  });
+
+  it.each([
+    { mismatch: "native conversation", change: "UPDATE conversation_bindings SET backend_conversation_id = 'new-native'" },
+    { mismatch: "connection profile", change: "UPDATE application_threads SET connection_profile_id = 'new-profile'; UPDATE conversation_bindings SET connection_profile_id = 'new-profile'" },
+    { mismatch: "thread and binding profiles", change: "UPDATE application_threads SET connection_profile_id = 'new-profile'" },
+    { mismatch: "bound environment", change: "UPDATE conversation_bindings SET execution_environment_id = 'other-environment'" },
+    { mismatch: "thread backend", change: "UPDATE application_threads SET backend_instance_id = 'other-backend'" },
+    { mismatch: "backing state", change: "UPDATE application_threads SET backing_state = 'unbound'" },
+    { mismatch: "principal scope", scope: { ...authority.scope, principalId: "other-principal" } },
+  ])("refuses a released thread with a mismatched $mismatch before transferring its receipt", ({ change, scope }) => {
+    const { store, ownerProof } = acceptedTurn();
+    const ledger = store.database.prepare("SELECT * FROM codex_runtime_receipts");
+    const originalReceipt = ledger.all();
+    const originalProof = ownerProof();
+    if (change) store.database.exec(change);
+    expect(store.reconcileReleasedThread(scope ?? authority.scope, releasedThread, authority.runtimeId)).toBe(false);
+    expect(ledger.all()).toEqual(originalReceipt);
+    expect(ownerProof()).toBe(originalProof);
+  });
+
+  it.each([
+    ["reserved", "same"],
+    ["recorded", "same"],
+    ["recorded", "other-environment"],
+    ["recorded", "other-backend"],
+    ["reconciled", "same"],
+  ] as const)("retains a completed start with a %s contender on %s authority", (state, location) => {
+    const { store, input, success, ownerProof } = acceptedTurn();
+    const contender = { runtimeId: replacement.runtimeId, scope: {
+      ...authority.scope,
+      executionEnvironmentId: location === "other-environment" ? "other" : authority.scope.executionEnvironmentId,
+      backendInstanceId: location === "other-backend" ? "other" : authority.scope.backendInstanceId,
+    } };
+    const wire = "contending-wire-id";
+    store.reserve(contender, { ...input, operationId: wire });
+    if (state !== "reserved") store.recordOutcome(contender, { ...success, operationId: wire,
+      receipt: { ...success.receipt, result: { turn: { id: "competing-native-turn" } } } });
+    if (state === "reconciled") store.reconcile(contender, wire, () => {});
+
+    expect(store.reconcileRecordedApplicationState(contender)).toBe(0);
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread, replacement.runtimeId)).toBe(true);
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+    expect(ownerProof()).toBe("{}");
+    expect(store.pending(authority)).toMatchObject([{ operationId: input.operationId, state: "recorded" }]);
+    expect(store.hasPendingForThread(authority.scope, releasedThread.applicationThreadId)).toBe(true);
+    if (state === "reconciled") {
+      store.compactRetiredRuntime(contender, { disposition: "confirmed_retired", runtimeId: contender.runtimeId,
+        retirementOperationId: "confirmed-stop", retiredAt: 100 });
+      expect(() => store.reserve(contender, input)).toThrow("incarnation_retired");
+      expect(store.reconcileReleasedThread(authority.scope, releasedThread)).toBe(true);
+      expect(store.pending(authority)[0]?.state).toBe("recorded");
+      expect(ownerProof()).toBe("{}");
+    }
+  });
+
+  it.each(["start", "steer"] as const)("keeps a new %s pending when the operation already holds another runtime's proof", kind => {
+    const { store, input, success, ownerProof } = acceptedTurn(kind);
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(1);
+    const originalProof = ownerProof();
+    store.reserve(replacement, { ...input, operationId: "new-wire" });
+    store.recordOutcome(replacement, { ...success, operationId: "new-wire" });
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread, replacement.runtimeId)).toBe(true);
+    expect(store.reconcileRecordedApplicationState(replacement)).toBe(0);
+    expect(store.pending(replacement)).toMatchObject([{ operationId: "new-wire", state: "recorded" }]);
+    expect(ownerProof()).toBe(originalProof);
+  });
+
+  it.each(["null", "{}", "false"])("keeps a malformed existing start proof %s intact", invalid => {
+    const { store, ownerProof } = acceptedTurn();
+    const proofs = `{"start":${invalid}}`;
+    store.database.prepare("UPDATE submission_completion_observations SET codex_runtime_receipts_json = ?").run(proofs);
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread)).toBe(true);
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+    expect(store.pending(authority)[0]?.state).toBe("recorded");
+    expect(ownerProof()).toBe(proofs);
+  });
+
+  it("settles only historical starts and preserves an existing steer proof for the same observation", () => {
+    const { store, input, ownerProof } = acceptedTurn("steer");
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread, replacement.runtimeId)).toBe(true);
+    expect(ownerProof()).toBe("{}");
+    expect(store.pending(authority)[0]?.state).toBe("recorded");
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(1);
+    const steerProof = JSON.parse(ownerProof()).steer;
+    const start = { ...input, operationId: "start-wire", method: "turn/start", correlation: { ...input.correlation, kind: "start" as const } };
+    store.reserve(authority, start);
+    store.recordOutcome(authority, { operationId: start.operationId, status: "completed", method: start.method,
+      receipt: { result: { turn: { id: "native-turn" } }, generation: 1, inboundSequence: 2 } });
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread)).toBe(true);
+    expect(JSON.parse(ownerProof())).toEqual({ steer: steerProof,
+      start: expect.objectContaining({ kind: "start", operationId: "start-wire", runtimeId: authority.runtimeId }) });
+  });
+
+  it.each(["matching", "different fingerprint"] as const)("compares an existing owner proof by its contents: %s", variant => {
+    const { store, ownerProof } = acceptedTurn();
+    store.database.exec("CREATE TEMP TABLE saved_receipt AS SELECT * FROM codex_runtime_receipts");
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(1);
+    const start = Object.fromEntries(Object.entries(JSON.parse(ownerProof()).start).reverse());
+    if (variant === "different fingerprint") start.outcomeFingerprint = "b".repeat(64);
+    const proofs = JSON.stringify({ start });
+    store.database.prepare("UPDATE submission_completion_observations SET codex_runtime_receipts_json = ?").run(proofs);
+    store.database.exec("INSERT INTO codex_runtime_receipts SELECT * FROM saved_receipt");
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread)).toBe(true);
+    expect(JSON.parse(ownerProof())).toEqual(JSON.parse(proofs));
+    expect(store.hasPendingForThread(authority.scope, releasedThread.applicationThreadId)).toBe(variant === "different fingerprint");
+  });
+
+  it.each(["missing native turn ID", "wrong method", "wrong outcome fingerprint"])("blocks an invalid native start with %s", condition => {
+    const { store, ownerProof } = acceptedTurn();
+    if (condition === "missing native turn ID") {
+      const json = JSON.stringify({ status: "completed", generation: 1, inboundSequence: 1 });
+      store.database.prepare("UPDATE codex_runtime_receipts SET outcome_json = ?, outcome_fingerprint = ?")
+        .run(json, createHash("sha256").update(json).digest("hex"));
+    } else if (condition === "wrong method") {
+      store.database.exec("UPDATE codex_runtime_receipts SET method = 'turn/steer'");
+    } else {
+      store.database.prepare("UPDATE codex_runtime_receipts SET outcome_fingerprint = ?").run("b".repeat(64));
+    }
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread)).toBe(true);
+    expect(store.reconcileRecordedApplicationState(authority)).toBe(0);
+    expect(store.pending(authority)[0]?.state).toBe("recorded");
+    expect(ownerProof()).toBe("{}");
+  });
+
+  it("rolls back the proof write if the historical receipt cannot be deleted, preserving retry under its original authority", () => {
+    const { store, ownerProof, input, success } = acceptedTurn();
+    store.database.exec("CREATE TRIGGER refuse_delete BEFORE DELETE ON codex_runtime_receipts BEGIN SELECT RAISE(IGNORE); END");
+    expect(() => store.reconcileReleasedThread(authority.scope, releasedThread, replacement.runtimeId)).toThrow();
+    expect(ownerProof()).toBe("{}");
+    expect(store.pending(authority)[0]?.state).toBe("recorded");
+    store.database.exec("DROP TRIGGER refuse_delete");
+    expect(store.reconcileReleasedThread(authority.scope, releasedThread, replacement.runtimeId)).toBe(true);
+    expect(JSON.parse(ownerProof()).start).toMatchObject({ runtimeId: authority.runtimeId, operationId: input.operationId, requestFingerprint: input.requestFingerprint });
+    expect(store.reserve(authority, { ...input, operationId: "replay-wire" })).toMatchObject({ operationId: input.operationId, state: "reconciled" });
+    expect(store.recordOutcome(authority, success)).toBe("recorded");
+    expect(store.hasPendingForThread(authority.scope, releasedThread.applicationThreadId)).toBe(false);
   });
 
   it("compacts only positively retired fully reconciled incarnations and permanently fences replay", () => {
