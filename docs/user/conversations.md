@@ -751,6 +751,8 @@ After choosing a recipient in Notifications, use **Notify** in an ended turn’s
 
 Automatic summaries switch the displayed reply when **Summary when available** is your default. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
 
+When you open a thread in **Summary when available**, turns without a saved summary show their original reply immediately. A turn with a saved summary reserves its place until the current revision is confirmed. If reconnecting stalls, the original becomes readable. While the summary text loads, **Show full reply** lets you switch back immediately.
+
 ## Bookmark important turns
 
 Use **Bookmark response** in the footer below the assistant’s response. Running

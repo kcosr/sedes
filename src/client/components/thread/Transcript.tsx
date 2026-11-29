@@ -532,6 +532,22 @@ export const Transcript = memo(function Transcript({
   const chatViewVisible = useContext(ChatViewVisibilityContext);
   const presentationSettings = useTurnPresentationSettings();
   const visibleTurns = useVisibleTurns(store, viewport, turnIds, Boolean(chatViewVisible && presentationSettings));
+  const summaryReady = focusPageCurrent && connection === "connected" && authoritative;
+  const seekFailed = !focusPageCurrent && (focusStatus === "error" || focusStatus === "unavailable" || focusStatus === "not_found");
+  const summaryUnavailable = Boolean(state.terminalLoadError || state.loadFailure || seekFailed ||
+    (connection === "disconnected" && !navigator.onLine));
+  const waitingForSummaryStream = Boolean(snapshot && chatViewVisible && !summaryReady && !summaryUnavailable &&
+    (presentationSettings?.pending || presentationSettings?.defaultReplyView === "summary"));
+  const [stalledSummaryStore, setStalledSummaryStore] = useState<ThreadClientStore>();
+  useEffect(() => {
+    if (!waitingForSummaryStream) {
+      setStalledSummaryStore(undefined);
+      return;
+    }
+    // One grace period per transcript. A stalled stream must leave retained replies readable.
+    const timer = setTimeout(() => setStalledSummaryStore(store), 3_000);
+    return () => clearTimeout(timer);
+  }, [store, waitingForSummaryStream]);
   const chatViewVisibleRef = useRef(chatViewVisible);
   chatViewVisibleRef.current = chatViewVisible;
   const focusTurnIdRef = useRef(focusTurnId);
@@ -2166,7 +2182,8 @@ export const Transcript = memo(function Transcript({
                   failureDetails={currentFailureTurnId !== turn.id}
                   summary={summary}
                   summaryLive={Boolean(summary && summaries.isLive(turn.id, summary.revision))}
-                  summaryReady={focusPageCurrent && connection === "connected" && authoritative}
+                  summaryReady={summaryReady}
+                  summaryUnavailable={summaryUnavailable || stalledSummaryStore === store}
                   summaryVisible={visibleTurns.has(turn.id)}
                   chatOpen={Boolean(chatViewVisible && presentationSettings)}
                   preferSummary={presentationSettings?.defaultReplyView === "summary"}
@@ -2439,6 +2456,7 @@ type TranscriptTurnProps = {
   readonly summary: TurnSummaryDescriptor | undefined;
   readonly summaryLive: boolean;
   readonly summaryReady: boolean;
+  readonly summaryUnavailable: boolean;
   readonly summaryVisible: boolean;
   readonly chatOpen: boolean;
   readonly preferSummary: boolean;
@@ -2485,7 +2503,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   latestCompleted,
   turnNumber,
   failureDetails,
-  summary, summaryLive, summaryReady, summaryVisible, chatOpen, preferSummary, presentationPending, notifyRecipientId, notifyRecipientTitle,
+  summary, summaryLive, summaryReady, summaryUnavailable, summaryVisible, chatOpen, preferSummary, presentationPending, notifyRecipientId, notifyRecipientTitle,
   bookmarkPreview,
   bookmarked,
   bookmarkDisabled,
@@ -2505,7 +2523,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   const lastItemId = turn.orderedItemIds.at(-1);
   const section = useRef<HTMLElement>(null);
   const reply = useTurnReplyView(store, turn.id, summary, summaryLive, summaryVisible, chatOpen, preferSummary, section,
-    turn.status === "in_progress", summaryReady, presentationPending);
+    turn.status === "in_progress", summaryReady, presentationPending, summaryUnavailable);
   const shown = reply.shown;
   const isOrdinaryReply = (item?: ConversationItem) => item?.kind === "assistant_message" && item.status === "completed" && !item.nonblockingQuestions;
   const useSummarySlot = shown !== undefined || reply.hydrating;
@@ -2638,6 +2656,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
         } : undefined}
         notifyRecipientId={notifyRecipientId} notifyRecipientTitle={notifyRecipientTitle}
         summaryAvailable={reply.available}
+        summarySelected={reply.summarySelected}
         summaryDisabled={!summaryReady}
         summaryRevision={shown?.revision}
         onToggleSummary={reply.toggle}

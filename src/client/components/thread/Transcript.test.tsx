@@ -203,8 +203,9 @@ class FakeTranscriptStore {
   replaceConnection(
     connection: ThreadClientState["connection"],
     authoritative: boolean,
+    terminalLoadError?: string,
   ): void {
-    this.#state = { ...this.#state, connection, authoritative };
+    this.#state = { ...this.#state, connection, authoritative, terminalLoadError };
     this.summaries.setAuthority(authoritative && connection === "connected");
     for (const listener of this.#listeners) listener();
   }
@@ -434,6 +435,47 @@ describe("turn summary presentation", () => {
     expect(commits[0]).toMatchObject({ text: expect.stringContaining(expected), pending: false });
     expect(row.getByText(expected)).toBeVisible();
     expect(store.fetchBodies).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { revision: 2, available: false, origin: "automatic" } as const])(
+    "keeps a retained original readable while reconnecting when its snapshot has no available summary", async descriptor => {
+      const { row, store } = await display("summary", descriptor, undefined, undefined, ["turn-2"], {
+        prepareStore: store => store.replaceConnection("reconnecting", false),
+      });
+      expect(row.getByText("Message for turn-2")).toBeVisible();
+      expect(row.getByRole("button", { name: "Copy response" })).toBeVisible();
+      expect(store.fetchBodies).not.toHaveBeenCalled();
+    });
+
+  it("releases a retained reply immediately on terminal failure or after a stalled handshake", async () => {
+    vi.useFakeTimers();
+    const { row, store, setOpen } = await display("summary", { revision: 1, available: true, origin: "manual" },
+      undefined, undefined, ["turn-2"], { prepareStore: store => store.replaceConnection("reconnecting", false) });
+    expect(row.queryByText("Message for turn-2")).toBeNull();
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    setOpen(false);
+    setOpen(true);
+    expect(row.queryByText("Message for turn-2")).toBeNull();
+    act(() => store.replaceConnection("disconnected", false, "The thread stream is unavailable."));
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    expect(row.getByRole("button", { name: "Copy response" })).toBeVisible();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+  });
+
+  it("can switch the pending Summary selection back to Full without waiting for its body", async () => {
+    let finishRead!: (value: ReadTurnSummaryBodiesResult) => void;
+    const { row, store } = await display("summary", { revision: 1, available: true, origin: "automatic" },
+      undefined, () => new Promise(resolve => { finishRead = resolve; }));
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
+    const toggle = row.getByRole("button", { name: "Show full reply" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(row.queryByText("Message for turn-2")).toBeNull();
+    fireEvent.click(toggle);
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await act(async () => finishRead({ results: [{ status: "found", turnId: "turn-2", revision: 1, text: "Late summary" }] }));
+    expect(row.queryByText("Late summary")).toBeNull();
   });
 
   it("keeps originals unmounted through a cold open while settings and then the body are pending", async () => {

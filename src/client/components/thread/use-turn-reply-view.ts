@@ -23,7 +23,7 @@ function fade(section: HTMLElement | null, outgoing: boolean): Animation[] {
 /** The footer captures the same exact revision that is displayed. */
 export function useTurnReplyView(store: ThreadClientStore, turnId: string, descriptor: TurnSummaryDescriptor | undefined,
   live: boolean, visible: boolean, open: boolean, preferSummary: boolean, section: RefObject<HTMLElement | null>,
-  streaming: boolean, ready: boolean, settingsPending: boolean) {
+  streaming: boolean, ready: boolean, settingsPending: boolean, unavailable: boolean) {
   const [choice, setChoice] = useState<"full" | "summary">();
   const [shown, setShown] = useState<SummaryText>();
   const [loadingError, setLoadingError] = useState<string>();
@@ -33,7 +33,7 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     presenting && ready && !settingsPending ? { store, summary: descriptor, keepFull: false, animate: false } : undefined);
   const summary = presentation?.summary;
   const shouldShow = Boolean(summary?.available && (choice === "summary" || (!choice && preferSummary && !presentation?.keepFull)));
-  const opening = useRef(true);
+  const opening = useRef<"initial" | "awaiting_confirmation" | "presented">("initial");
   const cached = ready && summary?.available ? store.summaries.getBody(turnId, summary.revision) : undefined;
   if (presentation && (!presenting || presentation.store !== store)) {
     setPresentation(undefined);
@@ -50,7 +50,7 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     });
     if (!descriptor?.available && choice === "summary") setChoice(undefined);
     setLoadingError(undefined);
-  } else if (presenting && opening.current && !settingsPending && shouldShow && summary &&
+  } else if (presenting && opening.current !== "presented" && !settingsPending && shouldShow && summary &&
     cached !== undefined && shown?.revision !== summary.revision) {
     // Commit a confirmed cache hit together with the row and footer, before effects.
     setShown({ revision: summary.revision, text: cached });
@@ -60,12 +60,17 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
   const displayed = summary?.available && (!ready || shown?.revision === summary.revision ||
     (shouldShow && cached !== undefined)) ? shown : undefined;
   const manualToggle = useRef(false);
-  const hydrating = opening.current && presenting && !loadingError &&
-    (settingsPending || (!ready && preferSummary) || (shouldShow && !displayed));
+  // Once a known summary is reserved, intermediate replay revisions cannot flash Full.
+  const reserveBeforeHandshake = !unavailable && (settingsPending || preferSummary) &&
+    (descriptor?.available || opening.current === "awaiting_confirmation");
+  const hydrating = opening.current !== "presented" && presenting && !loadingError && !displayed &&
+    (ready ? Boolean(descriptor?.available && (settingsPending || shouldShow)) : Boolean(reserveBeforeHandshake));
+  const summarySelected = Boolean(displayed || (hydrating && shouldShow));
   useLayoutEffect(() => {
-    if (!presenting) opening.current = true;
-    else if (ready && !hydrating) opening.current = false;
-  }, [presenting, ready, hydrating]);
+    if (!presenting) opening.current = "initial";
+    else if (!ready && hydrating) opening.current = "awaiting_confirmation";
+    else if ((ready || unavailable) && !hydrating) opening.current = "presented";
+  }, [presenting, ready, unavailable, hydrating]);
   useLayoutEffect(() => {
     if (displayed) return store.summaries.retainBody(turnId, displayed.revision, displayed.text);
   }, [store, turnId, displayed]);
@@ -86,7 +91,7 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     let animations: Animation[] = [];
     async function switchTo(next?: SummaryText) {
       const animateUpdate = presentation?.animate && handledTransition.current !== presentation;
-      if (visible && !opening.current && (manualToggle.current || animateUpdate)) {
+      if (visible && opening.current === "presented" && (manualToggle.current || animateUpdate)) {
         animations = fade(el, true);
         await Promise.allSettled(animations.map(animation => animation.finished));
       }
@@ -149,12 +154,12 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     return () => { for (const animation of incoming) animation.cancel(); };
   }, [shown, section]);
   return {
-    shown: displayed, available: Boolean(summary?.available), hydrating, error: loadingError,
+    shown: displayed, available: Boolean(summary?.available), hydrating, summarySelected, error: loadingError,
     toggle: () => {
       if (!ready) return;
       manualToggle.current = true;
       if (loadingError && !displayed) setAttempt(value => value + 1);
-      setChoice(displayed ? "full" : "summary");
+      setChoice(summarySelected ? "full" : "summary");
     },
   };
 }
