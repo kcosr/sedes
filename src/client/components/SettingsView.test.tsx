@@ -46,6 +46,10 @@ import { NavigationControlsContext } from "../app/navigation-controls.js";
 import { navigate, settingsPath, useRoute } from "../app/router.js";
 import { CannedPromptClientStore } from "../stores/CannedPromptClientStore.js";
 import type { ApplicationClientState, ApplicationClientStore } from "../stores/ApplicationClientStore.js";
+import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
+import { NativeVoiceStore } from "../voice/NativeVoiceStore.js";
+import * as voiceProvider from "../voice/VoiceProvider.js";
+import { fakeVoicePlugin, VOICE_CONNECTION, voiceSettings, voiceSnapshot } from "../voice/native-voice-test-fixture.js";
 
 type SettingsProps = Omit<ComponentProps<typeof SettingsView>, "page">;
 
@@ -271,6 +275,42 @@ describe("SettingsView", () => {
     act(() => window.history.back());
     await waitFor(() => expect(window.location.pathname).toBe(settingsPath("environments", { mode: "view", resourceId: local.id })));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Local", level: 2 })).toHaveFocus());
+  });
+
+  it.each([true, false])("omits Voice and redirects its saved or direct route on web (compact=%s)", async compact => {
+    const { applicationStore } = agentsApplicationStore();
+    const threadPlayback = testThreadPlaybackStore();
+    await threadPlayback.set("first", { readAloud: "summaries", announceEvents: false }, 0);
+    Object.assign(applicationStore, { threadPlayback });
+    sessionStorage.setItem("sedes-settings-last-page", "voice");
+    renderSettings({ page: "voice", compact, applicationStore });
+
+    await waitFor(() => expect(window.location.pathname).toBe(compact ? "/settings" : "/settings/general"));
+    expect(screen.queryByRole("link", { name: "Voice" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Voice" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset thread overrides…" })).toBeNull();
+  });
+
+  it.each([true, false])("opens the full native Voice page with audio off (compact=%s)", async compact => {
+    const { applicationStore } = agentsApplicationStore();
+    Object.assign(applicationStore, { threadPlayback: testThreadPlaybackStore() });
+    const fake = fakeVoicePlugin();
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "off" }) });
+    fake.plugin.setConnection.mockResolvedValue(native);
+    fake.plugin.getState.mockResolvedValue(native);
+    const store = new NativeVoiceStore(fake.asPlugin, VOICE_CONNECTION, () => undefined);
+    vi.spyOn(voiceProvider, "useNativeVoice").mockReturnValue(store);
+    await store.initialize();
+    try {
+      navigate(settingsPath(), { replace: true });
+      render(<RoutedSettings applicationStore={applicationStore} compact={compact} onReturn={() => navigate("/")} />);
+      fireEvent.click(screen.getByRole("link", { name: "Voice" }));
+      expect(window.location.pathname).toBe("/settings/voice");
+      expect(screen.getByRole("combobox", { name: "Audio mode" })).toHaveValue("off");
+      expect(screen.getByRole("switch", { name: "Show voice bar when off" })).toBeVisible();
+    } finally {
+      store.dispose();
+    }
   });
 
   it("normalizes unavailable categories to the grouped list without the sidebar nav", async () => {

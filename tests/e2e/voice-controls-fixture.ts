@@ -38,16 +38,60 @@ type VoiceFixture = {
 };
 declare global { interface Window { __voiceFixture: VoiceFixture } }
 
-/** Exercise the real packaged-client shell and bridge consumer. Native capture/storage behavior has separate Android tests. */
-export async function installVoiceFixture(page: Page): Promise<void> {
-  // The isolated E2E server omits pairing. Supply its admitted-client namespace,
-  // as production authentication does, so the Android voice binding can hydrate.
+async function installVoiceNamespace(page: Page): Promise<void> {
+  // The isolated E2E server omits pairing. Supply its admitted-client namespace so packaged voice can hydrate.
   await page.route("**/api/auth/status", async route => {
     // Each page navigation must hydrate independently of Playwright's pooled
     // proxy socket racing the fixture server's idle keep-alive close.
     const response = await route.fetch({ headers: { ...await route.request().allHeaders(), connection: "close" } });
     await route.fulfill({ response, json: { ...await response.json(), navigationNamespace: "e".repeat(64) } });
   });
+}
+
+/** Use the real Electron renderer runtime and server with an available desktop credential and direct connection. */
+export async function installElectronVoiceFixture(page: Page): Promise<void> {
+  await installVoiceNamespace(page);
+  await page.addInitScript(({ profileId }) => {
+    const header = (name: string, methods: string[]) => ({ name, methods: methods.map(name => ({ name, rtype: name === "addListener" ? "callback" : "promise" })) });
+    let nextListener = 0;
+    Object.assign(window, {
+      CapacitorCustomPlatform: { name: "electron" },
+      Capacitor: {
+        PluginHeaders: [
+          header("Preferences", ["get", "set"]),
+          header("ClientCredentials", ["getCredential"]),
+          header("ElectronConnectionRuntime", ["getCapabilities", "addListener", "removeListener"]),
+          header("ElectronSpeech", ["configure", "getCapabilities", "getWindowState", "setAudioActive", "cancelAll", "addListener", "removeListener"]),
+        ],
+        nativeCallback(_plugin: string, method: string) {
+          if (method !== "addListener") throw new Error(`Unexpected listener: ${method}`);
+          return String(++nextListener);
+        },
+        async nativePromise(plugin: string, method: string, args: Record<string, unknown>) {
+          if (method === "removeListener") return;
+          if (plugin === "Preferences" && method === "get") return { value: args.key === "sedes.electron.connections.v1" ? JSON.stringify({
+            version: 2, profiles: [{ id: profileId, name: "Voice test", kind: "direct", baseUrl: location.origin }],
+            selectedProfileId: profileId, autoConnectAtStartup: true,
+          }) : null };
+          if (plugin === "Preferences" && method === "set") return;
+          if (plugin === "ClientCredentials" && method === "getCredential") return { credential: null };
+          if (plugin === "ElectronConnectionRuntime" && method === "getCapabilities") return { localServer: false };
+          if (plugin === "ElectronSpeech") {
+            if (method === "configure") return { ...args, credentialConfigured: true };
+            if (method === "getWindowState") return { visible: true };
+            if (method === "getCapabilities") return { transcriptionModels: [], speechModels: [] };
+            if (method === "setAudioActive" || method === "cancelAll") return;
+          }
+          throw new Error(`Unexpected native call: ${plugin}.${method}`);
+        },
+      },
+    });
+  }, { profileId });
+}
+
+/** Exercise the real Android shell and bridge consumer. Native capture and storage have separate Android tests. */
+export async function installVoiceFixture(page: Page): Promise<void> {
+  await installVoiceNamespace(page);
   await page.addInitScript(({ initial, profileId }) => {
     const retainedKey = "sedes-e2e-native-voice";
     const viewedKey = "sedes-e2e-native-voice-viewed-thread";

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { testThreadPlaybackStore } from "../../../../tests/support/thread-playback-store.js";
+import { testThreadPlaybackStore, testThreadPlaybackVoice } from "../../../../tests/support/thread-playback-store.js";
 
 import { OperationOverlayHost } from "../../operations/OperationOverlay.js";
 vi.mock("../../operations/thread-readiness.js", () => ({ waitForOperationThreadReady: vi.fn(async () => undefined), setOperationThreadRegistry: vi.fn() }));
@@ -1648,11 +1648,24 @@ describe("ThreadHeader automation chip", () => {
     expect(window.location.pathname).toBe("/threads/thread-1/automations");
   });
 
-  it("exposes the current playback setting on the header menu action", async () => {
+  it("omits voice playback from the header when native voice is unavailable", async () => {
     renderHeader();
     const menu = await openThreadActions();
-    const playback = within(menu).getByRole("menuitem", { name: "Voice playback…" });
-    await waitFor(() => expect(playback).toHaveAccessibleDescription("Use default"));
+    expect(within(menu).queryByRole("menuitem", { name: "Voice playback…" })).toBeNull();
+  });
+
+  it("updates the header playback action as native voice turns on and off", async () => {
+    const setMode = await testThreadPlaybackVoice("off");
+    renderHeader();
+    const menu = await openThreadActions();
+    const action = () => within(menu).queryByRole("menuitem", { name: "Voice playback…" });
+    expect(action()).toBeNull();
+    act(() => setMode("input"));
+    await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    act(() => setMode("speak"));
+    expect(action()).toBeInTheDocument();
+    act(() => setMode("off"));
+    expect(action()).toBeNull();
   });
 
   it("opens the automation page from Thread actions, with Repeat", async () => {
