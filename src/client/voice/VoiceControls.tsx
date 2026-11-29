@@ -21,7 +21,7 @@ import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import "./voice.css";
 
 /** Card text: parts joined by dots, a named thread, or a muted placeholder. */
-type Tone = "info" | "recording" | "warning";
+type Tone = "info" | "active" | "warning";
 type Part = string | { phase: string; tone?: Tone } | { alert: string; tone?: Tone } | { optional: string } | { reconnecting: true };
 type Line = { parts: Part[] } | { thread: string; reconnecting?: boolean } | { empty: string } | { saved: { label: string; thread: string } };
 
@@ -137,11 +137,12 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const missingRecovery = phase === "recordingRecovery" && saved === null;
   const needsStorageRetry = native.readiness === "storageUnavailable";
   const failed = phase === "error" || missingRecovery;
-  const speaking = phase === "synthesizing" || phase === "speaking" || phase === "waiting_for_reply_text";
+  const playing = phase === "speaking";
+  const speaking = phase === "synthesizing" || playing || phase === "waiting_for_reply_text";
   const recording = phase === "listening";
-  const phaseTone = recording ? "recording" : phase === "speaking" ? "info" : undefined;
-  const recordingTargetMatchesRoute = android && recording && documentVisible &&
-    threadId !== null && active?.recognitionThreadId === threadId;
+  const phaseTone = recording || (android && playing) ? "active" : playing ? "info" : undefined;
+  const activeVoiceThreadId = recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
+  const voiceThreadMatchesRoute = android && documentVisible && threadId !== null && activeVoiceThreadId === threadId;
   const capture = active?.recording;
   const recordingTools = recording && capture != null;
   const retargets = !off && native.actions.canRetarget && capture != null;
@@ -203,7 +204,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         : ["Ready", settings.audioMode === "input" ? "Input" : "Speak", `Auto-listen ${settings.autoListen ? "on" : "off"}`];
       if (native.ready && filterWarning) tone = "warning";
     } else {
-      tile = phase === "speaking" ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+      tile = playing ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
         : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" /><span className="voice-card-rec" aria-hidden="true" /></>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
       tone = phaseTone;
@@ -265,7 +266,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   return <>
     {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
-        data-recording-target-matches-route={recordingTargetMatchesRoute || undefined}
+        data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}

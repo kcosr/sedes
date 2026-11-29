@@ -108,10 +108,12 @@ thread, **Target this thread** appears left of Keep listening and moves the
 entire unsent recording to the available viewed thread without restarting
 capture or changing queued replies. Send works with or without Keep listening.
 Idle hides unavailable target and Stop actions,
-while Record/Send stays at the right edge. The outline is blue while speaking.
-On Android, the outline and **Listening** indicator turn green when you’re
-looking at the chat receiving the recording. They turn red when you open the
-sidebar, view another thread or panel, or direct the recording elsewhere.
+while Record/Send stays at the right edge. On Android, the outline, icon,
+and **Listening** or **Speaking** label turn blue when you’re viewing the
+chat you’re recording into or hearing from. They turn red when you open the
+sidebar, view another thread or panel, or hear a notice without a thread.
+The color updates when the next reply starts playing or a recording changes
+destination.
 
 Spoken input queues while a thread is running. Enable **Follow composer's
 selected mode** to use the client's Queue/Steer preference instead. When

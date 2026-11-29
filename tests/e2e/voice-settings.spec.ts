@@ -44,7 +44,7 @@ async function expectDesktopThreadMenus(page: Page, title: string, voiceEnabled:
   }
 }
 
-async function expectRecordingColor(card: Locator, tone: "success" | "destructive") {
+async function expectVoiceColor(card: Locator, phase: "Speaking" | "Listening", tone: "info" | "destructive") {
   // Resolve the active theme's color mix to the same CSS representation as the painted border.
   const colors = await card.evaluate((element, tone) => {
     const probe = document.createElement("span");
@@ -57,9 +57,16 @@ async function expectRecordingColor(card: Locator, tone: "success" | "destructiv
     return colors;
   }, tone);
   await expect(card).toHaveCSS("border-top-color", colors.border);
-  await expect(card.locator(".voice-card-phase")).toHaveCSS("color", colors.foreground);
+  const phaseLabel = card.locator(".voice-card-phase");
+  await expect(phaseLabel).toHaveText(phase);
+  await expect(phaseLabel).toHaveCSS("color", colors.foreground);
   await expect(card.locator(".voice-card-tile")).toHaveCSS("color", colors.foreground);
-  await expect(card.locator(".voice-card-rec")).toHaveCSS("background-color", colors.foreground);
+  if (phase === "Listening") {
+    await expect(card.locator(".voice-card-tile .lucide-mic")).toHaveCSS("color", colors.foreground);
+    await expect(card.locator(".voice-card-rec")).toHaveCSS("background-color", colors.foreground);
+  } else {
+    await expect(card.locator(".voice-card-wave i").first()).toHaveCSS("background-color", colors.foreground);
+  }
 }
 
 async function toggleDeviceVoice(page: Page, enabled: boolean) {
@@ -253,35 +260,35 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await selectRecordingThread(viewedTitle);
   await expect(card.locator(".voice-card-title")).toHaveText(viewedTitle);
   await expect(drawer).toBeVisible();
-  await expectRecordingColor(card, "destructive");
+  await expectVoiceColor(card, "Listening", "destructive");
   const closeDrawer = page.getByRole("button", { name: "Close thread navigation", exact: true });
   await closeDrawer.tap();
-  await expectRecordingColor(card, "success");
+  await expectVoiceColor(card, "Listening", "info");
 
   await openPanel(page, "Tasks");
-  await expectRecordingColor(card, "destructive");
+  await expectVoiceColor(card, "Listening", "destructive");
   await quickButton(page, "Chat").tap();
-  await expectRecordingColor(card, "success");
+  await expectVoiceColor(card, "Listening", "info");
   await capture(page, testInfo, "android-voice-recording-in-destination-chat.png");
   await page.evaluate(() => window.__voiceFixture.holdRetarget());
   try {
     await selectRecordingThread(targetTitle);
     await expect(keep).toBeDisabled();
-    await expectRecordingColor(card, "success");
+    await expectVoiceColor(card, "Listening", "info");
   } finally {
     await page.evaluate(() => window.__voiceFixture.settleRetarget());
   }
-  await expectRecordingColor(card, "destructive");
+  await expectVoiceColor(card, "Listening", "destructive");
   await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
   await card.getByRole("button", { name: `Open thread: ${targetTitle}`, exact: true }).tap();
   await expect(page).toHaveURL(new RegExp(`${targetPath}$`, "u"));
-  await expectRecordingColor(card, "success");
+  await expectVoiceColor(card, "Listening", "info");
   await openDrawer.tap();
-  await expectRecordingColor(card, "destructive");
+  await expectVoiceColor(card, "Listening", "destructive");
   await drawer.getByTestId("thread-row-link").filter({ hasText: viewedTitle }).tap();
   await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
-  await expectRecordingColor(card, "destructive");
+  await expectVoiceColor(card, "Listening", "destructive");
   await openDrawer.tap();
   await card.getByRole("button", { name: "Send voice recording", exact: true }).tap();
   await expect(card).toContainText("Recognizing");
@@ -304,6 +311,53 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await page.touchscreen.tap(title.x + 4, title.y + title.height / 2);
   await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`${targetPath}$`, "u"));
+});
+
+test("Android voice color follows the notice being spoken and then the recording destination", async ({ page }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await openSedesWorkspace(page);
+  const otherTitle = "Other queued thread";
+  const otherPath = await createDraftThread(page, otherTitle);
+  const otherId = otherPath.split("/").at(-1)!;
+  const viewedTitle = "Viewed playback thread";
+  const viewedPath = await createDraftThread(page, viewedTitle);
+  const viewedId = viewedPath.split("/").at(-1)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const base = voiceFixtureState();
+  const card = page.getByRole("group", { name: "Voice controls", exact: true });
+  const title = card.locator(".voice-card-title");
+  const viewedNotice = { id: "first-notice", eventKind: "turn.completed", automatic: true,
+    threadId: viewedId, threadTitle: viewedTitle, recognitionThreadId: null, recognitionThreadTitle: null, recording: null };
+  await publishVoiceState(page, { phase: "speaking", active: viewedNotice,
+    actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true } });
+  await expect(title).toHaveText(viewedTitle);
+  await expectVoiceColor(card, "Speaking", "info");
+  await publishVoiceState(page, { queue: { ...base.queue, count: 2, bytes: 160 } });
+  await expect(card.locator(".voice-card-sub")).toContainText("2 queued");
+  await expectVoiceColor(card, "Speaking", "info");
+
+  await publishVoiceState(page, { active: { ...viewedNotice, id: "second-notice", threadId: otherId, threadTitle: otherTitle },
+    queue: { ...base.queue, count: 1, bytes: 80 } });
+  await expect(title).toHaveText(otherTitle);
+  await expectVoiceColor(card, "Speaking", "destructive");
+  await capture(page, testInfo, "android-voice-playback-from-another-chat.png");
+  const finalNotice = { ...viewedNotice, id: "third-notice", recognitionThreadId: otherId };
+  await publishVoiceState(page, { active: finalNotice, queue: base.queue });
+  await expect(title).toHaveText(viewedTitle);
+  await expectVoiceColor(card, "Speaking", "info");
+  await page.getByRole("button", { name: "Open thread navigation", exact: true }).tap();
+  await expectVoiceColor(card, "Speaking", "destructive");
+  await page.getByRole("button", { name: "Close thread navigation", exact: true }).tap();
+  await expectVoiceColor(card, "Speaking", "info");
+
+  await publishVoiceState(page, { phase: "listening", active: { ...finalNotice, recognitionThreadTitle: otherTitle,
+    recording: { id: "queued-notice-follow-up", keepListening: false, reconnecting: false } },
+    actions: { ...base.actions, canStart: false, canStop: true, canRetarget: true, canSend: true, canSetKeepListening: true, keepListeningBlockedReason: null } });
+  await expect(title).toHaveText(otherTitle);
+  await expectVoiceColor(card, "Listening", "destructive");
+  await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
 });
 
 test("Android upload quality follows optional model capabilities and preserves an unsupported selection until changed", async ({ page }, testInfo) => {

@@ -372,9 +372,9 @@ User-facing changes are collected here before release. See the
 
 - The Android voice picker uses the composer’s compact thread rows. It lists
   the saved default first, the viewed thread next if distinct, and other
-  available threads by most recent activity. While recording, the voice bar
-  turns green when the destination chat is on screen and red when the sidebar
-  or another view is open.
+  available threads by most recent activity. The Android voice bar is blue
+  when you’re viewing the chat you’re recording into or hearing from and red
+  elsewhere. The color follows playback as the queue advances.
   See [voice controls](docs/operator/clients/voice.md#targeting-and-controls).
   ([#188](https://github.com/kcosr/sedes/pull/188))
 

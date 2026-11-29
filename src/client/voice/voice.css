@@ -50,19 +50,19 @@
   color: var(--foreground);
 }
 
-.voice-card[data-tone="recording"] {
-  --voice-recording-color: var(--destructive);
-  --voice-recording-soft: var(--destructive-soft);
-  --voice-recording-border: var(--destructive-border);
-  border-color: var(--voice-recording-border);
+.voice-card[data-tone="active"] {
+  --voice-active-color: var(--destructive);
+  --voice-active-soft: var(--destructive-soft);
+  --voice-active-border: var(--destructive-border);
+  border-color: var(--voice-active-border);
 }
 
-/* Android's confirmed target is green only while its loaded Chat is on stage.
+/* Android uses blue when the active audio belongs to the Chat on stage.
    Other panels park Chat outside the stage and TUI hides the chat surface. */
-.application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .workspace-panel-chat .chat-thread-panel:not([hidden])) + .voice-dock .voice-card[data-recording-target-matches-route] {
-  --voice-recording-color: var(--success);
-  --voice-recording-soft: var(--success-soft);
-  --voice-recording-border: var(--success-border);
+.application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .workspace-panel-chat .chat-thread-panel:not([hidden])) + .voice-dock .voice-card[data-voice-thread-matches-route] {
+  --voice-active-color: var(--info);
+  --voice-active-soft: var(--info-soft);
+  --voice-active-border: var(--info-border);
 }
 
 .voice-card[data-tone="info"] {
@@ -196,10 +196,10 @@
   color: var(--info);
 }
 
-.voice-card-tile[data-tone="recording"] {
-  border-color: var(--voice-recording-border);
-  background: var(--voice-recording-soft);
-  color: var(--voice-recording-color);
+.voice-card-tile[data-tone="active"] {
+  border-color: var(--voice-active-border);
+  background: var(--voice-active-soft);
+  color: var(--voice-active-color);
 }
 
 .voice-card-tile[data-tone="warning"] {
@@ -225,7 +225,7 @@
   box-shadow: 0 0 0 2px var(--secondary);
 }
 
-/* The speaking waveform: five bars in the tile's info tone. */
+/* The speaking waveform inherits the tile's current tone. */
 .voice-card-wave {
   display: flex;
   height: 24px;
@@ -264,8 +264,8 @@
 }
 
 @keyframes voice-card-pulse {
-  0%, 100% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 2px var(--voice-recording-soft); }
-  50% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 6px var(--voice-recording-soft); }
+  0%, 100% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 2px var(--voice-active-soft); }
+  50% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 6px var(--voice-active-soft); }
 }
 
 /* Two lines. */
@@ -333,7 +333,7 @@
 }
 
 .voice-card-phase[data-tone="info"] { color: var(--info); }
-.voice-card-phase[data-tone="recording"] { color: var(--voice-recording-color); }
+.voice-card-phase[data-tone="active"] { color: var(--voice-active-color); }
 .voice-card-phase[data-tone="warning"] { color: var(--warning); }
 
 /* Line 1 names the card's thread. The only leading glyph is a transient

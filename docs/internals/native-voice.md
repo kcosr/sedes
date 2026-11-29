@@ -1091,9 +1091,11 @@ tap cannot activate text or the picker at the disappearing button's position.
 Idle omits unavailable target and Stop controls, reclaiming their width for status
 text. Record/Send remains at the
 right edge. Active preparation keeps its action slots and shows progress in the
-primary slot. Speaking adds a blue outline. On Android, the recording outline
-and Listening indicator turn green when the visible chat matches the confirmed
-recognition destination and the sidebar is closed. Otherwise they stay red.
+primary slot. On Android, **Speaking** takes its thread from the current
+item’s `active.threadId` and **Listening** uses `active.recognitionThreadId`.
+The card edge, tile and phase label are blue when that thread’s Chat is visible
+with the sidebar closed and red otherwise. Each native state update supplies
+the current item, including when the queue advances or Auto-listen begins.
 The existing animated status icon opens the quick sheet and carries a small
 caret. The title/status area opens the voice target thread. A separate 14 px
 chevron in a 24 px tap area sits immediately after the title and opens the
