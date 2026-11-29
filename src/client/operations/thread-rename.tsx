@@ -187,7 +187,8 @@ export function ThreadRenameEditor({
 }) {
   const inputId = useId();
   const edit = rename.edit!;
-  const hasFeedback = edit.phase !== "editing";
+  // Keep existing feedback visible while checking an uncertain rename.
+  const hasFeedback = edit.message !== undefined;
   const dismiss = () => {
     onKeyboardFinish();
     rename.dismiss();
@@ -228,27 +229,9 @@ export function ThreadRenameEditor({
         />
       </form>
       {hasFeedback && (
-        <div
-          className="thread-row-error"
-          role={edit.phase === "submitting" ? "status" : "alert"}
-        >
-          <p>
-            {edit.phase === "submitting"
-              ? "Waiting for title confirmation…"
-              : edit.message}
-          </p>
-          {edit.phase === "submitting" || edit.phase === "uncertain" ? (
-            <>
-              {edit.phase === "uncertain" && (
-                <Button size="sm" onClick={rename.check}>
-                  Check rename status
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" onClick={dismiss}>
-                Dismiss
-              </Button>
-            </>
-          ) : (
+        <div className="thread-row-error" role="alert">
+          <p>{edit.message}</p>
+          {edit.phase === "rejected" ? (
             <>
               <p>Current title: {rename.currentTitle || "Untitled thread"}</p>
               <Button size="sm" onClick={rename.restart}>
@@ -256,6 +239,19 @@ export function ThreadRenameEditor({
               </Button>
               <Button size="sm" variant="ghost" onClick={dismiss}>
                 Cancel
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="sm"
+                onClick={rename.check}
+                disabled={edit.phase === "submitting"}
+              >
+                Check rename status
+              </Button>
+              <Button size="sm" variant="ghost" onClick={dismiss}>
+                Dismiss
               </Button>
             </>
           )}

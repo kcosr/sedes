@@ -68,7 +68,7 @@ function submit() {
 
 describe("thread rename outcomes", () => {
   it.each(["recovery", "different operation", "lost reply"])(
-    "keeps the edit-start revision, coalesces Enter/blur and checks the same request after %s and remount",
+    "submits quietly, coalesces Enter/blur and checks the same request after %s and remount",
     async (failure) => {
       const { store, renameThread } = fixture();
       let settle!: () => void;
@@ -85,14 +85,17 @@ describe("thread rename outcomes", () => {
           };
         return { status: "accepted", operationId: "another-operation" };
       });
-      const view = render(<Editor store={store} />);
-      fireEvent.click(screen.getByText("Rename sidebar"));
+      const view = render(<Editor store={store} surface="header" />);
+      fireEvent.click(screen.getByText("Rename header"));
       fireEvent.change(input(), { target: { value: "Proposal" } });
-      view.rerender(<Editor store={store} thread={latest} />);
+      view.rerender(<Editor store={store} thread={latest} surface="header" />);
       submit();
       fireEvent.blur(input());
       submit();
       expect(input()).toHaveAttribute("readonly");
+      expect(input()).toHaveAttribute("aria-busy", "true");
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
       expect(renameThread).toHaveBeenCalledExactlyOnceWith(
         initial.id,
         "Proposal",
@@ -101,8 +104,8 @@ describe("thread rename outcomes", () => {
       );
       view.unmount();
       settle();
-      render(<Editor store={store} thread={latest} surface="header" />);
-      fireEvent.click(screen.getByText("Rename header"));
+      render(<Editor store={store} thread={latest} />);
+      fireEvent.click(screen.getByText("Rename sidebar"));
       const check = await screen.findByRole("button", {
         name: "Check rename status",
       });
@@ -142,9 +145,11 @@ describe("thread rename outcomes", () => {
     fireEvent.click(screen.getByText("Rename sidebar"));
     expect(input()).toHaveValue("My title");
     expect(input()).toHaveAttribute("readonly");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Check rename status" }),
-    );
+    const check = screen.getByRole("button", { name: "Check rename status" });
+    fireEvent.click(check);
+    expect(check).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("Not confirmed");
+    expect(screen.queryByRole("status")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByRole("textbox")).toBeNull();
     finishCheck();
