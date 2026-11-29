@@ -3087,7 +3087,9 @@ finalized snapshot. Classification is principal/thread-owned completion data;
 the existing principal notification preference controls delivery only. Preserve
 wrong-scope denial, event eligibility, generation fencing, and disabled-path
 avoidance of result copying. Partition before bounding with one 16 KiB text
-budget, prioritizing final, then partial, then provisional, then unclassified. The serialized
+budget. A nonblank final gets first priority, followed by partial, provisional,
+and unclassified text. Without a nonblank final, reserve space for unclassified
+answers before partial and provisional updates. The serialized
 64 KiB notification limit can further shorten sections or omit the result
 without dropping otherwise valid metadata; live progress text is shortened the
 same way rather than dropped. When no enabled recipient-thread route, script or voice subscriber can deliver an event, skip payload construction and result copying. Voice context is needed only for voice delivery. Notification version 6 carries these
@@ -3220,8 +3222,8 @@ Send to thread uses ordinary application lifecycle events and the shared recipie
 
 Pi SDK, native Pi and Codex can Steer the exact active turn. Claude, OpenCode and Antigravity target the conversation and correlate the consuming turn from native input evidence. Grok uses Queue. All seven support exact settled-history reads. Six expose normalized phase evidence for summary selection. Grok supplies settled unclassified assistant text. The recipient publishes through its ordinary enabled tool presentation. The source and recipient can use different backends.
 
-`thread.send@3` completion callbacks are application-owned one-shot consumers.
-Registration is atomic with admission of the exact send and is authorized only
+`thread.send@4` completion callbacks are application-owned one-shot consumers.
+Each calling thread receives one report per authoritative consuming turn, including a failed or interrupted turn. A reopened turn can report a changed terminal outcome or answer. Selection prioritizes the final reply over intermediary progress. Registration is atomic with admission of the exact send and is authorized only
 for an authenticated thread-agent caller; a principal Tool client has no
 calling thread and fails closed for `callback: true`. Delivery returns to the
 calling thread/session rather than the registering turn. If that thread has a
@@ -4570,7 +4572,12 @@ state and remain fixed to their settled-history boundary. The active window is
 the newest bounded tail, does not consume settled-turn page size, and shares the
 overall output byte bound.
 
-All compiled backends implement this invariant through their existing
+Reads anchored to a sent operation require exact normalized input attribution
+and chronological item order on its consuming turn. A provider that cannot
+prove that boundary cannot return an anchored transcript. Unfiltered reads
+retain their normal availability.
+
+All compiled backends implement the message projection through their existing
 normalized item lifecycle. Pi completes assistant messages on native
 `message_end`; Codex emits normalized completion when a native streaming item
 terminalizes; Claude emits completion when a projection delta changes an item

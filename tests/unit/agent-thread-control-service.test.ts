@@ -7,6 +7,7 @@ describe("AgentThreadControlService", () => {
   it("rechecks target environment authority before dispatching model work", async () => {
     const sendDirect = vi.fn(async () => ({
       status: "delivery_accepted" as const,
+      deliveryMode: "submit" as const,
       operationId: "mutation-1",
     }));
     const service = new AgentThreadControlService(
@@ -62,6 +63,7 @@ describe("AgentThreadControlService", () => {
   it("allows callback delivery only for trusted thread-agent initiators", async () => {
     const sendDirect = vi.fn(async () => ({
       status: "delivery_accepted" as const,
+      deliveryMode: "submit" as const,
       operationId: "mutation-1",
       callbackId: "callback-1",
     }));

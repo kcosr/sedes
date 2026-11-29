@@ -33,6 +33,10 @@ const artifactUrls = Object.freeze(
 );
 const historicalArtifactHashes: Readonly<Record<string, string>> =
   Object.freeze({
+    "thread.messages.v5.json":
+      "5dae8cd480de85c410ccf9405d442559a25145d097db34ad4e11c3bdf3c159df",
+    "thread.send.v3.json":
+      "5c0766fcc19a3a82bf5b2fb7f75eb7f09880f9803dab01c4e4d86401b5303bad",
     "thread.send.v2.json":
       "74fcd601875fb8690ab2253b71b812c69814ee9939d0db389280b934f0d2fe27",
     "thread.status.v6.json":

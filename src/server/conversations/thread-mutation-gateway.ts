@@ -13,7 +13,7 @@ import {
 } from "../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "../db/repositories/direct-input-repository.js";
 import { PageRepository } from "../db/repositories/page-repository.js";
-import { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
+import { queuedSendDisposition, QueuedInputRepository, type QueuedInputRecord } from "../db/repositories/queued-input-repository.js";
 import { ThreadActivityService } from "./thread-activity-service.js";
 import { directInputRuntimeReady, initialThreadSettingsReady, queueableRunState } from "./thread-input-readiness.js";
 import type {
@@ -261,6 +261,7 @@ function operationKey(
 export type AgentThreadDirectSendResult =
   | {
       readonly status: "delivery_accepted";
+      readonly deliveryMode: RecipientInputDelivery["resolvedDeliveryMode"];
       readonly operationId: string;
       readonly callbackId?: string;
     }
@@ -763,14 +764,14 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     const caller = input.callback && initiator.kind === "thread_agent" ? initiator.sourceThreadId : undefined;
     let callbackId: string | undefined;
-    const accepted = (): AgentThreadDirectSendResult => ({
-      status: "delivery_accepted", operationId: mutationId, ...(callbackId ? {callbackId} : {}),
+    const accepted = (deliveryMode: RecipientInputDelivery["resolvedDeliveryMode"]): AgentThreadDirectSendResult => ({
+      status: "delivery_accepted", deliveryMode, operationId: mutationId, ...(callbackId ? {callbackId} : {}),
     });
     const callbackRegistration = () => caller && callbackId
       ? { completionCallback: { id: callbackId, callerThreadId: caller } } : {};
     const firstSendResult = (result: FirstSendResult): AgentThreadDirectSendResult => {
       if (result.status === "recovery_required") {
-        return { ...accepted(), status: "recovery_required", retryable: result.retryable };
+        return { status: "recovery_required", operationId: mutationId, retryable: result.retryable, ...(callbackId ? {callbackId} : {}) };
       }
       if (result.status === "aborted") {
         if (callbackId) this.#callbacks.cancelRegistered(scope, callbackId, {
@@ -779,7 +780,18 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         });
         return {status: "aborted", operationId: mutationId};
       }
-      return accepted();
+      return accepted("submit");
+    };
+    const queuedResult = (queued: QueuedInputRecord): AgentThreadDirectSendResult => {
+      const disposition = queuedSendDisposition(queued);
+      if (disposition === "aborted") return { status: "aborted", operationId: mutationId };
+      if (disposition === "unconfirmed") {
+        // Replaying the tool must not submit again while provider acceptance is unknown.
+        const callback = caller && this.#callbacks.findForTargetOperation(scope, targetThreadId, mutationId);
+        return { status: "recovery_required", operationId: mutationId, retryable: false,
+          ...(callback && callback.state !== "cancelled" ? {callbackId: callback.id} : {}) };
+      }
+      return accepted(queued.resolvedDeliveryMode);
     };
     const content = {prompt: input.message, mutationId};
     return this.admitRecipientInput<AgentThreadDirectSendResult>(scope, targetThreadId, {
@@ -796,7 +808,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
               (existingCallback?.callerThreadId ?? undefined) !== caller) {
             throw new DomainError("conflict", "The tool-control mutation ID was reused with different input.");
           }
-          return { result: accepted() };
+          return { result: queuedResult(queued) };
         }
         const replay = this.input.lifecycle.toolFirstSendReplay(scope, targetThreadId, initiator.kind === "thread_agent"
           ? {...content, sourceKind: "agent_control", initiatingAgentThreadId: initiator.sourceThreadId, ...callbackRegistration()}
@@ -815,7 +827,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         return firstSendResult(result);
       },
       enqueue: delivery => {
-        this.input.queue.enqueueAdmitted(scope, targetThreadId, {
+        const { item } = this.input.queue.enqueueAdmitted(scope, targetThreadId, {
           mutationId, text: input.message, contextExcerpts: [], attachmentIds: [], taskReferences: [],
           source: initiator.kind === "thread_agent"
             ? {...delivery, kind: "agent_control", initiatingAgentThreadId: initiator.sourceThreadId,
@@ -823,7 +835,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             : {...delivery, kind: "principal_client_control", initiatingToolClientId: initiator.clientId},
           now: this.#now(),
         });
-        return accepted();
+        return queuedResult(item);
       },
     });
   }

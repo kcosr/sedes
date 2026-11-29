@@ -749,8 +749,8 @@ export class ConversationActor {
     return this.#enqueue(() => this.#handle.captureSubmissionRetryAnchor());
   }
 
-  replayAuthoritativeCompletions(): Promise<void> {
-    return this.#enqueue(() => this.#publishSnapshotCompletions());
+  replayAuthoritativeCompletions(acceptedCorrelations?: ReadonlySet<string>): Promise<void> {
+    return this.#enqueue(() => this.#publishSnapshotCompletions(undefined, acceptedCorrelations));
   }
 
   ensureProjectionCurrent(): Promise<void> {
@@ -1921,7 +1921,7 @@ export class ConversationActor {
     return true;
   }
 
-  #publishSnapshotCompletions(listener?: ConversationActorListener): void {
+  #publishSnapshotCompletions(listener?: ConversationActorListener, acceptedCorrelations?: ReadonlySet<string>): void {
     for (const backendTurn of this.#projector.backendTurns()) {
       if (
         (backendTurn.status !== "completed" &&
@@ -1930,6 +1930,7 @@ export class ConversationActor {
       ) {
         continue;
       }
+      if (acceptedCorrelations && !backendTurn.completionCorrelations?.some(id => acceptedCorrelations.has(id))) continue;
       const completionIdentity = `${backendTurn.backendTurnId}:${backendTurn.status}`;
       const provenance = this.#completionProvenance(completionIdentity);
       // A same-owner replacement can be the first terminal evidence after a
@@ -1941,6 +1942,7 @@ export class ConversationActor {
         ? [...backendTurn.completionCorrelations] : [backendTurn.backendTurnId]);
       const completion = projectedCompletion(this.#projector, backendTurn.backendTurnId);
       for (const backendCorrelation of correlations) {
+        if (acceptedCorrelations && !acceptedCorrelations.has(backendCorrelation)) continue;
         const event: ConversationActorEvent = {
           type: "authoritative_completion",
           backendCorrelation,

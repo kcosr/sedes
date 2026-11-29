@@ -84,9 +84,9 @@ User-facing changes are collected here before release. See the
   advances to version 5, thread status to version 7, and thread listing to version 11.
   Automation tools that return thread inventory advance to `list@2` and
   `get/create/update/set_state@3`. See [agent tool contracts](docs/internals/agent-tools.md#catalog-and-effects).
-  Thread-message transcripts advance to version 5 to identify automatic follow-ups. See [tool policy sets](docs/user/tool-policies.md).
+  Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. Thread send advances to version 4 and reports its admission mode. See [tool policy sets](docs/user/tool-policies.md).
   ([#96](https://github.com/kcosr/sedes/pull/96), [#112](https://github.com/kcosr/sedes/pull/112), [#116](https://github.com/kcosr/sedes/pull/116), [#142](https://github.com/kcosr/sedes/pull/142), [#156](https://github.com/kcosr/sedes/pull/156))
-  ([#163](https://github.com/kcosr/sedes/pull/163))
+  ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182))
 
 - Upgrade execution sidecars with the server for runtime wire version **17**
   and negotiated traffic compression. Incompatible active services retain the
@@ -129,6 +129,9 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Agent message sends report **Submit**, **Steer**, or **Queue** on admission. Callback requests from one thread for the same recipient turn share one terminal report, with final answer text preferred. Use the send’s operation ID to read later messages in that turn with `thread.messages`.
+  ([#182](https://github.com/kcosr/sedes/pull/182))
 
 - **Quick settings** replaces the navigation bell. Open the sliders to pause notifications, route completed turns to a thread, or show summaries by default. Android and Electron also offer a voice switch that restores the device’s last Input or Speak mode.
   ([#180](https://github.com/kcosr/sedes/pull/180))

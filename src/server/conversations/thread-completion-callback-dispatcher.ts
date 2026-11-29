@@ -2,13 +2,14 @@ import type { SteerTarget } from "../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../shared/protocol/payload.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
 import type { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
-import type {
-  ReadyThreadCompletionCallback,
-  ThreadCompletionCallbackRepository,
+import {
+  completionCallbackText,
+  type ReadyThreadCompletionCallback,
+  type ThreadCompletionCallbackRepository,
 } from "../db/repositories/thread-completion-callback-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "../domain/errors.js";
-import { boundDisplayText, boundText } from "./payload-policy.js";
+import { boundDisplayText } from "./payload-policy.js";
 import type {
   QueueDispatchScheduler,
   QueuedInputDispatcher,
@@ -36,17 +37,6 @@ type CallbackDeliveryPlan = {
   readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
   readonly resolvedSteerTarget?: SteerTarget;
 };
-
-function callbackText(
-  label: BoundedDisplayText,
-  ready: ReadyThreadCompletionCallback,
-): string {
-  const result = ready.result.text.trim();
-  const body = result.length > 0 ? result : "No assistant text was produced.";
-  return boundText(
-    `Agent result from ${label.text} (${ready.outcome}):\n\n${body}`,
-  ).text;
-}
 
 /**
  * Converts finalized completion obligations into the existing durable input
@@ -129,7 +119,7 @@ export class ThreadCompletionCallbackDispatcher {
       const enqueue = {
         id: ready.callback.id,
         mutationId: ready.callback.id,
-        text: callbackText(plan.sourceThreadLabel, ready),
+        text: completionCallbackText(plan.sourceThreadLabel, ready.outcome, ready.result),
         contextExcerpts: [],
         attachmentIds: [],
         taskReferences: [],

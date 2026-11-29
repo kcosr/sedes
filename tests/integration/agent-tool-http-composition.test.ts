@@ -480,6 +480,7 @@ secondAuthority, testAgentToolExecutionAuthority);
       }));
       const sendDirect = vi.fn(async () => ({
         status: "delivery_accepted" as const,
+        deliveryMode: "submit" as const,
         operationId: "operation-1",
       }));
       const forkAgent = vi.fn(async () => ({
@@ -756,7 +757,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.messages",
-          schemaVersion: 5,
+          schemaVersion: 6,
           requestId: "messages-request",
           input: { threadId: thread.thread.id },
         })
@@ -783,7 +784,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.send",
-          schemaVersion: 3,
+          schemaVersion: 4,
           requestId: "send-request",
           input: { threadId: thread.thread.id, message: "Independent input" },
         })
@@ -791,6 +792,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
         .expect(({ body }) =>
           expect(body.output).toEqual({
             status: "delivery_accepted",
+            deliveryMode: "submit",
             operationId: "operation-1",
           }),
         );
@@ -846,8 +848,8 @@ sourceAuthority, testAgentToolExecutionAuthority);
           }),
         }),
       );
-      expect(canonical.registry.get("thread.messages", 5)).toBeDefined();
-      expect(canonical.registry.get("thread.send", 3)).toBeDefined();
+      expect(canonical.registry.get("thread.messages", 6)).toBeDefined();
+      expect(canonical.registry.get("thread.send", 4)).toBeDefined();
       expect(canonical.registry.get("thread.fork", 1)).toBeDefined();
 
       await expect(

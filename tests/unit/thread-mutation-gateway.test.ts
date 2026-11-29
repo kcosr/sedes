@@ -321,11 +321,11 @@ function fixture(input?: {
       },
   );
   const enqueue = vi.fn(
-    async (
+    (
       _scope: RequestScope,
       _threadId: string,
       request: { readonly mutationId: string },
-    ): Promise<{
+    ): {
       item: {
         id: string;
         mutationId: string;
@@ -333,7 +333,7 @@ function fixture(input?: {
         createdAt: number;
       };
       replayed: boolean;
-    }> => ({
+    } => ({
       item: {
         id: "agent-queued-input",
         mutationId: request.mutationId,
@@ -726,6 +726,7 @@ describe("ThreadMutationGateway direct agent control", () => {
 
     await expect(send(subject)).resolves.toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "agent-send-1",
     });
     expect(subject.getDraft).not.toHaveBeenCalled();
@@ -765,6 +766,7 @@ describe("ThreadMutationGateway direct agent control", () => {
 
     expect(result).toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "agent-send-with-callback",
       callbackId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
@@ -828,7 +830,7 @@ describe("ThreadMutationGateway direct agent control", () => {
   ])("adopts the receiving thread preference while running: $mode ($target)", async ({mode, target}) => {
     const subject = fixture({runState: "running", deliveryMode: mode, deliveryPreference: mode,
       steerTargetKind: target, activeTurnId: "turn-in-progress"});
-    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted", deliveryMode: mode});
     expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({source: expect.objectContaining({
       resolvedDeliveryMode: mode,
       ...(mode === "steer" ? {resolvedSteerTarget: target === "turn"
@@ -839,7 +841,7 @@ describe("ThreadMutationGateway direct agent control", () => {
   it("queues when Steer is unsupported and behind earlier idle work", async () => {
     for (const options of [{runState: "running" as const, deliveryMode: "queue" as const}, {runState: "idle" as const, activeQueuedInput: true}]) {
       const subject = fixture(options);
-      await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+      await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted", deliveryMode: "queue"});
       expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
         source: expect.objectContaining({resolvedDeliveryMode: "queue"}),
       }));
@@ -848,7 +850,7 @@ describe("ThreadMutationGateway direct agent control", () => {
 
   it.each(["starting", "stopping"] as const)("preserves input in the durable queue while %s", async runState => {
     const subject = fixture({runState, deliveryMode: "steer", deliveryPreference: "steer", deliveryAvailable: false});
-    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted", deliveryMode: "queue"});
     expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
       source: expect.objectContaining({resolvedDeliveryMode: "queue"}),
     }));
@@ -858,10 +860,33 @@ describe("ThreadMutationGateway direct agent control", () => {
     const beforeRuntimeCommit = vi.fn();
     const subject = fixture({runState: "running", activeTurnId: "earlier-turn", deliveryMode: "steer", beforeRuntimeCommit});
     beforeRuntimeCommit.mockImplementationOnce(() => subject.setTimeline("running", "current-turn"));
-    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted"});
+    await expect(send(subject)).resolves.toMatchObject({status: "delivery_accepted", deliveryMode: "steer"});
     expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", expect.objectContaining({
       source: expect.objectContaining({resolvedDeliveryMode: "steer", resolvedSteerTarget: {kind: "turn", turnId: "current-turn"}}),
     }));
+  });
+
+  it.each([
+    ["pending", "queue", null, null, null, {status: "delivery_accepted", deliveryMode: "queue"}],
+    ["dispatching", "steer", null, 1000, null, {status: "delivery_accepted", deliveryMode: "steer"}],
+    ["accepted", "submit", null, 1000, null, {status: "delivery_accepted", deliveryMode: "submit"}],
+    ["uncertain", "steer", null, 1000, null, {status: "recovery_required", retryable: false}],
+    ["failed", "submit", null, 1000, null, {status: "recovery_required", retryable: false}],
+    ["failed", "steer", null, 1000, null, {status: "recovery_required", retryable: false}],
+    ["failed", "steer", "not_sent", 1000, null, {status: "aborted"}],
+    ["failed", "steer", null, 1000, 1010, {status: "aborted"}],
+    ["failed", "submit", null, null, null, {status: "aborted"}],
+    ["failed", "steer", null, null, null, {status: "aborted"}],
+    ["cancelled", "queue", null, null, null, {status: "aborted"}],
+  ] as const)("replays the durable %s receipt without enqueueing again", async (state, mode, failureReason, dispatchStartedAt, failureAcknowledgedAt, expected) => {
+    const subject = fixture({runState: "idle"});
+    vi.spyOn(subject.gateway.input.queue, "findAdmittedInput").mockReturnValue({
+      state, resolvedDeliveryMode: mode, failureReason, dispatchStartedAt, failureAcknowledgedAt, text: "Continue independently.",
+      initiatingAgentThreadId: "controller-thread", initiatingToolClientId: null,
+    } as NonNullable<ReturnType<typeof subject.gateway.input.queue.findAdmittedInput>>);
+    await expect(send(subject)).resolves.toEqual({ ...expected, operationId: "agent-send-1" });
+    expect(subject.enqueue).not.toHaveBeenCalled();
+    expect(subject.acquireRuntime).not.toHaveBeenCalled();
   });
 
   it("keeps the admission fenced when its execution owner is replaced", async () => {
@@ -893,7 +918,7 @@ describe("ThreadMutationGateway direct agent control", () => {
       expect(subject.enqueue).not.toHaveBeenCalled();
       subject.setBackingState("bound");
       await vi.runAllTimersAsync();
-      await expect(delivery).resolves.toMatchObject({status: "delivery_accepted"});
+      await expect(delivery).resolves.toMatchObject({status: "delivery_accepted", deliveryMode: "queue"});
       expect(subject.enqueue).toHaveBeenCalledOnce();
       expect(subject.startAgentControlFirstSend).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
@@ -936,6 +961,7 @@ describe("ThreadMutationGateway direct agent control", () => {
     const subject = fixture({ runState: "idle", backingState: "unbound" });
     await expect(send(subject)).resolves.toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "agent-send-1",
     });
     expect(subject.startAgentControlFirstSend).toHaveBeenCalledWith(
@@ -965,6 +991,7 @@ describe("ThreadMutationGateway direct agent control", () => {
       }),
     ).resolves.toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "client-send-1",
     });
     expect(subject.enqueue).toHaveBeenCalledWith(scope, "target-thread", {
@@ -992,7 +1019,7 @@ describe("ThreadMutationGateway direct agent control", () => {
         message: "First external input.",
         mutationId: "client-first-send",
       }),
-    ).resolves.toMatchObject({ status: "delivery_accepted" });
+    ).resolves.toMatchObject({ status: "delivery_accepted", deliveryMode: "submit" });
     expect(subject.startPrincipalClientFirstSend).toHaveBeenCalledWith(
       scope,
       "target-thread",
@@ -1017,6 +1044,7 @@ describe("ThreadMutationGateway direct agent control", () => {
 
     await expect(send(subject)).resolves.toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "agent-send-1",
     });
     await vi.waitFor(() =>
@@ -1059,6 +1087,7 @@ describe("ThreadMutationGateway direct agent control", () => {
 
     await expect(send(subject)).resolves.toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "agent-send-1",
     });
     expect(onPublicationError).toHaveBeenCalledWith(observationError);
@@ -1082,6 +1111,7 @@ describe("ThreadMutationGateway direct agent control", () => {
 
     await expect(send(subject)).resolves.toEqual({
       status: "delivery_accepted",
+      deliveryMode: "submit",
       operationId: "agent-send-1",
     });
     await vi.waitFor(() =>
@@ -1123,7 +1153,7 @@ describe("ThreadMutationGateway direct agent control", () => {
         startAgentControlFirstSend: async () => result,
       });
 
-      await send(subject);
+      await expect(send(subject)).resolves.toEqual({ ...result, operationId: "agent-send-1" });
 
       expect(subject.acquireRuntime).not.toHaveBeenCalled();
     },
@@ -2229,7 +2259,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       deliveryMode: "queue",
       pendingMaterializationSteerSource: "queued_input",
     });
-    subject.enqueue.mockResolvedValueOnce({
+    subject.enqueue.mockReturnValueOnce({
       item: {
         id: "agent-queued-input",
         mutationId: "queue-behind-pending-steer",
@@ -2260,7 +2290,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       deliveryMode: "steer",
       pendingMaterializationSteerSource: "queued_input",
     });
-    subject.enqueue.mockResolvedValueOnce({
+    subject.enqueue.mockReturnValueOnce({
       item: {
         id: "second-steer",
         mutationId: "steer-behind-pending-steer",
@@ -2301,7 +2331,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       deliveryMode: "submit",
       pendingMaterializationSteerSource: "queued_input",
     });
-    subject.enqueue.mockResolvedValueOnce({
+    subject.enqueue.mockReturnValueOnce({
       item: {
         id: "send-behind-steers",
         mutationId: "send-behind-pending-steer",
@@ -2869,7 +2899,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       runState: "idle",
       deliveryMode: "submit",
     });
-    subject.enqueue.mockResolvedValueOnce({
+    subject.enqueue.mockReturnValueOnce({
       item: {
         id: "settled-steer-queue",
         mutationId: "settled-steer",
@@ -2944,7 +2974,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       activeTurnId: "turn-2",
       deliveryMode: "steer",
     });
-    subject.enqueue.mockResolvedValueOnce({
+    subject.enqueue.mockReturnValueOnce({
       item: {
         id: "displaced-steer-queue",
         mutationId: "displaced-steer",
@@ -3029,7 +3059,7 @@ describe("ThreadMutationGateway incremental publication", () => {
       activeTurnId: "turn-at-admission",
       deliveryMode: "steer",
     });
-    subject.enqueue.mockResolvedValueOnce({
+    subject.enqueue.mockReturnValueOnce({
       item: {
         id: "concurrent-delivery",
         mutationId: "concurrent-delivery",

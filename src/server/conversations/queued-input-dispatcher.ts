@@ -145,7 +145,7 @@ export class QueuedInputDispatcher {
   readonly #threadTails = new Map<string, Promise<void>>();
   readonly #recoveryByScope = new Map<string, Promise<void>>();
   readonly #retryTimers = new Map<string, unknown>();
-  readonly #observationPublicationTimers = new Map<string, unknown>();
+  readonly #observationPublicationTimers = new Map<string, { timer: unknown; acceptedCorrelations: Set<string> }>();
   readonly #scheduledSteerIntents = new Set<string>();
   readonly #inflightOperations = new Set<Promise<void>>();
   #closing = false;
@@ -1023,7 +1023,7 @@ export class QueuedInputDispatcher {
         }
       })
       .immediate();
-    await this.#emitQueueChanged(scope, receipt.threadId);
+    await this.#emitQueueChanged(scope, receipt.threadId, new Set([receipt.applicationOperationId]));
     this.#scheduleCurrentHead(scope, receipt.threadId);
     return "accepted";
   }
@@ -1128,7 +1128,7 @@ export class QueuedInputDispatcher {
       await this.#requireRecovery(scope);
       return this.#serialize(scope, applicationThreadId, async () => {
         const changed = this.recordObservedSubmission(scope, applicationThreadId, backendCorrelation);
-        if (changed) this.#scheduleSubmissionPublication(scope, applicationThreadId);
+        if (changed) this.#scheduleSubmissionPublication(scope, applicationThreadId, backendCorrelation);
         return changed;
       });
     });
@@ -1194,7 +1194,7 @@ export class QueuedInputDispatcher {
       this.#scheduler.cancel(handle);
     }
     this.#retryTimers.clear();
-    for (const handle of this.#observationPublicationTimers.values()) this.#scheduler.cancel(handle);
+    for (const { timer } of this.#observationPublicationTimers.values()) this.#scheduler.cancel(timer);
     this.#observationPublicationTimers.clear();
     this.#closePromise = (async () => {
       await Promise.allSettled([...this.#recoveryByScope.values()]);
@@ -1740,7 +1740,8 @@ export class QueuedInputDispatcher {
         })
         .immediate();
     }
-    await this.#emitQueueChanged(scope, item.applicationThreadId);
+    await this.#emitQueueChanged(scope, item.applicationThreadId,
+      reconciliation.status === "accepted" ? new Set([item.mutationId]) : undefined);
     this.#scheduleCurrentHead(scope, item.applicationThreadId);
   }
 
@@ -1969,21 +1970,26 @@ export class QueuedInputDispatcher {
     this.#retryTimers.set(key, handle);
   }
 
-  #scheduleSubmissionPublication(scope: RequestScope, applicationThreadId: string): void {
+  #scheduleSubmissionPublication(scope: RequestScope, applicationThreadId: string, correlation: string): void {
     if (this.#closing || this.#closed) return;
     const key = threadKey(scope, applicationThreadId);
-    if (this.#observationPublicationTimers.has(key)) return;
+    const pending = this.#observationPublicationTimers.get(key);
+    if (pending) {
+      pending.acceptedCorrelations.add(correlation);
+      return;
+    }
+    const acceptedCorrelations = new Set([correlation]);
     const timer = this.#scheduler.schedule(0, () => {
-      if (this.#observationPublicationTimers.get(key) !== timer) return;
+      if (this.#observationPublicationTimers.get(key)?.timer !== timer) return;
       this.#observationPublicationTimers.delete(key);
       if (this.#closing || this.#closed) return;
       void this.#track(() => this.#serialize(scope, applicationThreadId, async () => {
-        await this.#emitQueueChanged(scope, applicationThreadId);
+        await this.#emitQueueChanged(scope, applicationThreadId, acceptedCorrelations);
         this.#scheduleCurrentHead(scope, applicationThreadId);
         this.schedulePendingDispatch(scope, applicationThreadId);
       })).catch(() => undefined);
     });
-    this.#observationPublicationTimers.set(key, timer);
+    this.#observationPublicationTimers.set(key, { timer, acceptedCorrelations });
   }
 
   #scheduleRetry(
@@ -2047,18 +2053,22 @@ export class QueuedInputDispatcher {
   async #emitQueueChanged(
     scope: RequestScope,
     applicationThreadId: string,
+    acceptedCorrelations?: ReadonlySet<string>,
   ): Promise<void> {
     this.#observeDurableState(scope, applicationThreadId);
     try {
       await this.#gateway.withConversation(
         scope,
         applicationThreadId,
-        (conversation) => {
-          this.#publishQueueProjection(
-            scope,
-            applicationThreadId,
-            conversation.generation,
-          );
+        async (conversation) => {
+          this.#publishQueueProjection(scope, applicationThreadId, conversation.generation);
+          if (acceptedCorrelations) {
+            // Terminal evidence may have passed this attached actor before the DB acquired the acceptance anchor.
+            // Only replay newly accepted correlations still missing that evidence after the observer chain drains.
+            const missing = new Set([...acceptedCorrelations].filter(id =>
+              this.#completion.get(scope, applicationThreadId, id).applicationTurnId === null));
+            if (missing.size) await conversation.replayAuthoritativeCompletions(missing);
+          }
         },
       );
     } catch (error) {

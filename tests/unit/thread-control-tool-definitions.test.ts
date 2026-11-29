@@ -33,6 +33,7 @@ function services(): AgentThreadControlToolServices {
     send: {
       sendDirect: vi.fn(async () => ({
         status: "delivery_accepted" as const,
+        deliveryMode: "submit" as const,
         operationId: "operation-1",
       })),
     },
@@ -156,8 +157,8 @@ describe("thread control tool definitions", () => {
     expect(
       registry.list().map(({ id, schemaVersion }) => [id, schemaVersion]),
     ).toEqual([
-      ["thread.messages", 5],
-      ["thread.send", 3],
+      ["thread.messages", 6],
+      ["thread.send", 4],
       ["thread.fork", 1],
       ["thread.archive", 2],
       ["thread.restore", 1],
@@ -270,19 +271,19 @@ describe("thread control tool definitions", () => {
     registry.register(createThreadSetStateToolDefinition(value));
 
     expect(
-      registry.validatesInput("thread.messages", 5, {
+      registry.validatesInput("thread.messages", 6, {
         threadId: "thread-1",
         pageSize: 25,
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.messages", 5, {
+      registry.validatesInput("thread.messages", 6, {
         threadId: "thread-1",
         pageSize: 26,
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 3, {
+      registry.validatesInput("thread.send", 4, {
         threadId: "thread-1",
         message: "",
       }),
@@ -348,35 +349,36 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 3, {
+      registry.validatesInput("thread.send", 4, {
         threadId: "thread-1",
         message: "run",
         sourceThreadId: "not-public",
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 3, {
+      registry.validatesInput("thread.send", 4, {
         threadId: "thread-1",
         message: "run",
         callback: true,
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.send", 3, {
+      registry.validatesInput("thread.send", 4, {
         threadId: "thread-1",
         message: "run",
         callback: "yes",
       }),
     ).toBe(false);
     expect(
-      registry.validatesOutput("thread.send", 3, {
+      registry.validatesOutput("thread.send", 4, {
         status: "delivery_accepted",
+        deliveryMode: "submit",
         operationId: "operation-1",
         callbackId: "callback-1",
       }),
     ).toBe(true);
     expect(
-      registry.validatesOutput("thread.messages", 5, {
+      registry.validatesOutput("thread.messages", 6, {
         turns: [
           {
             id: "application-turn-id-up-to-one-hundred-and-sixty-characters",
@@ -430,7 +432,7 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(true);
     expect(
-      registry.validatesOutput("thread.messages", 5, {
+      registry.validatesOutput("thread.messages", 6, {
         turns: [
           {
             id: "turn-1",
@@ -551,7 +553,7 @@ describe("thread control tool definitions", () => {
       "automatically receives",
     );
     expect(input.properties.callback.description).toContain(
-      "returns immediately in either mode",
+      "without waiting for that turn to finish",
     );
     expect(input.properties.callback.description).toContain(
       "fire-and-forget",
@@ -689,7 +691,7 @@ describe("thread control tool definitions", () => {
       canonical.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 3,
+          schemaVersion: 4,
           requestId: "oversized-multibyte",
           input: { threadId: "target-thread", message: "😀".repeat(20_000) },
         },
@@ -702,7 +704,7 @@ describe("thread control tool definitions", () => {
       canonical.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 3,
+          schemaVersion: 4,
           requestId: "maximum-ascii",
           input: { threadId: "target-thread", message: "a".repeat(65_536) },
         },

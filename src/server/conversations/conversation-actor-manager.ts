@@ -15,6 +15,7 @@ import type {
   ValidatedWorkspace,
 } from "../execution/contracts.js";
 import { callRuntime } from "../runtime/runtime-errors.js";
+import { reportBackgroundError } from "../report-background-error.js";
 import { withAbort } from "../runtime/with-abort.js";
 import type { ComposerAttachmentDeliveryService } from "../composer-attachments/composer-attachment-delivery-service.js";
 import { ConversationActor } from "./conversation-actor.js";
@@ -486,6 +487,24 @@ export class ConversationActorManager {
         entry.eviction || entry.poisoned || entry.controlEnded || entry.control?.lifetime.aborted ||
         entry.creationAbort.signal.aborted) return undefined;
     return entry;
+  }
+
+  /** A late first-send bind may retain the provisional actor that already reported its terminal turn. */
+  async replayRetainedCompletion(
+    scope: Pick<ExecutionScope, "tenantId" | "principalId">,
+    applicationThreadId: string,
+    correlation: string,
+  ): Promise<void> {
+    const actor = this.#observableExecutionEntry(scope, applicationThreadId)?.actor;
+    if (!actor || actor.closed || actor.replacementRequired) return;
+    try {
+      await actor.replayAuthoritativeCompletions(new Set([correlation]));
+    } catch (error) {
+      // A replacement owner replays its own snapshot when it attaches.
+      if (actor === this.#observableExecutionEntry(scope, applicationThreadId)?.actor && !actor.closed) {
+        reportBackgroundError("First-send completion replay")(error);
+      }
+    }
   }
 
   /** Observe the exclusive owner even when no browser/coordinator lease exists. Never attaches. */

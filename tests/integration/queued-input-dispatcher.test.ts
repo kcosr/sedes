@@ -10,6 +10,9 @@ import { ConversationProjector } from "../../src/server/conversations/conversati
 import type { BackendEventListener, ConversationHandle } from "../../src/server/backends/contracts.js";
 import type { SteerTarget } from "../../src/shared/protocol/conversation.js";
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { BackendError } from "../../src/server/backends/contracts.js";
 import { stagedAttachmentFingerprint } from "../../src/server/backends/staged-attachment-manifest.js";
@@ -46,6 +49,7 @@ import { OverlayRepository } from "../support/schema9/overlay-repository.js";
 import { PiConversationRepository } from "../../src/server/backends/pi/pi-conversation-repository.js";
 import {
   MAXIMUM_ACTIVE_QUEUED_INPUTS,
+  queuedSendDisposition,
   QueuedInputRepository,
 } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
@@ -111,8 +115,8 @@ type Fixture = {
   >;
 };
 
-function createFixture(): Fixture {
-  const database = openOverlayDatabase(":memory:");
+function createFixture(filename = ":memory:"): Fixture {
+  const database = openOverlayDatabase(filename);
   const scope = new SingleUserIdentityProvider(database).getScope();
   const inventory = new ThreadInventoryService(new OverlayRepository(database));
   const environment = inventory.getLocalEnvironment(scope);
@@ -424,6 +428,7 @@ class FakeGateway implements QueuedInputConversationGateway {
   steerTargetKind: "turn" | "conversation" = "turn";
   onSubmitBoundary: (() => void) | undefined;
   onWithConversationBoundary: (() => void) | undefined;
+  onReplayCompletions?: (threadId: string, correlations?: ReadonlySet<string>) => Promise<void>;
   onSteerTargetBoundary: (() => void) | undefined;
   onReconciliation: ((result: SubmissionReconciliation) => void) | undefined;
 
@@ -492,7 +497,7 @@ class FakeGateway implements QueuedInputConversationGateway {
         if (behavior instanceof Error) throw behavior;
         return await behavior;
       },
-      replayAuthoritativeCompletions: async () => undefined,
+      replayAuthoritativeCompletions: async correlations => this.onReplayCompletions?.(applicationThreadId, correlations),
     });
   }
 
@@ -1092,7 +1097,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
     } finally { fixture.database.close(); }
   });
 
-  it.each(["turn", "conversation"] as const)("correlates two %s steers to the turn that actually consumes them", async targetKind => {
+  it.each(["turn", "conversation"] as const)("delivers one result for two %s steers consumed by the same turn", async targetKind => {
     const fixture = createFixture();
     const [callerThreadId, targetThreadId] = fixture.threadIds;
     const repository = new QueuedInputRepository(fixture.database);
@@ -1103,7 +1108,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
     const callbacks = new ThreadCompletionCallbackRepository(fixture.database);
     try {
       await queue.recover(fixture.scope);
-      for (const index of [1, 2]) {
+      const steer = async (index: number) => {
         const op = `agent-steer-${index}`;
         const resolvedSteerTarget = targetKind === "turn"
           ? {kind: "turn" as const, turnId: gateway.activeTurnId!} : {kind: "conversation" as const};
@@ -1116,7 +1121,9 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         });
         await queue.dispatchAdmitted(fixture.scope, targetThreadId);
         await vi.waitFor(() => expect(repository.get(fixture.scope, targetThreadId, op).state).toBe("accepted"));
-      }
+      };
+      await steer(1);
+      await steer(2);
       const consumingTurn = targetKind === "turn" ? gateway.activeTurnId! : "next-consuming-turn";
       const completion = { backendTurnId: consumingTurn, applicationTurnId: consumingTurn,
         completionIdentity: `terminal-${consumingTurn}`, outcome: "completed" as const,
@@ -1129,10 +1136,124 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       const ready = callbacks.listReadyForMaterialization(fixture.scope);
       expect(ready.map(row => row.callback.targetOperationId).sort()).toEqual(["agent-steer-1", "agent-steer-2"]);
       for (const row of ready) expect(row).toMatchObject({applicationTurnId: consumingTurn, result: completion.result});
+      const dispatcher = new ThreadCompletionCallbackDispatcher({ callbacks, inventory: new InventoryRepository(fixture.database),
+        gateway, queue, repository });
+      try {
+        await dispatcher.deliverReady(fixture.scope);
+        expect(repository.list(fixture.scope, callerThreadId)).toMatchObject([
+          { text: "Agent result from Second (completed):\n\nBoth requested changes are done." },
+        ]);
+        // A later steer can reopen the same target turn after its first report reached the caller.
+        await steer(3);
+        await steer(4);
+        const observeReopened = async (operation: string, outcome: "completed" | "failed") => {
+          await queue.onAuthoritativeCompletion(fixture.scope, targetThreadId, {
+            ...completion, backendCorrelation: operation, completionIdentity: `terminal-${operation}`, outcome,
+            observedAt: 950, result: { text: `Progress for ${operation} then the updated answer` },
+            classifiedResult: { provisional: { text: `Working on ${operation}` }, partial: null, unclassified: null,
+              final: { text: "Updated after reopening." } },
+          });
+        };
+        await observeReopened("agent-steer-3", "completed");
+        await observeReopened("agent-steer-4", "completed");
+        await dispatcher.deliverReady(fixture.scope);
+        // The same text with a genuinely different outcome is also a new report.
+        await steer(5);
+        await observeReopened("agent-steer-5", "failed");
+        await dispatcher.deliverReady(fixture.scope);
+        await observeReopened("agent-steer-5", "failed");
+        await dispatcher.deliverReady(fixture.scope);
+        expect(repository.list(fixture.scope, callerThreadId).map(item => item.text)).toEqual([
+          "Agent result from Second (completed):\n\nBoth requested changes are done.",
+          "Agent result from Second (completed):\n\nUpdated after reopening.",
+          "Agent result from Second (failed):\n\nUpdated after reopening.",
+        ]);
+        expect(callbacks.countRegisteredForThread(fixture.scope, callerThreadId)).toBe(0);
+      } finally { await dispatcher.close(); }
     } finally { await queue.close(); fixture.database.close(); }
   });
 
-  it.each(["completed", "failed", "executor_failed", "budget_exhausted"] as const)("waits through recoverable Antigravity tool errors before publishing one %s callback", async terminal => {
+  it("reuses a delivered turn result after restart and isolates other callers, targets and terminal turns", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sedes-callbacks-"));
+    const path = join(dir, "callbacks.db");
+    const fixture = createFixture(path);
+    const {scope, threadIds: [caller, target]} = fixture;
+    let database = fixture.database;
+    const gateway = new FakeGateway();
+    async function deliver() {
+      const repository = new QueuedInputRepository(database);
+      const {dispatcher: queue} = createDispatcher(repository, gateway, {now: {value: 800}});
+      const callbacks = new ThreadCompletionCallbackRepository(database);
+      const dispatcher = new ThreadCompletionCallbackDispatcher({
+        callbacks, inventory: new InventoryRepository(database), repository, gateway, queue,
+      });
+      try {
+        await queue.recover(scope);
+        await dispatcher.deliverReady(scope);
+      } finally { await dispatcher.close(); await queue.close(); }
+    }
+    function register(sender: string, recipient: string, operation: string) {
+      const callback = new ThreadCompletionCallbackRepository(database).register(scope, {
+        callerThreadId: sender, targetThreadId: recipient, targetOperationId: operation, registeredAt: 600,
+      }).callback;
+      new SubmissionCompletionRepository(database).recordAccepted(scope, recipient, {
+        operationId: operation, backendCorrelation: operation, acceptedAt: 610,
+      });
+      return callback.id;
+    }
+    function complete(recipient: string, operation: string, turnId: string, outcome: "completed" | "failed" | "interrupted") {
+      new SubmissionCompletionRepository(database).observeBackendCompletion(scope, recipient, {
+        backendCorrelation: operation, applicationTurnId: turnId, completionIdentity: `terminal-${operation}`, observedAt: 620, outcome,
+        result: {text: "Progress before the answer"}, classifiedResult: { provisional: {text: "Progress"}, partial: null,
+          unclassified: outcome === "interrupted" ? null : {text: "Unclassified answer"}, final: outcome === "completed" ? {text: "Final answer"} : null },
+      });
+    }
+    try {
+      const bindings = new ConversationBindingRepository(database);
+      const thread = new InventoryRepository(database).getThread(scope, target).thread;
+      const third = bindings.createUnboundThread(scope, {
+        workspaceId: thread.workspaceId, connectionProfileId: thread.connectionProfileId, title: "Third", now: 490,
+      }).id;
+      bindings.bindDiscoveredConversation(scope, third, {backendConversationId: "third-session", now: 500});
+      register(caller, target, "first");
+      const late = register(caller, target, "later-correlation");
+      complete(target, "first", "same-turn", "completed");
+      await deliver();
+      expect(new ThreadCompletionCallbackRepository(database).get(scope, late).state).toBe("registered");
+      database.close();
+      database = openOverlayDatabase(path, {migrate: false});
+      complete(target, "later-correlation", "same-turn", "completed");
+      register(third, target, "other-caller");
+      complete(target, "other-caller", "same-turn", "completed");
+      register(caller, third, "other-target");
+      complete(third, "other-target", "same-turn", "completed");
+      register(caller, target, "failed-turn");
+      complete(target, "failed-turn", "failed-turn", "failed");
+      register(caller, target, "interrupted-turn");
+      complete(target, "interrupted-turn", "interrupted-turn", "interrupted");
+      await deliver();
+      await deliver();
+      const repository = new QueuedInputRepository(database);
+      expect(repository.list(scope, third).map(item => item.text)).toEqual(["Agent result from Second (completed):\n\nFinal answer"]);
+      expect(repository.list(scope, caller).map(item => item.text).sort()).toEqual([
+        "Agent result from Second (completed):\n\nFinal answer",
+        "Agent result from Third (completed):\n\nFinal answer",
+        "Agent result from Second (failed):\n\nUnclassified answer",
+        "Agent result from Second (interrupted):\n\nProgress before the answer",
+      ].sort());
+      const callbacks = new ThreadCompletionCallbackRepository(database);
+      expect(callbacks.countRegisteredForThread(scope, target)).toBe(0);
+      expect(callbacks.get(scope, late)).toMatchObject({state: "materialized", completionIdentity: "terminal-later-correlation"});
+    } finally {
+      if (database.open) database.close();
+      rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  it.each([
+    ["completed", "immediate"], ["failed", "immediate"], ["executor_failed", "immediate"], ["budget_exhausted", "immediate"],
+    ["completed", "observed"], ["completed", "reconciled_submit"], ["completed", "reconciled_steer"],
+  ] as const)("publishes one %s callback for an attached Antigravity actor with %s acceptance", async (terminal, acceptance) => {
     const outcome = terminal === "completed" ? "completed" : "failed";
     const fixture = createFixture();
     const [callerThreadId, targetThreadId] = fixture.threadIds;
@@ -1188,6 +1309,12 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         }
       },
     });
+    const replayed: string[][] = [];
+    gateway.onReplayCompletions = async (threadId, correlations) => {
+      if (threadId !== targetThreadId || !correlations) return;
+      replayed.push([...correlations]);
+      await actor.replayAuthoritativeCompletions(correlations);
+    };
     const drain = async () => {
       await actor.captureSnapshotState();
       await Promise.all(pendingObservations.splice(0));
@@ -1201,8 +1328,24 @@ describe("ThreadCompletionCallbackDispatcher", () => {
     };
     try {
       await queue.recover(fixture.scope);
-      completion.recordAccepted(fixture.scope, targetThreadId, { operationId, backendCorrelation: operationId, acceptedAt: 500 });
       const callback = callbacks.register(fixture.scope, { callerThreadId, targetThreadId, targetOperationId: operationId, registeredAt: 550 }).callback;
+      if (acceptance === "immediate") {
+        completion.recordAccepted(fixture.scope, targetThreadId, { operationId, backendCorrelation: operationId, acceptedAt: 500 });
+      } else {
+        const mode = acceptance === "reconciled_steer" ? "steer" : "submit";
+        gateway.authoritativelySettled = mode === "submit";
+        (mode === "steer" ? gateway.steerBehaviors : gateway.submitBehaviors).push(new Error("Lost acknowledgment"));
+        repository.enqueue(fixture.scope, targetThreadId, {
+          id: operationId, mutationId: operationId, text: "Review the change", contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          source: { kind: "agent_control", initiatingAgentThreadId: callerThreadId, resolvedDeliveryMode: mode,
+            expectedThreadRevision: revision(fixture, targetThreadId),
+            ...(mode === "steer" ? { resolvedSteerTarget: { kind: "turn" as const, turnId: gateway.activeTurnId! } } : {}),
+            completionCallback: { id: callback.id, callerThreadId } }, now: 550,
+        });
+        await queue.dispatchAdmitted(fixture.scope, targetThreadId);
+        await vi.waitFor(() => expect(repository.get(fixture.scope, targetThreadId, operationId).state).toBe("uncertain"));
+        gateway.authoritativelySettled = false;
+      }
       await actor.start({ signal: new AbortController().signal });
       await drain();
       // The real incident had no ordinary assistant text yet. A failed read is
@@ -1212,17 +1355,17 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       await refresh();
       expect(Object.values(actor.timeline.turnsById).at(-1)?.status).toBe("in_progress");
       expect(Object.values(actor.timeline.itemsById)).toContainEqual(expect.objectContaining({ kind: "tool", status: "failed" }));
-      expect(completion.get(fixture.scope, targetThreadId, operationId)?.completionObservedAt).toBeNull();
+      expect(completion.find(fixture.scope, targetThreadId, operationId)?.completionObservedAt ?? null).toBeNull();
       expect(callbacks.get(fixture.scope, callback.id).state).toBe("registered");
-      expect(gateway.steered).toHaveLength(0);
+      expect(repository.list(fixture.scope, callerThreadId)).toHaveLength(0);
       expect(callbacks.listReadyForMaterialization(fixture.scope)).toEqual([]);
 
       native.steps.push({ ...step, index: 3, type: 15, status: 2,
         response: { text: "", thinking: "Trying a valid path", stopReason: 0, toolCalls: [] } });
       await refresh();
-      expect(completion.get(fixture.scope, targetThreadId, operationId)?.completionObservedAt).toBeNull();
+      expect(completion.find(fixture.scope, targetThreadId, operationId)?.completionObservedAt ?? null).toBeNull();
       expect(callbacks.get(fixture.scope, callback.id).state).toBe("registered");
-      expect(gateway.steered).toHaveLength(0);
+      expect(repository.list(fixture.scope, callerThreadId)).toHaveLength(0);
 
       if (terminal === "executor_failed" || terminal === "budget_exhausted") {
         // A standalone executor failure has no terminal planner response. Its
@@ -1231,7 +1374,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
           response: { text: "", thinking: "", stopReason: 10, toolCalls: [] } };
         native.steps.push({ ...step, index: 4, type: 17, status: 7, error: "Executor failed" });
         await refresh();
-        expect(completion.get(fixture.scope, targetThreadId, operationId)?.completionObservedAt).toBeNull();
+        expect(completion.find(fixture.scope, targetThreadId, operationId)?.completionObservedAt ?? null).toBeNull();
         expect(callbacks.get(fixture.scope, callback.id).state).toBe("registered");
         native.executions.push({ executionId: step.executionId, lastStepIndex: 4, terminationReason: terminal === "executor_failed" ? 1 : 11, proceededWithAutoContinue: false });
       } else {
@@ -1241,6 +1384,21 @@ describe("ThreadCompletionCallbackDispatcher", () => {
             stopReason: outcome === "completed" ? 2 : 13, toolCalls: [] } };
       }
       await refresh();
+      if (acceptance !== "immediate") {
+        // The live actor has already observed this exact terminal turn while the operation lacked an acceptance anchor.
+        expect(completion.find(fixture.scope, targetThreadId, operationId)).toBeUndefined();
+        expect(callbacks.listReadyForMaterialization(fixture.scope)).toEqual([]);
+        await actor.replayAuthoritativeCompletions(new Set(["different-operation"]));
+        expect(pendingObservations).toHaveLength(0);
+        if (acceptance === "observed") {
+          await expect(queue.observeAuthoritativeSubmission(fixture.scope, targetThreadId, operationId)).resolves.toBe(true);
+        } else {
+          gateway.reconciliationBehaviors.push({ status: "accepted", completionIdentity: "input:0:completed" });
+          await queue.reconcileUncertain(fixture.scope, targetThreadId, operationId);
+        }
+        await vi.waitFor(() => expect(replayed).toEqual([[operationId]]));
+        await drain();
+      }
       await vi.waitFor(() => expect(repository.get(fixture.scope, callerThreadId, callback.id).state).toBe("accepted"));
       const expectedText = outcome === "completed" ? "Clean review after checking the correct file." : "No assistant text was produced.";
       expect(completion.get(fixture.scope, targetThreadId, operationId)).toMatchObject({
@@ -1248,14 +1406,14 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         assistantResult: { text: outcome === "completed" ? expectedText : "" },
       });
       expect(callbacks.get(fixture.scope, callback.id)).toMatchObject({ state: "materialized", completionIdentity: `input:0:${outcome}` });
-      expect(gateway.steered).toHaveLength(1);
-      expect(gateway.steered[0]?.text).toContain(`(${outcome}):\n\n${expectedText}`);
+      expect(repository.list(fixture.scope, callerThreadId)).toHaveLength(1);
+      expect(repository.get(fixture.scope, callerThreadId, callback.id).text).toContain(`(${outcome}):\n\n${expectedText}`);
       // Reattachment/replay must not deliver a second result or overwrite the
       // immutable terminal record, including a legitimate empty failed result.
       await actor.replayAuthoritativeCompletions();
       await drain();
       await refresh();
-      expect(gateway.steered).toHaveLength(1);
+      expect(repository.list(fixture.scope, callerThreadId)).toHaveLength(1);
     } finally {
       await actor.close(); await dispatcher.close(); await queue.close(); fixture.database.close();
     }
@@ -1360,7 +1518,8 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         },
         now: now.value,
       });
-      expect(enqueued.item.state).toBe("failed");
+      expect(enqueued.item).toMatchObject({ state: "failed", failureReason: null, dispatchStartedAt: null });
+      expect(queuedSendDisposition(enqueued.item)).toBe("aborted");
       expect(callbacks.get(fixture.scope, callbackId)).toMatchObject({
         state: "cancelled",
         cancelledAt: 1_000,
@@ -3897,7 +4056,7 @@ describe("QueuedInputDispatcher", () => {
     }
   });
 
-  it("requeues one invalid-state race without spending retry budget, then applies bounded backoff without spinning", async () => {
+  it.each(["accepted", "failed"] as const)("requeues one invalid-state race and records the final bounded retry as %s", async outcome => {
     const fixture = createFixture();
     try {
       const repository = new QueuedInputRepository(fixture.database);
@@ -3911,7 +4070,7 @@ describe("QueuedInputDispatcher", () => {
           safeMessage: "Actor became busy.",
         });
       const gateway = new FakeGateway();
-      gateway.submitBehaviors.push(invalidState(), invalidState(), {
+      gateway.submitBehaviors.push(invalidState(), invalidState(), outcome === "failed" ? invalidState() : {
         accepted: true,
         reconciliationToken: "operation-race",
         completionCorrelation: "operation-race",
@@ -3947,10 +4106,9 @@ describe("QueuedInputDispatcher", () => {
       scheduler.runLatest();
       await new Promise((resolve) => setImmediate(resolve));
       expect(gateway.submitted).toHaveLength(3);
-      expect(repository.get(fixture.scope, threadId, "race")).toMatchObject({
-        state: "accepted",
-        retryCount: 1,
-      });
+      const result = repository.get(fixture.scope, threadId, "race");
+      expect(result).toMatchObject({ state: outcome, retryCount: 1 });
+      expect(queuedSendDisposition(result)).toBe(outcome === "accepted" ? "admitted" : "aborted");
     } finally {
       fixture.database.close();
     }
@@ -3978,7 +4136,9 @@ describe("QueuedInputDispatcher", () => {
         expect(repository.get(fixture.scope, threadId, "unknown-submit")).toMatchObject({ state: "uncertain", deliveryMode: "submit" });
         gateway.reconciliationBehaviors.push({ status: "failed_unknown", diagnostic: { text: "Tracking ended" } });
         await dispatcher.reconcileUncertain(fixture.scope, threadId, "unknown-submit");
-        expect(repository.get(fixture.scope, threadId, "unknown-submit")).toMatchObject({
+        const failed = repository.get(fixture.scope, threadId, "unknown-submit");
+        expect(queuedSendDisposition(failed)).toBe("unconfirmed");
+        expect(failed).toMatchObject({
           state: "failed", deliveryMode: null, failureAcknowledgedAt: null, retryCount: 0,
           diagnostic: expect.stringMatching(/Delivery outcome is unknown.*may already have received.*Tracking ended/su),
         });
@@ -5745,8 +5905,13 @@ describe("QueuedInputDispatcher", () => {
         })).rejects.toThrow("Delivery outcome is unknown");
         expect(new SubmissionCompletionRepository(fixture.database).find(fixture.scope, threadId, "pending-steer-operation")).toBeUndefined();
         if (outcome === "failed_unknown_late_proof") {
+          expect(repository.hasFailedSteerReceipt(fixture.scope, threadId, "pending-steer")).toBe(true);
+          expect(repository.hasFailedSteerReceipt(fixture.scope, threadId, "pending-steer-operation")).toBe(false);
+          expect(repository.hasFailedSteerReceipt(fixture.scope, "another-thread", "pending-steer")).toBe(false);
+          expect(repository.hasFailedSteerReceipt({ ...fixture.scope, principalId: "another-principal" }, threadId, "pending-steer")).toBe(false);
           await expect(dispatcher.observeAuthoritativeSubmission(fixture.scope, threadId, "pending-steer-operation"))
             .resolves.toBe(true);
+          expect(repository.hasFailedSteerReceipt(fixture.scope, threadId, "pending-steer")).toBe(false);
           expect(repository.get(fixture.scope, threadId, "pending-steer")).toMatchObject({ state: "accepted", diagnostic: null });
           expect(operations.getSteer(fixture.scope, "pending-steer-operation")).toMatchObject({ state: "accepted" });
           expect(operations.getSteer(fixture.scope, "pending-steer-operation").failureDiagnostic).toBeUndefined();

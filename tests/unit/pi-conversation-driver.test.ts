@@ -3939,6 +3939,44 @@ describe("Pi conversation backend driver", () => {
     await handle.close();
   });
 
+  it("keeps an ordinary persisted user entry unattributed after a crash before its Pi SDK attestation", async () => {
+    const fixture = await workspace();
+    const nativeId = "unattested-send-session";
+    const store = new PiSessionStore({ sessionDirectory: fixture.sessions });
+    const reserved = await store.reserve(fixture.workspace, nativeId);
+    const text = "Give me an update.";
+    const operationId = "unattested-send";
+    reserved.manager.appendCustomEntry(piSubmissionMarkerType, createPiSubmissionMarker({
+      applicationOperationId: operationId, mutationId: operationId, reconciliationToken: operationId,
+      mode: "submit", text, contextExcerpts: [], attachments: [], taskContexts: [],
+    }));
+    // This is precisely what survives if the owner exits between Pi's appendMessage
+    // and the driver's later microtask that authenticates the generated entry ID.
+    const entryId = reserved.manager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+    const driver = new PiConversationBackendDriver({
+      instance, connection, usage: NO_USAGE_SINK, toolProvenanceKey,
+      nativeDiscoveryNamespaceKey: "pi-test-native-namespace", agentTools: noAgentTools,
+      toolAccessPolicy: fullToolAccessPolicy, sessionDirectory: fixture.sessions, sessionFactory: fakeSessionFactory(),
+    });
+    const target = { scope, workspace: fixture.workspace, binding: binding(nativeId, "unattested-send-thread"),
+      opaqueBindingDetail: reserved.opaqueBindingDetail };
+    try {
+      const history = await readConversationHistory(driver, target);
+      const handle = await driver.attach(target);
+      const live = await handle.establishProjection({ signal: new AbortController().signal });
+      for (const snapshot of [history.snapshot, live.snapshot]) {
+        const user = snapshot.itemsById[`${entryId}:user`];
+        expect(user).toMatchObject({ semanticKind: "user_message", content: [{ kind: "text", text: { text } }] });
+        expect(user).not.toHaveProperty("deliveryOperationId");
+      }
+      const persisted = await store.openPersisted(fixture.workspace, nativeId);
+      expect(persisted!.getBranch().some(entry => entry.type === "custom" && entry.customType === piSubmissionAttestationType)).toBe(false);
+      await handle.close();
+    } finally {
+      await driver.close();
+    }
+  });
+
   it.each([
     ["global", '{"kind":"global"}'],
     // Delivered before Tasks moved from workspace to project scope.

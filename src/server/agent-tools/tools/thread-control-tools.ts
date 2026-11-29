@@ -177,7 +177,7 @@ const messagesTruncationSchema = Type.Object(
       minimum: 0,
       maximum: Number.MAX_SAFE_INTEGER,
       description:
-        "Number of additional ordinary messages omitted after the returned chronological messages.",
+        "Number of ordinary messages outside the returned window. A standard settled read omits newer messages. With afterOperationId, this count covers older finalized messages after the sent input.",
     }),
     reason: Type.String({
       enum: ["entry_limit"],
@@ -262,6 +262,7 @@ export interface AgentThreadControlToolServices {
 }
 
 export interface ThreadMessagesToolInput {
+  readonly afterOperationId?: string;
   readonly threadId: string;
   readonly cursor?: string;
   readonly pageSize?: number;
@@ -300,13 +301,18 @@ export function createThreadMessagesToolDefinition(
       Type.Object(
         {
           threadId: identifierSchema,
+          afterOperationId: Type.Optional(Type.String({
+            minLength: 1,
+            maxLength: 160,
+            description: "The operationId from your thread.send to this thread. Return the newest 16 text-finalized messages after that input in its consuming turn, in chronological order. Omit cursor and pageSize. Retry while the input awaits a confirmed transcript position.",
+          })),
           cursor: Type.Optional(threadMessagesCursorSchema),
           pageSize: Type.Optional(threadMessagesPageSizeSchema),
         },
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 3,
+          maxProperties: 4,
         },
       ),
     ),
@@ -325,7 +331,7 @@ export function createThreadMessagesToolDefinition(
           activeTurn: Type.Optional(
             Type.Union([activeTurnSchema, Type.Null()], {
               description:
-                "Present only on a fresh request without cursor. An object contains the current in-progress turn's text-finalized ordinary messages; null proves that the fresh snapshot had no active turn. Continuation pages omit this field because they do not evaluate current liveness.",
+                "Present only on a fresh request without cursor. An object contains the matching in-progress turn's text-finalized ordinary messages; null proves that the fresh snapshot had no matching active turn. Continuation pages omit this field because they do not evaluate current liveness.",
             }),
           ),
         },
@@ -366,7 +372,10 @@ export function createThreadMessagesToolDefinition(
         request.threadId,
         {
           ...(request.cursor ? { cursor: request.cursor } : {}),
-          pageSize: request.pageSize ?? DEFAULT_THREAD_MESSAGES_PAGE_SIZE,
+          ...(request.afterOperationId !== undefined ? { afterOperationId: request.afterOperationId } : {}),
+          ...(request.pageSize !== undefined || request.afterOperationId === undefined
+            ? { pageSize: request.pageSize ?? DEFAULT_THREAD_MESSAGES_PAGE_SIZE }
+            : {}),
           environmentAuthority: context.environmentAuthority,
         },
       );
@@ -391,7 +400,7 @@ export function createThreadSendToolDefinition(
           callback: Type.Optional(
             Type.Boolean({
               description:
-                "When true, the calling thread automatically receives the target operation's terminal result and can continue. The send returns immediately in either mode. Omit or set false for fire-and-forget delivery. Available only to thread-agent callers.",
+                "When true, the calling thread automatically receives one terminal report for the consuming turn, even if several sends steer it. The send returns its admission result without waiting for that turn to finish. Omit or set false for fire-and-forget delivery. Available only to thread-agent callers.",
             }),
           ),
         },
@@ -409,14 +418,17 @@ export function createThreadSendToolDefinition(
             enum: ["delivery_accepted", "recovery_required", "aborted"],
             maxLength: 17,
           }),
-          operationId: targetIdentifierSchema,
+          operationId: Type.String({ minLength: 1, maxLength: 160,
+            description: "Stable send operation. Use it with thread.messages and the target threadId to read the consuming turn." }),
+          deliveryMode: Type.Optional(Type.String({ enum: ["submit", "steer", "queue"], maxLength: 6,
+            description: "Present on delivery_accepted. Submit starts a turn, Steer targets the current turn, and Queue waits to start a turn. Reports durable admission, which can precede model consumption." })),
           retryable: Type.Optional(Type.Boolean()),
           callbackId: Type.Optional(targetIdentifierSchema),
         },
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 4,
+          maxProperties: 5,
         },
       ),
     ),
@@ -438,7 +450,7 @@ export function createThreadSendToolDefinition(
         name: "sedes_thread_send",
         label: "Send Sedes thread message",
         promptSnippet:
-          "Send an independent message to a Sedes thread. An idle recipient starts a turn and a busy recipient uses its Steer or Queue preference. Set callback true to receive the consuming turn’s terminal result in the calling thread. Omit it for fire-and-forget delivery.",
+          "Send a message to a Sedes thread. Check deliveryMode for Submit, Steer, or Queue and use operationId with thread.messages to read the consuming turn. Set callback true for one terminal report per consuming turn, or omit it for fire-and-forget delivery.",
       },
       mcp: { name: "sedes_thread_send" },
       http: { invocation: "inline" },

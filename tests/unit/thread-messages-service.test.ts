@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { mapAgentToolDomainError } from "../../src/server/agent-tools/invocation/canonical-inline-agent-tool-service.js";
 import { AgentToolRegistry } from "../../src/server/agent-tools/registry/agent-tool-registry.js";
 import {
   createThreadMessagesToolDefinition,
@@ -82,6 +83,7 @@ function item(
   kind: "user" | "assistant",
   text: string,
   status: ConversationItem["status"] = "completed",
+  deliveryOperationId?: string,
 ): ConversationItem {
   const base = {
     id,
@@ -93,6 +95,7 @@ function item(
     ? {
         ...base,
         kind: "user_message",
+        ...(deliveryOperationId ? { deliveryOperationId } : {}),
         content: [{ kind: "text", text: { text } }],
       }
     : { ...base, kind: "assistant_message", markdown: { text } };
@@ -181,9 +184,18 @@ function fixture(
       page: historyPages[cursor ?? ""]!,
     }),
   );
+  const locateTurn = vi.fn(async ({ targetTurnId }: { targetTurnId: string }) => {
+    const page = Object.values(historyPages).find(value => value.turnsById[targetTurnId]);
+    return page ? { status: "found", page } : { status: "not_found" };
+  });
+  const sendRecords = {
+    queue: { findByMutationId: vi.fn(), hasFailedSteerReceipt: vi.fn() },
+    creation: { findByMutationId: vi.fn() },
+    completions: { find: vi.fn() },
+  };
   const release = vi.fn();
   const acquire = vi.fn(async () => ({
-    actor: { captureSnapshotState: async () => currentState, history },
+    actor: { captureSnapshotState: async () => currentState, history, locateTurn },
     hub: { publish },
     publishAuthoritativeReplacement: vi.fn(),
     release,
@@ -203,6 +215,7 @@ function fixture(
   const rawService = new ThreadMessagesService({
     inventory: inventory as never,
     runtimes: { acquire } as never,
+    sendRecords,
     ...(input.now ? { now: input.now, cursorLifetimeMilliseconds: 10 } : {}),
     ...(input.maximumCursors === undefined
       ? {}
@@ -238,6 +251,8 @@ function fixture(
     service,
     rawService,
     acquire,
+    sendRecords,
+    locateTurn,
     history,
     publish,
     release,
@@ -301,6 +316,189 @@ describe("ThreadMessagesService", () => {
     harness.inventory.getAuthorized.mockResolvedValueOnce(initial).mockResolvedValueOnce({...initial,workspace:{id:"workspace-1",projectId:"other-project"}});
     await expect(harness.rawService.list(scope,"thread-1",{environmentAuthority:{...environmentAuthority,resourceScope:{allowOtherEnvironments:false,allowOtherProjects:false}}})).rejects.toMatchObject({code:"permission_denied"});
     expect(harness.release).toHaveBeenCalledOnce();
+  });
+
+  it("reads strictly after an authenticated queued Steer as its turn streams and settles", async () => {
+    const messages = [
+      item("before", "t", "assistant", "before the send"),
+      item("lookalike", "t", "user", "identical input"),
+      item("anchor", "t", "user", "identical input", "completed", "promoted"),
+      item("update", "t", "assistant", "finished update"),
+      item("partial", "t", "assistant", "partial", "streaming"),
+      item("failed", "t", "assistant", "discarded", "failed"),
+    ];
+    const ids = messages.map(message => message.id);
+    const h = fixture(state([turn("older"), turn("t", "in_progress", 0, ids)], messages));
+    h.sendRecords.queue.findByMutationId.mockReturnValue({
+      applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", retryOfId: null, state: "accepted", backendCorrelation: "promoted",
+    });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "promoted", backendCorrelation: "promoted", applicationTurnId: null });
+    const read = () => h.service.list(scope, "thread-1", { afterOperationId: "send" });
+    expect(await read()).toMatchObject({
+      turns: [], nextCursor: null, activeTurn: { id: "t", messages: [{ id: "update", text: { text: "finished update" } }] },
+    });
+    expect(h.sendRecords.queue.findByMutationId).toHaveBeenCalledWith(scope, "thread-1", "send");
+    expect(h.sendRecords.completions.find).toHaveBeenCalledWith(scope, "thread-1", "promoted");
+    const final = item("final", "t", "assistant", "final reply");
+    h.setState(state([turn("t", "completed", 1, [...ids, final.id]), turn("newer", "in_progress")], [...messages, final]));
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "promoted", backendCorrelation: "promoted", applicationTurnId: "t" });
+    expect(await read()).toMatchObject({
+      turns: [{ id: "t", revision: 1, messages: [{ text: { text: "finished update" } }, { text: { text: "final reply" } }] }],
+      nextCursor: null, activeTurn: null,
+    });
+    expect(h.history).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same latest 16 post-send messages through settlement, including the final answer", async () => {
+    const updates = Array.from({ length: 19 }, (_, i) => item(`update-${i}`, "t", "assistant", `Update ${i}`));
+    const items = [
+      item("before", "t", "assistant", "Before the send"),
+      item("anchor", "t", "user", "Request", "completed", "send"),
+      ...updates,
+      item("ignored", "t", "assistant", "Interrupted", "interrupted"),
+      item("reply", "t", "assistant", "The final answer"),
+    ];
+    const ids = items.map(message => message.id);
+    const h = fixture(state([turn("t", "in_progress", 0, ids)], items));
+    h.sendRecords.queue.findByMutationId.mockReturnValue({
+      state: "accepted", retryOfId: null, applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1",
+    });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: null });
+    const read = () => h.service.list(scope, "thread-1", { afterOperationId: "send" });
+    const expected = [...updates.slice(4).map((_, i) => `Update ${i + 4}`), "The final answer"];
+    const active = (await read()).activeTurn!;
+    expect(active.messages.map(m => m.text.text)).toEqual(expected);
+    expect(active.messagesTruncation).toEqual({ truncated: true, omittedCount: 4, reason: "entry_limit" });
+    h.setState(state([turn("t", "completed", 1, ids)], items));
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: "t" });
+    const settled = (await read()).turns[0]!;
+    expect(settled.messages.map(m => m.text.text)).toEqual(expected);
+    expect(settled.messagesTruncation).toEqual(active.messagesTruncation);
+  });
+
+  it("locates only the settled consuming turn of a first send outside the live window", async () => {
+    const messages = [
+      item("anchor", "old", "user", "request", "completed", "send"),
+      item("reply", "old", "assistant", "response"),
+    ];
+    const h = fixture(state([turn("later")], [], { previousCursor: "older" }), {
+      older: historyPage([turn("old", "completed", 0, ["anchor", "reply"])], messages, undefined, true),
+    });
+    h.sendRecords.creation.findByMutationId.mockReturnValue({
+      creationKind: "first_input", phase: "bound", forceResetAt: null, applicationThreadId: "thread-1", initiatingToolClientId: "client",
+    });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: "old" });
+    expect(await h.rawService.list(scope, "thread-1", {
+      afterOperationId: "send", environmentAuthority: { ...environmentAuthority,
+        policyIdentity: { ownerKind: "principal_client", ownerId: "client", credentialGeneration: 1, revision: 1 },
+      },
+    })).toMatchObject({ turns: [{ id: "old", forkable: true, messages: [{ text: { text: "response" } }] }], activeTurn: null });
+    expect(h.locateTurn).toHaveBeenCalledWith({ targetTurnId: "old" });
+    expect(h.history).not.toHaveBeenCalled();
+  });
+
+  it.each(["settled_during_capture", "incomplete_live_projection"])(
+    "recovers the exact historical input after a live snapshot miss (%s)",
+    async scenario => {
+      const answer = item("answer", "old", "assistant", "after the send");
+      const h = fixture(state([turn("old", "completed", 0, ["answer"])], [answer], { previousCursor: "older" }), {
+        older: historyPage([turn("old", "completed", 0, ["anchor", "answer"])], [
+          item("anchor", "old", "user", "request", "completed", "send"), answer,
+        ]),
+      });
+      h.sendRecords.queue.findByMutationId.mockReturnValue({
+        state: "accepted", retryOfId: null, applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1",
+      });
+      if (scenario === "settled_during_capture") {
+        h.sendRecords.completions.find.mockReturnValueOnce({ operationId: "send", applicationTurnId: null });
+      }
+      h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: "old" });
+      expect(await h.service.list(scope, "thread-1", { afterOperationId: "send" })).toMatchObject({
+        turns: [{ id: "old", messages: [{ role: "assistant", text: { text: "after the send" } }] }],
+      });
+      expect(h.locateTurn).toHaveBeenCalledExactlyOnceWith({ targetTurnId: "old" });
+    },
+  );
+
+  it.each(["steer", "queue"])("waits for exact late Steer acceptance after initial %s admission", async mode => {
+    const steerOperationId = mode === "queue" ? "manual-promotion" : "send";
+    const items = [
+      item("before", "t", "assistant", "Before"),
+      item("steer", "t", "user", "Request", "completed", steerOperationId),
+      item("reply", "t", "assistant", "After"),
+    ];
+    const h = fixture(state([turn("t", "completed", 0, items.map(message => message.id))], items));
+    const row = {
+      applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", retryOfId: null,
+      id: "queue-entry", state: "failed", resolvedDeliveryMode: mode, deliveryMode: null, dispatchStartedAt: 10,
+      failureAcknowledgedAt: null, failureReason: null, backendCorrelation: null, reconciliationToken: null,
+    };
+    const read = () => h.service.list(scope, "thread-1", { afterOperationId: "send" });
+    h.sendRecords.queue.findByMutationId.mockReturnValue(row);
+    h.sendRecords.queue.hasFailedSteerReceipt.mockReturnValue(true);
+    await expect(read().catch(mapAgentToolDomainError)).resolves.toMatchObject({ code: "conflict", retryable: true });
+    expect(h.sendRecords.queue.hasFailedSteerReceipt).toHaveBeenCalledExactlyOnceWith(scope, "thread-1", "queue-entry");
+    expect(h.acquire).not.toHaveBeenCalled();
+    h.sendRecords.queue.findByMutationId.mockReturnValue({ ...row, state: "accepted", backendCorrelation: steerOperationId });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: steerOperationId, backendCorrelation: steerOperationId, applicationTurnId: "t" });
+    expect(await read()).toMatchObject({ turns: [{ messages: [{ role: "assistant", text: { text: "After" } }] }] });
+    for (const terminalFailure of [{ failureReason: "not_sent" }, { failureAcknowledgedAt: 20 }, { dispatchStartedAt: null }]) {
+      h.sendRecords.queue.findByMutationId.mockReturnValue({ ...row, ...terminalFailure });
+      await expect(read()).rejects.toMatchObject({ code: "not_found", retryable: false });
+    }
+  });
+
+  it("reports a non-retryable tool error for a failed Submit even while its provider outcome remains unknown", async () => {
+    const h = fixture(state([], []));
+    h.sendRecords.queue.findByMutationId.mockReturnValue({
+      id: "queue-entry", applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", retryOfId: null,
+      state: "failed", resolvedDeliveryMode: "submit", deliveryMode: null, dispatchStartedAt: 10,
+      failureAcknowledgedAt: null, failureReason: null,
+    });
+    h.sendRecords.queue.hasFailedSteerReceipt.mockReturnValue(false);
+    const read = h.service.list(scope, "thread-1", { afterOperationId: "send" });
+    await expect(read.catch(mapAgentToolDomainError)).resolves.toMatchObject({ code: "not_found", retryable: false });
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
+
+  it("returns no transcript for a pending, ambiguous, foreign or missing send anchor", async () => {
+    const h = fixture(state([turn("t", "in_progress", 0, ["same", "private"])], [
+      item("same", "t", "user", "looks like the input"), item("private", "t", "assistant", "private"),
+    ]));
+    const send = { retryOfId: null, applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1", backendCorrelation: "send" };
+    const read = () => h.service.list(scope, "thread-1", { afterOperationId: "send" });
+    await expect(read()).rejects.toMatchObject({ code: "not_found" });
+    h.sendRecords.queue.findByMutationId.mockReturnValue({ ...send, state: "pending" });
+    await expect(read()).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
+    h.sendRecords.queue.findByMutationId.mockReturnValue({ ...send, state: "accepted", initiatingAgentThreadId: "different-caller" });
+    await expect(read()).rejects.toMatchObject({ code: "not_found" });
+    expect(h.acquire).not.toHaveBeenCalled();
+    h.sendRecords.queue.findByMutationId.mockReturnValue({ ...send, state: "accepted" });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: null });
+    await expect(read()).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
+    const anchors = ["first", "second"].map(id => (item(id, "t", "user", "same", "completed", "send")));
+    h.setState(state([turn("t", "in_progress", 0, ["first", "second", "private"])], [...anchors, item("private", "t", "assistant", "private")]));
+    await expect(read()).rejects.toMatchObject({ code: "not_found" });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: "absent-turn" });
+    await expect(read()).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("rejects operation-scoped pagination and checks the target environment again after capture", async () => {
+    const h = fixture(state([turn("t", "completed", 0, ["anchor", "reply"])], [
+      item("anchor", "t", "user", "request", "completed", "send"),
+      item("reply", "t", "assistant", "sensitive"),
+    ]));
+    for (const options of [{ cursor: "other-page" }, { pageSize: 1 }]) {
+      await expect(h.service.list(scope, "thread-1", { afterOperationId: "send", ...options })).rejects.toMatchObject({ code: "bad_request" });
+    }
+    h.sendRecords.queue.findByMutationId.mockReturnValue({ state: "accepted", retryOfId: null, applicationThreadId: "thread-1", initiatingAgentThreadId: "thread-1" });
+    h.sendRecords.completions.find.mockReturnValue({ operationId: "send", applicationTurnId: "t" });
+    const authorized = await h.inventory.getAuthorized(scope, "thread-1");
+    h.inventory.getAuthorized.mockResolvedValueOnce(authorized).mockResolvedValueOnce({ ...authorized, workspace: { id: "w", projectId: "other" } });
+    await expect(h.rawService.list(scope, "thread-1", { afterOperationId: "send", environmentAuthority: {
+      ...environmentAuthority, resourceScope: { allowOtherEnvironments: false, allowOtherProjects: false },
+    } })).rejects.toMatchObject({ code: "permission_denied" });
+    expect(h.release).toHaveBeenCalledOnce();
   });
 
   it("reads an inline reference in place and keeps identical literal user text", async () => {

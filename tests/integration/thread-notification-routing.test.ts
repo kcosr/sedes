@@ -693,6 +693,53 @@ it("replays the actual first-send outcome and keeps prior grant authority after 
   }
 }, 30_000);
 
+it.each(["reconcile", "observe"] as const)("replays a retained first-send actor after late %s proves acceptance", async proof => {
+  const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+  try {
+    const draft = async (title: string) => (await h.lifecycle.createServerDraft(h.scope, {
+      workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title, initialText: "",
+    })).applicationThreadId;
+    const caller = await draft("Caller");
+    const recipient = await draft("Recipient");
+    const mutationId = randomUUID();
+    const attach = h.driver.attach.bind(h.driver);
+    const attachments = vi.spyOn(h.driver, "attach").mockImplementationOnce(async input => {
+      const handle = await attach(input);
+      const submit = handle.submit.bind(handle);
+      vi.spyOn(handle, "submit").mockImplementationOnce(async input => {
+        await submit(input);
+        throw new BackendError({ category: "submission_unknown", retryable: true,
+          crossedSubmissionBoundary: true, safeMessage: "First acknowledgment lost." });
+      });
+      return handle;
+    });
+    const delayAdmission = vi.spyOn(h.lifecycle, "observeAuthoritativeSubmission").mockResolvedValue(false);
+    const completion = vi.spyOn(h.queueDispatcher, "onAuthoritativeCompletion");
+    const send = () => h.mutations.sendDirect(h.scope, {
+      initiator: { kind: "thread_agent", sourceThreadId: caller, sourceWorkspaceId: h.workspaceRecord.id },
+      targetThreadId: recipient, message: "Report the outcome.", mutationId, callback: true,
+    });
+    const pending = await send();
+    if (pending.status !== "recovery_required" || !pending.callbackId) throw new Error("Expected an uncertain first send with callback.");
+    await vi.waitFor(() => expect(completion.mock.calls.some(([, id, event]) =>
+      id === recipient && event.backendCorrelation === mutationId)).toBe(true), { timeout: 10_000 });
+    await Promise.all(completion.mock.results.map(result => result.value));
+    const callbacks = new ThreadCompletionCallbackRepository(h.database);
+    expect(callbacks.listReadyForMaterialization(h.scope)).toEqual([]);
+    delayAdmission.mockRestore();
+    if (proof === "observe") await h.mutations.observeAuthoritativeSubmission(h.scope, recipient, mutationId);
+    else expect(await send()).toMatchObject({ status: "delivery_accepted" });
+    await vi.waitFor(() => expect(callbacks.listReadyForMaterialization(h.scope)).toMatchObject([{
+      callback: { id: pending.callbackId, targetOperationId: mutationId }, outcome: "completed",
+      result: { text: expect.stringContaining("Report the outcome.") },
+    }]), { timeout: 2000 });
+    const observations = completion.mock.calls.length;
+    expect(await send()).toMatchObject({ status: "delivery_accepted", callbackId: pending.callbackId });
+    expect(completion.mock.calls).toHaveLength(observations);
+    expect(attachments).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await h.close(); }
+}, 30_000);
+
 it("observes a resumed agent first send without a client and makes its original completion callback ready", async () => {
   const h = await createInMemoryThreadRuntimeHarness({retentionMilliseconds: 60_000});
   try {
@@ -711,9 +758,10 @@ it("observes a resumed agent first send without a client and makes its original 
     }));
     const pending = await send();
     if (pending.status !== "recovery_required" || !pending.callbackId) throw new Error("expected recoverable first send with callback");
+    expect(pending).not.toHaveProperty("deliveryMode");
     expect(h.actors.observeInputRuntime(h.scope, recipient)).toBeUndefined();
     const resumed = await send();
-    expect(resumed).toMatchObject({status: "delivery_accepted", operationId: mutationId, callbackId: pending.callbackId});
+    expect(resumed).toMatchObject({status: "delivery_accepted", deliveryMode: "submit", operationId: mutationId, callbackId: pending.callbackId});
     const callbacks = new ThreadCompletionCallbackRepository(h.database);
     await vi.waitFor(() => expect(callbacks.listReadyForMaterialization(h.scope)).toMatchObject([{
       callback: {id: pending.callbackId, callerThreadId: caller, targetThreadId: recipient, targetOperationId: mutationId},
@@ -740,7 +788,7 @@ it("observes a resumed agent first send without a client and makes its original 
     const publicationCount = () => publications.mock.calls.filter(([, id]) => id === withdrawnRecipient).length;
     await vi.waitFor(() => expect(publicationCount()).toBe(1), {timeout: 10_000});
     const aborted = await withdrawnSend();
-    expect(aborted).toMatchObject({status: "aborted"});
+    expect(aborted).toEqual({status: "aborted", operationId: withdrawnId});
     await vi.waitFor(() => expect(publicationCount()).toBe(2), {timeout: 10_000});
     recover.mockClear();
     expect(await withdrawnSend()).toEqual(aborted);

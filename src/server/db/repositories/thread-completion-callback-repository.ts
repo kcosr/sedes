@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { classifiedAssistantResultSchema } from "../../../shared/protocol/completion-result.js";
 import {
   boundedDisplayTextSchema,
   boundedTextSchema,
   type BoundedDisplayText,
   type BoundedText,
 } from "../../../shared/protocol/payload.js";
+import { boundText } from "../../conversations/payload-policy.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 
@@ -88,6 +90,27 @@ function present(row: CallbackRow): ThreadCompletionCallbackRecord {
             "The stored completion callback source label is invalid.",
           ),
   });
+}
+
+function callbackResult(resultJson: string, classifiedJson: string | null): BoundedText {
+  if (classifiedJson !== null) {
+    const sections = parseJson(classifiedJson, classifiedAssistantResultSchema,
+      "The stored completion callback result classification is invalid.");
+    for (const section of [sections.final, sections.unclassified]) {
+      if (section?.text.trim()) return section;
+    }
+  }
+  return parseJson(resultJson, boundedTextSchema, "The stored completion callback result is invalid.");
+}
+
+/** The exact message admitted to the caller, also used to compare reopened turn results. */
+export function completionCallbackText(
+  label: BoundedDisplayText,
+  outcome: ReadyThreadCompletionCallback["outcome"],
+  result: BoundedText,
+): string {
+  const body = result.text.trim() || "No assistant text was produced.";
+  return boundText(`Agent result from ${label.text} (${outcome}):\n\n${body}`).text;
 }
 
 function assertTimestamp(value: number, description: string): void {
@@ -224,6 +247,7 @@ export class ThreadCompletionCallbackRepository {
             completion.application_turn_id AS applicationTurnId,
             completion.completion_outcome AS outcome,
             completion.assistant_result_json AS resultJson,
+            completion.classified_result_json AS classifiedJson,
             completion.last_completion_identity AS readyCompletionIdentity,
             completion.completion_observed_at AS completionObservedAt
           FROM thread_completion_callbacks AS callback
@@ -248,6 +272,7 @@ export class ThreadCompletionCallbackRepository {
         readonly applicationTurnId: string;
         readonly outcome: "completed" | "interrupted" | "failed";
         readonly resultJson: string;
+        readonly classifiedJson: string | null;
         readonly readyCompletionIdentity: string;
         readonly completionObservedAt: number;
       }
@@ -256,14 +281,61 @@ export class ThreadCompletionCallbackRepository {
       callback: present(row),
       applicationTurnId: row.applicationTurnId,
       outcome: row.outcome,
-      result: parseJson(
-        row.resultJson,
-        boundedTextSchema,
-        "The stored completion callback result is invalid.",
-      ),
+      result: callbackResult(row.resultJson, row.classifiedJson),
       completionIdentity: row.readyCompletionIdentity,
       completionObservedAt: row.completionObservedAt,
     }));
+  }
+
+  /** Called inside the queue admission transaction. Only finalized operation observations
+   * can establish that the same terminal report reached this caller for this consuming turn. */
+  reuseTurnDelivery(scope: RequestScope, callerThreadId: string, callbackId: string,
+    completionIdentity: string, now: number): string | undefined {
+    const reports = this.database.prepare(`
+      SELECT delivered.source_thread_label_json AS labelJson, queued.id AS queuedInputId, queued.text AS queuedText,
+        candidate.state, delivered.id = candidate.id AS ownDelivery, consumed.completion_outcome AS outcome,
+        consumed.assistant_result_json AS resultJson, consumed.classified_result_json AS classifiedJson
+      FROM thread_completion_callbacks AS candidate
+      JOIN submission_completion_observations AS consumed
+        ON consumed.tenant_id = candidate.tenant_id AND consumed.owner_principal_id = candidate.owner_principal_id
+        AND consumed.application_thread_id = candidate.target_thread_id AND consumed.operation_id = candidate.target_operation_id
+      JOIN submission_completion_observations AS sibling
+        ON sibling.tenant_id = consumed.tenant_id AND sibling.owner_principal_id = consumed.owner_principal_id
+        AND sibling.application_thread_id = consumed.application_thread_id AND sibling.application_turn_id = consumed.application_turn_id
+        AND sibling.completion_outcome = consumed.completion_outcome
+      JOIN thread_completion_callbacks AS delivered
+        ON delivered.tenant_id = sibling.tenant_id AND delivered.owner_principal_id = sibling.owner_principal_id
+        AND delivered.target_thread_id = sibling.application_thread_id AND delivered.target_operation_id = sibling.operation_id
+        AND delivered.caller_thread_id = candidate.caller_thread_id AND delivered.state = 'materialized'
+      JOIN queued_inputs AS queued
+        ON queued.tenant_id = delivered.tenant_id AND queued.owner_principal_id = delivered.owner_principal_id
+        AND queued.application_thread_id = delivered.caller_thread_id AND queued.completion_callback_id = delivered.id
+      WHERE candidate.tenant_id = ? AND candidate.owner_principal_id = ? AND candidate.id = ?
+        AND candidate.caller_thread_id = ? AND consumed.last_completion_identity = ?
+        AND consumed.application_turn_id IS NOT NULL
+        AND candidate.state IN ('registered', 'materialized')
+      ORDER BY ownDelivery DESC, delivered.materialized_at, delivered.id
+    `).iterate(scope.tenantId, scope.principalId, callbackId, callerThreadId, completionIdentity) as Iterable<{
+      labelJson: string; queuedInputId: string; queuedText: string; state: ThreadCompletionCallbackState;
+      ownDelivery: number; outcome: ReadyThreadCompletionCallback["outcome"]; resultJson: string; classifiedJson: string | null;
+    }>;
+    let result: BoundedText | undefined;
+    let winner: { labelJson: string; queuedInputId: string; state: ThreadCompletionCallbackState } | undefined;
+    for (const report of reports) {
+      if (!report.ownDelivery) {
+        result ??= callbackResult(report.resultJson, report.classifiedJson);
+        const label = parseJson(
+          report.labelJson, boundedDisplayTextSchema, "The stored completion callback source label is invalid.",
+        );
+        if (completionCallbackText(label, report.outcome, result) !== report.queuedText) continue;
+      }
+      winner = report;
+      break;
+    }
+    if (winner?.state === "registered") {
+      this.#recordMaterialized(scope, callbackId, now, completionIdentity, winner.labelJson);
+    }
+    return winner?.queuedInputId;
   }
 
   markMaterialized(
@@ -284,9 +356,9 @@ export class ThreadCompletionCallbackRepository {
     return this.database.transaction(() => {
       const current = this.get(scope, id);
       if (current.state === "materialized") {
-        const queue = this.#findQueue(scope, id);
+        const queuedInputId = this.reuseTurnDelivery(scope, current.callerThreadId, id, input.completionIdentity, input.materializedAt);
         if (
-          queue?.id !== input.queuedInputId ||
+          queuedInputId !== input.queuedInputId ||
           current.completionIdentity !== input.completionIdentity ||
           JSON.stringify(current.sourceThreadLabel) !== JSON.stringify(label)
         ) {
@@ -338,32 +410,18 @@ export class ThreadCompletionCallbackRepository {
           "The callback completion identity does not match its finalized result.",
         );
       }
-      const changed = this.database
-        .prepare(
-          `
-            UPDATE thread_completion_callbacks
-            SET state = 'materialized', materialized_at = ?,
-              completion_identity = ?, source_thread_label_json = ?
-            WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
-              AND state = 'registered'
-          `,
-        )
-        .run(
-          input.materializedAt,
-          input.completionIdentity,
-          JSON.stringify(label),
-          scope.tenantId,
-          scope.principalId,
-          id,
-        );
-      if (changed.changes !== 1) {
-        throw new DomainError(
-          "conflict",
-          "The completion callback changed during materialization.",
-        );
-      }
+      this.#recordMaterialized(scope, id, input.materializedAt, input.completionIdentity, JSON.stringify(label));
       return this.get(scope, id);
     })();
+  }
+
+  #recordMaterialized(scope: RequestScope, id: string, at: number, identity: string, labelJson: string): void {
+    const changed = this.database.prepare(`
+      UPDATE thread_completion_callbacks
+      SET state = 'materialized', materialized_at = ?, completion_identity = ?, source_thread_label_json = ?
+      WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND state = 'registered'
+    `).run(at, identity, labelJson, scope.tenantId, scope.principalId, id);
+    if (changed.changes !== 1) throw new DomainError("conflict", "The completion callback changed during materialization.");
   }
 
   cancelRegisteredForThread(

@@ -50,7 +50,7 @@ export function projectAuthoritativeCompletionResult(input: {
   };
 }
 
-/** Partition before bounding so progress cannot consume the final answer budget. */
+/** Reserve space for the answer before progress, including backends that leave their answer unclassified. */
 export function projectClassifiedAssistantResult(
   items: readonly Extract<BackendItem, { semanticKind: "assistant_message" }>[],
 ): ClassifiedAssistantResult {
@@ -61,7 +61,11 @@ export function projectClassifiedAssistantResult(
     unclassified: null,
   };
   let remaining = 16_384;
-  for (const phase of ["final", "partial", "provisional", "unclassified"] as const) {
+  const hasFinal = items.some(item => item.responsePhase === "final" && item.markdown.text.trim().length > 0);
+  const priority = hasFinal
+    ? ["final", "partial", "provisional", "unclassified"] as const
+    : ["unclassified", "partial", "provisional", "final"] as const;
+  for (const phase of priority) {
     const messages = items.filter(
       (item) => (item.responsePhase ?? "unclassified") === phase,
     );

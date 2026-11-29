@@ -13,6 +13,10 @@ import type {
 } from "../../shared/protocol/conversation.js";
 import { conversationTurnSourceRevision } from "../../shared/protocol/conversation.js";
 import { DomainError } from "../domain/errors.js";
+import type { ConversationCreationRepository } from "../db/repositories/conversation-creation-repository.js";
+import { queuedSendDisposition, type QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
+import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
+import type { ConversationActorSnapshotState } from "./conversation-actor.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import {
   environmentAuthorityContinuationDigest,
@@ -46,7 +50,55 @@ type ThreadMessageOrigin = Extract<
   { readonly kind: "agent_message" | "agent_result" }
 >;
 
+interface SendRecords {
+  readonly queue: Pick<QueuedInputRepository, "findByMutationId" | "hasFailedSteerReceipt">;
+  readonly creation: Pick<ConversationCreationRepository, "findByMutationId">;
+  readonly completions: Pick<SubmissionCompletionRepository, "find">;
+}
+
+interface SendAnchor {
+  readonly operationId: string;
+  readonly applicationTurnId: string | null;
+}
+
+function missingAnchor(): never {
+  throw new DomainError("not_found", "No identifiable sent message was found for this caller and target thread.");
+}
+
+function pendingAnchor(): never {
+  throw new DomainError("invalid_transition", "The sent message has no confirmed transcript position yet.", true);
+}
+
+function resolveSendAnchor(
+  records: SendRecords,
+  scope: RequestScope,
+  threadId: string,
+  sendId: string,
+  owner: TrustedEnvironmentAuthorityGrant["policyIdentity"],
+): SendAnchor {
+  const queued = records.queue.findByMutationId(scope, threadId, sendId);
+  const send = queued ?? records.creation.findByMutationId(scope, sendId);
+  if (!send || send.applicationThreadId !== threadId) return missingAnchor();
+  const senderId = owner.ownerKind === "thread" ? send.initiatingAgentThreadId : send.initiatingToolClientId;
+  if (senderId !== owner.ownerId) return missingAnchor();
+  let operationId = sendId;
+  if ("state" in send) {
+    if (send.retryOfId !== null || queuedSendDisposition(send) === "aborted") return missingAnchor();
+    if (send.state === "failed" && !records.queue.hasFailedSteerReceipt(scope, threadId, send.id)) return missingAnchor();
+    if (send.state !== "accepted") return pendingAnchor();
+    // A queue entry manually promoted to Steer is accepted under the promotion's operation ID.
+    operationId = send.backendCorrelation ?? sendId;
+  } else {
+    if (send.creationKind !== "first_input" || send.forceResetAt !== null || send.phase === "aborted_unpersisted") return missingAnchor();
+    if (send.phase !== "bound") return pendingAnchor();
+  }
+  const accepted = records.completions.find(scope, threadId, operationId);
+  if (!accepted || (operationId !== sendId && accepted.backendCorrelation !== operationId)) return missingAnchor();
+  return { operationId: accepted.operationId, applicationTurnId: accepted.applicationTurnId };
+}
+
 export interface ThreadMessagesInput {
+  readonly afterOperationId?: string;
   readonly cursor?: string;
   readonly pageSize?: number;
   readonly environmentAuthority: TrustedEnvironmentAuthorityGrant;
@@ -99,7 +151,7 @@ export interface ThreadMessagesPage {
   /** Pages move from newest to oldest; turns inside one page are chronological. */
   readonly turns: readonly ThreadMessagesTurn[];
   readonly nextCursor: string | null;
-  /** Present only on a fresh cursorless read; null means no turn is active. */
+  /** Present only on a fresh cursorless read. Null means no matching turn is active. */
   readonly activeTurn?: ThreadMessagesActiveTurn | null;
 }
 
@@ -261,8 +313,9 @@ function rawMessage(item: ConversationItem): RawMessage | undefined {
 function rawActiveTurn(
   turn: ConversationTurn & { readonly status: "in_progress" },
   itemsById: ProjectedConversationTimeline["itemsById"],
+  orderedItemIds: readonly string[] = turn.orderedItemIds,
 ): RawActiveTurn {
-  const allMessages = turn.orderedItemIds
+  const allMessages = orderedItemIds
     .map((itemId) => itemsById[itemId])
     .filter(
       (item): item is ConversationItem =>
@@ -288,13 +341,16 @@ function rawTurn(
   itemsById:
     ProjectedConversationTimeline["itemsById"] | HistoryPage["itemsById"],
   forkable: boolean,
+  itemIdsAfterSend?: readonly string[],
 ): RawTurn {
-  const allMessages = turn.orderedItemIds
+  const allMessages = (itemIdsAfterSend ?? turn.orderedItemIds)
     .map((itemId) => itemsById[itemId])
     .filter((item): item is ConversationItem => Boolean(item))
     .map(rawMessage)
     .filter((message): message is RawMessage => Boolean(message));
-  const messages = allMessages.slice(0, MAXIMUM_MESSAGES_PER_TURN);
+  const messages = itemIdsAfterSend === undefined
+    ? allMessages.slice(0, MAXIMUM_MESSAGES_PER_TURN)
+    : allMessages.slice(-MAXIMUM_MESSAGES_PER_TURN);
   return {
     id: turn.id,
     revision: conversationTurnSourceRevision(turn, itemsById),
@@ -305,6 +361,12 @@ function rawTurn(
     messages,
     omittedMessages: allMessages.length - messages.length,
   };
+}
+
+function liveTurnForkable(turn: ConversationTurn, state: ConversationActorSnapshotState): boolean {
+  const input = { branching: state.backendCapabilities.branching, sourceRunState: state.timeline.runState };
+  return projectedThreadForkSourceCapability(input).selectedCompletedTurn.available &&
+    projectedTurnForkCapability({ ...input, turn, itemsById: state.timeline.itemsById }).available;
 }
 
 function projectPage(
@@ -391,6 +453,26 @@ function projectPage(
   return page;
 }
 
+function pageAfterSend(
+  turn: ConversationTurn,
+  items: ProjectedConversationTimeline["itemsById"],
+  forkable: boolean,
+  operationId: string,
+): ThreadMessagesPage | undefined {
+  const anchorIds = turn.orderedItemIds.filter(id => {
+    const item = items[id];
+    return item?.kind === "user_message" && item.turnId === turn.id && item.deliveryOperationId === operationId;
+  });
+  if (anchorIds.length > 1) return missingAnchor();
+  const anchorId = anchorIds[0];
+  if (!anchorId || items[anchorId]!.status !== "completed") return undefined;
+  const after = turn.orderedItemIds
+    .slice(turn.orderedItemIds.indexOf(anchorId) + 1)
+    .filter(id => items[id]?.turnId === turn.id && items[id]?.status === "completed");
+  if (terminal(turn)) return projectPage([rawTurn(turn, items, forkable, after)], null, null);
+  return projectPage([], null, rawActiveTurn({ ...turn, status: "in_progress" }, items, after));
+}
+
 /**
  * Read-only, backend-neutral transcript projection for agent control tools.
  *
@@ -400,6 +482,7 @@ function projectPage(
 export class ThreadMessagesService {
   readonly #inventory: ThreadApplicationInventoryReader;
   readonly #runtimes: Pick<ThreadRuntimeCoordinator, "acquire">;
+  readonly #sendRecords: SendRecords;
   readonly #maximumCursors: number;
   readonly #cursorLifetimeMilliseconds: number;
   readonly #now: () => number;
@@ -408,10 +491,12 @@ export class ThreadMessagesService {
   constructor(input: {
     readonly inventory: ThreadApplicationInventoryReader;
     readonly runtimes: Pick<ThreadRuntimeCoordinator, "acquire">;
+    readonly sendRecords: SendRecords;
     readonly maximumCursors?: number;
     readonly cursorLifetimeMilliseconds?: number;
     readonly now?: () => number;
   }) {
+    this.#sendRecords = input.sendRecords;
     this.#inventory = input.inventory;
     this.#runtimes = input.runtimes;
     this.#maximumCursors = input.maximumCursors ?? DEFAULT_MAXIMUM_CURSORS;
@@ -433,6 +518,9 @@ export class ThreadMessagesService {
     applicationThreadId: string,
     input: ThreadMessagesInput,
   ): Promise<ThreadMessagesPage> {
+    if (input.afterOperationId !== undefined && (input.cursor !== undefined || input.pageSize !== undefined)) {
+      throw new DomainError("bad_request", "An operation-scoped transcript reads one turn. Omit cursor and pageSize.");
+    }
     const pageSize = input.pageSize ?? DEFAULT_THREAD_MESSAGES_PAGE_SIZE;
     if (
       !Number.isSafeInteger(pageSize) ||
@@ -444,24 +532,22 @@ export class ThreadMessagesService {
         `Transcript page size must be between 1 and ${MAXIMUM_THREAD_MESSAGES_PAGE_SIZE}.`,
       );
     }
-    const authorized = await this.#inventory.getAuthorized(
-      scope,
-      applicationThreadId,
-    );
-    if (
-      authorized.tenantId !== scope.tenantId ||
-      authorized.ownerPrincipalId !== scope.principalId ||
-      authorized.thread.id !== applicationThreadId
-    ) {
-      throw new Error("thread_messages_scope_mismatch");
+    const authorized = await this.#authorize(scope, applicationThreadId, input.environmentAuthority);
+    if (input.afterOperationId !== undefined) {
+      const anchor = resolveSendAnchor(
+        this.#sendRecords, scope, applicationThreadId, input.afterOperationId,
+        input.environmentAuthority.policyIdentity,
+      );
+      if (authorized.thread.backingState !== "bound") return pendingAnchor();
+      const runtime = await this.#runtimes.acquire(scope, applicationThreadId);
+      try {
+        const result = await this.#captureAfterOperation(runtime.actor, scope, applicationThreadId, anchor);
+        await this.#authorize(scope, applicationThreadId, input.environmentAuthority);
+        return result;
+      } finally {
+        runtime.release();
+      }
     }
-    requireAdmittedResource(input.environmentAuthority, {
-      kind: "thread",
-      id: authorized.thread.id,
-      environmentId: authorized.environment.id,
-      workspaceId: authorized.workspace.id,
-      projectId: authorized.workspace.projectId,
-    });
     if (authorized.thread.backingState === "unbound") {
       if (input.cursor) this.#invalidCursor();
       return { turns: [], nextCursor: null, activeTurn: null };
@@ -521,6 +607,66 @@ export class ThreadMessagesService {
     return operation;
   }
 
+  async #authorize(scope: RequestScope, applicationThreadId: string, authority: TrustedEnvironmentAuthorityGrant) {
+    const authorized = await this.#inventory.getAuthorized(
+      scope,
+      applicationThreadId,
+    );
+    if (
+      authorized.tenantId !== scope.tenantId ||
+      authorized.ownerPrincipalId !== scope.principalId ||
+      authorized.thread.id !== applicationThreadId
+    ) {
+      throw new Error("thread_messages_scope_mismatch");
+    }
+    requireAdmittedResource(authority, {
+      kind: "thread",
+      id: authorized.thread.id,
+      environmentId: authorized.environment.id,
+      workspaceId: authorized.workspace.id,
+      projectId: authorized.workspace.projectId,
+    });
+    return authorized;
+  }
+
+  async #captureAfterOperation(
+    actor: Awaited<ReturnType<ThreadRuntimeCoordinator["acquire"]>>["actor"],
+    scope: RequestScope,
+    threadId: string,
+    anchor: SendAnchor,
+  ): Promise<ThreadMessagesPage> {
+    const state = await actor.captureSnapshotState();
+    const { timeline } = state;
+    let liveTurnId = anchor.applicationTurnId;
+    if (liveTurnId === null) {
+      // Before settlement only the attributed user item identifies the consuming turn.
+      const matches = Object.values(timeline.itemsById).filter(item =>
+        item.kind === "user_message" && item.deliveryOperationId === anchor.operationId);
+      if (matches.length > 1) return missingAnchor();
+      liveTurnId = matches[0]?.turnId ?? null;
+    }
+    const live = liveTurnId === null ? undefined : timeline.turnsById[liveTurnId];
+    if (live) {
+      const page = pageAfterSend(live, timeline.itemsById, terminal(live) && liveTurnForkable(live, state), anchor.operationId);
+      if (page) return page;
+    }
+
+    // The turn can settle and leave the live window while acquiring the actor.
+    // Its durable completion supplies the exact historical turn to look up.
+    const settledId = anchor.applicationTurnId ??
+      this.#sendRecords.completions.find(scope, threadId, anchor.operationId)?.applicationTurnId;
+    if (!settledId) return pendingAnchor();
+    if (!state.history?.operational) return missingAnchor();
+    const located = await actor.locateTurn({ targetTurnId: settledId });
+    if (located.status === "search_limit_reached") {
+      throw new DomainError("runtime_unavailable", "The consuming turn is outside the history search limit.");
+    }
+    if (located.status !== "found") return missingAnchor();
+    const turn = located.page.turnsById[settledId];
+    if (!turn || !terminal(turn)) return missingAnchor();
+    return pageAfterSend(turn, located.page.itemsById, located.page.forksByTurnId[settledId]?.available === true, anchor.operationId) ?? missingAnchor();
+  }
+
   async #capture(
     scope: RequestScope,
     applicationThreadId: string,
@@ -536,10 +682,7 @@ export class ThreadMessagesService {
       }
       const generation = state.timeline.generation;
       const activeTurn = entry ? undefined : this.#activeTurn(state.timeline);
-      const allLiveTurns = this.#liveTurns(
-        state.timeline,
-        state.backendCapabilities.branching,
-      );
+      const allLiveTurns = this.#liveTurns(state);
       let liveTurns = allLiveTurns;
       if (entry?.liveThrough) {
         const boundaryIndex = allLiveTurns.findIndex(
@@ -616,15 +759,7 @@ export class ThreadMessagesService {
         }
       }
 
-      const current = await this.#inventory.getAuthorized(scope, applicationThreadId);
-      if (current.tenantId !== scope.tenantId || current.ownerPrincipalId !== scope.principalId || current.thread.id !== applicationThreadId) {
-        throw new Error("thread_messages_scope_mismatch");
-      }
-      requireAdmittedResource(environmentAuthority, {
-        kind: "thread", id: current.thread.id,
-        environmentId: current.environment.id, workspaceId: current.workspace.id,
-        projectId: current.workspace.projectId,
-      });
+      await this.#authorize(scope, applicationThreadId, environmentAuthority);
       const nextCursor =
         liveThrough || backendCursor
           ? this.#register(scope, applicationThreadId, generation, pageSize, {
@@ -652,31 +787,12 @@ export class ThreadMessagesService {
     );
   }
 
-  #liveTurns(
-    timeline: ProjectedConversationTimeline,
-    branching: Parameters<
-      typeof projectedThreadForkSourceCapability
-    >[0]["branching"],
-  ): RawTurn[] {
-    const forkSource = projectedThreadForkSourceCapability({
-      branching,
-      sourceRunState: timeline.runState,
-    });
+  #liveTurns(state: ConversationActorSnapshotState): RawTurn[] {
+    const { timeline } = state;
     return timeline.orderedTurnIds.flatMap((turnId: string) => {
       const turn = timeline.turnsById[turnId];
       if (!turn || !terminal(turn)) return [];
-      return [
-        rawTurn(
-          turn,
-          timeline.itemsById,
-          projectedTurnForkCapability({
-            turn,
-            itemsById: timeline.itemsById,
-            branching,
-            sourceRunState: timeline.runState,
-          }).available && forkSource.selectedCompletedTurn.available,
-        ),
-      ];
+      return [rawTurn(turn, timeline.itemsById, liveTurnForkable(turn, state))];
     });
   }
 

@@ -130,7 +130,7 @@ Principal clients have no source thread or active-turn lease. They never see
 the source-only `agent.context` or delivery-bound `turn.publish_summary` operation and cannot create or expand other
 Tool clients. Every other advertised operation uses the same canonical schema,
 effects, revisions, receipts, recovery, and provenance as its thread-agent
-counterpart. In particular, they may invoke `thread.send@3` only in its
+counterpart. In particular, they may invoke `thread.send@4` only in its
 fire-and-forget form: `callback: true` requires a trusted calling thread and is
 rejected when the caller is a principal Tool client.
 
@@ -1070,7 +1070,7 @@ and clear include an integer revision and therefore use the generic typed
 `sedes tool invoke` form; the current ergonomic resolver supports string
 positionals only.
 
-`thread.messages@5` keeps settled-turn pagination unchanged. A request without
+`thread.messages@6` keeps settled-turn pagination unchanged. A request without
 a cursor also returns `activeTurn` from the same conversation snapshot: null
 when there is no active turn, or a bounded chronological tail of ordinary user
 and assistant messages whose normalized items are completed even though the
@@ -1084,21 +1084,40 @@ Streaming partials and non-message activity are not returned, and text-final
 completion does not imply turn success or idleness. Continuation pages omit
 `activeTurn` and remain fixed to their settled-history snapshot.
 
-`thread.send@3` admits ordinary input on both idle and busy recipient threads. The server reads the recipient’s Steer/Queue preference. It uses Queue when current Steer authority is unavailable or an earlier input must go first. The caller never has to observe the recipient’s status.
+After a send, pass its `operationId` as `afterOperationId` to
+`thread.messages` for the same recipient. This reads completed user and assistant
+messages after that input, including questions the recipient finishes while its
+turn is running. Omit the cursor and page size. Repeat the read for new messages.
+A pending send returns `conflict` with `retryable` set to `true`. A failed
+Submit with unknown outcome returns `not_found` with `retryable` set to
+`false`. A failed Steer with unknown outcome stays retryable while its
+unacknowledged delivery can still accept exact provider evidence. The filter
+requires an attributable input in the ordered transcript. When the window
+fills, it keeps the newest completed messages in chronological order.
+
+For plain-text Pi SDK sends, Pi writes the native user entry before Sedes records
+its authenticated link to the send. If the server exits between those writes,
+the message remains visible in ordinary history. An `afterOperationId` read for
+that settled turn returns `not_found` because the exact input boundary cannot
+be recovered.
 
 `turn.publish_summary` is a thread-agent tool. A recipient supplies the admitted delivery ID and a summary text or a `use_original` outcome. The grant is scoped to that recipient, principal and exact source turn. Only terminal turn notifications and manual footer sends can grant publication. A grant does not confer history access. An explicitly retried queued notification retains its original grant. A first send that aborts before provider acceptance revokes its grant and restores any preceding eligible delivery. An uncertain first send reports that recovery is required. Ordinary events sent to a thread never request a callback.
 
-`thread.send@3` accepts an optional Boolean `callback`. Omit it or set it to
-`false` for fire-and-forget delivery. A thread agent may set it to `true` when
-it needs the target operation's eventual result without polling. The send
-returns immediately with the admitted operation and callback IDs; it does not
-wait for the target turn. The callback follows the authenticated calling
-thread, not the turn that registered it.
+`thread.send@4` returns an operation ID and `deliveryMode` on admission.
+**Submit** starts a turn. A busy recipient uses its saved **Steer** or **Queue**
+preference. Sedes queues the input when it cannot reliably steer or an earlier
+input must go first. The receipt describes how Sedes admitted the input.
+An uncertain or aborted send has no confirmed mode.
 
-After the exact target operation reaches an authoritative terminal outcome,
-Sedes delivers its bounded normalized assistant result back to the calling
-thread. If that thread currently has an active turn and its backend truthfully
-supports exact-target Steer, Sedes Steers the result into that current turn. A
+Set `callback: true` to receive the terminal outcome in the authenticated
+calling thread. Omit it or set it to `false` for fire-and-forget delivery.
+Several sends from the same caller that reach the same recipient turn produce
+one report, including when the turn fails or is interrupted. If a backend reopens
+a completed turn and produces a different terminal reply, that completion can
+produce a new report. Each other caller
+that requested a callback receives its own report. The report prioritizes final
+answer text over progress updates. If the caller has an active turn and its
+backend supports exact-target Steer, Sedes steers the report into that turn. A
 stale target demotes to durable Queue. When Steer is unavailable, or no turn is
 active, the result is durably queued and starts a new turn as soon as the
 thread is idle. The model sees ordinary user-role content, while authenticated
@@ -1147,7 +1166,8 @@ Materialization joins registered callbacks to that exact completion and
 atomically creates a callback-origin queued-input row while marking the
 callback materialized in `thread_completion_callbacks`, whose rows are
 `registered`, `materialized`, or `cancelled`. Materialization is deterministic
-and idempotent, so a replayed completion cannot deliver a result twice. The
+and idempotent across all sends from one caller consumed by the same
+target turn, including replay after a process restart. The
 existing queued-input dispatcher then owns Steer, stale-turn demotion, retry,
 delivery uncertainty, idle submission, and restart recovery. Callback queue
 rows carry immutable `agent_result` provenance distinct from composer or
