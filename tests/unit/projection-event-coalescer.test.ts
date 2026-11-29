@@ -1,3 +1,4 @@
+import type { ActorThreadEvent } from "../../src/server/conversations/conversation-projector.js";
 import { describe, expect, it } from "vitest";
 import {
   ProjectionEventCoalescer,
@@ -12,7 +13,6 @@ import {
 } from "../../src/server/conversations/conversation-actor.js";
 import type {
   ConversationItem,
-  NormalizedThreadEvent,
   NormalizedThreadSnapshot,
 } from "../../src/shared/protocol/conversation.js";
 
@@ -84,14 +84,14 @@ function assistant(
   };
 }
 
-function itemEvent(item: ConversationItem): NormalizedThreadEvent {
+function itemEvent(item: ConversationItem): ActorThreadEvent {
   return { type: "item_upsert", generation, item };
 }
 
 function turnEvent(
   orderedItemIds: readonly string[],
   revision = 1,
-): NormalizedThreadEvent {
+): ActorThreadEvent {
   return {
     type: "turn_upsert",
     generation,
@@ -112,7 +112,7 @@ function turnEvent(
 
 function snapshot(
   items: readonly ConversationItem[] = [],
-): Extract<NormalizedThreadEvent, { type: "snapshot" }> {
+): Extract<ActorThreadEvent, { type: "snapshot" }> {
   const value = {
     executionWorkspace: { kind: "direct" },
     forkSource: {
@@ -127,6 +127,7 @@ function snapshot(
         },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {
       "turn-1": {
         sourceTurnId: "turn-1",

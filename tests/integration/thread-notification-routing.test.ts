@@ -260,11 +260,11 @@ it.each([
       };
       const readsBeforeDecision = sourceReads;
       await expect(summaries.publish(request, ctx(sourceId))).rejects.toThrow();
-      await summaries.publish(request, ctx(recipient));
-      expect(summaries.read(h.scope, sourceId, receipt.turnId)).toMatchObject({
-        text: useOriginal ? null : "The branch is ready.",
-        available: !useOriginal,
-      });
+      const published = await summaries.publish(request, ctx(recipient));
+      const { results } = summaries.readBodies(h.scope, sourceId, { turns: [{ turnId: receipt.turnId, revision: published.revision }] });
+      expect(results[0]).toMatchObject(useOriginal
+        ? { status: "stale", current: { revision: published.revision, available: false } }
+        : { status: "found", text: "The branch is ready." });
       await summaries.publish(request, ctx(recipient));
       expect(sourceReads - readsBeforeDecision).toBe(useOriginal && connected ? 1 : 0);
       const voiceFrames = frames.filter(frame => frame.startsWith("event: notification\n"));

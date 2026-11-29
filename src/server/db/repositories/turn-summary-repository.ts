@@ -2,12 +2,15 @@ import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import type {
   PublishTurnSummaryRequest,
-  TurnSummaryState,
-  TurnSummaryText,
+  ReadTurnSummaryBodiesRequest,
+  ReadTurnSummaryBodiesResult,
+  TurnSummaryChange,
+  TurnSummaryDescriptor,
 } from "../../../shared/protocol/turn-summaries.js";
 import type { ClientOrigin } from "../../../shared/protocol/thread-input.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
+import { prepareCached } from "../prepared-statements.js";
 import type { InventoryRepository } from "./inventory-repository.js";
 
 export interface SummaryDelivery {
@@ -33,14 +36,27 @@ type StoredDelivery = Omit<SummaryDelivery, "sourceOrigin"> & {
   decisionHash: string | null;
   decisionRevision: number | null;
 };
-type OverlayRow = { turnId: string; revision: number; origin: TurnSummaryState["origin"]; available: number };
+type OverlayRow = { turnId: string; revision: number; origin: TurnSummaryDescriptor["origin"]; available: number };
 const stateFields = "turn_id AS turnId, revision, origin, summary_text IS NOT NULL AS available";
 const keyFields = "tenant_id = ? AND principal_id = ? AND thread_id = ?";
-function state(row: OverlayRow | undefined, turnId: string): TurnSummaryState {
-  return row
-    ? { turnId: row.turnId, revision: row.revision, origin: row.origin, available: Boolean(row.available) }
-    : { turnId, revision: 0, origin: null, available: false };
+
+function descriptor(row: OverlayRow): TurnSummaryDescriptor {
+  if (!row.available) return { revision: row.revision, available: false, origin: row.origin };
+  if (!row.origin) throw new Error("published_summary_origin_missing");
+  return { revision: row.revision, available: true, origin: row.origin };
 }
+
+function publishedChange(
+  turnId: string,
+  revision: number,
+  origin: SummaryDelivery["origin"],
+  result: PublishTurnSummaryRequest["result"],
+): TurnSummaryChange {
+  return result.kind === "summary"
+    ? { turnId, revision, available: true, origin, text: result.text }
+    : { turnId, revision, available: false, origin };
+}
+
 const denied = () => new DomainError("not_found", "This delivery does not authorize a turn summary.");
 
 export class TurnSummaryRepository {
@@ -49,29 +65,29 @@ export class TurnSummaryRepository {
     private readonly inventory: Pick<InventoryRepository, "getInventory">,
   ) {}
 
-  list(scope: RequestScope, threadId: string, turnIds: readonly string[]) {
+  readBodies(
+    scope: RequestScope,
+    threadId: string,
+    request: ReadTurnSummaryBodiesRequest,
+  ): ReadTurnSummaryBodiesResult {
     this.inventory.getInventory(scope, threadId);
-    if (!turnIds.length) return { summaries: [] };
-    const rows = this.db
-      .prepare(
-        `SELECT ${stateFields} FROM turn_summaries WHERE ${keyFields}
-      AND turn_id IN (${turnIds.map(() => "?").join(",")})`,
-      )
-      .all(scope.tenantId, scope.principalId, threadId, ...turnIds) as OverlayRow[];
-    const byId = new Map(rows.map((row) => [row.turnId, row]));
-    return { summaries: turnIds.map((id) => state(byId.get(id), id)) };
-  }
-
-  read(scope: RequestScope, threadId: string, turnId: string): TurnSummaryText {
-    this.inventory.getInventory(scope, threadId);
-    const row = this.db
-      .prepare(
-        `SELECT ${stateFields}, summary_text AS text FROM turn_summaries WHERE ${keyFields} AND turn_id = ?`,
-      )
-      .get(scope.tenantId, scope.principalId, threadId, turnId) as
-      | (OverlayRow & { text: string | null })
-      | undefined;
-    return { ...state(row, turnId), text: row?.text ?? null };
+    // Join the bounded request as a table so stale bodies never leave SQLite.
+    const rows = prepareCached(this.db, `
+      SELECT s.turn_id AS turnId, s.revision, s.origin, s.summary_text IS NOT NULL AS available,
+        CASE WHEN s.revision = json_extract(wanted.value, '$.revision') THEN s.summary_text END AS text
+      FROM json_each(?) wanted CROSS JOIN turn_summaries s
+        ON s.tenant_id = ? AND s.principal_id = ? AND s.thread_id = ?
+        AND s.turn_id = json_extract(wanted.value, '$.turnId')`)
+      .all(JSON.stringify(request.turns), scope.tenantId, scope.principalId, threadId) as (OverlayRow & {text: string | null})[];
+    const byId = new Map(rows.map(row => [row.turnId, row]));
+    return {
+      results: request.turns.map(pair => {
+        const row = byId.get(pair.turnId);
+        if (row && row.text !== null) return { status: "found", ...pair, text: row.text };
+        const current = row ? descriptor(row) : { revision: 0, available: false as const, origin: null };
+        return { status: "stale", ...pair, current };
+      }),
+    };
   }
 
   isPublished(scope: RequestScope, delivery: SummaryDelivery, revision: number): boolean {
@@ -171,21 +187,32 @@ export class TurnSummaryRepository {
       throw new DomainError("conflict", "The source reply changed during notification admission.");
   }
 
-  tracked(
+  reconcile(
     scope: RequestScope,
     threadId: string,
     turnIds: readonly string[],
-  ): readonly { turnId: string; sourceDigest: string }[] {
-    if (!turnIds.length) return [];
-    return this.db
-      .prepare(
-        `SELECT turn_id AS turnId, source_digest AS sourceDigest FROM turn_summaries WHERE ${keyFields}
-      AND turn_id IN (${turnIds.map(() => "?").join(",")})`,
-      )
-      .all(scope.tenantId, scope.principalId, threadId, ...turnIds) as {
-      turnId: string;
-      sourceDigest: string;
-    }[];
+    sourceDigest: (turnId: string) => string | undefined,
+  ) {
+    const summariesByTurnId: Record<string, TurnSummaryDescriptor> = Object.create(null);
+    const clears: Extract<TurnSummaryChange, { available: false }>[] = [];
+    if (turnIds.length) this.db.transaction(() => {
+      const rows = prepareCached(this.db, `
+        SELECT ${stateFields}, source_digest AS sourceDigest FROM turn_summaries
+        WHERE ${keyFields} AND turn_id IN (SELECT value FROM json_each(?))`)
+        .all(scope.tenantId, scope.principalId, threadId, JSON.stringify(turnIds)) as (OverlayRow & {sourceDigest: string})[];
+      for (const row of rows) {
+        const digest = sourceDigest(row.turnId);
+        if (digest !== undefined && digest !== row.sourceDigest) {
+          const changed = this.invalidate(scope, threadId, row.turnId, digest);
+          if (!changed) throw new Error("turn_summary_invalidation_lost");
+          clears.push(changed);
+          summariesByTurnId[row.turnId] = { revision: changed.revision, available: false, origin: changed.origin };
+        } else if (row.revision > 0) {
+          summariesByTurnId[row.turnId] = descriptor(row);
+        }
+      }
+    })();
+    return { summariesByTurnId, clears };
   }
 
   invalidate(
@@ -193,14 +220,13 @@ export class TurnSummaryRepository {
     threadId: string,
     turnId: string,
     digest: string,
-  ): TurnSummaryState | undefined {
-    const row = this.db
-      .prepare(
+  ): Extract<TurnSummaryChange, { available: false }> | undefined {
+    const row = prepareCached(this.db,
         `UPDATE turn_summaries SET source_digest=?,latest_delivery_id=NULL,published_delivery_id=NULL,summary_text=NULL,revision=revision+1
       WHERE ${keyFields} AND turn_id=? AND source_digest<>? RETURNING ${stateFields}`,
       )
       .get(digest, scope.tenantId, scope.principalId, threadId, turnId, digest) as OverlayRow | undefined;
-    return row && state(row, turnId);
+    return row && { turnId, revision: row.revision, available: false, origin: row.origin };
   }
 
   publish(
@@ -220,12 +246,7 @@ export class TurnSummaryRepository {
         if (receipt.decisionHash !== decisionHash)
           throw new DomainError("conflict", "This delivery already has a different summary decision.");
         return {
-          summary: {
-            turnId,
-            available: result.kind === "summary",
-            origin,
-            revision: receipt.decisionRevision!,
-          },
+          summary: publishedChange(turnId, receipt.decisionRevision!, origin, result),
           replayed: true,
         };
       }
@@ -290,7 +311,7 @@ export class TurnSummaryRepository {
         WHERE tenant_id=? AND principal_id=? AND delivery_id=?`,
         )
         .run(decisionHash, row.revision, scope.tenantId, scope.principalId, deliveryId);
-      return { summary: state(row, turnId), replayed: false };
+      return { summary: publishedChange(turnId, row.revision, origin, result), replayed: false };
     })();
   }
 }

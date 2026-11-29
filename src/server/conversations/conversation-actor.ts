@@ -10,7 +10,7 @@ import type {
   BackendEffectiveSettings,
   BackendTurn,
 } from "../../shared/protocol/backend.js";
-import { conversationTurnSourceRevision, MAXIMUM_NORMALIZED_TIMELINE_ITEMS, type NormalizedThreadEvent } from "../../shared/protocol/conversation.js";
+import { conversationTurnSourceRevision, MAXIMUM_NORMALIZED_TIMELINE_ITEMS } from "../../shared/protocol/conversation.js";
 import type {
   BackendActionResult,
   BackendMutationReconciliation,
@@ -43,6 +43,7 @@ import {
   type ProjectedConversationTimeline,
   type ProjectionApplication,
   type ProjectedThreadEvent,
+  type ActorThreadEvent,
 } from "./conversation-projector.js";
 import { SerializedMailbox } from "./serialized-mailbox.js";
 import {
@@ -143,7 +144,7 @@ export type ConversationActorEvent =
   | {
       readonly type: "projection_events";
       readonly generation: string;
-      readonly events: readonly NormalizedThreadEvent[];
+      readonly events: readonly ActorThreadEvent[];
     }
   | {
       readonly type: "backend_event";
@@ -177,6 +178,25 @@ export type ConversationActorEvent =
     };
 
 export type ConversationActorListener = (event: ConversationActorEvent) => void;
+
+export type TurnSummaryProjection = Pick<ProjectedConversationTimeline, "turnsById" | "itemsById">;
+
+/** The digest depends only on the ordered user/assistant messages. Revisions
+ * identify those immutable replacements within a single actor generation. */
+function sameSummaryMessages(left: TurnSummaryProjection, right: TurnSummaryProjection, id: string): boolean {
+  const before = left.turnsById[id];
+  const after = right.turnsById[id];
+  if (!before || !after || before.status !== after.status) return false;
+  if (before === after && left.itemsById === right.itemsById) return true;
+  const messages = (turn: typeof before, source: TurnSummaryProjection) => turn.orderedItemIds.filter(itemId => {
+    const item = source.itemsById[itemId];
+    return item?.kind === "user_message" || item?.kind === "assistant_message";
+  });
+  const captured = messages(before, left);
+  const current = messages(after, right);
+  return captured.length === current.length && captured.every((itemId, index) =>
+    current[index] === itemId && left.itemsById[itemId]!.revision === right.itemsById[itemId]!.revision);
+}
 
 export interface ConversationActorSnapshotState {
   readonly timeline: ProjectedConversationTimeline;
@@ -1141,6 +1161,30 @@ export class ConversationActor {
     return this.#snapshotState;
   }
 
+  /** Fence the synchronous SQLite reconciliation after asynchronous capture. */
+  assertCurrentSummarySource(
+    generation: string,
+    source: TurnSummaryProjection,
+    ids: readonly string[],
+    historical = false,
+  ): void {
+    const current = this.#snapshotState?.timeline;
+    if (this.#closed || this.#closing || this.#handleReplacementRequired || this.#projectionRecoveryRequired ||
+        !current || generation !== current.generation) {
+      throw new DomainError("runtime_unavailable", "The conversation changed while its summary state was loading.", true);
+    }
+    if (source === current) return;
+    for (const id of ids) {
+      // A detached provider page has independently numbered revisions. If its
+      // target entered the resident window meanwhile, only a fresh resident
+      // capture can authorize a clear.
+      if (historical ? current.turnsById[id] !== undefined :
+          source.turnsById[id]?.status !== "in_progress" && !sameSummaryMessages(source, current, id)) {
+        throw new DomainError("runtime_unavailable", "The source reply changed while its summary state was loading.", true);
+      }
+    }
+  }
+
   #projectionAuthority(state: ConversationActorSnapshotState): "current" | "reestablishing" | undefined {
     if (!this.#started || this.#closing || this.#closed || this.readOnly || this.#handleReplacementRequired ||
         this.#projectionRecoveryRequired || state.timeline.runState === "disconnected") return undefined;
@@ -2097,7 +2141,7 @@ export class ConversationActor {
     });
   }
 
-  #withTurnForkCapability(event: ProjectedThreadEvent): NormalizedThreadEvent {
+  #withTurnForkCapability(event: ProjectedThreadEvent): ActorThreadEvent {
     if (event.type !== "turn_upsert") return event;
     const branching = this.#snapshotState?.backendCapabilities.branching;
     if (!branching) {

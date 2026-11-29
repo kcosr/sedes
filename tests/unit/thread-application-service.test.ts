@@ -486,6 +486,25 @@ function createService(input?: {
 }
 
 describe("ThreadApplicationService", () => {
+  it("joins current descriptors to a direct snapshot only after its source is checked", async () => {
+    const current = createService({ runState: "idle" });
+    const capture = await current.capture();
+    if (capture.status !== "connected") throw new Error("expected actor capture");
+    const assertCurrentSummarySource = vi.fn();
+    current.capture.mockResolvedValue({ ...capture, assertCurrentSummarySource } as typeof capture);
+    const descriptor = { available: true as const, origin: "manual" as const, revision: 2 };
+    const read = vi.fn(() => ({ "turn-1": descriptor }));
+    current.service.bindTurnSummaryReader(read);
+    const snapshot = await current.service.snapshot(scope, "thread-1");
+    expect(snapshot.summariesByTurnId).toEqual({ "turn-1": descriptor });
+    expect(read).toHaveBeenCalledWith(scope, "thread-1", capture.state.timeline, ["turn-1"]);
+    expect(assertCurrentSummarySource.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]!);
+
+    assertCurrentSummarySource.mockImplementationOnce(() => { throw new Error("superseded capture"); });
+    await expect(current.service.snapshot(scope, "thread-1")).rejects.toThrow("superseded capture");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["idle", undefined, "Park", true],
     ["starting", undefined, "Park", false],
@@ -2440,8 +2459,9 @@ describe("ActorBackedThreadApplicationConversationReader", () => {
     };
     const release = vi.fn();
     const captureSnapshotState = vi.fn(async () => state);
+    const assertCurrentSummarySource = vi.fn();
     const acquire = vi.fn(async () => ({
-      actor: { captureSnapshotState },
+      actor: { captureSnapshotState, assertCurrentSummarySource },
       release,
     }));
     const reader = new ActorBackedThreadApplicationConversationReader({
@@ -2449,11 +2469,17 @@ describe("ActorBackedThreadApplicationConversationReader", () => {
       targets: { resolve: async () => target },
     });
 
-    await expect(reader.capture(scope, "thread-1")).resolves.toEqual({
+    const captured = await reader.capture(scope, "thread-1");
+    expect(captured).toEqual({
       status: "connected",
       state,
+      assertCurrentSummarySource: expect.any(Function),
     });
     expect(release).toHaveBeenCalledOnce();
+    if (captured.status !== "connected") throw new Error("expected actor capture");
+    captured.assertCurrentSummarySource!();
+    expect(assertCurrentSummarySource).toHaveBeenCalledWith(state.timeline.generation, state.timeline, []);
+
   });
 
   it.each(["unavailable", "overloaded"] as const)("maps %s backend acquisition failures to disconnected state", async (category) => {

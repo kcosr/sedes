@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **192**, native voice bridge **20** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **193**, native voice bridge **20** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181))
 
 - Remote Sedes tools require the server and sidecars to use the
@@ -369,6 +369,8 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Changed
+
+- Published turn summaries arrive with the open thread and recover on reconnect. Earlier summaries load together when displayed and can be reused when returning to a thread. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
 
 - New approvals, input dialogs, and nonblocking questions bring Parked and
   Snoozed threads back to Active while you stay in your current chat. A pending

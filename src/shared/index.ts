@@ -8,6 +8,7 @@ export * from "./protocol/automation-presentation.js";
 export * from "./protocol/backend.js";
 export * from "./protocol/canned-prompts.js";
 export * from "./protocol/conversation.js";
+export * from "./protocol/turn-summaries.js";
 export * from "./protocol/composer-attachments.js";
 export * from "./protocol/context-excerpts.js";
 export * from "./protocol/domain.js";

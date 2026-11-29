@@ -1,3 +1,4 @@
+import { turnSummaryReserveBytes } from "../../src/server/conversations/turn-summary-budget.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   NormalizedThreadEvent,
@@ -7,6 +8,8 @@ import type {
 import { MAXIMUM_NORMALIZED_TIMELINE_TURNS, normalizedThreadSnapshotSchema, pageItemSchema, threadEventEnvelopeSchema, type PageItem } from "../../src/shared/protocol/conversation.js";
 import { ScopedThreadEventHubRegistry } from "../../src/server/events/thread-runtime-coordinator.js";
 import { ThreadEventHub } from "../../src/server/events/thread-event-hub.js";
+import type { ScopedTurnSummaryProjection } from "../../src/server/domain/turn-summary-service.js";
+import type { TurnSummaryDescriptor } from "../../src/shared/protocol/turn-summaries.js";
 import { showAutomaticModelRetryNotice } from "../../src/server/events/automatic-model-retry-notice.js";
 import { fitApplicationItemsToSnapshot } from "../../src/server/conversations/application-publication-projection.js";
 import * as pageProjection from "../../src/server/conversations/application-publication-projection.js";
@@ -37,7 +40,7 @@ function snapshotAtPageBoundary(): { native: NormalizedThreadSnapshot; source: N
   native.itemsById = { [item.id]: item };
   native.forksByTurnId = { "preview-turn": { sourceTurnId: "preview-turn", expectedTurnRevision: 0, available: false,
     unavailableReason: { text: "Unavailable" } } };
-  item.markdown.text = "x".repeat(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 100 - serializedUtf8Bytes(native));
+  item.markdown.text = "x".repeat(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 100 - serializedUtf8Bytes(native) - turnSummaryReserveBytes(native.orderedTurnIds));
   const page = previewItem();
   return { native, source: { ...native, itemsById: { ...native.itemsById, [page.id]: page }, turnsById: {
     "preview-turn": { ...native.turnsById["preview-turn"]!, revision: 1, orderedItemIds: [item.id, page.id] },
@@ -75,6 +78,7 @@ function snapshot(): NormalizedThreadSnapshot {
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "thread-1",
@@ -211,6 +215,7 @@ function applicationState(
     orderedTurnIds: _orderedTurnIds,
     turnsById: _turnsById,
     itemsById: _itemsById,
+    summariesByTurnId: _summariesByTurnId,
     forksByTurnId: _forksByTurnId,
     history: _history,
     runState: _runState,
@@ -222,6 +227,66 @@ function applicationState(
 }
 
 describe("ThreadEventHub", () => {
+  it("projects admissions and clears a changed completed reply before exposing its items", () => {
+    let descriptor: TurnSummaryDescriptor = { revision: 1, available: true, origin: "automatic" };
+    const read = vi.fn<ScopedTurnSummaryProjection>((projection, ids) => {
+      expect(ids).toEqual(["turn"]);
+      const reply = projection.itemsById.reply;
+      if (descriptor.available && reply?.kind === "assistant_message" && reply.markdown.text === "edited") {
+        descriptor = { revision: 2, available: false, origin: "automatic" };
+        return { summariesByTurnId: { turn: descriptor }, clears: [{ ...descriptor, turnId: "turn" }] };
+      }
+      return { summariesByTurnId: { turn: descriptor }, clears: [] };
+    });
+    const hub = new ThreadEventHub({}, read);
+    const generation = "generation";
+    hub.publish({ type: "snapshot", generation, snapshot: snapshot() });
+    hub.publishSummaryChange({ ...descriptor, turnId: "turn", text: "original summary" });
+    expect(hub.currentCheckpoint()?.snapshot.summariesByTurnId).toEqual({});
+    const fork = { sourceTurnId: "turn", expectedTurnRevision: 0, available: false as const, unavailableReason: { text: "Unavailable" } };
+    const turn = { id: "turn", revision: 0, status: "in_progress" as const, orderedItemIds: [] };
+    const admission = hub.publish({ type: "turn_upsert", generation, turn, fork });
+    expect(admission.event).toMatchObject({ type: "turn_upsert", summary: descriptor });
+    expect(hub.currentCheckpoint()?.snapshot.summariesByTurnId).toEqual({ turn: descriptor });
+    const item = { kind: "assistant_message" as const, turnId: "turn", id: "reply", revision: 0, status: "streaming" as const, markdown: { text: "streaming" } };
+    read.mockClear();
+    hub.publishBatch([{ type: "item_upsert", generation, item }, { type: "turn_upsert", generation,
+      turn: { ...turn, orderedItemIds: ["reply"], revision: 1 }, fork: { ...fork, expectedTurnRevision: 1 } }]);
+    expect(read).not.toHaveBeenCalled();
+    const observed: string[] = [];
+    const sub = hub.subscribe(envelope => { observed.push(envelope.event.type); });
+    hub.publishBatch([{ type: "item_upsert", generation, item: { ...item, revision: 2, status: "completed", markdown: { text: "edited" } } },
+      { type: "turn_upsert", generation, turn: { ...turn, revision: 2, status: "completed", endedBy: "agent_settled", orderedItemIds: ["reply"] },
+        fork: { ...fork, expectedTurnRevision: 2 } }]);
+    expect(read).toHaveBeenCalledOnce();
+    expect(observed).toEqual(["turn_summary_changed", "item_upsert", "turn_upsert"]);
+    expect(hub.currentCheckpoint()?.snapshot.summariesByTurnId.turn).toEqual({ revision: 2, available: false, origin: "automatic" });
+    const cursor = hub.currentCheckpoint()!.eventId;
+    hub.publishSummaryChange({ turnId: "turn", revision: 3, available: true, origin: "manual", text: "new body" });
+    expect(hub.subscribe(vi.fn(), cursor).replay[0]?.event).toMatchObject({ summary: { text: "new body", revision: 3 } });
+    expect(hub.currentCheckpoint()!.snapshot.summariesByTurnId).toEqual({ turn: { revision: 3, available: true, origin: "manual" } });
+    sub.close();
+  });
+
+  it("fences a failed post-commit fold before another attachment can inspect or replay the broken generation", async () => {
+    const hub = new ThreadEventHub();
+    const initial = hub.publish(replacement("generation"));
+    const cursor = initial.eventId;
+    let checkpointOnInvalidation: unknown = "never called";
+    hub.onSummaryInvalidated(() => { checkpointOnInvalidation = hub.currentCheckpoint(); });
+    expect(() => hub.publishSummaryChange({ turnId: "turn", revision: 0, available: false, origin: null })).toThrow();
+    expect(checkpointOnInvalidation).toBeUndefined();
+    expect(hub.canReplay(cursor)).toBe(false);
+    expect(hub.subscribe(vi.fn(), cursor).replay).toEqual([]);
+    expect(hub.currentCheckpoint()).toBeUndefined();
+    expect(hub.snapshot).toBeUndefined();
+    const capture = vi.fn(async () => hub.publish(replacement("generation")));
+    await Promise.all([hub.recoverSummaryProjection(capture), hub.recoverSummaryProjection(capture)]);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(hub.currentCheckpoint()?.eventId).toBe(hub.eventIdAt(2));
+    expect(hub.canReplay(cursor)).toBe(false);
+    expect(hub.canReplay(hub.eventIdAt(2))).toBe(true);
+  });
   it("publishes runtime tool eligibility changes at one saved policy revision through server and client", () => {
     const initial = snapshot();
     const hub = new ThreadEventHub();
@@ -245,7 +310,7 @@ describe("ThreadEventHub", () => {
     source.thread.runState = source.runState = source.capabilities.runState = "running";
     const answer = source.itemsById["native-answer"];
     if (answer?.kind !== "assistant_message") throw new Error("fixture");
-    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source));
+    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source) - turnSummaryReserveBytes(source.orderedTurnIds));
     const hub = new ThreadEventHub();
     const store = new NormalizedThreadStore();
     store.apply(hub.publish({ type: "snapshot", generation: "authority", snapshot: source }));
@@ -281,7 +346,7 @@ describe("ThreadEventHub", () => {
     source.capabilities.revision = "prior-capability-" + "x".repeat(100);
     const answer = source.itemsById["native-answer"];
     if (answer?.kind !== "assistant_message") throw new Error("fixture");
-    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source));
+    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source) - turnSummaryReserveBytes(source.orderedTurnIds));
     const hub = new ThreadEventHub();
     const store = new NormalizedThreadStore();
     store.apply(hub.publish({ type: "snapshot", generation: "authority", snapshot: source }));
@@ -364,6 +429,7 @@ describe("ThreadEventHub", () => {
     store.apply(hub.publish(replacement("history-pages")));
     const page = { ...previewItem(), id: "older-page", turnId: "older" };
     const event = hub.publish({ type: "history_prepend", generation: "history-pages", page: {
+      summariesByTurnId: {},
       orderedTurnIds: ["older"], turnsById: { older: { id: "older", status: "completed", endedBy: "agent_settled", revision: 1, orderedItemIds: [page.id] } },
       itemsById: { [page.id]: page }, forkSource: snapshot().forkSource,
       forksByTurnId: { older: { sourceTurnId: "older", expectedTurnRevision: 0, available: false, unavailableReason: { text: "Unavailable" } } },
@@ -977,6 +1043,7 @@ describe("ThreadEventHub", () => {
         type: "history_prepend",
         generation: "projection-1",
         page: {
+          summariesByTurnId: {},
           orderedTurnIds: ["older-turn"],
           turnsById: {
             "older-turn": {
@@ -1181,6 +1248,7 @@ describe("ThreadEventHub", () => {
       type: "history_prepend",
       generation: "projection-1",
       page: {
+        summariesByTurnId: {},
         orderedTurnIds: ["older-turn"],
         turnsById: {
           "older-turn": { id: "older-turn", revision: 1, status: "completed",

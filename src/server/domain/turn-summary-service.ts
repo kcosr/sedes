@@ -1,9 +1,11 @@
 import { turnSummaryBodySchema } from "../../shared/protocol/notification.js";
-import type { ConversationItem, ConversationTurn } from "../../shared/protocol/conversation.js";
+import type { ConversationItem, ConversationTurn, ThreadRunState } from "../../shared/protocol/conversation.js";
 import {
   publishTurnSummaryRequestSchema,
   type PublishTurnSummaryRequest,
-  type TurnSummaryState,
+  type TurnSummaryChange,
+  type TurnSummaryDescriptor,
+  type ReadTurnSummaryBodiesRequest,
 } from "../../shared/protocol/turn-summaries.js";
 import type { ClientOrigin } from "../../shared/protocol/thread-input.js";
 import type { TrustedToolInvocationContext } from "../agent-tools/contracts/agent-tool-contracts.js";
@@ -27,9 +29,20 @@ export interface LiveTurnSummary {
 }
 
 type ProjectedTurns = {
+  readonly runState?: ThreadRunState;
   readonly turnsById: Readonly<Record<string, ConversationTurn>>;
   readonly itemsById: Readonly<Record<string, ConversationItem>>;
 };
+
+export interface TurnSummaryProjectionResult {
+  readonly summariesByTurnId: Record<string, TurnSummaryDescriptor>;
+  readonly clears: readonly Extract<TurnSummaryChange, { available: false }>[];
+}
+
+export type ScopedTurnSummaryProjection = (
+  source: ProjectedTurns,
+  turnIds: readonly string[],
+) => TurnSummaryProjectionResult;
 
 /** The source projection already fits the raw text limit; JSON escapes can cost more on the wire. */
 function originalReading(source: SummarySourceTurn, expectedDigest: string): string | undefined {
@@ -44,29 +57,28 @@ function originalReading(source: SummarySourceTurn, expectedDigest: string): str
   return text || undefined;
 }
 
+export interface TurnSummaryServiceOptions {
+  readonly source: (scope: RequestScope, threadId: string, turnId: string) => Promise<SummarySourceTurn>;
+  readonly assertPublishEnabled: (scope: RequestScope, threadId: string) => void;
+  readonly onChanged: (scope: RequestScope, threadId: string, summary: TurnSummaryChange) => void;
+  readonly dispatchGeneration: (scope: RequestScope) => number;
+  readonly canDeliverOriginalReading: (
+    scope: RequestScope, threadId: string, expectedGeneration: number, voicePossible: boolean,
+  ) => boolean;
+  readonly summaryVoiceCurrent: (
+    scope: RequestScope, threadId: string, turnId: string, userInputRevision: number,
+  ) => Promise<boolean>;
+  readonly onLiveSummary: (scope: RequestScope, summary: LiveTurnSummary) => unknown;
+  readonly onError: (error: unknown) => void;
+}
+
 export class TurnSummaryService {
   constructor(
     private readonly repository: TurnSummaryRepository,
-    private readonly input: {
-      readonly source: (scope: RequestScope, threadId: string, turnId: string) => Promise<SummarySourceTurn>;
-      readonly assertPublishEnabled: (scope: RequestScope, threadId: string) => void;
-      readonly onChanged: (scope: RequestScope, threadId: string, summary: TurnSummaryState) => void;
-      readonly dispatchGeneration: (scope: RequestScope) => number;
-      readonly canDeliverOriginalReading: (
-        scope: RequestScope, threadId: string, expectedGeneration: number, voicePossible: boolean,
-      ) => boolean;
-      readonly summaryVoiceCurrent: (
-        scope: RequestScope, threadId: string, turnId: string, userInputRevision: number,
-      ) => Promise<boolean>;
-      readonly onLiveSummary: (scope: RequestScope, summary: LiveTurnSummary) => unknown;
-      readonly onError: (error: unknown) => void;
-    },
+    private readonly input: TurnSummaryServiceOptions,
   ) {}
-  list(scope: RequestScope, threadId: string, turnIds: readonly string[]) {
-    return this.repository.list(scope, threadId, turnIds);
-  }
-  read(scope: RequestScope, threadId: string, turnId: string) {
-    return this.repository.read(scope, threadId, turnId);
+  readBodies(scope: RequestScope, threadId: string, request: ReadTurnSummaryBodiesRequest) {
+    return this.repository.readBodies(scope, threadId, request);
   }
   recordDelivery(scope: RequestScope, delivery: SummaryDelivery) {
     this.repository.recordDelivery(scope, delivery);
@@ -82,26 +94,21 @@ export class TurnSummaryService {
     return source;
   }
 
-  observeProjection(
+  /** Called synchronously at the projection boundary. Publish clears only after this transaction returns. */
+  reconcile(
     scope: RequestScope,
     threadId: string,
     projection: ProjectedTurns,
-    ids?: readonly string[],
-  ) {
-    const settled = (ids ?? Object.keys(projection.turnsById)).filter((id) => {
-      const turn = projection.turnsById[id];
-      return turn && turn.status !== "in_progress";
+    turnIds: readonly string[],
+  ): TurnSummaryProjectionResult {
+    return this.repository.reconcile(scope, threadId, turnIds, turnId => {
+      if (projection.runState === "disconnected") return;
+      const turn = projection.turnsById[turnId];
+      if (turn && turn.status !== "in_progress") return summarySourceDigest(turn, projection.itemsById);
     });
-    for (const { turnId, sourceDigest } of this.repository.tracked(scope, threadId, settled)) {
-      const digest = summarySourceDigest(projection.turnsById[turnId]!, projection.itemsById);
-      if (digest && digest !== sourceDigest) {
-        const changed = this.repository.invalidate(scope, threadId, turnId, digest);
-        if (changed) this.changed(scope, threadId, changed);
-      }
-    }
   }
 
-  async publish(raw: unknown, context: TrustedToolInvocationContext) {
+  async publish(raw: unknown, context: Pick<TrustedToolInvocationContext, "tenantId" | "principalId" | "subject" | "abortSignal">) {
     if (context.subject.kind !== "thread_agent")
       throw new DomainError("not_found", "Summary publication requires a thread agent.");
     context.abortSignal.throwIfAborted();
@@ -123,7 +130,7 @@ export class TurnSummaryService {
     return { turnId: summary.turnId, available: summary.available, revision: summary.revision };
   }
 
-  private changed(scope: RequestScope, threadId: string, summary: TurnSummaryState) {
+  private changed(scope: RequestScope, threadId: string, summary: TurnSummaryChange) {
     try {
       this.input.onChanged(scope, threadId, summary);
     } catch (error) {

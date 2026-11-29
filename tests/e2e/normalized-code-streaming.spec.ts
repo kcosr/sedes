@@ -1,4 +1,8 @@
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import type { Page } from "@playwright/test";
+import { notificationSettingsSchema } from "../../src/shared/protocol/notification.js";
+import { normalizedThreadSnapshotSchema } from "../../src/shared/protocol/conversation.js";
 import { test, expect } from "./fixtures";
 import {
   capture,
@@ -141,12 +145,38 @@ test("streaming code fades literally before a closed fence gains syntax colors",
   }
 });
 
+async function configureSummaryRecipient(page: Page) {
+  const recipientPath = await createDraftThread(page, "Summary recipient");
+  const recipientId = recipientPath.split("/").at(-1)!;
+  const [session, snapshot, settings] = await Promise.all([
+    page.request.get("/api/application/session"),
+    page.request.get(`/api${recipientPath}?activityDetail=summary`),
+    page.request.get("/api/application/notifications"),
+  ]);
+  for (const response of [session, snapshot, settings]) await expect(response).toBeOK();
+  const headers = { "X-CSRF-Token": (await session.json()).csrfToken as string };
+  const { agentTools } = normalizedThreadSnapshotSchema.parse(await snapshot.json());
+  const policy = await page.request.post(`/api${recipientPath}/operations`, { headers, data: {
+    kind: "set_agent_tool_policy", mutationId: randomUUID(), expectedPolicyRevision: agentTools.revision,
+    enabled: true, enabledToolIds: ["turn.publish_summary"], presentation: agentTools.presentation,
+    resourceScope: agentTools.resourceScope,
+  } });
+  await expect(policy).toBeOK();
+  const { revision, silenced: _silenced, ...configuration } = notificationSettingsSchema.parse(await settings.json());
+  const configured = await page.request.put("/api/application/notifications", { headers, data: {
+    ...configuration, expectedRevision: revision, recipientThreadId: recipientId, defaultReplyView: "full",
+  } });
+  await expect(configured).toBeOK();
+  return { recipientId, headers };
+}
+
 test.describe("turn summary text", () => {
   test.use({ hasTouch: true });
 
   test("highlights and quotes the displayed questions and copies selected summary text into the composer", async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await openSedesWorkspace(page);
+    const { recipientId, headers } = await configureSummaryRecipient(page);
     const threadPath = await createDraftThread(page, "Rollout review");
     const threadId = threadPath.split("/").at(-1)!;
     await fillAndPersistDraft(page, "Show a question for the note shortcut.");
@@ -158,21 +188,32 @@ test.describe("turn summary text", () => {
     const questions = ["Which region should go first?", "Should we keep <fallback> enabled?"];
     const statement = "Use **both** regions for the rollout.";
     const text = `Rollout plan — ${statement}\n\n${questions.join("\n")}`;
-    const metadata = { turnId, origin: "manual", available: true, revision: 3 };
     const summariesPath = `/api${threadPath}/turn-summaries`;
-    // Supply a published summary for this real turn; the transcript, footer, composer and draft writes use their ordinary paths.
-    await page.route(`**${summariesPath}/query`, async route => {
-      const response = await route.fetch();
-      const { summaries } = await response.json();
-      await route.fulfill({ response, json: { summaries: summaries.map((state: { turnId: string }) => state.turnId === turnId ? metadata : state) } });
+    const reads: unknown[] = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.startsWith(`${summariesPath}/`)) reads.push(request.postDataJSON());
     });
-    await page.route(`**${summariesPath}/${encodeURIComponent(turnId)}`, route => route.fulfill({ json: { ...metadata, text } }));
-
-    await page.reload();
+    const notification = await page.request.post(`/api${threadPath}/turns/${encodeURIComponent(turnId)}/notify`,
+      { headers, data: { mutationId: randomUUID(), expectedRecipientThreadId: recipientId } });
+    await expect(notification).toBeOK();
+    const { deliveryId } = await notification.json();
+    const publication = await page.request.post(`/__e2e/pi/threads/${recipientId}/publish-summary`,
+      { data: { deliveryId, result: { kind: "summary", text } } });
+    await expect(publication).toBeOK();
+    const metadata = await publication.json() as { turnId: string; available: boolean; revision: number };
+    expect(metadata).toMatchObject({ turnId, available: true });
     const showSummary = turn.getByRole("button", { name: "Show summary", exact: true });
     await showSummary.click();
     const summary = turn.getByLabel("Turn summary", { exact: true });
     const body = summary.locator(".turn-summary-text");
+    await expect(body).toHaveText(text);
+    expect(reads).toEqual([]);
+    await page.reload();
+    await expect(showSummary).toBeVisible();
+    expect(reads).toEqual([]);
+    await showSummary.click();
+    await expect(body).toHaveText(text);
+    expect(reads).toEqual([{ turns: [{ turnId, revision: metadata.revision }] }]);
     const highlighted = body.locator("[data-assistant-question-text]");
     await expect.poll(() => body.textContent()).toBe(text);
     await expect(highlighted).toHaveCount(0);

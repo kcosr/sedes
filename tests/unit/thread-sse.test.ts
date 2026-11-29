@@ -84,6 +84,7 @@ function snapshot(title = "Thread"): NormalizedThreadSnapshot {
         },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "thread-1",
@@ -372,6 +373,26 @@ function source(
 }
 
 describe("serveThreadEventStream", () => {
+  it("shares one reseed between live viewers and reconnects from a fresh checkpoint after a failed reseed", async () => {
+    const hub = new ThreadEventHub();
+    const seed = { generation: "projection-1", snapshot: snapshot() };
+    const first = hub.publish({ type: "snapshot", ...seed });
+    const failing = vi.fn(async () => { throw new Error("capture failed"); });
+    const requests = [new FakeRequest(), new FakeRequest()];
+    const responses = [new FakeResponse(), new FakeResponse()];
+    await Promise.all(requests.map((request, index) => serveThreadEventStream(asRequest(request), asResponse(responses[index]!), hub, source(hub, { capture: failing }))));
+    expect(() => hub.publishSummaryChange({ turnId: "turn", available: true, revision: 1, origin: "manual", text: "" })).toThrow();
+    await vi.waitFor(() => responses.forEach(response => expect(response.destroy).toHaveBeenCalledOnce()));
+    expect(failing).toHaveBeenCalledOnce();
+    expect(hub.currentCheckpoint()).toBeUndefined();
+    const reconnect = new FakeRequest(first.eventId);
+    const response = new FakeResponse();
+    const capture = vi.fn(async () => seed);
+    await serveThreadEventStream(asRequest(reconnect), asResponse(response), hub, source(hub, { capture }));
+    expect(capture).toHaveBeenCalledOnce();
+    expect(checkpoints(response).map(checkpoint => checkpoint.eventId)).toEqual([hub.eventIdAt(2)]);
+    reconnect.emit("close");
+  });
   it("logs one client close and releases listeners when the response closes first", async () => {
     vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);

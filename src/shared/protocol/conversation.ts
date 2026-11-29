@@ -2,7 +2,7 @@ import { usageIntegerSchema } from "./usage-accounting.js";
 import { accountUsageModelKeySchema } from "./account-usage.js";
 import { formFieldsSchema, formAnswersSchema } from "./interactions.js";
 import { threadNotificationOriginSchema } from "./thread-notifications.js";
-import { turnSummaryStateSchema } from "./turn-summaries.js";
+import { turnSummaryChangeSchema, turnSummaryDescriptorSchema, type TurnSummaryDescriptor } from "./turn-summaries.js";
 import { questionResponseOriginSchema } from "./questions.js";
 import { backgroundActivitySchema } from "./background-activity.js";
 import { questionRequestsResultSchema } from "./questions.js";
@@ -1672,6 +1672,7 @@ const historyPageStructureSchema = z
   .strictObject({
     orderedTurnIds: z.array(z.string().min(1).max(160)).max(500),
     turnsById: z.record(z.string(), conversationTurnSchema),
+    summariesByTurnId: z.record(applicationTurnIdSchema, turnSummaryDescriptorSchema),
     forkSource: threadForkSourceCapabilitySchema,
     forksByTurnId: z.record(z.string(), turnForkCapabilitySchema),
     itemsById: z.record(z.string(), conversationItemSchema),
@@ -1741,13 +1742,14 @@ export const threadHistorySeekResultSchema = z
       });
     }
     if (
-      !result.page.orderedTurnIds.includes(result.targetTurnId) ||
+      result.page.orderedTurnIds.length !== 1 ||
+      result.page.orderedTurnIds[0] !== result.targetTurnId ||
       result.page.turnsById[result.targetTurnId] === undefined
     ) {
       context.addIssue({
         code: "custom",
         path: ["page", "orderedTurnIds"],
-        message: "A targeted history result must contain its target turn.",
+        message: "A targeted history result must contain exactly its target turn.",
       });
     }
   });
@@ -1776,6 +1778,7 @@ export const normalizedThreadSnapshotSchema = z
       .array(z.string().min(1).max(160))
       .max(MAXIMUM_NORMALIZED_TIMELINE_TURNS),
     turnsById: z.record(z.string(), conversationTurnSchema),
+    summariesByTurnId: z.record(applicationTurnIdSchema, turnSummaryDescriptorSchema),
     forkSource: threadForkSourceCapabilitySchema,
     forksByTurnId: z.record(z.string(), turnForkCapabilitySchema),
     itemsById: z.record(z.string(), conversationItemSchema),
@@ -1850,7 +1853,7 @@ const normalizedThreadApplicationStateSchema = z
 
 const generationSchema = z.string().min(1).max(160);
 export const normalizedThreadEventSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("turn_summary_changed"), generation: generationSchema, summary: turnSummaryStateSchema }),
+  z.strictObject({ type: z.literal("turn_summary_changed"), generation: generationSchema, summary: turnSummaryChangeSchema }),
   questionRequestsResultSchema.extend({
     type: z.literal("questions_changed"),
     generation: generationSchema,
@@ -1869,6 +1872,7 @@ export const normalizedThreadEventSchema = z.discriminatedUnion("type", [
     .strictObject({
       type: z.literal("turn_upsert"),
       generation: generationSchema,
+      summary: turnSummaryDescriptorSchema.nullable(),
       turn: conversationTurnSchema,
       fork: turnForkCapabilitySchema,
     })
@@ -2230,6 +2234,7 @@ function requireBoundedTimelineMaps(
   value: {
     orderedTurnIds: readonly string[];
     turnsById: Record<string, ConversationTurn>;
+    summariesByTurnId: Record<string, TurnSummaryDescriptor>;
     forksByTurnId: Record<string, TurnForkCapability>;
     itemsById: Record<string, ConversationItem>;
     activeTurnId?: string;
@@ -2249,6 +2254,7 @@ function requireConsistentTimelineMaps(
   value: {
     orderedTurnIds: readonly string[];
     turnsById: Record<string, ConversationTurn>;
+    summariesByTurnId: Record<string, TurnSummaryDescriptor>;
     forksByTurnId: Record<string, TurnForkCapability>;
     itemsById: Record<string, ConversationItem>;
     activeTurnId?: string;
@@ -2278,6 +2284,15 @@ function requireConsistentTimelineMaps(
     "Timeline turn identifiers must be unique.",
   );
   const orderedTurnIds = new Set(value.orderedTurnIds);
+  for (const turnId of Object.keys(value.summariesByTurnId)) {
+    if (!orderedTurnIds.has(turnId)) {
+      context.addIssue({
+        code: "custom",
+        message: "Timeline contains a summary descriptor for an unknown turn.",
+        path: ["summariesByTurnId", turnId],
+      });
+    }
+  }
   const forkTurnIds = new Set(Object.keys(value.forksByTurnId));
   const referencedItemIds = new Set<string>();
   for (const [recordKey, turn] of Object.entries(value.turnsById)) {

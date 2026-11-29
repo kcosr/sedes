@@ -299,6 +299,9 @@ export async function serveThreadEventStream(
   let finishInitialDrain: ((drained: boolean) => void) | undefined;
   let flushIndex = 0;
   let recoveringOverflow = false;
+  let summaryRecoveryRequired = false;
+  let recoverSummaries: (() => Promise<boolean>) | undefined;
+  let removeInvalidationListener: (() => void) | undefined;
   let overflowCheckpointAttempted = false;
   let recoverPendingOverflow: (() => Promise<boolean>) | undefined;
   const recoverySnapshots = new Map<string, ThreadEventEnvelope>();
@@ -320,6 +323,7 @@ export async function serveThreadEventStream(
     clearDrainTimer();
     finishInitialDrain?.(false);
     writer.removeDrainListener(flushAfterDrain);
+    removeInvalidationListener?.();
     subscription?.close();
   };
 
@@ -409,6 +413,11 @@ export async function serveThreadEventStream(
     if (closed) return;
     waitingForDrain = false;
     clearDrainTimer();
+    if (summaryRecoveryRequired) {
+      live = false;
+      void recoverSummaries?.().catch(() => close("summary_recovery_error"));
+      return;
+    }
     if (overflowed) {
       live = false;
       void recoverPendingOverflow?.().catch(() =>
@@ -678,6 +687,7 @@ export async function serveThreadEventStream(
   heartbeat.unref();
   try {
     const recoverFromOverflow = async (isOverflow = true): Promise<boolean> => {
+      summaryRecoveryRequired = false;
       if (isOverflow && overflowCheckpointAttempted) {
         close("overflow");
         return false;
@@ -696,7 +706,7 @@ export async function serveThreadEventStream(
         recoveringOverflow = true;
         recoverySnapshots.clear();
         const replacement = threadEventEnvelopeSchema.parse(
-          await source.publishAuthoritativeReplacement(),
+          await hub.recoverSummaryProjection(() => source.publishAuthoritativeReplacement()),
         );
         const observedReplacement = recoverySnapshots.get(replacement.eventId);
         if (
@@ -740,6 +750,7 @@ export async function serveThreadEventStream(
     const drainPending = async (
       minimumExclusive?: number,
     ): Promise<boolean> => {
+      if (summaryRecoveryRequired) return recoverFromOverflow(false);
       if (overflowed) return recoverFromOverflow();
       while (pending.length > 0) {
         const item = pending.shift()!;
@@ -752,6 +763,7 @@ export async function serveThreadEventStream(
           continue;
         }
         if (closed || !(await writeInitial(envelope, undefined, 0, encoded))) return false;
+        if (summaryRecoveryRequired) return recoverFromOverflow(false);
         if (overflowed) return recoverFromOverflow();
       }
       if (overflowed) return recoverFromOverflow();
@@ -768,9 +780,22 @@ export async function serveThreadEventStream(
       return true;
     };
     recoverPendingOverflow = () => recoverFromOverflow();
+    recoverSummaries = () => recoverFromOverflow(false);
+    removeInvalidationListener = hub.onSummaryInvalidated(() => {
+      summaryRecoveryRequired = true;
+      if (!live || waitingForDrain || closed) return;
+      live = false;
+      void recoverSummaries!().catch(() => close("summary_recovery_error"));
+    }, subscription.watermark);
+
+    if (summaryRecoveryRequired) {
+      await recoverSummaries();
+      return;
+    }
 
     if (useReplay) {
       for (const envelope of subscription.replay) {
+        if (summaryRecoveryRequired) break;
         if (closed || !(await writeInitial(envelope))) return;
       }
       if (!(await drainPending(subscription.watermark))) return;

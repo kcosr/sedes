@@ -106,7 +106,7 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
           () => {},
         ),
       ).toThrow("does not authorize");
-      expect(repository.read(scope, "source", turn.id)).toMatchObject({ text: "Previous result", revision: 1 });
+      expect(repository.readBodies(scope, "source", { turns: [{ turnId: turn.id, revision: 1 }] }).results[0]).toMatchObject({ text: "Previous result", revision: 1 });
       db.prepare("DELETE FROM thread_principal_state WHERE thread_id='source'").run();
       expect(repository.existingDelivery(scope, "notice")).toBeUndefined();
       expect(db.prepare("SELECT 1 FROM turn_summaries").get()).toBeUndefined();
@@ -233,7 +233,7 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
       });
       expect(repository.existingDelivery(h.scope, reset.id)?.firstSendDisposition).toBe("force_reset");
       expect(() => publish(reset)).toThrow("does not authorize");
-      expect(repository.read(h.scope, source, turn.id)).toMatchObject({ revision: 1, text: "Summary" });
+      expect(repository.readBodies(h.scope, source, { turns: [{ turnId: turn.id, revision: 1 }] }).results[0]).toMatchObject({ revision: 1, text: "Summary" });
     } finally {
       await h.close();
     }
@@ -387,33 +387,31 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
           },
         ),
       ).rejects.toThrow("does not authorize");
-      expect(() => service.read({ ...h.scope, principalId: "other" }, original, turn.id)).toThrow();
+      expect(() => service.readBodies({ ...h.scope, principalId: "other" }, original, { turns: [{ turnId: turn.id, revision: 1 }] })).toThrow();
       authorized = false;
       await expect(publish(first, "Test")).rejects.toThrow("disabled");
       authorized = true;
       await expect(publish(first, "Short reply")).resolves.toMatchObject({ revision: 1, available: true });
       await expect(publish(first, "Short reply")).resolves.toMatchObject({ revision: 1 });
       await expect(publish(first, "Conflicting")).rejects.toThrow("different summary decision");
-      expect(changed).toHaveBeenCalledTimes(1);
+      expect(changed.mock.calls).toEqual([[h.scope, original, { turnId: turn.id, revision: 1, available: true, origin: "automatic", text: "Short reply" }]]);
       expect(live.mock.calls[0]?.[1]).toMatchObject({ decisionKind: "summary", summaryText: "Short reply", voiceCurrent: true });
       const older = await admit();
       const newest = await admit("manual");
       await expect(publish(older, "Too late")).rejects.toThrow("superseded");
-      expect(service.read(h.scope, original, turn.id).text).toBe("Short reply");
+      const bodyAt = (revision: number) => service.readBodies(h.scope, original, { turns: [{ turnId: turn.id, revision }] }).results[0];
+      expect(bodyAt(1)).toMatchObject({ status: "found", text: "Short reply" });
       await service.publish({ deliveryId: newest, result: { kind: "use_original" } }, recipientContext);
-      expect(service.read(h.scope, original, turn.id)).toMatchObject({
-        revision: 2,
-        text: null,
-        origin: "manual",
-      });
+      expect(bodyAt(1)).toMatchObject({ status: "stale", current: { revision: 2, available: false, origin: "manual" } });
       expect(live).toHaveBeenCalledTimes(1);
       currentTurn = "newer-turn";
       await publish(await admit(), "Readable later");
       expect(live.mock.calls.at(-1)?.[1]).toMatchObject({ voiceCurrent: false });
       const pending = await admit();
-      service.observeProjection(h.scope, original, { turnsById: { turn }, itemsById: { user: items.user! } });
-      expect(service.read(h.scope, original, turn.id).text).toBe("Readable later");
-      service.observeProjection(h.scope, original, {
+      const incomplete = service.reconcile(h.scope, original, { turnsById: { turn }, itemsById: { user: items.user! } }, [turn.id]);
+      expect(incomplete.clears).toEqual([]);
+      expect(bodyAt(3)).toMatchObject({ status: "found", text: "Readable later" });
+      const edited = {
         turnsById: { turn },
         itemsById: {
           ...items,
@@ -423,12 +421,15 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
             markdown: { text: "Changed" },
           } as ConversationItem,
         },
-      });
+      };
+      const disconnected = service.reconcile(h.scope, original, { ...edited, runState: "disconnected" }, [turn.id]);
+      expect(disconnected.clears).toEqual([]);
+      expect(disconnected.summariesByTurnId[turn.id]).toEqual({ revision: 3, available: true, origin: "automatic" });
+      const updated = service.reconcile(h.scope, original, edited, [turn.id, "missing"]);
       await expect(publish(pending, "Stale result")).rejects.toThrow("superseded");
-      expect(service.list(h.scope, original, [turn.id, "missing"]).summaries).toMatchObject([
-        { revision: 4, available: false },
-        { revision: 0, available: false },
-      ]);
+      expect(updated.summariesByTurnId).toEqual({ [turn.id]: { revision: 4, available: false, origin: "automatic" } });
+      expect(updated.clears).toEqual([{ turnId: turn.id, revision: 4, available: false, origin: "automatic" }]);
+      expect(changed).toHaveBeenCalledTimes(3); // The caller sequences the newly committed clear.
       await service.readSource(h.scope, original, turn.id);
       generation = 10;
       await publish(await admit(), "No playback after restart");
@@ -462,7 +463,7 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
       live.mockClear();
       const decision = await chooseOriginal(originalId);
       expect(decision.available).toBe(false);
-      expect(service.read(h.scope, original, turn.id)).toMatchObject({ revision: decision.revision, text: null });
+      expect(bodyAt(decision.revision)).toMatchObject({ status: "stale", current: { revision: decision.revision, available: false } });
       expect(live.mock.calls[0]?.[1]).toMatchObject({ decisionKind: "use_original", summaryText: "Final reply", voiceCurrent: true });
       expect(await chooseOriginal(originalId)).toEqual(decision);
       await chooseOriginal(await admit("manual", generation));
@@ -503,7 +504,7 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
       expect(bounded.summaryText).toMatch(/^Quoted reply\n/);
       expect(bounded.summaryText).toMatch(/…$/);
       expect(turnSummaryBodySchema.safeParse(bounded.summaryText).success).toBe(true);
-      expect(service.read(h.scope, original, turn.id).text).toBeNull();
+      expect(bodyAt(1)).toMatchObject({ status: "stale", current: { available: false } });
       expect(onError.mock.calls).toEqual([[unavailable]]);
     } finally {
       await h.close();

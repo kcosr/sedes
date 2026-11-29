@@ -80,7 +80,7 @@ export const TurnForkDivider = memo(function TurnForkDivider({
   authoritative,
   store,
   copyText,
-  bookmark, notifyRecipientId, notifyRecipientTitle, summaryAvailable, summaryRevision, onToggleSummary, summaryError,
+  bookmark, notifyRecipientId, notifyRecipientTitle, summaryAvailable, summaryDisabled, summaryRevision, onToggleSummary, summaryError,
 }: {
   readonly turn: ConversationTurn;
   readonly turnNumber?: number;
@@ -94,6 +94,7 @@ export const TurnForkDivider = memo(function TurnForkDivider({
   readonly notifyRecipientId?: string;
   readonly notifyRecipientTitle?: string;
   readonly summaryAvailable?: boolean;
+  readonly summaryDisabled?: boolean;
   readonly summaryRevision?: number;
   readonly onToggleSummary?: () => void;
   readonly summaryError?: string;
@@ -216,7 +217,7 @@ export const TurnForkDivider = memo(function TurnForkDivider({
         {time && summaryAvailable && <button type="button" className="turn-fork-action turn-summary-toggle"
           aria-label={summaryError && summaryRevision === undefined ? "Retry summary" : summaryRevision === undefined ? "Show summary" : "Show full reply"}
           title={summaryError && summaryRevision === undefined ? "Retry summary" : summaryRevision === undefined ? "Show summary" : "Show full reply"}
-          aria-pressed={summaryRevision !== undefined} onClick={onToggleSummary}><Sparkles size={16} fill={summaryRevision === undefined ? "none" : "currentColor"} aria-hidden="true" /></button>}
+          disabled={summaryDisabled} aria-pressed={summaryRevision !== undefined} onClick={onToggleSummary}><Sparkles size={16} fill={summaryRevision === undefined ? "none" : "currentColor"} aria-hidden="true" /></button>}
         {summaryError && <span className="turn-notify-feedback" role="alert">{summaryError}</span>}
         {time && copyText && (
           <>

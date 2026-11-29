@@ -524,6 +524,14 @@ Disable the category after collecting evidence.
 
 ### Thread loading
 
+Run the turn-summary browser measurement against a current build with
+`env -u NODE_ENV npm run measure:browser -- --prebuilt tests/performance/turn-summaries.spec.ts`.
+It records the first thread SSE frame and the first correct displayed reply separately,
+along with body request counts and response bytes for cold and retained-store opens.
+Full view needs zero historical summary reads. Ten simultaneously visible available
+turns in cold Summary view fit in one body batch. A live publication carries its text.
+Keep summary text out of diagnostic reports.
+
 The trace starts at the first accepted in-app navigation, before route
 publication, store retention, and React work. It records navigation source,
 store start or reuse, EventSource creation, response headers, snapshot receipt

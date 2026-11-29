@@ -27,6 +27,9 @@ import { isDetailedActivityItem } from "../conversations/thread-activity-project
 import { sameAgentToolPolicyRevision } from "../../shared/agent-tool-policy.js";
 import type { DismissRuntimeNoticeRequest } from "../../shared/protocol/api.js";
 import { fitApplicationItemsToSnapshot, isApplicationPublicationItem, type ApplicationPublicationItem, type ApplicationProjectionInput } from "../conversations/application-publication-projection.js";
+import { turnSummaryReserveBytes } from "../conversations/turn-summary-budget.js";
+import type { ScopedTurnSummaryProjection } from "../domain/turn-summary-service.js";
+import { turnSummaryDescriptor, type TurnSummaryChange, type TurnSummaryDescriptor } from "../../shared/protocol/turn-summaries.js";
 
 export interface ThreadEventSubscription {
   readonly watermark: number;
@@ -39,6 +42,10 @@ export interface ThreadCheckpointSubscription extends ThreadEventSubscription {
 }
 
 type ItemTurnEvent = Extract<NormalizedThreadEvent, { type: "item_upsert" | "turn_upsert" }>;
+type TurnUpsert = Extract<ItemTurnEvent, { type: "turn_upsert" }>;
+export type SourceItemTurnEvent = Exclude<ItemTurnEvent, TurnUpsert> | (Omit<TurnUpsert, "summary"> & { summary?: TurnSummaryDescriptor | null });
+type SourceEvent = Exclude<NormalizedThreadEvent, TurnUpsert> | SourceItemTurnEvent;
+type SummarySource = Pick<NormalizedThreadSnapshot, "turnsById" | "itemsById">;
 
 /** A thread stream always replays a suffix of at most this many bytes. */
 export const THREAD_SSE_SMALL_REPLAY_BYTES = 64 * 1_024;
@@ -73,9 +80,19 @@ export class ThreadEventHub {
   // Shares native item objects with the fitted view; only optional page
   // membership differs. This process-local source is never persisted.
   #sourceSnapshot?: NormalizedThreadSnapshot;
-  #sourceSnapshotBytes = 0;
+  #sourceAdmissionBytes = 0;
   #sourceItemCount = 0;
-  #snapshotBytes = 0;
+  #snapshotAdmissionBytes = 0;
+  // Admission reserves future descriptor growth. Replay costing uses
+  // actual wire bytes; zero entry costs denote member turns without a row.
+  readonly #summaryEntryCosts = new Map<string, number>();
+  #summaryReserve = 0;
+  #summaryWireGrowth = 0;
+  #summaryEntries = 0;
+  #summaryDirty = false;
+  #replayFloor = 0;
+  readonly #invalidationListeners = new Set<() => void>();
+  #recovery?: Promise<ThreadEventEnvelope>;
   #snapshotItemCount = 0;
   #visibleApplicationIds: ReadonlySet<string> = new Set();
   #sourcePages: ReadonlyMap<string, ApplicationPublicationItem> = new Map();
@@ -86,7 +103,7 @@ export class ThreadEventHub {
   #capabilityThreadRevision = 0;
   #capabilityRunState: NormalizedThreadSnapshot["runState"] = "idle";
 
-  constructor(options: EventHubOptions = {}) {
+  constructor(options: EventHubOptions = {}, private readonly readSummaries?: ScopedTurnSummaryProjection) {
     this.#hub = new EventHub({
       ...options,
       supersedesReplay: (type) => type === "snapshot",
@@ -108,7 +125,7 @@ export class ThreadEventHub {
       this.#noticeBytesFor = this.#notices;
       this.#noticeBytes = serializedUtf8Bytes(this.#notices);
     }
-    return THREAD_SSE_SMALL_REPLAY_BYTES + 2 * (this.#snapshotBytes + this.#noticeBytes);
+    return THREAD_SSE_SMALL_REPLAY_BYTES + 2 * (this.#snapshotAdmissionBytes - this.#summaryReserve + this.#summaryWireGrowth + this.#noticeBytes);
   }
 
   get transportGeneration(): string {
@@ -139,7 +156,50 @@ export class ThreadEventHub {
   }
 
   get snapshot(): NormalizedThreadSnapshot | undefined {
-    return this.#snapshot;
+    return this.#summaryDirty ? undefined : this.#snapshot;
+  }
+
+  get sourceSnapshot(): NormalizedThreadSnapshot | undefined {
+    return this.#summaryDirty ? undefined : this.#sourceSnapshot;
+  }
+
+  onSummaryInvalidated(listener: () => void, watermark = this.watermark): () => void {
+    this.#invalidationListeners.add(listener);
+    if (this.#summaryDirty || watermark < this.#replayFloor) listener();
+    return () => { this.#invalidationListeners.delete(listener); };
+  }
+
+  recoverSummaryProjection(capture: () => Promise<ThreadEventEnvelope>): Promise<ThreadEventEnvelope> {
+    if (!this.#summaryDirty) return capture();
+    this.#recovery ??= Promise.resolve().then(capture).finally(() => { this.#recovery = undefined; });
+    return this.#recovery;
+  }
+
+  #invalidateSummaries(): void {
+    if (this.#summaryDirty) return;
+    this.#summaryDirty = true;
+    this.#checkpoint = undefined;
+    for (const listener of this.#invalidationListeners) listener();
+  }
+
+  publishSummaryChange(summary: TurnSummaryChange): void {
+    if (!this.#projectionGeneration || this.#summaryDirty) return;
+    this.publish({ type: "turn_summary_changed", generation: this.#projectionGeneration, summary });
+  }
+
+  #projectSummaries(source: SummarySource, ids: readonly string[], sameGeneration = true): NormalizedThreadSnapshot["summariesByTurnId"] {
+    if (!this.readSummaries || !ids.length) return {};
+    try {
+      const result = this.readSummaries(source, ids);
+      for (const clear of result.clears) this.publishSummaryChange(clear);
+      if (sameGeneration && this.#sourceSnapshot && !this.#summaryDirty) {
+        for (const id of ids) assertSummaryRevision(this.#sourceSnapshot.summariesByTurnId[id], result.summariesByTurnId[id]);
+      }
+      return result.summariesByTurnId;
+    } catch (error) {
+      this.#invalidateSummaries();
+      throw error;
+    }
   }
 
   get threadSummary(): NormalizedThreadSnapshot["thread"] | undefined {
@@ -179,18 +239,53 @@ export class ThreadEventHub {
   }
 
   /** A native item and its owning turn must reach a capacity reset together. */
-  publishBatch(events: readonly ItemTurnEvent[]): readonly ThreadEventEnvelope[] {
+  publishBatch(events: readonly SourceItemTurnEvent[], assertCurrent?: (source: SummarySource, ids: readonly string[]) => void): readonly ThreadEventEnvelope[] {
     if (events.some(event => event.type !== "item_upsert" && event.type !== "turn_upsert")) throw new Error("thread_projection_item_turn_batch_required");
+    if (!events.length) return [];
+    return this.#publishItemTurnBatch(this.#prepareItemTurnBatch(events, assertCurrent));
+  }
+
+  #prepareItemTurnBatch(events: readonly SourceItemTurnEvent[], assertCurrent?: (source: SummarySource, ids: readonly string[]) => void): ItemTurnEvent[] {
+    const source = this.#sourceSnapshot;
+    if (!source || this.#summaryDirty) throw new Error("thread_projection_snapshot_required");
+    const changedIds = new Set<string>();
+    const turns = new Map<string, TurnUpsert["turn"]>();
+    for (const event of events) {
+      if (event.generation !== this.#projectionGeneration) throw new Error("thread_projection_snapshot_required");
+      if (event.type === "turn_upsert") turns.set(event.turn.id, event.turn);
+      changedIds.add(event.type === "turn_upsert" ? event.turn.id : event.item.turnId);
+    }
+    const ids = [...changedIds].filter(id => {
+      const turn = turns.get(id) ?? source.turnsById[id];
+      return turn && (!Object.hasOwn(source.turnsById, id) || turn.status !== "in_progress");
+    });
+    let summaries = source.summariesByTurnId;
+    if (this.readSummaries && ids.length) {
+      // Only settled edits and new admissions need the prospective batch source.
+      // In-progress streaming takes no full-window copy, hash, or SQLite read here.
+      let prospective = source;
+      for (const raw of events) {
+        const event = raw.type === "turn_upsert" ? { ...raw, summary: source.summariesByTurnId[raw.turn.id] ?? null } : raw;
+        prospective = applyIncremental(prospective, event);
+      }
+      assertCurrent?.(prospective, ids);
+      const projected = this.#projectSummaries(prospective, ids);
+      summaries = { ...source.summariesByTurnId, ...projected };
+    }
+    return events.map(event => event.type === "item_upsert" ? event : { ...event, summary: summaries[event.turn.id] ?? null });
+  }
+
+  #publishItemTurnBatch(events: readonly ItemTurnEvent[]): readonly ThreadEventEnvelope[] {
     if (events.length < 2 || (this.#sourcePages.size === 0 && !events.some(event => event.type === "item_upsert" && isApplicationPublicationItem(event.item)))) {
-      return events.map(event => this.publish(event));
+      return events.map(event => this.#publishPrepared(event)!);
     }
     if (!this.#sourceSnapshot) throw new Error("thread_projection_snapshot_required");
     let source = this.#sourceSnapshot;
-    let bytes = this.#sourceSnapshotBytes;
+    let bytes = this.#sourceAdmissionBytes;
     let itemCount = this.#sourceItemCount;
     let pages = this.#sourcePages;
     let published = this.#snapshot!;
-    let publishedBytes = this.#snapshotBytes;
+    let publishedBytes = this.#snapshotAdmissionBytes;
     let publishedCount = this.#snapshotItemCount;
     let prefixOverflow = false;
     let expectedPageIds = this.#visibleApplicationIds;
@@ -231,23 +326,23 @@ export class ThreadEventHub {
     if (prefixOverflow || omittedPageEvent || !samePageIds(fitted.applicationIds, expectedPageIds)) {
       const event = normalizedThreadEventSchema.parse({ type: "snapshot", generation: events[0]!.generation, snapshot: fitted.snapshot });
       this.#sourceSnapshot = source;
-      this.#sourceSnapshotBytes = bytes;
+      this.#sourceAdmissionBytes = bytes;
       this.#sourceItemCount = itemCount;
       this.#sourcePages = pages;
       this.#visibleApplicationIds = fitted.applicationIds;
       this.#snapshot = fitted.snapshot;
-      this.#snapshotBytes = fitted.serializedBytes;
+      this.#snapshotAdmissionBytes = fitted.serializedBytes;
       this.#snapshotItemCount = itemCount - pages.size + fitted.applicationIds.size;
       this.#checkpoint = undefined;
       return [this.#publishEnvelope(event)];
     }
     return pending.map(step => {
       this.#sourceSnapshot = step.source;
-      this.#sourceSnapshotBytes = step.bytes;
+      this.#sourceAdmissionBytes = step.bytes;
       this.#sourceItemCount = step.itemCount;
       this.#sourcePages = step.pages;
       this.#snapshot = step.published;
-      this.#snapshotBytes = step.publishedBytes;
+      this.#snapshotAdmissionBytes = step.publishedBytes;
       this.#snapshotItemCount = step.publishedCount;
       if (step.event.type === "item_upsert" && isApplicationPublicationItem(step.event.item) && !this.#visibleApplicationIds.has(step.event.item.id)) {
         this.#visibleApplicationIds = new Set([...this.#visibleApplicationIds, step.event.item.id]);
@@ -257,35 +352,67 @@ export class ThreadEventHub {
     });
   }
 
-  publish(rawEvent: Exclude<NormalizedThreadEvent, { type: "notice" }>, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope;
-  publish(rawEvent: NormalizedThreadEvent, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope | undefined;
-  publish(rawEvent: NormalizedThreadEvent, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope | undefined {
+  publish(rawEvent: Exclude<SourceEvent, { type: "notice" }>, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope;
+  publish(rawEvent: SourceEvent, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope | undefined;
+  publish(rawEvent: SourceEvent, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope | undefined {
+    if (rawEvent.type === "turn_upsert" || rawEvent.type === "item_upsert") {
+      return this.#publishPrepared(this.#prepareItemTurnBatch([rawEvent])[0]!);
+    }
+    return this.#publishPrepared(rawEvent, sourceTimeline);
+  }
+
+  #publishPrepared(rawEvent: NormalizedThreadEvent, sourceTimeline?: ApplicationProjectionInput): ThreadEventEnvelope | undefined {
     const priorGeneration = this.#projectionGeneration;
     const priorCapabilityRevision = this.#snapshot?.capabilities.revision;
     let event: NormalizedThreadEvent;
     if (rawEvent.type === "snapshot") {
-      const sourceSnapshot = sourceTimeline ? {
+      const timeline = sourceTimeline ?? rawEvent.snapshot;
+      const summariesByTurnId = this.#projectSummaries(timeline, timeline.orderedTurnIds, rawEvent.generation === priorGeneration);
+      const sourceSnapshot = {
         ...rawEvent.snapshot,
-        orderedTurnIds: [...sourceTimeline.orderedTurnIds],
-        turnsById: sourceTimeline.turnsById,
-        itemsById: sourceTimeline.itemsById,
-      } : rawEvent.snapshot;
-      const bytes = serializedUtf8Bytes(sourceSnapshot);
+        orderedTurnIds: [...timeline.orderedTurnIds],
+        turnsById: timeline.turnsById,
+        itemsById: timeline.itemsById,
+        summariesByTurnId,
+      };
+      const bytes = serializedUtf8Bytes({ ...sourceSnapshot, summariesByTurnId: {} }) + turnSummaryReserveBytes(timeline.orderedTurnIds);
       const itemCount = Object.keys(sourceSnapshot.itemsById).length;
       const pages = new Map(Object.entries(sourceSnapshot.itemsById).filter((entry): entry is [string, ApplicationPublicationItem] => isApplicationPublicationItem(entry[1])));
       const fitted = fitApplicationItemsToSnapshot(sourceSnapshot, bytes, pages, itemCount);
+      if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES) throw new Error("thread_projection_snapshot_limit_exceeded");
       event = normalizedThreadEventSchema.parse({ ...rawEvent, snapshot: fitted.snapshot });
       this.#sourceSnapshot = fitted.snapshot === sourceSnapshot && event.type === "snapshot" ? event.snapshot : sourceSnapshot;
-      this.#sourceSnapshotBytes = bytes;
+      this.#sourceAdmissionBytes = bytes;
       this.#sourceItemCount = itemCount;
-      this.#snapshotBytes = fitted.serializedBytes;
+      this.#snapshotAdmissionBytes = fitted.serializedBytes;
       this.#snapshotItemCount = itemCount - pages.size + fitted.applicationIds.size;
       this.#visibleApplicationIds = fitted.applicationIds;
       this.#sourcePages = pages;
+    } else if (this.#summaryDirty || rawEvent.generation !== priorGeneration) {
+      throw new Error("thread_projection_snapshot_required");
+    } else if (rawEvent.type === "turn_summary_changed") {
+      try {
+        const changed = normalizedThreadEventSchema.parse(rawEvent);
+        if (changed.type !== "turn_summary_changed") throw new Error("thread_projection_summary_event_required");
+        return this.#publishChangedSummary(changed);
+      } catch (error) {
+        this.#invalidateSummaries();
+        throw error;
+      }
+    } else if (rawEvent.type === "history_prepend") {
+      if (rawEvent.page.orderedTurnIds.some(id => Object.hasOwn(this.#sourceSnapshot!.turnsById, id))) {
+        throw new Error("thread_projection_history_overlap");
+      }
+      const summariesByTurnId = this.#projectSummaries(rawEvent.page, rawEvent.page.orderedTurnIds);
+      event = normalizedThreadEventSchema.parse({ ...rawEvent, page: { ...rawEvent.page, summariesByTurnId } });
     } else {
       event = normalizedThreadEventSchema.parse(rawEvent);
     }
     if (event.type === "snapshot") {
+      if (this.#summaryDirty) {
+        this.#replayFloor = this.watermark + 1;
+        this.#summaryDirty = false;
+      }
       const sameGeneration = event.generation === priorGeneration;
       this.#projectionGeneration = event.generation;
       this.#snapshot = event.snapshot;
@@ -315,7 +442,7 @@ export class ThreadEventHub {
       const source = this.#sourceSnapshot ?? this.#snapshot;
       const nextSource = applyIncremental(source, event);
       const itemCount = nextItemCount(source!, event, this.#sourceItemCount);
-      const sourceBytes = this.#sourceSnapshotBytes + snapshotFieldByteDelta(source!, nextSource, event, this.#sourceItemCount, itemCount);
+      const sourceBytes = this.#sourceAdmissionBytes + snapshotFieldByteDelta(source!, nextSource, event, this.#sourceItemCount, itemCount);
       const pages = nextApplicationPublicationItems(this.#sourcePages, event);
       const unchangedVisiblePages = event.type === "item_upsert" && !isApplicationPublicationItem(event.item) &&
         Object.hasOwn(source!.itemsById, event.item.id) && pages === this.#sourcePages && pages.size === this.#visibleApplicationIds.size &&
@@ -346,9 +473,9 @@ export class ThreadEventHub {
         event = normalizedThreadEventSchema.parse({ ...event, turn: fitted.snapshot.turnsById[event.turn.id] });
       }
       this.#sourceSnapshot = nextSource;
-      this.#sourceSnapshotBytes = sourceBytes;
+      this.#sourceAdmissionBytes = sourceBytes;
       this.#sourceItemCount = itemCount;
-      this.#snapshotBytes = fitted.serializedBytes;
+      this.#snapshotAdmissionBytes = fitted.serializedBytes;
       this.#snapshotItemCount = itemCount - pages.size + fitted.applicationIds.size;
       this.#visibleApplicationIds = fitted.applicationIds;
       this.#sourcePages = pages;
@@ -378,12 +505,29 @@ export class ThreadEventHub {
     return this.#publishEnvelope(event);
   }
 
+  #publishChangedSummary(event: Extract<NormalizedThreadEvent, { type: "turn_summary_changed" }>): ThreadEventEnvelope {
+    const { turnId, revision } = event.summary;
+    const source = this.#sourceSnapshot!;
+    if (Object.hasOwn(source.turnsById, turnId)) {
+      const previous = source.summariesByTurnId[turnId];
+      assertSummaryRevision(previous, event.summary);
+      if (previous?.revision !== revision) {
+        const summariesByTurnId = { ...source.summariesByTurnId, [turnId]: turnSummaryDescriptor(event.summary) };
+        this.#sourceSnapshot = { ...source, summariesByTurnId };
+        this.#snapshot = source === this.#snapshot ? this.#sourceSnapshot : { ...this.#snapshot!, summariesByTurnId };
+      }
+    }
+    this.#checkpoint = undefined;
+    return this.#publishEnvelope(event);
+  }
+
   /**
    * Validation happens once, before this point. Every subscriber receives the
    * same immutable envelope, and the full-detail frame encoded here for replay
    * accounting is shared with the publication's full-detail subscribers.
    */
   #publishEnvelope(event: NormalizedThreadEvent): ThreadEventEnvelope {
+    this.#recordSummaryCosts(event);
     const envelope: ThreadEventEnvelope = Object.freeze({
       eventId: this.eventIdAt(this.#hub.watermark + 1),
       projectionGeneration: event.generation,
@@ -391,6 +535,31 @@ export class ThreadEventHub {
     });
     const { bytes } = threadEventFrame(envelope, "full");
     return this.#hub.publish(event.type, envelope, { bytes, retain: true }).data;
+  }
+
+  #recordSummaryCosts(event: NormalizedThreadEvent): void {
+    if (event.type === "snapshot") {
+      this.#summaryEntryCosts.clear();
+      this.#summaryReserve = this.#summaryWireGrowth = this.#summaryEntries = 0;
+      for (const id of event.snapshot.orderedTurnIds) this.#recordSummaryCost(id, event.snapshot.summariesByTurnId[id]);
+    } else if (event.type === "history_prepend") {
+      for (const id of event.page.orderedTurnIds) this.#recordSummaryCost(id, event.page.summariesByTurnId[id]);
+    } else if (event.type === "turn_upsert") {
+      this.#recordSummaryCost(event.turn.id, event.summary ?? undefined);
+    } else if (event.type === "turn_summary_changed" && this.#summaryEntryCosts.has(event.summary.turnId)) {
+      this.#recordSummaryCost(event.summary.turnId, this.#snapshot!.summariesByTurnId[event.summary.turnId]);
+    }
+  }
+
+  #recordSummaryCost(id: string, descriptor: TurnSummaryDescriptor | undefined): void {
+    const old = this.#summaryEntryCosts.get(id);
+    if (old === undefined) this.#summaryReserve += turnSummaryReserveBytes([id], this.#summaryEntryCosts.size);
+    const bytes = descriptor ? serializedUtf8Bytes({ [id]: descriptor }) - 2 : 0;
+    const previousCommas = Math.max(0, this.#summaryEntries - 1);
+    this.#summaryEntries += Number(bytes > 0) - Number((old ?? 0) > 0);
+    const commas = Math.max(0, this.#summaryEntries - 1);
+    this.#summaryWireGrowth += bytes - (old ?? 0) + commas - previousCommas;
+    this.#summaryEntryCosts.set(id, bytes);
   }
 
   /** Does not attach a provider or retain an acknowledgement after removal. */
@@ -452,7 +621,7 @@ export class ThreadEventHub {
     lastEventId?: string,
   ): ThreadEventSubscription {
     const subscription: EventSubscription<ThreadEventEnvelope> =
-      this.#hub.subscribe((event) => listener(event.data), lastEventId);
+      this.#hub.subscribe((event) => listener(event.data), lastEventId && this.canReplay(lastEventId) ? lastEventId : undefined);
     return {
       watermark: subscription.watermark,
       replay: subscription.replay.map((event) => event.data),
@@ -473,7 +642,7 @@ export class ThreadEventHub {
 
   /** Captures only already-published state; never reads or publishes provider state. */
   currentCheckpoint(): ThreadCheckpoint | undefined {
-    if (!this.#snapshot || !this.#projectionGeneration) return undefined;
+    if (this.#summaryDirty || !this.#snapshot || !this.#projectionGeneration) return undefined;
     this.#checkpoint ??= threadCheckpointSchema.parse({
       eventId: this.eventIdAt(this.watermark),
       projectionGeneration: this.#projectionGeneration,
@@ -498,11 +667,12 @@ export class ThreadEventHub {
   }
 
   canReplay(lastEventId: string | undefined): boolean {
-    return this.#hub.canReplay(lastEventId);
+    return !this.#summaryDirty && (!this.#replayFloor || (this.sequenceOf(lastEventId ?? "") ?? -1) >= this.#replayFloor) &&
+      this.#hub.canReplay(lastEventId);
   }
 
   replayBytesAfter(lastEventId: string | undefined): number | undefined {
-    return this.#hub.replayBytesAfter(lastEventId);
+    return this.canReplay(lastEventId) ? this.#hub.replayBytesAfter(lastEventId) : undefined;
   }
 
   replayCostExceeds(
@@ -510,7 +680,14 @@ export class ThreadEventHub {
     budget: number,
     cost: (event: ThreadEventEnvelope) => number,
   ): boolean | undefined {
-    return this.#hub.replayCostExceeds(lastEventId, budget, (event) => cost(event.data));
+    return this.canReplay(lastEventId) ? this.#hub.replayCostExceeds(lastEventId, budget, (event) => cost(event.data)) : undefined;
+  }
+}
+
+function assertSummaryRevision(previous: TurnSummaryDescriptor | undefined, next: TurnSummaryDescriptor | undefined): void {
+  if (previous && (!next || next.revision < previous.revision || (next.revision === previous.revision &&
+    (previous.origin !== next.origin || previous.available !== next.available)))) {
+    throw new Error("thread_projection_summary_revision_conflict");
   }
 }
 
@@ -554,10 +731,11 @@ function snapshotFieldByteDelta(
   previousItemCount: number,
   nextItemCount: number,
 ): number {
-  let delta = 0;
+  let delta = event.type === "history_prepend" ? turnSummaryReserveBytes(event.page.orderedTurnIds, previous.orderedTurnIds.length) :
+    event.type === "turn_upsert" && !Object.hasOwn(previous.turnsById, event.turn.id) ? turnSummaryReserveBytes([event.turn.id], previous.orderedTurnIds.length) : 0;
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]) as Set<keyof NormalizedThreadSnapshot>;
   for (const key of keys) {
-    if (previous[key] === next[key]) continue;
+    if (key === "summariesByTurnId" || previous[key] === next[key]) continue;
     if (key === "itemsById" || key === "turnsById" || key === "forksByTurnId") {
       const changedId = event.type === "item_upsert" && key === "itemsById" ? event.item.id :
         event.type === "turn_upsert" && (key === "turnsById" || key === "forksByTurnId") ? event.turn.id : undefined;
@@ -752,6 +930,7 @@ function applyIncremental(
           ...snapshot.orderedTurnIds,
         ],
         turnsById: { ...event.page.turnsById, ...snapshot.turnsById },
+        summariesByTurnId: { ...snapshot.summariesByTurnId, ...event.page.summariesByTurnId },
         forksByTurnId,
         itemsById: { ...event.page.itemsById, ...snapshot.itemsById },
         history: event.page.previousCursor
@@ -784,6 +963,8 @@ function applyIncremental(
           ? snapshot.orderedTurnIds
           : [...snapshot.orderedTurnIds, event.turn.id],
         turnsById: { ...snapshot.turnsById, [event.turn.id]: event.turn },
+        ...(event.summary && event.summary.revision !== snapshot.summariesByTurnId[event.turn.id]?.revision
+          ? { summariesByTurnId: { ...snapshot.summariesByTurnId, [event.turn.id]: event.summary } } : {}),
         forksByTurnId: {
           ...snapshot.forksByTurnId,
           [event.turn.id]: clampTurnFork(event.fork, snapshot.forkSource),

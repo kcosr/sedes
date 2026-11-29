@@ -362,6 +362,7 @@ function makeForkRegistry(
           endedBy: "agent_settled",
         },
       },
+      summariesByTurnId: {},
       forksByTurnId: {
         "turn-1": {
           sourceTurnId: "turn-1",
@@ -435,6 +436,7 @@ function automationRegistry({
       },
       orderedTurnIds: [],
       turnsById: {},
+      summariesByTurnId: {},
       forksByTurnId: {},
       forkSource: {
         selectedCompletedTurn: { available: false },

@@ -1,3 +1,4 @@
+import { turnSummaryReserveBytes } from "../../src/server/conversations/turn-summary-budget.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   NormalizedThreadSnapshot,
@@ -135,6 +136,7 @@ function applicationSnapshot(
         },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: Object.fromEntries(
       state.timeline.orderedTurnIds.map((turnId) => [
         turnId,
@@ -234,7 +236,7 @@ function snapshotNearByteLimit(
     ],
   };
   const target = MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - remainingBytes;
-  const tailLength = target - serializedUtf8Bytes(withEmptyTail);
+  const tailLength = target - serializedUtf8Bytes(withEmptyTail) - turnSummaryReserveBytes(withEmptyTail.orderedTurnIds);
   if (tailLength < 0 || tailLength > 262_144) {
     throw new Error("test_snapshot_padding_invalid");
   }
@@ -267,6 +269,63 @@ function inventory() {
 }
 
 describe("ThreadHistoryService", () => {
+  it("keeps the paging cursor stable across summary revisions", () => {
+    const state = actorState();
+    const snapshot = applicationSnapshot(state);
+    const history = new ThreadHistoryService({ usage: { registerVisibleTurns: vi.fn() }, inventory: inventory() as never });
+    history.bindRuntimes({} as ThreadRuntimeCoordinator);
+    const first = history.window(scope, "thread-1", state, snapshot);
+    expect(first.hasOlder).toBe(true);
+    for (const descriptor of [
+      { available: true as const, origin: "manual" as const, revision: 1 },
+      { available: false as const, origin: null, revision: Number.MAX_SAFE_INTEGER },
+    ]) {
+      expect(history.window(scope, "thread-1", state, { ...snapshot,
+        summariesByTurnId: { "turn-current": descriptor },
+      })).toEqual(first);
+    }
+  });
+
+  it.each([false, true])("fences and enriches the exact seek target (historical %s)", async historical => {
+    const state = actorState();
+    const target = "turn-current";
+    const summary = { available: true as const, origin: "manual" as const, revision: 3 };
+    const turnSummaries = vi.fn(() => ({ [target]: summary }));
+    const service = new ThreadHistoryService({ inventory: inventory() as never, usage: { registerVisibleTurns: vi.fn() }, turnSummaries });
+    const capture = historical ? { ...state, timeline: { ...state.timeline, orderedTurnIds: [], turnsById: {}, itemsById: {} } } : state;
+    const { turnsById, orderedTurnIds, itemsById, forksByTurnId, forkSource } = applicationSnapshot(state);
+    const page = { turnsById, orderedTurnIds, itemsById, forksByTurnId, forkSource, summariesByTurnId: {} };
+    const assertCurrentSummarySource = vi.fn();
+    const actor = { captureSnapshotState: async () => capture, locateTurn: async () => ({ status: "found", page }), assertCurrentSummarySource };
+    service.bindRuntimes({ acquire: async () => ({ actor, hub: {}, release: vi.fn() }) } as unknown as ThreadRuntimeCoordinator);
+    await expect(service.seekTurn(scope, "thread-1", target)).resolves.toMatchObject({ status: "found", page: { summariesByTurnId: { [target]: summary } } });
+    expect(assertCurrentSummarySource).toHaveBeenCalledWith(state.timeline.generation, historical ? page : state.timeline, [target], historical);
+    expect(turnSummaries).toHaveBeenCalledOnce();
+
+    assertCurrentSummarySource.mockImplementationOnce(() => { throw new Error("capture is superseded"); });
+    await expect(service.seekTurn(scope, "thread-1", target)).rejects.toThrow("capture is superseded");
+    expect(turnSummaries).toHaveBeenCalledOnce();
+  });
+
+  it("discards detached lookup evidence if a concurrent prepend admitted the target", async () => {
+    const state = actorState();
+    const source = applicationSnapshot(state);
+    const hub: { sourceSnapshot?: NormalizedThreadSnapshot } = {};
+    const turnSummaries = vi.fn(() => ({}));
+    const service = new ThreadHistoryService({ inventory: inventory() as never, usage: { registerVisibleTurns: vi.fn() }, turnSummaries });
+    const actor = {
+      captureSnapshotState: async () => ({ ...state, timeline: { ...state.timeline, orderedTurnIds: [], turnsById: {}, itemsById: {} } }),
+      locateTurn: async () => {
+        hub.sourceSnapshot = source;
+        return { status: "found", page: source };
+      },
+      assertCurrentSummarySource: vi.fn(),
+    };
+    service.bindRuntimes({ acquire: async () => ({ actor, hub, release: vi.fn() }) } as unknown as ThreadRuntimeCoordinator);
+    await expect(service.seekTurn(scope, "thread-1", "turn-current")).rejects.toMatchObject({ code: "runtime_unavailable", retryable: true });
+    expect(turnSummaries).not.toHaveBeenCalled();
+  });
+
   it("seeks a normalized source turn beyond the live window after restart", async () => {
     const targetTurnId = "turn-target-beyond-1000";
     const makeRuntime = () => {
@@ -1092,6 +1151,7 @@ describe("ThreadHistoryService", () => {
         serializedUtf8Bytes(value) - 2;
       return (
         serializedUtf8Bytes(current) +
+        turnSummaryReserveBytes([...current.orderedTurnIds, ...page.orderedTurnIds]) +
         collectionBytes(page.orderedTurnIds) +
         1 +
         collectionBytes(page.turnsById) +

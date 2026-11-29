@@ -13,7 +13,8 @@ vi.mock("./ActivityGroup.js", async (importOriginal) => {
     },
   };
 });
-import type { TurnSummaryState } from "../../../shared/protocol/turn-summaries.js";
+import type { ReadTurnSummaryBodiesRequest, ReadTurnSummaryBodiesResult, TurnSummaryDescriptor } from "../../../shared/protocol/turn-summaries.js";
+import { ThreadTurnSummaries } from "../../stores/ThreadTurnSummaries.js";
 import { defaultNotificationDelivery, type NotificationSettings } from "../../../shared/protocol/notification.js";
 import type { ApiClient } from "../../api/ApiClient.js";
 import { NotificationSettingsStore } from "../../stores/NotificationSettingsStore.js";
@@ -84,12 +85,25 @@ class FakeTranscriptStore {
   retryServerSubmissionContent = vi.fn();
   setTurnBookmarked = vi.fn(async () => undefined);
   refreshTurnBookmarkPreview = vi.fn(async () => undefined);
-  seekHistoryTurn = vi.fn(
+  fetchHistoryTurn = vi.fn(
     async (targetTurnId: string): Promise<ThreadHistorySeekResult> => ({
       status: "not_found",
       targetTurnId,
     }),
   );
+  readonly fetchBodies = vi.fn(async (turns: ReadTurnSummaryBodiesRequest["turns"]): Promise<ReadTurnSummaryBodiesResult> => ({
+    results: turns.map(({turnId, revision}) => ({status: "found", turnId, revision, text: `Summary revision ${revision}`})),
+  }));
+  readonly summaries = new ThreadTurnSummaries(() => this.#state.snapshot, this.fetchBodies);
+
+  async seekHistoryTurn(id: string): Promise<ThreadHistorySeekResult> {
+    const epoch = this.summaries.continuityEpoch;
+    const result = await this.fetchHistoryTurn(id);
+    if (result.status === "found" && this.summaries.continuityEpoch === epoch) {
+      this.summaries.acceptSeek(id, result.page.summariesByTurnId[id]);
+    }
+    return result;
+  }
   loadComposerAttachmentContent = vi.fn(
     async (_attachmentId: string, _signal?: AbortSignal) => new Blob(),
   );
@@ -104,6 +118,7 @@ class FakeTranscriptStore {
     ],
   ) {
     this.#historyPages = [...historyPages];
+    this.summaries.setAuthority(true);
     this.#state = {
       status: "ready",
       connection: "connected",
@@ -190,6 +205,7 @@ class FakeTranscriptStore {
     authoritative: boolean,
   ): void {
     this.#state = { ...this.#state, connection, authoritative };
+    this.summaries.setAuthority(authoritative && connection === "connected");
     for (const listener of this.#listeners) listener();
   }
 
@@ -339,22 +355,31 @@ afterEach(() => {
 });
 
 describe("turn summary presentation", () => {
-  async function display(defaultReplyView: "full" | "summary", existing?: TurnSummaryState,
-    read?: (state: TurnSummaryState) => Promise<TurnSummaryState & { text: string }>) {
+  async function display(defaultReplyView: "full" | "summary", existing?: TurnSummaryDescriptor,
+    bodyText = (revision: number) => `Summary revision ${revision}`,
+    read?: (turns: ReadTurnSummaryBodiesRequest["turns"]) => Promise<ReadTurnSummaryBodiesResult>,
+    visibleIds = ["turn-2"]) {
     const turnId = "turn-2";
-    let state: TurnSummaryState = existing ?? { turnId, revision: 0, origin: null, available: false };
-    let receive: ((update?: TurnSummaryState) => void) | undefined;
+    let intersect: (value: boolean) => void = () => {};
     vi.stubGlobal("IntersectionObserver", class {
       constructor(readonly callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) {}
-      observe(target: Element) { this.callback([{ target, isIntersecting: target.getAttribute("data-turn-id") === turnId }]); }
+      observe(target: Element) {
+        const id = target.getAttribute("data-turn-id")!;
+        const chosen = visibleIds.includes(id);
+        if (id === turnId) intersect = value => this.callback([{ target, isIntersecting: value }]);
+        this.callback([{ target, isIntersecting: chosen }]);
+      }
+      unobserve() {}
       disconnect() {}
     });
-    const store = Object.assign(new FakeTranscriptStore(makeSnapshot(["turn-1", turnId], false)), {
-      threadId: "source", getTurnSummaries: vi.fn(async () => ({ summaries: [state] })),
-      getTurnSummaryText: vi.fn(async () => read ? read(state) : { ...state, text: `Summary revision ${state.revision}` }),
-      subscribeTurnSummaries: (listener: typeof receive) => { receive = listener; return () => { receive = undefined; }; },
-      notifyTurn: vi.fn(async () => ({ deliveryMode: "queue" })),
+    const snapshot = makeSnapshot([...new Set(["turn-1", turnId, ...visibleIds])], false);
+    if (existing) snapshot.summariesByTurnId = Object.fromEntries(snapshot.orderedTurnIds.map(id => [id, existing]));
+    const store = Object.assign(new FakeTranscriptStore(snapshot), {
+      threadId: "source", notifyTurn: vi.fn(async () => ({ deliveryMode: "queue" })),
     });
+    store.fetchBodies.mockImplementation(read ?? (async turns => ({
+      results: turns.map(({turnId, revision}) => ({ status: "found", turnId, revision, text: bodyText(revision) })),
+    })));
     const settings: NotificationSettings = { enabled: false, silenced: true, revision: 1, defaultReplyView,
       recipientThreadId: "recipient", allowRecipientVoice: false, scriptPath: "", arguments: [], timeoutSeconds: 30,
       assistantResultPhases: [], delivery: defaultNotificationDelivery() };
@@ -366,18 +391,74 @@ describe("turn summary presentation", () => {
     const content = (open: boolean) => <TurnPresentationSettingsProvider store={config}><ChatViewVisibilityContext.Provider value={open}>
       <Transcript store={store as unknown as ThreadClientStore}/></ChatViewVisibilityContext.Provider></TurnPresentationSettingsProvider>;
     const view = render(content(true));
-    await waitFor(() => expect(store.getTurnSummaries).toHaveBeenCalledWith([turnId], expect.any(AbortSignal)));
+    Object.defineProperty(view.container.querySelector(".message-viewport")!, "scrollTo", { configurable: true, value: vi.fn() });
     const row = within(document.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`)!);
-    return { row, store, setOpen: (open: boolean) => view.rerender(content(open)), publish: (revision: number, origin: "manual" | "automatic", available = true) => act(() => {
-      state = { turnId, revision, origin, available }; receive!(state);
-    }) };
+    return { row, store, setOpen: (open: boolean) => view.rerender(content(open)), setVisible: (visible: boolean) => act(() => intersect(visible)),
+      publish: (revision: number, origin: "manual" | "automatic", available = true, live = true) => act(() => {
+        const current = store.getSnapshot().snapshot!;
+        if ((current.summariesByTurnId[turnId]?.revision ?? 0) > revision) return;
+        const summary: TurnSummaryDescriptor = { revision, available, origin };
+        store.replaceSnapshot({ ...current, summariesByTurnId: { ...current.summariesByTurnId, [turnId]: summary } });
+        store.summaries.acceptChange(available ? { turnId, revision, origin, available, text: bodyText(revision) } :
+          { turnId, revision, origin, available }, live);
+      }) };
   }
+  it.each(["full", "summary"] as const)("requests historical text only for visible Summary rows with %s selected", async defaultReplyView => {
+    const ids = Array.from({length: 10}, (_, index) => `turn-${index + 2}`);
+    const {row, store, setOpen} = await display(defaultReplyView, {revision: 1, origin: "manual", available: true},
+      undefined, undefined, ids);
+    if (defaultReplyView === "summary") {
+      await row.findByText("Summary revision 1");
+      expect(store.fetchBodies).toHaveBeenCalledTimes(1);
+      expect(store.fetchBodies.mock.calls[0]![0]).toEqual(ids.map(turnId => ({ turnId, revision: 1 })));
+      setOpen(false);
+      setOpen(true);
+      await row.findByText("Summary revision 1");
+      expect(store.fetchBodies).toHaveBeenCalledTimes(1);
+    } else {
+      await row.findByRole("button", { name: "Show summary" });
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(store.fetchBodies).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps mounted summaries on scroll and uses a pushed revision for a displayed offscreen row", async () => {
+    const {row, store, setVisible, publish} = await display("summary", {revision: 1, origin: "automatic", available: true});
+    const text = await row.findByText("Summary revision 1");
+    setVisible(false);
+    expect(text).toBeInTheDocument();
+    publish(2, "automatic");
+    await row.findByText("Summary revision 2");
+    setVisible(true);
+    expect(row.getByText("Summary revision 2")).toBeVisible();
+    expect(store.fetchBodies).toHaveBeenCalledOnce();
+  });
+
+  it("retains the displayed version until replay is authoritative and preserves Full on a replayed manual publication", async () => {
+    const {row, store, publish} = await display("summary");
+    act(() => store.replaceConnection("reconnecting", false));
+    publish(1, "manual", true, false);
+    expect(row.queryByRole("button", {name: "Show summary"})).toBeNull();
+    act(() => store.replaceConnection("connected", true));
+    const toggle = await row.findByRole("button", {name: "Show summary"});
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    fireEvent.click(toggle);
+    await row.findByText("Summary revision 1");
+    act(() => store.replaceConnection("reconnecting", false));
+    publish(2, "manual", false, false);
+    expect(row.getByText("Summary revision 1")).toBeVisible();
+    expect(toggle).toBeDisabled();
+    act(() => store.replaceConnection("connected", true));
+    await row.findByText("Message for turn-2");
+    expect(row.queryByRole("button", {name: "Show summary"})).toBeNull();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+  });
   it("highlights questions in the exact displayed plain text and follows summary revisions and the highlight setting", async () => {
     setHighlightQuestions(true);
     const text = "Record **literal** [link](https://example.test).\n\n  Ship <b>today</b>?  \nCheck logs？\n\n";
     const next = "New result.\n\nPublish now?";
-    const { row, publish } = await display("full", { turnId: "turn-2", revision: 1, origin: "manual", available: true },
-      async state => ({ ...state, text: state.revision === 1 ? text : next }));
+    const { row, publish } = await display("full", { revision: 1, origin: "manual", available: true },
+      revision => revision === 1 ? text : next);
     const toggle = await row.findByRole("button", { name: "Show summary" });
     fireEvent.click(toggle);
     const summary = await row.findByLabelText("Turn summary");
@@ -401,7 +482,7 @@ describe("turn summary presentation", () => {
 
   it("renders the published summary when the source turn has no assistant item", async () => {
     setHighlightQuestions(true);
-    const { row, store, publish } = await display("summary", undefined, async state => ({ ...state, text: "Retry?" }));
+    const { row, store, publish } = await display("summary", undefined, () => "Retry?");
     const snapshot = store.getSnapshot().snapshot!;
     const turn = snapshot.turnsById["turn-2"]!;
     act(() => store.replaceSnapshot({ ...snapshot, turnsById: { ...snapshot.turnsById, [turn.id]: { ...turn, orderedItemIds: [] } } }));
@@ -438,7 +519,7 @@ describe("turn summary presentation", () => {
     publish(1, "manual");
     const toggle = await row.findByRole("button", { name: "Show summary" });
     expect(row.getByText("Message for turn-2")).toBeVisible();
-    expect(store.getTurnSummaryText).not.toHaveBeenCalled();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
     toggle.focus();
     fireEvent.click(toggle);
     await row.findByText("Summary revision 1");
@@ -447,7 +528,7 @@ describe("turn summary presentation", () => {
     await row.findByText("Message for turn-2");
     publish(2, "automatic");
     expect(toggle).toHaveAccessibleName("Show summary");
-    expect(store.getTurnSummaryText).toHaveBeenCalledTimes(1);
+    expect(store.fetchBodies).not.toHaveBeenCalled();
   });
   it("shows automatic publications with the summary default, rejects stale updates and returns to Full on clear", async () => {
     const { row, publish } = await display("summary");
@@ -459,43 +540,69 @@ describe("turn summary presentation", () => {
     await row.findByText("Message for turn-2");
     expect(row.queryByRole("button", { name: "Show summary" })).toBeNull();
   });
-  it("uses the displayed Full view for toggle taps while a live summary read is pending", async () => {
+  it("releases the opening cover on a failed body read and retries only on demand", async () => {
+    const read = vi.fn<(turns: ReadTurnSummaryBodiesRequest["turns"]) => Promise<ReadTurnSummaryBodiesResult>>()
+      .mockRejectedValueOnce(new Error("Summary temporarily unavailable"))
+      .mockResolvedValue({ results: [{ turnId: "turn-2", revision: 1, status: "found", text: "Recovered summary" }] });
+    const { row } = await display("summary", { revision: 1, available: true, origin: "automatic" }, undefined, read);
+    const retry = await row.findByRole("button", { name: "Retry summary" });
+    expect(row.getByText("Message for turn-2").closest("[data-turn-id]")).not.toHaveAttribute("data-summary-hydrating");
+    expect(read).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    expect(await row.findByText("Recovered summary")).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies the saved default when a streaming turn settles with an already published manual summary", async () => {
     const { row, store, publish } = await display("summary");
-    let release!: (value: TurnSummaryState & { text: string }) => void;
-    store.getTurnSummaryText.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-    publish(1, "automatic");
-    await waitFor(() => expect(store.getTurnSummaryText).toHaveBeenCalledOnce());
+    const initial = store.getSnapshot().snapshot!;
+    const turn = initial.turnsById["turn-2"]!;
+    act(() => store.replaceSnapshot({ ...initial, turnsById: { ...initial.turnsById, [turn.id]: { ...turn, status: "in_progress" } } }));
+    publish(1, "manual");
+    expect(row.queryByRole("button", { name: "Show summary" })).toBeNull();
+    expect(row.queryByText("Summary revision 1")).toBeNull();
+    const current = store.getSnapshot().snapshot!;
+    act(() => store.replaceSnapshot({ ...current, turnsById: { ...current.turnsById, [turn.id]: turn } }));
+    expect(await row.findByText("Summary revision 1")).toBeVisible();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+  });
+
+  it("uses the displayed Full view for toggle taps while a historical body is pending", async () => {
+    let release!: (value: ReadTurnSummaryBodiesResult) => void;
+    const { row, store } = await display("summary", { revision: 1, origin: "automatic", available: true },
+      undefined, () => new Promise(resolve => { release = resolve; }));
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
     const toggle = row.getByRole("button", { name: "Show summary" });
     fireEvent.click(toggle);
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(row.getByText("Message for turn-2")).toBeVisible();
-    await act(async () => release({ turnId: "turn-2", revision: 1, origin: "automatic", available: true, text: "Current summary" }));
+    await act(async () => release({ results: [{ status: "found", turnId: "turn-2", revision: 1, text: "Current summary" }] }));
     await row.findByText("Current summary");
-    expect(store.getTurnSummaryText).toHaveBeenCalledOnce();
+    expect(store.fetchBodies).toHaveBeenCalledOnce();
     expect(toggle).toHaveAttribute("aria-pressed", "true");
   });
 
   it("keeps existing replies covered until the saved view resolves on first opening and reopening, without a fade", async () => {
-    let resolveRead!: (value: TurnSummaryState & { text: string }) => void;
-    const state: TurnSummaryState = { turnId: "turn-2", revision: 4, origin: "automatic", available: true };
+    let resolveRead!: (value: ReadTurnSummaryBodiesResult) => void;
+    const state: TurnSummaryDescriptor = { revision: 4, origin: "automatic", available: true };
     const animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }));
     const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
     Object.defineProperty(HTMLElement.prototype, "animate", { value: animate, configurable: true });
     try {
-      const { row, store, setOpen } = await display("summary", state, () => new Promise(resolve => { resolveRead = resolve; }));
+      const { row, store, setOpen } = await display("summary", state, undefined, () => new Promise(resolve => { resolveRead = resolve; }));
       const section = document.querySelector('[data-turn-id="turn-2"]')!;
-      Object.defineProperty(section.closest(".message-viewport")!, "scrollTo", { configurable: true, value: vi.fn() });
-      for (const call of [1, 2]) {
-        await waitFor(() => expect(store.getTurnSummaryText).toHaveBeenCalledTimes(call));
-        expect(section).toHaveAttribute("data-summary-hydrating");
-        expect(row.queryByRole("button", { name: "Copy response" })).toBeNull();
-        await act(async () => resolveRead({ ...state, text: "Opened summary" }));
-        await row.findByText("Opened summary");
-        expect(section).not.toHaveAttribute("data-summary-hydrating");
-        expect(animate).not.toHaveBeenCalled();
-        if (call === 1) { setOpen(false); setOpen(true); }
-      }
+      await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
+      expect(section).toHaveAttribute("data-summary-hydrating");
+      expect(row.queryByRole("button", { name: "Copy response" })).toBeNull();
+      await act(async () => resolveRead({ results: [{ status: "found", turnId: "turn-2", revision: 4, text: "Opened summary" }] }));
+      await row.findByText("Opened summary");
+      setOpen(false);
+      setOpen(true);
+      await row.findByText("Opened summary");
+      expect(section).not.toHaveAttribute("data-summary-hydrating");
+      expect(animate).not.toHaveBeenCalled();
+      expect(store.fetchBodies).toHaveBeenCalledOnce();
     } finally {
       if (previous) Object.defineProperty(HTMLElement.prototype, "animate", previous);
       else Reflect.deleteProperty(HTMLElement.prototype, "animate");
@@ -528,18 +635,17 @@ describe("turn summary presentation", () => {
   });
 
   it("ignores a delayed text read after a newer revision clears the summary", async () => {
-    const { row, store, publish } = await display("summary");
-    let release!: (value: TurnSummaryState & { text: string }) => void;
-    store.getTurnSummaryText.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-    publish(1, "automatic");
-    await waitFor(() => expect(store.getTurnSummaryText).toHaveBeenCalled());
+    let release!: (value: ReadTurnSummaryBodiesResult) => void;
+    const { row, store, publish } = await display("summary", { revision: 1, available: true, origin: "automatic" },
+      undefined, () => new Promise(resolve => { release = resolve; }));
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
     publish(2, "manual", false);
-    await act(async () => { release({ turnId: "turn-2", revision: 1, origin: "automatic", available: true, text: "Retired summary" }); });
+    await act(async () => release({ results: [{ status: "found", turnId: "turn-2", revision: 1, text: "Retired summary" }] }));
     expect(row.queryByText("Retired summary")).toBeNull();
     expect(row.getByText("Message for turn-2")).toBeVisible();
   });
   it("opens a previously summarized turn in the saved default even when the original send was manual", async () => {
-    const { row } = await display("summary", { turnId: "turn-2", revision: 5, origin: "manual", available: true });
+    const { row } = await display("summary", { revision: 5, origin: "manual", available: true });
     await row.findByText("Summary revision 5");
     expect(row.getByRole("button", { name: "Show full reply" })).toBeVisible();
   });
@@ -579,7 +685,7 @@ describe("Transcript history positioning", () => {
     const page = historyPage(["turn-1"]);
     page.itemsById["turn-1-message"] = asyncQuestionItem("turn-1");
     const fake = new FakeTranscriptStore(snapshot);
-    fake.seekHistoryTurn.mockResolvedValueOnce({
+    fake.fetchHistoryTurn.mockResolvedValueOnce({
       status: "found",
       targetTurnId: "turn-1",
       page,
@@ -614,7 +720,7 @@ describe("Transcript history positioning", () => {
       screen.getByTestId("question-transcript-disclosure"),
     ).toHaveTextContent("Which region?");
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(fake.seekHistoryTurn).not.toHaveBeenCalled();
+    expect(fake.fetchHistoryTurn).not.toHaveBeenCalled();
   });
 
   it("keeps a newer live question active after an earlier optimistic user row", () => {
@@ -745,7 +851,7 @@ describe("Transcript history positioning", () => {
       found = transcript.current!.seekTurn("turn-missing");
     });
     expect(found).toBe(false);
-    expect(fake.seekHistoryTurn).not.toHaveBeenCalled();
+    expect(fake.fetchHistoryTurn).not.toHaveBeenCalled();
   });
 
   it.each(["text", "activity", "failure", "empty"] as const)("seeks the response %s rather than the user prompt", (kind) => {
@@ -895,7 +1001,7 @@ describe("Transcript history positioning", () => {
     page.itemsById["turn-1-message"] = { id: "turn-1-message", turnId: "turn-1", revision: 1, kind: "user_message", status: "completed", content: [{ kind: "text", text: { text: "Question" } }] };
     page.itemsById.reply = { id: "reply", turnId: "turn-1", revision: 1, kind: "assistant_message", status: "completed", markdown: { text: "Response" } };
     page.turnsById["turn-1"]!.orderedItemIds = ["turn-1-message", "reply"];
-    fake.seekHistoryTurn.mockResolvedValueOnce({ status: "found", targetTurnId: "turn-1", page });
+    fake.fetchHistoryTurn.mockResolvedValueOnce({ status: "found", targetTurnId: "turn-1", page });
     render(<Transcript store={fake as unknown as ThreadClientStore} focusTurnId="turn-1" focusResponse />);
     await waitFor(() => expect(document.querySelector('[data-item-id="reply"]')).toBeInTheDocument());
     const viewport = screen.getByRole("region", { name: "Messages" });
@@ -910,7 +1016,7 @@ describe("Transcript history positioning", () => {
     act(flushFrames);
     expect(viewport.scrollTop).toBe(184);
     expect(document.querySelector('[data-turn-id="turn-1"]')).toHaveFocus();
-    expect(fake.seekHistoryTurn).toHaveBeenCalledExactlyOnceWith("turn-1");
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledExactlyOnceWith("turn-1");
   });
 
   it.each([
@@ -1967,10 +2073,10 @@ describe("Transcript history positioning", () => {
 
   it("loads older history to seek and highlight a normalized source turn", async () => {
     const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
-    fake.seekHistoryTurn.mockResolvedValueOnce({
+    fake.fetchHistoryTurn.mockResolvedValueOnce({
       status: "found",
       targetTurnId: "turn-1",
-      page: historyPage(["turn-1", "turn-2"]),
+      page: historyPage(["turn-1"]),
     });
 
     const onReturnToLive = vi.fn();
@@ -1987,7 +2093,7 @@ describe("Transcript history positioning", () => {
         "source-turn-highlight",
       );
     });
-    expect(fake.seekHistoryTurn).toHaveBeenCalledOnce();
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledOnce();
     expect(fake.loadOlderHistory).not.toHaveBeenCalled();
     expect(document.querySelector('[data-turn-id="turn-1"]')).toHaveAttribute(
       "aria-label",
@@ -1997,11 +2103,54 @@ describe("Transcript history positioning", () => {
     expect(onReturnToLive).toHaveBeenCalledOnce();
   });
 
+  it("refreshes an out-of-window turn once per continuity loss, preserving its page across a failed refresh", async () => {
+    const base = makeSnapshot(["turn-3"], true);
+    const fake = new FakeTranscriptStore(base);
+    const found = { status: "found" as const, targetTurnId: "turn-1", page: historyPage(["turn-1"]) };
+    fake.fetchHistoryTurn.mockResolvedValueOnce(found).mockRejectedValueOnce(new Error("Seek unavailable")).mockResolvedValueOnce(found);
+    render(<Transcript store={fake as unknown as ThreadClientStore} focusTurnId="turn-1" />);
+    await screen.findByText("Viewing a selected completed turn.");
+    act(() => fake.replaceSnapshot({ ...base }));
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledOnce();
+    act(() => { fake.replaceConnection("reconnecting", false); fake.summaries.resetContinuity(); });
+    expect(screen.getByText("Message for turn-1")).toBeVisible();
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledOnce();
+    act(() => fake.replaceConnection("connected", true));
+    await screen.findByRole("alert");
+    expect(screen.getByText("Message for turn-1")).toBeVisible();
+    act(() => fake.replaceSnapshot({ ...base }));
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", {name: "Retry selected turn lookup"}));
+    await screen.findByText("Viewing a selected completed turn.");
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores the prior lookup after closing and reopening the same selected turn", async () => {
+    const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
+    let rejectFirst!: (reason: Error) => void;
+    let resolveSecond!: (value: ThreadHistorySeekResult) => void;
+    fake.fetchHistoryTurn
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    const content = (open: boolean) => <ChatViewVisibilityContext.Provider value={open}>
+      <Transcript store={fake as unknown as ThreadClientStore} focusTurnId="turn-1" />
+    </ChatViewVisibilityContext.Provider>;
+    const view = render(content(true));
+    Object.defineProperty(view.container.querySelector(".message-viewport")!, "scrollTo", { configurable: true, value: vi.fn() });
+    view.rerender(content(false));
+    view.rerender(content(true));
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledTimes(2);
+    await act(async () => rejectFirst(new Error("Retired lookup")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => resolveSecond({ status: "found", targetTurnId: "turn-1", page: historyPage(["turn-1"]) }));
+    expect(await screen.findByText("Viewing a selected completed turn.")).toBeVisible();
+  });
+
   it("invalidates a resolved source page and reloads it for a new activity projection", async () => {
     const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
     const detailedPage = activityHistoryPage("reasoning", "full detail");
     const summaryPage = activityHistoryPage("activity_summary");
-    fake.seekHistoryTurn
+    fake.fetchHistoryTurn
       .mockResolvedValueOnce({
         status: "found",
         targetTurnId: "turn-1",
@@ -2031,7 +2180,7 @@ describe("Transcript history positioning", () => {
       fake.replaceProjection("summary", makeSnapshot(["turn-3"], true)),
     );
 
-    await waitFor(() => expect(fake.seekHistoryTurn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fake.fetchHistoryTurn).toHaveBeenCalledTimes(2));
     await waitFor(() =>
       expect(
         document.querySelector('[data-activity-detail="summary"]'),
@@ -2043,7 +2192,7 @@ describe("Transcript history positioning", () => {
   it("ignores an in-flight source page from the prior activity projection", async () => {
     const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
     let resolveDetailed!: (result: ThreadHistorySeekResult) => void;
-    fake.seekHistoryTurn
+    fake.fetchHistoryTurn
       .mockImplementationOnce(
         () =>
           new Promise<ThreadHistorySeekResult>((resolve) => {
@@ -2061,13 +2210,13 @@ describe("Transcript history positioning", () => {
         focusTurnId="turn-1"
       />,
     );
-    await waitFor(() => expect(fake.seekHistoryTurn).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fake.fetchHistoryTurn).toHaveBeenCalledOnce());
 
     act(() => fake.replaceProjection("summary"));
     act(() =>
       fake.replaceProjection("summary", makeSnapshot(["turn-3"], true)),
     );
-    await waitFor(() => expect(fake.seekHistoryTurn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(fake.fetchHistoryTurn).toHaveBeenCalledTimes(2));
     act(() =>
       resolveDetailed({
         status: "found",
@@ -2086,13 +2235,13 @@ describe("Transcript history positioning", () => {
 
   it("forks a completed turn using the capability from a seek-only history page", async () => {
     const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
-    const page = historyPage(["turn-1", "turn-2"]);
+    const page = historyPage(["turn-1"]);
     page.forksByTurnId["turn-1"] = {
       sourceTurnId: "turn-1",
       expectedTurnRevision: 11,
       available: true,
     };
-    fake.seekHistoryTurn.mockResolvedValueOnce({
+    fake.fetchHistoryTurn.mockResolvedValueOnce({
       status: "found",
       targetTurnId: "turn-1",
       page,
@@ -2135,12 +2284,12 @@ describe("Transcript history positioning", () => {
         "The selected turn is outside the available conversation history.",
       ),
     ).toBeInTheDocument();
-    expect(fake.seekHistoryTurn).toHaveBeenCalledOnce();
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledOnce();
   });
 
   it("reports a bounded or unsupported source lookup truthfully", async () => {
     const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
-    fake.seekHistoryTurn.mockResolvedValueOnce({
+    fake.fetchHistoryTurn.mockResolvedValueOnce({
       status: "unavailable",
       targetTurnId: "turn-deep",
       reason: {
@@ -2168,7 +2317,7 @@ describe("Transcript history positioning", () => {
 
   it("holds a failed source lookup until an explicit retry", async () => {
     const fake = new FakeTranscriptStore(makeSnapshot(["turn-3"], true));
-    fake.seekHistoryTurn
+    fake.fetchHistoryTurn
       .mockRejectedValueOnce(new Error("history unavailable"))
       .mockResolvedValueOnce({
         status: "found",
@@ -2188,7 +2337,7 @@ describe("Transcript history positioning", () => {
     );
     fake.replaceSnapshot(makeSnapshot(["turn-3"], true));
     await act(async () => undefined);
-    expect(fake.seekHistoryTurn).toHaveBeenCalledOnce();
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledOnce();
     fireEvent.click(
       screen.getByRole("button", { name: "Retry selected turn lookup" }),
     );
@@ -2197,7 +2346,7 @@ describe("Transcript history positioning", () => {
         "source-turn-highlight",
       );
     });
-    expect(fake.seekHistoryTurn).toHaveBeenCalledTimes(2);
+    expect(fake.fetchHistoryTurn).toHaveBeenCalledTimes(2);
   });
 
   it("does not refocus a resolved source turn after later snapshots", async () => {
@@ -5262,6 +5411,7 @@ function makeSnapshot(
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: Object.fromEntries(
       orderedTurnIds.map((turnId) => [
         turnId,
@@ -5396,6 +5546,7 @@ function historyPage(turnIds: string[]): HistoryPage {
     orderedTurnIds: snapshot.orderedTurnIds,
     turnsById: snapshot.turnsById,
     forkSource: snapshot.forkSource,
+    summariesByTurnId: snapshot.summariesByTurnId,
     forksByTurnId: snapshot.forksByTurnId,
     itemsById: snapshot.itemsById,
   };

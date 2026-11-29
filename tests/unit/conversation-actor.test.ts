@@ -651,6 +651,27 @@ describe("passive archived history", () => {
     historical.release(); restored.release(); await manager.close();
   });
 
+  it("fences summary reconciliation against changed native messages, newly resident history, and retired actors", async () => {
+    const { manager, input } = historyFixture();
+    const acquired = await manager.acquire(input);
+    const { actor } = acquired;
+    try {
+      const { timeline } = await actor.captureSnapshotState();
+      const ids = [projectedTurnId];
+      const itemId = timeline.turnsById[projectedTurnId]!.orderedItemIds[0]!;
+      const item = timeline.itemsById[itemId]!;
+      const stale = { ...timeline, itemsById: { ...timeline.itemsById, [itemId]: { ...item, revision: item.revision + 1 } } };
+      expect(() => actor.assertCurrentSummarySource(timeline.generation, timeline, ids)).not.toThrow();
+      expect(() => actor.assertCurrentSummarySource(timeline.generation, stale, ids)).toThrow(/source reply changed/);
+      expect(() => actor.assertCurrentSummarySource(timeline.generation, { ...timeline }, ids, true)).toThrow(/source reply changed/);
+      expect(() => actor.assertCurrentSummarySource("replaced", timeline, ids)).toThrow(/conversation changed/);
+      const restored = await manager.acquire({ ...input, access: "execution" });
+      try {
+        expect(() => actor.assertCurrentSummarySource(timeline.generation, timeline, ids)).toThrow(/conversation changed/);
+      } finally { restored.release(); }
+    } finally { acquired.release(); await manager.close(); }
+  });
+
   it.each(["history", "locateTurn"] as const)("replaces a failed passive reader on the next acquire after %s invalidation", async (operation) => {
     const current = historyFixture();
     const coordinator = new ThreadRuntimeCoordinator({

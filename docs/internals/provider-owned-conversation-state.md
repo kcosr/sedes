@@ -51,6 +51,8 @@ both required for complete recovery; neither substitutes for the other.
 
 A published summary belongs to the principal, application thread and durable turn. It is a display and speech overlay. The provider keeps the original messages. A newer admitted summary delivery can replace the text or clear it with `use_original`. An automatic decision to use the original can publish the source reply for playback. The summary row keeps only the decision metadata. Removing the source thread removes its summaries.
 
+Thread snapshots, checkpoints and history pages include the available or cleared revision of each recorded turn summary. Clears carry a positive revision so delayed reads cannot restore the old text. Connected viewers receive new summary text directly in the source thread's stream. Historical text is read from SQLite for the visible revisions selected for display, in batches of up to twelve. These reads work on archived threads and use the same tenant, principal and source-thread authorization as other thread reads. Script and voice delivery follow their own notification settings.
+
 ## Why Sedes uses this model
 
 ### One durable transcript authority

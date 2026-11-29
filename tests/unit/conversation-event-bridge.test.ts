@@ -82,6 +82,7 @@ function snapshot(
   return {
     executionWorkspace: { kind: "direct" },
     forkSource: unavailableForkSource(forkUnavailableReason),
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "thread-1",
@@ -335,6 +336,7 @@ describe("ConversationEventBridge", () => {
                     orderedTurnIds: _orderedTurnIds,
                     turnsById: _turnsById,
                     itemsById: _itemsById,
+                    summariesByTurnId: _summariesByTurnId,
                     forksByTurnId: _forksByTurnId,
                     history: _history,
                     runState: _runState,
@@ -915,6 +917,7 @@ describe("ConversationEventBridge", () => {
       orderedTurnIds: _orderedTurnIds,
       turnsById: _turnsById,
       itemsById: _itemsById,
+      summariesByTurnId: _summariesByTurnId,
       forksByTurnId: _forksByTurnId,
       history: _history,
       runState: _runState,

@@ -287,6 +287,7 @@ function historyPage(
             unavailableReason: { text: "No branching" },
           },
         },
+    summariesByTurnId: {},
     forksByTurnId: Object.fromEntries(
       turns.map((value) => [
         value.id,

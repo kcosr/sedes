@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 vi.mock("./thread/TurnUsageAction.js", () => ({ TurnUsageAction: () => null }));
+import { ThreadTurnSummaries } from "../stores/ThreadTurnSummaries.js";
 import { UsageQueryCache } from "../stores/UsageQueryCache.js";
 import { OperationOverlayHost } from "../operations/OperationOverlay.js";
 import { getBlockingOperation } from "../operations/blocking-operation.js";
@@ -1891,6 +1892,7 @@ function fixture(
   let activityDetail: ActivityDetailMode = "full";
   let projectionViewportAnchor: ThreadProjectionViewportAnchor | undefined;
   const threadStore = {
+    summaries: new ThreadTurnSummaries(() => threadState.snapshot, vi.fn()),
     threadId: snapshot.thread.id,
     seekHistoryTurn: vi.fn(async () => ({ status: "not_found" as const })),
     acceptNativeVoiceSubmission: vi.fn(),
@@ -2129,6 +2131,7 @@ function makeSnapshot(
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "thread-1",

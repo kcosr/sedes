@@ -1,3 +1,4 @@
+import { turnSummaryDescriptor, type TurnSummaryDescriptor } from "../../shared/protocol/turn-summaries.js";
 import {
   MAXIMUM_NORMALIZED_TIMELINE_ITEMS,
   MAXIMUM_NORMALIZED_TIMELINE_TURNS,
@@ -72,6 +73,7 @@ export class NormalizedThreadStore {
   #recovery: "current" | "catching_up" | "replacement_required" =
     "replacement_required";
   #snapshotBytes = 0;
+  #summaryCount = 0;
   #capabilityThreadRevision = 0;
   #capabilityRunState?: NormalizedThreadSnapshot["runState"];
   #checkpointHandshake = false;
@@ -325,6 +327,7 @@ export class NormalizedThreadStore {
       this.#replayCursor = envelope.eventId;
       this.#recovery = this.#checkpointHandshake ? "catching_up" : "current";
       this.#snapshotBytes = serializedUtf8Bytes(envelope.event.snapshot);
+      this.#summaryCount = Object.keys(envelope.event.snapshot.summariesByTurnId).length;
       if (!sameGeneration || !sameCapabilityRevision) {
         this.#capabilityThreadRevision = envelope.event.snapshot.thread.threadRevision;
         this.#capabilityRunState = envelope.event.snapshot.capabilities.runState;
@@ -416,6 +419,7 @@ export class NormalizedThreadStore {
     this.#replayCursor = checkpoint.eventId;
     this.#recovery = "catching_up";
     this.#snapshotBytes = serializedUtf8Bytes(checkpoint.snapshot);
+    this.#summaryCount = Object.keys(checkpoint.snapshot.summariesByTurnId).length;
     this.#capabilityThreadRevision = checkpoint.capabilityThreadRevision;
     this.#capabilityRunState = checkpoint.capabilityRunState;
     this.#checkpointHandshake = true;
@@ -510,6 +514,7 @@ export class NormalizedThreadStore {
             ...snapshot.forksByTurnId,
           },
           itemsById: { ...event.page.itemsById, ...snapshot.itemsById },
+          summariesByTurnId: { ...event.page.summariesByTurnId, ...snapshot.summariesByTurnId },
           history: event.page.previousCursor
             ? {
                 hasOlder: true,
@@ -517,13 +522,16 @@ export class NormalizedThreadStore {
               }
             : { hasOlder: false },
         };
-        return this.#setSnapshot(merged, "history_window_limit_exceeded");
+        const result = this.#setSnapshot(merged, "history_window_limit_exceeded");
+        if (result.kind === "applied") this.#summaryCount += Object.keys(event.page.summariesByTurnId).length;
+        return result;
       }
       case "turn_upsert":
         return this.#upsertTurn(
           snapshot,
           event.turn,
           clampTurnFork(event.fork, snapshot.forkSource),
+          event.summary,
         );
       case "fork_source_state_changed": {
         // This is an application-normalized event. Its availability has
@@ -643,7 +651,17 @@ export class NormalizedThreadStore {
             ({ id }) => id !== event.interactionId,
           ),
         });
-      case "turn_summary_changed":
+      case "turn_summary_changed": {
+        const { turnId } = event.summary;
+        if (!Object.hasOwn(snapshot.turnsById, turnId)) return { kind: "applied" };
+        const update = this.#summaryUpdate(snapshot, turnId, turnSummaryDescriptor(event.summary));
+        if (update === "conflict") return this.#invalidate("turn_summary_revision_conflict");
+        if (!update) return { kind: "applied" };
+        const result = this.#setSnapshot({ ...snapshot, summariesByTurnId: update.map },
+          "snapshot_window_limit_exceeded", this.#snapshotBytes + update.bytes);
+        if (result.kind === "applied" && update.added) this.#summaryCount++;
+        return result;
+      }
       case "usage_revision_changed":
         return { kind: "applied" };
       case "usage_changed":
@@ -777,18 +795,35 @@ export class NormalizedThreadStore {
     }
   }
 
+  #summaryUpdate(snapshot: NormalizedThreadSnapshot, id: string, summary: TurnSummaryDescriptor | null) {
+    const map = snapshot.summariesByTurnId;
+    const prior = Object.hasOwn(map, id) ? map[id] : undefined;
+    if (!summary) return prior ? "conflict" : undefined;
+    if (prior && summary.revision <= prior.revision) {
+      if (summary.revision !== prior.revision || summary.available !== prior.available || summary.origin !== prior.origin)
+        return "conflict";
+      return;
+    }
+    const bytes = prior ? serializedUtf8Bytes(summary) - serializedUtf8Bytes(prior)
+      : serializedUtf8Bytes({ [id]: summary }) - 2 + (this.#summaryCount > 0 ? 1 : 0);
+    return { map: { ...map, [id]: summary }, bytes, added: !prior };
+  }
+
   #upsertTurn(
     snapshot: NormalizedThreadSnapshot,
     turn: ConversationTurn,
     fork: NormalizedThreadSnapshot["forksByTurnId"][string],
+    summary: TurnSummaryDescriptor | null,
   ): NormalizedThreadApplyResult {
+    const update = this.#summaryUpdate(snapshot, turn.id, summary);
+    if (update === "conflict") return this.#invalidate("turn_summary_revision_conflict");
     const prior = snapshot.turnsById[turn.id];
     const revision = revisionResult(prior, turn);
     if (revision) return this.#invalidate(revision);
     if (
       prior &&
       sameValue(prior, turn) &&
-      sameValue(snapshot.forksByTurnId[turn.id], fork)
+      !update && sameValue(snapshot.forksByTurnId[turn.id], fork)
     ) {
       return { kind: "ignored" };
     }
@@ -806,6 +841,7 @@ export class NormalizedThreadStore {
       orderedTurnIds: prior
         ? snapshot.orderedTurnIds
         : [...snapshot.orderedTurnIds, turn.id],
+      summariesByTurnId: update?.map ?? snapshot.summariesByTurnId,
       turnsById: { ...snapshot.turnsById, [turn.id]: turn },
       forksByTurnId: { ...snapshot.forksByTurnId, [turn.id]: fork },
     };
@@ -815,6 +851,7 @@ export class NormalizedThreadStore {
     const priorFork = snapshot.forksByTurnId[turn.id];
     const snapshotBytes =
       this.#snapshotBytes +
+      (update?.bytes ?? 0) +
       (prior
         ? serializedUtf8Bytes(turn) - serializedUtf8Bytes(prior)
         : serializedUtf8Bytes({ [turn.id]: turn }) -
@@ -833,11 +870,13 @@ export class NormalizedThreadStore {
     ) {
       return this.#invalidate("timeline_window_limit_exceeded");
     }
-    return this.#setSnapshot(
+    const result = this.#setSnapshot(
       next,
       "timeline_window_limit_exceeded",
       snapshotBytes,
     );
+    if (result.kind === "applied" && update?.added) this.#summaryCount++;
+    return result;
   }
 
   #upsertItem(
