@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { configureOverlayDatabaseConnection } from "../../src/server/db/database.js";
+import { configureOverlayDatabaseConnection, openOverlayDatabaseConnection } from "../../src/server/db/database.js";
 import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
 
 export type DatabaseSnapshotFixture<Arguments extends readonly unknown[], Data> = (
@@ -65,6 +65,15 @@ function openDatabaseImage(image: Buffer): Database.Database {
   const database = new Database(image);
   configureOverlayDatabaseConnection(database);
   return database;
+}
+
+/**
+ * Moves a snapshot copy into a database file for tests that close and reopen a
+ * real file, and opens that file with the production connection setup.
+ */
+export function openDatabaseCopyAsFile(copy: Database.Database, filename: string): Database.Database {
+  writeFileSync(filename, serializeAndClose(copy), { mode: 0o600 });
+  return openOverlayDatabaseConnection(filename);
 }
 
 let freshNormalizedImage: Buffer | undefined;

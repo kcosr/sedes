@@ -24,7 +24,7 @@ import type {
 } from "../../src/server/backends/contracts.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
-import { databaseSnapshotFixture } from "../support/database-snapshot.js";
+import { databaseSnapshotFixture, openDatabaseCopyAsFile } from "../support/database-snapshot.js";
 import { serializePiBindingDetail } from "../../src/server/backends/pi/pi-session-store.js";
 import {
   type QueueDispatchScheduler,
@@ -117,18 +117,17 @@ type Fixture = {
 };
 
 const memoryFixture = databaseSnapshotFixture(() => {
-  const { database, ...data } = buildFixture(":memory:");
+  const { database, ...data } = buildFixture();
   return { database, data };
 });
 
 function createFixture(filename = ":memory:"): Fixture {
-  if (filename !== ":memory:") return buildFixture(filename);
   const { database, data } = memoryFixture();
-  return { database, ...data };
+  return { database: filename === ":memory:" ? database : openDatabaseCopyAsFile(database, filename), ...data };
 }
 
-function buildFixture(filename: string): Fixture {
-  const database = openOverlayDatabase(filename);
+function buildFixture(): Fixture {
+  const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const inventory = new ThreadInventoryService(new OverlayRepository(database));
   const environment = inventory.getLocalEnvironment(scope);

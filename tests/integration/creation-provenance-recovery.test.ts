@@ -21,7 +21,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
-import { databaseSnapshotFixture } from "../support/database-snapshot.js";
+import { databaseSnapshotFixture, openDatabaseCopyAsFile } from "../support/database-snapshot.js";
 import { CodexThreadExecutionSettingsRepository } from "../../src/server/backends/codex/codex-thread-execution-settings-repository.js";
 
 const databases: Database.Database[] = [];
@@ -38,8 +38,8 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function buildDatabase(migrateLatest: boolean, filename: string) {
-  const database = openOverlayDatabase(filename);
+function buildDatabase(migrateLatest: boolean) {
+  const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
   const environment = legacy.getLocalEnvironment(scope);
@@ -81,12 +81,11 @@ function buildDatabase(migrateLatest: boolean, filename: string) {
   return { database, data: { scope, threadId } };
 }
 
-const memoryDatabase = databaseSnapshotFixture((migrateLatest: boolean) => buildDatabase(migrateLatest, ":memory:"));
+const memoryDatabase = databaseSnapshotFixture(buildDatabase);
 
 function fixture(migrateLatest = true, filename = ":memory:") {
-  const { database, data: { scope, threadId } } = filename === ":memory:"
-    ? memoryDatabase(migrateLatest)
-    : buildDatabase(migrateLatest, filename);
+  const { database: copy, data: { scope, threadId } } = memoryDatabase(migrateLatest);
+  const database = filename === ":memory:" ? copy : openDatabaseCopyAsFile(copy, filename);
   databases.push(database);
   const bindings = new ConversationBindingRepository(database);
   const creation = new ConversationCreationRepository(database);
