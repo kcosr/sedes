@@ -16,9 +16,14 @@ import { ThreadNotificationRouter } from "../../src/server/domain/thread-notific
 import { TurnSummaryService } from "../../src/server/domain/turn-summary-service.js";
 import { createInMemoryThreadRuntimeHarness } from "../support/in-memory-thread-runtime-harness.js";
 
-it.each([false, true])(
-  "routes a live completion and publishes on its source with a connected client = %s",
-  async (connected) => {
+it.each([
+  { connected: false, useOriginal: false },
+  { connected: true, useOriginal: false },
+  { connected: true, useOriginal: true },
+  { connected: false, useOriginal: true },
+])(
+  "routes a live completion and publishes on its source (connected=$connected, useOriginal=$useOriginal)",
+  async ({ connected, useOriginal }) => {
     let observer: NotificationLifecycleObserver<
       Promise<VoiceNotificationPublication | undefined>
     >;
@@ -58,10 +63,12 @@ it.each([false, true])(
           correlations,
         ),
     });
+    let sourceReads = 0;
     const summaries = new TurnSummaryService(
       new TurnSummaryRepository(h.database, h.inventoryRepository),
       {
         async source(scope, threadId, turnId) {
+          sourceReads++;
           h.inventoryRepository.getThread(scope, threadId);
           const runtime = await h.runtimes.acquire(scope, threadId);
           try {
@@ -72,6 +79,7 @@ it.each([false, true])(
         },
         assertPublishEnabled: () => {},
         onChanged: () => {},
+        canDeliverOriginalReading: notifications.canDeliverOriginalReading.bind(notifications),
         dispatchGeneration: (scope) =>
           repository.readDispatch(scope).generation,
         summaryVoiceCurrent: async (scope, threadId, turnId, revision) =>
@@ -118,7 +126,7 @@ it.each([false, true])(
     );
     const frames: string[] = [];
     const disconnect = connected
-      ? notifications.subscribe(h.scope, (frame) => frames.push(frame))
+      ? notifications.subscribe(h.scope, (frame) => frames.push(frame), notifications.reserveVoiceStream(h.scope, randomUUID()))
       : undefined;
     const create = (title: string, initialText: string) =>
       h.lifecycle.createServerDraft(h.scope, {
@@ -248,17 +256,27 @@ it.each([false, true])(
         }) as TrustedToolInvocationContext;
       const request = {
         deliveryId: receipt.deliveryId,
-        result: { kind: "summary", text: "The branch is ready." },
+        result: useOriginal ? { kind: "use_original" } : { kind: "summary", text: "The branch is ready." },
       };
+      const readsBeforeDecision = sourceReads;
       await expect(summaries.publish(request, ctx(sourceId))).rejects.toThrow();
       await summaries.publish(request, ctx(recipient));
       expect(summaries.read(h.scope, sourceId, receipt.turnId)).toMatchObject({
-        text: "The branch is ready.",
-        available: true,
+        text: useOriginal ? null : "The branch is ready.",
+        available: !useOriginal,
       });
-      expect(
-        frames.filter((frame) => frame.startsWith("event: notification\n")),
-      ).toHaveLength(connected ? 1 : 0);
+      await summaries.publish(request, ctx(recipient));
+      expect(sourceReads - readsBeforeDecision).toBe(useOriginal && connected ? 1 : 0);
+      const voiceFrames = frames.filter(frame => frame.startsWith("event: notification\n"));
+      expect(voiceFrames).toHaveLength(connected ? 1 : 0);
+      if (connected) {
+        const payload = JSON.parse(voiceFrames[0]!.split("\ndata: ")[1]!).payload;
+        const selected = useOriginal ? JSON.parse(first.text).reply.text : "The branch is ready.";
+        expect(selected.trim()).not.toBe("");
+        expect(payload).toMatchObject({ event: "turn.summary_published", title: useOriginal ? "Reply ready" : "Summary ready",
+          turn: { id: receipt.turnId }, summaryText: selected });
+        expect(payload).not.toHaveProperty("decisionKind");
+      }
       expect(errors).toEqual([]);
       const {
         revision,

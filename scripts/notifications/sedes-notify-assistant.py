@@ -20,7 +20,7 @@ EVENT_LABELS = {
     "turn.partial": "Partial answer",
     "question.requested": "Nonblocking questions",
     "turn.completed": "Agent finished",
-    "turn.summary_published": "Summary ready",
+    "turn.summary_published": None,  # The event title distinguishes a summary from the original reply.
     "turn.failed": "Agent turn failed",
     "turn.interrupted": "Agent turn interrupted",
     "thread.woke": "Snoozed thread woke",
@@ -57,15 +57,14 @@ def main():
     notification_id = payload.get("notificationId")
     if not isinstance(notification_id, str) or not notification_id or len(notification_id) > 128 or any(ord(c) < 32 for c in notification_id):
         raise ValueError("Invalid notificationId")
-    # Validate the documented display fields, but derive speech from event kind.
-    text(payload["title"])
+    title = text(payload["title"])
     message = text(payload["message"], 400)
     subject = ""
     if event.startswith("automation."):
         subject = text(payload["automation"]["name"])
     elif event != "notification.test":
         subject = text(payload["thread"]["title"])
-    label = EVENT_LABELS[event]
+    label = EVENT_LABELS[event] or title or "Reply ready"
     body_parts = [subject] if subject else []
     if message and message != subject:
         body_parts.append(message)

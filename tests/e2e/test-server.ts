@@ -4932,6 +4932,7 @@ async function main(): Promise<void> {
       const hub = threadHubs.thread(eventScope, threadId);
       if (hub.projectionGeneration) hub.publish({ type: "turn_summary_changed", generation: hub.projectionGeneration, summary });
     },
+    canDeliverOriginalReading: notifications.canDeliverOriginalReading.bind(notifications),
     dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
     summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
       mutationsForSubmissions?.activity.summaryVoiceCurrent(eventScope, threadId, turnId, revision) ?? false,

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ConversationItem, ConversationTurn } from "../../shared/protocol/conversation.js";
-import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
+import type { BackendItem } from "../../shared/protocol/backend.js";
 import { threadReferenceDisplayText } from "../../shared/thread-references.js";
 import { boundText } from "./payload-policy.js";
 
@@ -42,23 +42,36 @@ export function summarySourceDigest(
   return hash.digest("hex");
 }
 
+type SourceAssistantMessage = Pick<
+  Extract<BackendItem, { semanticKind: "assistant_message" }>,
+  "responsePhase" | "markdown"
+>;
+
 export function selectedSummarySource(
   turn: ConversationTurn,
   items: Readonly<Record<string, ConversationItem>>,
-  classified: ClassifiedAssistantResult,
+  assistant: readonly SourceAssistantMessage[],
 ): SummarySourceTurn | undefined {
   const sourceDigest = summarySourceDigest(turn, items);
   if (!sourceDigest || turn.status === "in_progress") return undefined;
   const user = turn.orderedItemIds.map((id) => items[id]).find((item) => item?.kind === "user_message");
   const userBody = user && boundText(ordinaryUserText(user), 16_384);
-  const reply = classified.final ?? classified.unclassified;
+  // Select the reading before bounding it so progress cannot crowd out an unclassified reply.
+  const phase = assistant.some((item) => item.responsePhase === "final" && item.markdown.text.trim())
+    ? "final"
+    : "unclassified";
+  const selected = assistant
+    .filter((item) => (item.responsePhase ?? "unclassified") === phase)
+    .map((item) => item.markdown.text)
+    .filter((text) => text.trim());
+  const reply = boundText(selected.join("\n\n"), 16_384);
   return {
     sourceDigest,
     outcome: turn.status,
     failureMessage: turn.failure?.message.text ?? null,
     userText: userBody?.text || null,
     userTruncated: userBody?.truncation?.truncated ?? false,
-    replyText: reply?.text || null,
-    replyTruncated: reply?.truncation?.truncated ?? false,
+    replyText: reply.text || null,
+    replyTruncated: reply.truncation?.truncated ?? false,
   };
 }

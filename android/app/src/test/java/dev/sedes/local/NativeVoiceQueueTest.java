@@ -59,6 +59,9 @@ public class NativeVoiceQueueTest {
             }
         }
         NativeVoiceSettings summaries = settings("speak").patch(1, NativeVoiceJson.object("readAloud", "summaries"));
+        NativeVoiceJson.put(payload, "title", "Reply ready");
+        NativeVoiceJson.put(payload, "summaryText", "Original reply.");
+        assertEquals("Reply ready\n\nThread A\n\nOriginal reply.", new NativeVoiceQueue.Item(source, summaries).speech);
         NativeVoiceJson.put(payload, "summaryText", "---");
         assertFalse("An announcement without a speakable summary cannot start listening", new NativeVoiceQueue.Item(source, summaries).followUp);
         NativeVoiceQueue.Item input = new NativeVoiceQueue.Item(source, settings("input"));

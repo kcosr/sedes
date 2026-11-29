@@ -384,7 +384,7 @@ In **Settings → Notifications**, each event has independent **Script**, **Voic
 
 Choose one **Recipient thread** to handle the events you enable. For a summarizer, enable **Send to thread** on **Turn completed**, enable the summary tool on the recipient, and tell it how you want your replies summarized. It receives the turn’s user message and settled reply when available. You can also send failures, progress or other events for different work. Each progress or partial update can start another recipient turn. A busy recipient uses its own Steer or Queue preference.
 
-All **Send to thread** switches and **Allow voice for the recipient’s reply** start off. Clearing the recipient clears the routing switches. **Default reply view** chooses **Full** or **Summary when available** across clients. Changing only the default view preserves notifications and speech already in progress. A published summary appears on the original turn. The **Summary published** event offers Script and Voice delivery. Enable its Voice action to hear automatic summaries.
+All **Send to thread** switches and **Allow voice for the recipient’s reply** start off. Clearing the recipient clears the routing switches. **Default reply view** chooses **Full** or **Summary when available** across clients. Changing only the default view preserves notifications and speech already in progress. A published summary appears on the original turn. The **Summary published** event offers Script and Voice delivery. Enable its Voice action to hear automatic summaries. When the summarizer explicitly chooses the original reply, Summaries mode reads that reply and the footer keeps the Full view.
 
 These settings follow the current Sedes user across clients and server restarts.
 
@@ -653,7 +653,7 @@ app does not wait for voice.
   line below reports what voice still needs, such as microphone permission,
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
-- In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear only published summaries. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.
+- In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.
 - To change playback for one thread, open **Thread actions → Voice playback…** in its header, or long-press or right-click its sidebar row. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
 - **Use default** restores that thread to each device’s preferences. **Reset thread overrides…** in **Settings → Voice** clears the overrides for your account after confirmation. Overrides are shared by Android and Electron. Each device retains its own audio mode and filters.
 

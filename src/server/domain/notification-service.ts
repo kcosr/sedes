@@ -60,6 +60,13 @@ type Subscriber = { readonly scope: RequestScope; readonly listener: (frame: str
 const sameScope = (left: RequestScope, right: RequestScope) =>
   left.tenantId === right.tenantId && left.principalId === right.principalId;
 
+function overrideSelectsReplyEvent(event: NotificationEventPayload["event"], playback?: ThreadPlaybackOverride): boolean {
+  if (!playback) return false;
+  if (event === "turn.completed") return playback.announceEvents || playback.readAloud === "messages";
+  if (event === "turn.summary_published") return playback.announceEvents || playback.readAloud === "summaries";
+  return false;
+}
+
 /** Passive, best-effort hooks. No durable delivery queue, receipts, or retries. */
 export class NotificationService {
   readonly #pending: Pending[] = [];
@@ -96,6 +103,28 @@ export class NotificationService {
 
   read(scope: RequestScope): NotificationSettings {
     return this.input.repository.read(scope);
+  }
+
+  /** Reading a provider-owned original may wake a thread and page its history. Only a script
+   * or a connected voice client can use that text; ordinary inventory subscriptions cannot. */
+  canDeliverOriginalReading(scope: RequestScope, threadId: string, expectedGeneration: number, voicePossible: boolean): boolean {
+    if (this.#closed) return false;
+    const { generation, settings } = this.input.repository.readDispatch(scope);
+    if (generation !== expectedGeneration || !settings.enabled || settings.silenced) return false;
+    const channel = settings.delivery["turn.summary_published"];
+    if (this.#canQueueScript(channel.script)) return true;
+    if (!voicePossible) return false;
+    for (const stream of this.#voiceStreams.values()) {
+      if (stream.subscriber && sameScope(scope, stream.scope)) {
+        const override = this.input.repository.readThreadPlayback(scope, threadId);
+        return override ? overrideSelectsReplyEvent("turn.summary_published", override) : channel.voice !== "none";
+      }
+    }
+    return false;
+  }
+
+  #canQueueScript(selected: boolean): boolean {
+    return selected && this.#pending.length < MAX_PENDING;
   }
 
   /** Captured at completion observation; reconnecting streams cannot join later. */
@@ -416,12 +445,8 @@ export class NotificationService {
       const canDeliverVoice = provenance === "live" && this.#subscriberCount(scope) > 0;
       const playback = canDeliverVoice && event.thread
         ? this.input.repository.readThreadPlayback(scope, event.thread.id) : undefined;
-      const promotesReply = event.event === "turn.completed" &&
-        (playback?.readAloud === "messages" || playback?.announceEvents === true);
-      const promotesSummary = event.event === "turn.summary_published" &&
-        (playback?.readAloud === "summaries" || playback?.announceEvents === true);
       // A presentation override can enable speech, but cannot grant microphone authority.
-      const configuredVoice = channels.voice === "none" && (promotesReply || promotesSummary) ? "speak" : channels.voice;
+      const configuredVoice = channels.voice === "none" && overrideSelectsReplyEvent(event.event, playback) ? "speak" : channels.voice;
       let policy: RoutedTurnPolicy | undefined;
       const needsTurnPolicy = provenance === "live" && (channels.sendToThread ||
         (configuredVoice !== "none" && canDeliverVoice));
@@ -441,7 +466,7 @@ export class NotificationService {
       }
       const quietReply = policy?.quiet && ["turn.completed","turn.progress","turn.partial"].includes(event.event);
       const voice = quietReply ? "none" : policy?.quiet && configuredVoice === "speakThenListen" ? "speak" : configuredVoice;
-      const script = channels.script && this.#pending.length < MAX_PENDING;
+      const script = this.#canQueueScript(channels.script);
       const superseded = event.event.startsWith("turn.") && responseVoice?.superseded === true;
       const parkedProgress = event.event === "turn.progress" && !this.#progressCurrent(scope, event.thread?.id, responseVoice?.progressParkRevision);
       // Completion recipients must also predate the first live observation.

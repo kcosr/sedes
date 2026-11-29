@@ -344,6 +344,55 @@ describe("notification settings and passive hooks", () => {
     expect(voiceNotificationSchema.safeParse({ ...turn, recognitionTarget: { ...recognitionTarget, threadId: "foreign-thread" } }).success).toBe(false);
   });
 
+  it("loads the original for a selected script or an eligible connected voice client", async () => {
+    const { service, repository } = fixture();
+    const delivery = scriptDelivery([]);
+    const summary = delivery["turn.summary_published"];
+    const save = () => service.update(scope, { ...config, delivery, expectedRevision: service.read(scope).revision });
+    const canDeliver = (voicePossible = true, generation = repository.readDispatch(scope).generation) =>
+      service.canDeliverOriginalReading(scope, earlyThreadId, generation, voicePossible);
+    expect(canDeliver()).toBe(false); // Disabled by default.
+    save();
+    service.subscribe(scope, () => {}); // Inventory only.
+    service.subscribe(other, () => {}, service.reserveVoiceStream(other, randomUUID()));
+    const reservation = service.reserveVoiceStream(scope, randomUUID());
+    expect(canDeliver()).toBe(false);
+    const disconnect = service.subscribe(scope, () => {}, reservation);
+    expect(canDeliver()).toBe(true);
+    expect(canDeliver(false)).toBe(false);
+    const oldGeneration = repository.readDispatch(scope).generation;
+    summary.voice = "none";
+    save();
+    expect(canDeliver()).toBe(false);
+
+    const setOverride = (readAloud: "messages" | "summaries", announceEvents: boolean) => {
+      service.mutateThreadPlayback(scope, service.readThreadPlaybackOverrides(scope).revision, {
+        threadId: earlyThreadId, override: { readAloud, announceEvents },
+      });
+    };
+    setOverride("summaries", false);
+    expect(canDeliver()).toBe(true);
+    expect(canDeliver(true, oldGeneration)).toBe(false);
+    setOverride("messages", true);
+    expect(canDeliver()).toBe(true); // Announce the selected original even on a Full replies thread.
+    summary.voice = "speak";
+    save();
+    setOverride("messages", false);
+    expect(canDeliver()).toBe(false);
+    setOverride("summaries", false);
+    disconnect();
+    expect(canDeliver()).toBe(false);
+
+    summary.script = true;
+    save();
+    expect(canDeliver(false)).toBe(true);
+    service.setSilenced(scope, true);
+    expect(canDeliver()).toBe(false);
+    service.setSilenced(scope, false);
+    service.update(scope, { ...config, delivery, enabled: false, expectedRevision: service.read(scope).revision });
+    expect(canDeliver()).toBe(false);
+  });
+
   it("accepts a playback override only on a source thread's voice envelope", () => {
     const payload = { ...event(), schemaVersion: 6, notificationId: "notification" };
     const playbackOverride = { readAloud: "messages", announceEvents: false };

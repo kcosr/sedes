@@ -59,7 +59,7 @@ import {
 import type { PrepareDeliveryInputSnapshot } from "../db/repositories/delivery-input-snapshot-repository.js";
 import { selectedSummarySource, type SummarySourceTurn } from "./turn-summary-source.js";
 import { DomainError } from "../domain/errors.js";
-import { projectClassifiedAssistantResult, projectedCompletion } from "./completion-result-projection.js";
+import { projectedCompletion } from "./completion-result-projection.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
 import { boundText, MAX_LIVE_PROGRESS_BYTES } from "./payload-policy.js";
 import type { ApplicationPublicationAnchor } from "../../shared/protocol/application-publications.js";
@@ -717,7 +717,7 @@ export class ConversationActor {
       let source: SummarySourceTurn | undefined;
       if (state && current && current.canonicalTurnId === turnId) {
         source = selectedSummarySource(current.turn, state.timeline.itemsById,
-          projectClassifiedAssistantResult(this.#projector.assistantItemsForTurn(current.backendTurnId)));
+          this.#projector.assistantItemsForTurn(current.backendTurnId));
       } else {
         if (!state?.history?.operational) throw new DomainError("runtime_unavailable", "Older turn history is unavailable.");
         const result = await this.#locateBackendTurn({ targetTurnId: turnId,
@@ -730,7 +730,7 @@ export class ConversationActor {
         const nativeTurn = result.page.turnsById[result.page.orderedBackendTurnIds[0]!]!;
         const assistant = nativeTurn.orderedBackendItemIds.map(id => result.page.itemsById[id])
           .filter(item => item?.semanticKind === "assistant_message");
-        source = selectedSummarySource(page.turnsById[turnId]!, page.itemsById, projectClassifiedAssistantResult(assistant));
+        source = selectedSummarySource(page.turnsById[turnId]!, page.itemsById, assistant);
       }
       if (!source) throw new DomainError("conflict", "The selected turn has no complete settled projection.");
       return source;

@@ -87,6 +87,15 @@ describe("desktop voice notification policy", () => {
     expect(notificationListens(summary, { ...selected, audioMode: "input" })).toBe(false);
   });
 
+  it("announces the supplied title when the recipient selects the original reply", () => {
+    const ordinary = item();
+    const { assistantResult: _phases, ...source } = ordinary.notification!.payload;
+    const original = notice("original", { payload: { ...source, event: "turn.summary_published", turn: { id: "turn-1" },
+      title: "Reply ready", summaryText: "Original reply." } });
+    expect(voiceItemText({ ...ordinary, notification: original, event: original.payload.event },
+      settings({ announceEvents: true, readAloud: "summaries" }))).toBe("Reply ready\n\nRelease review\n\nOriginal reply.");
+  });
+
   it("reads a thread's full reply independently of the device's default and announcement preference", () => {
     const normal = item(), completion = normal.notification!;
     const override = { announceEvents: false, readAloud: "messages" as const };
