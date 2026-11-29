@@ -26,13 +26,13 @@ outputs exist, not that they are current.
 
 The regression targets on the reference development host are:
 
-- about 210 seconds for `npm run test:e2e`, including its build;
-- about 200 seconds for `npm run test:e2e:parallel:prebuilt`, after a known
+- about 450 seconds for `npm run test:e2e`, including its build;
+- about 430 seconds for `npm run test:e2e:parallel:prebuilt`, after a known
   current build.
 
 A fresh worktree uses the committed rounded timing baseline, while successful
 local runs can refine those estimates without changing tracked files. These
-figures reflect the stable default four-lane schedule. They are same-host
+figures reflect the default eight lanes on this 32-processor host. They are same-host
 regression signals, not acceptance gates, portable
 Playwright timeouts, or a reason to weaken coverage or assertions on a slower machine.
 Compare runs on an otherwise quiet host and use the `result.json` beneath the
