@@ -533,6 +533,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Antigravity Stop can finish and the next message can be sent when the thread
+  contains a timer canceled before its first firing. Upgrade remote execution
+  sidecars with the server to apply this fix. See [Antigravity sessions and lifecycle](docs/operator/backends/antigravity.md#sessions-and-lifecycle).
+
 - You can rename a thread while it is running, even when its activity changes
   during the save. Rename errors and unconfirmed saves appear in a dialog.
   See [Rename a thread](docs/user/conversations.md#rename-a-thread).

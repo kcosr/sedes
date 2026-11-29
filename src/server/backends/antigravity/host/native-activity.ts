@@ -68,7 +68,15 @@ export function antigravityNativeActivity(history: AntigravityNativeHistory): { 
     let pendingTask = false;
     if (step.task) {
       if (step.task.daemon && activeStatuses.has(step.status) && !commandTerminals.has(step.task.id)) { active = true; pendingTask = true; }
-      if (step.status === 3 && step.schedule?.outcome !== "cancelled" && awaitingContinuation(step.task.id, step.index)) { pendingContinuations = true; pendingTask = true; }
+      if (step.status === 3) {
+        const schedule = step.schedule;
+        const cancelledBeforeWake = schedule?.outcome === "cancelled" ||
+          (schedule?.mode === "timer" && schedule.outcome === "cancelled_early" && schedule.iterations === 0);
+        if (awaitingContinuation(step.task.id, step.index, !cancelledBeforeWake)) {
+          pendingContinuations = true;
+          pendingTask = true;
+        }
+      }
       if (activeStatuses.has(step.status)) pendingTask = true;
       if (pendingTask) (step.command ? commands : other).add(step.task.id);
     }

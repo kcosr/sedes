@@ -174,7 +174,7 @@ it.each(["command", "timer", "subagent"] as const)("qualifies native %s Stop evi
     const observe = observer(f.host, f.attachment, new Set(["sleep 30"]));
     const operationId = randomUUID();
     await f.host.request({ handleId: f.attachment.handleId, operationId, command: { type: "prompt", prompt: [{ type: "text", text }] } });
-    await untilNative(f.host, f.identity, observe, history => history.native.steps.some(step => kind === "subagent"
+    const activeHistory = await untilNative(f.host, f.identity, observe, history => history.native.steps.some(step => kind === "subagent"
       ? step.subagents?.some(child => child.state === "active") : kind === "timer" ? step.schedule && step.status === 2 : step.command && step.status === 2));
     // Dispatch Stop at the proven active native step. Since 1.5.15 the ACP
     // prompt can stay open until a non-daemon child finishes.
@@ -196,7 +196,14 @@ it.each(["command", "timer", "subagent"] as const)("qualifies native %s Stop evi
     const result = outcome.result as { nativeRevision: string };
     expect(history.native.revision).toBe(result.nativeRevision); expect(quiescent(history)).toBe(true);
     if (kind === "subagent") expect(history.native.steps.flatMap(step => step.subagents ?? []).every(child => child.state === "cancelled" || child.state === "terminal" || child.state === "failed")).toBe(true);
-    if (kind === "timer") expect(history.native.steps.some(step => step.schedule?.outcome === "cancelled")).toBe(true);
+    if (kind === "timer") {
+      const timerIndex = activeHistory.native.steps.find(step => step.schedule && step.status === 2)?.index;
+      const timer = history.native.steps.find(step => step.index === timerIndex);
+      expect({ status: timer?.status, ...timer?.schedule }, `Timer at step ${timerIndex} after Stop`).toBeOneOf([
+        expect.objectContaining({ mode: "timer", outcome: "cancelled" }),
+        { status: 3, mode: "timer", outcome: "cancelled_early", iterations: 0 },
+      ]);
+    }
     await command(f.host, f.attachment.handleId, { type: "prompt", prompt: [{ type: "text", text: "Reply exactly STOP_REUSED. Use no tools." }] });
     expect((await readPortHistory(f.host, f.identity)).native.steps.some(step => step.response?.text.includes("STOP_REUSED"))).toBe(true);
   } finally { await f.close(); }
