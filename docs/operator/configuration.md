@@ -1288,7 +1288,7 @@ Disabling, silencing, or changing configuration discards pending work rather tha
 sending it later. Native Android voice uses the independent Voice action in the
 same per-event delivery map. Script capacity does not consume voice capacity, and
 a voice delivery failure never blocks the script.
-The navigation bell silences both automatic channels. This is an active native
+Turning off **Quick settings → Notifications → Enabled** pauses automatic script, voice and recipient-thread delivery. This is an active native
 service, not mobile push; see [Android voice](clients/voice.md).
 
 Return to the [operator guide](index.md) or choose a provider from the

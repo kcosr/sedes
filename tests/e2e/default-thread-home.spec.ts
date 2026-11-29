@@ -53,7 +53,7 @@ test("Home opens the default chat and connection changes leave the toolbar in pl
   const controls = bar.locator(".sidebar-nav-control");
   await expect(controls.getByRole("button")).toHaveCount(3);
   await expect(controls.getByRole("button").nth(0)).toHaveAccessibleName("Open thread navigation");
-  await expect(controls.getByRole("button").nth(1)).toHaveAccessibleName("Silence notifications");
+  await expect(controls.getByRole("button").nth(1)).toHaveAccessibleName("Quick settings");
   await expect(controls.getByRole("button").nth(2)).toHaveAccessibleName("Home");
   await quickButton(page, "Pages").focus();
   await page.keyboard.press("Enter");

@@ -133,8 +133,11 @@ User-facing changes are collected here before release. See the
 - Agent message sends report **Submit**, **Steer**, or **Queue** on admission. Callback requests from one thread for the same recipient turn share one terminal report, with final answer text preferred. Use the send’s operation ID to read later messages in that turn with `thread.messages`.
   ([#182](https://github.com/kcosr/sedes/pull/182))
 
-- Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with shared per-thread playback overrides and a reset in Voice settings. Summaries mode also reads the original reply when the summarizer explicitly selects it. To hear regular replies from a summarizer, select **Full replies** in its thread’s **Voice playback** menu. See [Notifications](docs/user/settings.md#notifications).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181))
+- **Quick settings** replaces the navigation bell. Open the sliders to pause notifications, route completed turns to a thread, or show summaries by default. Android and Electron also offer a voice switch that restores the device’s last Input or Speak mode.
+  ([#180](https://github.com/kcosr/sedes/pull/180))
+
+- Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Tapping **Notify** briefly shows a checkmark after delivery is accepted. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with shared per-thread playback overrides and a reset in Voice settings. Summaries mode also reads the original reply when the summarizer explicitly selects it. To hear regular replies from a summarizer, select **Full replies** in its thread’s **Voice playback** menu. See [Notifications](docs/user/settings.md#notifications).
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#180](https://github.com/kcosr/sedes/pull/180), [#181](https://github.com/kcosr/sedes/pull/181))
 
 - Claude threads show remaining subscription quota under the composer. Fable
   threads show their matching weekly allowance. Open the bar for all reported
