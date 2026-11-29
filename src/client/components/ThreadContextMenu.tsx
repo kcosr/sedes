@@ -1,3 +1,4 @@
+import { ThreadPlaybackDialog, ThreadPlaybackMenuItem } from "../voice/ThreadPlaybackDialog.js";
 import { leaveArchivedThread } from "../operations/thread-archive.js";
 import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
 import { runThreadCreation, runThreadFork } from "../operations/thread-creation.js";
@@ -265,6 +266,7 @@ export function ThreadContextMenu({
   const projectLabel = catalogProjectLocations(
     application?.snapshot,
   )?.projectFolderLabel(thread.workspaceId);
+  const [playbackOpen, setPlaybackOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [forceResetOpen, setForceResetOpen] = useState(false);
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
@@ -304,6 +306,7 @@ export function ThreadContextMenu({
   const newGroupDialogRef = useRef<HTMLDivElement>(null);
   const interactionOpen =
     menuOpen ||
+    playbackOpen ||
     newGroupName !== undefined ||
     snoozeOpen ||
     archiveChoicesOpen ||
@@ -622,6 +625,8 @@ export function ThreadContextMenu({
           {defaultThread.threadId === thread.id ? "Clear default thread" : "Make default thread"}
         </ContextMenuItem>
       )}
+      {menuOpen && <ThreadPlaybackMenuItem Item={ContextMenuItem} store={store.threadPlayback}
+        threadId={thread.id} onSelect={() => afterSheet(() => setPlaybackOpen(true))} />}
       <MoveToGroupSubmenu
         groups={groupCatalog}
         currentGroupId={thread.groupId}
@@ -919,6 +924,8 @@ export function ThreadContextMenu({
           )}
         </ContextMenuContent>
       </ContextMenu>
+      {playbackOpen && <ThreadPlaybackDialog key={thread.id} store={store.threadPlayback}
+        threadId={thread.id} title={title} returnFocusRef={returnFocusRef} onClose={() => setPlaybackOpen(false)} />}
       {newGroupDialogMounted && (
         <NewGroupDialog
           open={newGroupName !== undefined}

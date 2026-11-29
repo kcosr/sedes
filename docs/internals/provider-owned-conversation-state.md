@@ -49,7 +49,7 @@ attachments, and recovery evidence, it must be protected and backed up as
 sensitive application state. A Sedes backup and a provider-store backup are
 both required for complete recovery; neither substitutes for the other.
 
-A published summary belongs to the principal, application thread and durable turn. It is a display and speech overlay. The provider keeps the original messages. A newer admitted summary delivery can replace the text or clear it with `use_original`. Removing the source thread removes its summaries.
+A published summary belongs to the principal, application thread and durable turn. It is a display and speech overlay. The provider keeps the original messages. A newer admitted summary delivery can replace the text or clear it with `use_original`. An automatic decision to use the original can publish the source reply for playback. The summary row keeps only the decision metadata. Removing the source thread removes its summaries.
 
 ## Why Sedes uses this model
 

@@ -1,3 +1,7 @@
+import {
+  threadPlaybackOverridesSchema, setThreadPlaybackOverrideSchema, resetThreadPlaybackOverridesSchema,
+  type ThreadPlaybackOverride, type ThreadPlaybackOverrides,
+} from "../../shared/protocol/thread-playback.js";
 import { listTurnSummariesRequestSchema, listTurnSummariesResultSchema, turnSummaryTextSchema } from "../../shared/protocol/turn-summaries.js";
 import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../../shared/protocol/thread-notifications.js";
 import { threadDeliveryPreferenceSchema } from "../../shared/protocol/conversation.js";
@@ -641,6 +645,22 @@ export class ApiClient {
       providerPulseSnapshotResultSchema,
       { method: "POST", body: "{}" },
     );
+  }
+
+  readThreadPlaybackOverrides(signal?: AbortSignal): Promise<ThreadPlaybackOverrides> {
+    return this.#request("/api/application/thread-playback", { signal }, threadPlaybackOverridesSchema);
+  }
+
+  setThreadPlaybackOverride(threadId: string, override: ThreadPlaybackOverride | null, expectedRevision: number): Promise<ThreadPlaybackOverrides> {
+    const request = setThreadPlaybackOverrideSchema.parse({ override, expectedRevision });
+    return this.#mutation(`/api/application/thread-playback/${encodeURIComponent(threadId)}`, threadPlaybackOverridesSchema,
+      { method: "PUT", body: JSON.stringify(request) });
+  }
+
+  resetThreadPlaybackOverrides(expectedRevision: number): Promise<ThreadPlaybackOverrides> {
+    const request = resetThreadPlaybackOverridesSchema.parse({ expectedRevision });
+    return this.#mutation("/api/application/thread-playback", threadPlaybackOverridesSchema,
+      { method: "DELETE", body: JSON.stringify(request) });
   }
 
   readNotificationSettings(

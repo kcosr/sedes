@@ -1,6 +1,7 @@
 import { ApiError } from "../api/ApiClient.js";
 import { DefaultThreadProvider, defaultThreadStorageKey } from "../app/default-thread.js";
 // @vitest-environment jsdom
+import { testThreadPlaybackStore, testThreadPlaybackVoice } from "../../../tests/support/thread-playback-store.js";
 
 import { ThreadArchiveOperationHost } from "../operations/ThreadArchiveOperationHost.js";
 import { OperationOverlayHost } from "../operations/OperationOverlay.js";
@@ -166,6 +167,7 @@ function makeStore(): ApplicationClientStore & {
     },
   } as unknown as ApplicationClientState;
   const store = {
+    threadPlayback: testThreadPlaybackStore(),
     subscribe: vi.fn(() => () => undefined),
     getSnapshot: vi.fn(() => state),
     createThread: vi.fn(),
@@ -1142,6 +1144,36 @@ describe("ThreadContextMenu content per thread state", () => {
     expect(
       within(ids).getByRole("menuitem", { name: "Thread ID" }),
     ).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("updates the long-press playback action when native voice is toggled", async () => {
+    stubTouchDensity();
+    const setMode = await testThreadPlaybackVoice("off");
+    const store = makeStore();
+    const readOverrides = vi.spyOn(store.threadPlayback.api, "readThreadPlaybackOverrides");
+    const sheet = await openTouchSheet(renderMenu(makeThread(), store));
+    const action = () => within(sheet).queryByRole("menuitem", { name: "Voice playback…" });
+    expect(action()).toBeNull();
+    expect(readOverrides).not.toHaveBeenCalled();
+    act(() => setMode("input"));
+    await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(readOverrides).toHaveBeenCalled();
+    act(() => setMode("off"));
+    expect(action()).toBeNull();
+  });
+
+  it("restores an archived thread’s playback default from its own menu", async () => {
+    await testThreadPlaybackVoice("speak");
+    const store = makeStore();
+    const thread = makeThread({ inventoryState: "archived" });
+    await store.threadPlayback.set(thread.id, { readAloud: "messages", announceEvents: false }, 0);
+    const menu = await openMenu(renderMenu(thread, store));
+    const action = within(menu).getByRole("menuitem", { name: "Voice playback…" });
+    expect(action).toHaveAccessibleDescription("Full replies");
+    await userEvent.click(action);
+    const editor = await screen.findByRole("dialog", { name: "Voice playback" });
+    await userEvent.click(within(editor).getByText("Use default"));
+    await waitFor(() => expect(store.threadPlayback.getSnapshot().data?.overrides).toEqual({}));
   });
 
   it("keeps settings copy available beside restore for an archived thread", async () => {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 
 import {
   act,
@@ -200,6 +201,7 @@ function createStore(snapshot: Snapshot, search = "") {
     });
   };
   const store = {
+    threadPlayback: testThreadPlaybackStore(),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

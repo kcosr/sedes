@@ -161,6 +161,8 @@ export type ReconcileImportedNativeSourceInput = {
   readonly now: number;
 };
 
+type ForkAbortResult = AbortedThreadForkRecord & { readonly removedPlaybackRevision?: number };
+
 export class ThreadLineageRepository {
   constructor(readonly database: Database.Database) {}
 
@@ -644,7 +646,7 @@ export class ThreadLineageRepository {
       readonly onThreadTasksPromoted?: (taskIds: readonly string[]) => void;
       readonly onThreadWorkpadsPromoted?: (workpads: readonly PromotedWorkpad[]) => void;
     },
-  ): AbortedThreadForkRecord {
+  ): ForkAbortResult {
     return this.#abortPreparedFork(
       scope,
       childThreadId,
@@ -665,7 +667,7 @@ export class ThreadLineageRepository {
       readonly onThreadTasksPromoted?: (taskIds: readonly string[]) => void;
       readonly onThreadWorkpadsPromoted?: (workpads: readonly PromotedWorkpad[]) => void;
     },
-  ): AbortedThreadForkRecord {
+  ): ForkAbortResult {
     return this.#abortPreparedFork(
       scope,
       childThreadId,
@@ -691,7 +693,7 @@ export class ThreadLineageRepository {
       readonly onThreadWorkpadsPromoted?: (workpads: readonly PromotedWorkpad[]) => void;
     },
     boundaryKind: ForkBoundaryKind,
-  ): AbortedThreadForkRecord {
+  ): ForkAbortResult {
     return this.database.transaction(() => {
       const replay = this.findAbortedOperation(
         scope,
@@ -940,6 +942,8 @@ export class ThreadLineageRepository {
       this.database.prepare("DELETE FROM usage_subagents WHERE tenant_id=? AND principal_id=? AND thread_id=?").run(scope.tenantId,scope.principalId,childThreadId);
       this.database.prepare("DELETE FROM usage_turn_state WHERE tenant_id=? AND principal_id=? AND thread_id=?").run(scope.tenantId,scope.principalId,childThreadId);
       this.database.prepare("DELETE FROM usage_thread_state WHERE tenant_id=? AND principal_id=? AND thread_id=?").run(scope.tenantId,scope.principalId,childThreadId);
+      const hadPlaybackOverride = this.database.prepare(`SELECT 1 FROM thread_playback_overrides
+        WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?`).get(scope.tenantId, scope.principalId, childThreadId);
       const removed = this.database
         .prepare(
           `
@@ -955,7 +959,12 @@ export class ThreadLineageRepository {
           "The aborted fork child could not be removed.",
         );
       }
-      return this.findAbortedOperation(scope, input.creationOperationId)!;
+      const aborted = this.findAbortedOperation(scope, input.creationOperationId)!;
+      if (!hadPlaybackOverride) return aborted;
+      // The delete trigger already advanced the collection; carry its revision out of the transaction.
+      const revision = this.database.prepare("SELECT thread_playback_revision FROM principals WHERE tenant_id = ? AND id = ?")
+        .pluck().get(scope.tenantId, scope.principalId) as number;
+      return { ...aborted, removedPlaybackRevision: revision };
     })();
   }
 

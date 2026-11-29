@@ -24,17 +24,10 @@ final class NativeVoiceQueue {
     private static final int MAX_DISPLAYED_REPLAY_BYTES = 65_536;
     private static final String TRUNCATED_REPLY = "The remaining response was truncated.";
     private static final String[] FINAL_REPLY_PHASES = { "final", "unclassified" };
-    static final class DirectReply {
-        final String raw, speech;
-        final boolean isFinal, truncated;
-        DirectReply(JSONObject section, String speech, boolean isFinal) {
-            raw = section.optString("text"); truncated = section.has("truncation");
-            this.speech = speech; this.isFinal = isFinal;
-        }
-    }
     static final class Item {
         final String id, event, speech, subject, threadId, threadTitle, origin;
         final JSONObject target;
+        private final JSONObject playbackOverride;
         /** A server notification's original envelope; null for a local replay. */
         final JSONObject envelope;
         /** A local replay's validated speakReply request; null for a server notification. */
@@ -43,13 +36,13 @@ final class NativeVoiceQueue {
         /** User admission watermark for automatic turn notices; other notices and replays have none. */
         final long userInputRevision, progressParkRevision;
         boolean followUp, followUpCancelled;
-        /** Zero for no eligible body, -1 for a fully drained early body, otherwise the end of its remaining speech. */
+        /** End of the summary or final answer that must be audible before follow-up listening. */
         private int listenBodyEnd;
         int bytes;
         NativeEarlyReply early;
         boolean opening() { return early != null && envelope == null; }
         Item(NativeEarlyReply early) {
-            this.early = early; id = early.id; event = early.event; speech = "";
+            playbackOverride = null; this.early = early; id = early.id; event = early.event; speech = "";
             threadId = early.thread; threadTitle = early.title; origin = early.origin;
             policyGeneration = early.generation; userInputRevision = early.inputRevision; progressParkRevision = early.progressParkRevision;
             automatic = true; envelope = null; request = null; subject = null; target = null;
@@ -59,7 +52,7 @@ final class NativeVoiceQueue {
         final boolean automatic;
         Item(JSONObject envelope, NativeVoiceSettings settings) {
             this.envelope = NativeVoiceJson.copy(envelope); request = null; automatic = true;
-            NativeVoiceJson.keys(envelope, "payload", "sourceEventId", "voice", "generation", "origin", "recognitionTarget", "subjectId", "userInputRevision", "progressParkRevision", "directRecipientReply");
+            NativeVoiceJson.keys(envelope, "payload", "sourceEventId", "voice", "generation", "origin", "recognitionTarget", "subjectId", "userInputRevision", "progressParkRevision", "playbackOverride");
             id = NativeVoiceJson.string(envelope, "sourceEventId", 512);
             policyGeneration = NativeVoiceJson.integer(envelope, "generation", 0, Long.MAX_VALUE);
             JSONObject payload = NativeVoiceJson.requiredObject(envelope, "payload");
@@ -78,9 +71,13 @@ final class NativeVoiceQueue {
             if (thread != null) { NativeVoiceJson.keys(thread, "id", "title"); NativeVoiceProtocol.text(thread, "title", 65536); }
             threadId = thread == null ? null : NativeVoiceJson.string(thread, "id", 512);
             threadTitle = thread == null ? null : thread.optString("title", "");
-            if (envelope.has("directRecipientReply") && (!NativeVoiceJson.bool(envelope, "directRecipientReply") ||
-                !event.equals("turn.completed") || thread == null || payload.optJSONObject("turn") == null))
-                throw new IllegalArgumentException("invalid_directRecipientReply");
+            playbackOverride = NativeVoiceProtocol.optionalObject(this.envelope, "playbackOverride");
+            if (playbackOverride != null) {
+                if (threadId == null) throw new IllegalArgumentException("missing_playback_thread");
+                NativeVoiceJson.keys(playbackOverride, "readAloud", "announceEvents");
+                NativeVoiceProtocol.choice(playbackOverride, "readAloud", "none", "messages", "summaries");
+                NativeVoiceJson.bool(playbackOverride, "announceEvents");
+            }
             if (event.startsWith("turn.")) {
                 if (threadId == null) throw new IllegalArgumentException("invalid_threadId");
                 userInputRevision = NativeVoiceJson.integer(envelope, "userInputRevision", 0, 9007199254740991L);
@@ -128,7 +125,7 @@ final class NativeVoiceQueue {
         }
         private Item(String id, JSONObject request, String threadTitle, NativeVoiceSettings settings) {
             this.id = id; this.request = request; this.threadTitle = threadTitle;
-            envelope = null; event = REPLAY; threadId = request.optString("threadId");
+            playbackOverride = null; envelope = null; event = REPLAY; threadId = request.optString("threadId");
             subject = null; origin = null; target = null; policyGeneration = -1; userInputRevision = -1; progressParkRevision = -1; automatic = false;
             // Notification follow-up authority does not apply to a replay. The runtime evaluates
             // current Auto-listen and fresh manual-input readiness after replay playback ends.
@@ -156,24 +153,16 @@ final class NativeVoiceQueue {
                 envelope.optJSONObject("payload").optJSONObject("turn").optString("id").equals(sourceTurn);
         }
         boolean terminalTurn() { return event.equals("turn.completed") || event.equals("turn.failed") || event.equals("turn.interrupted"); }
-        boolean directRecipientReply() { return envelope != null && envelope.has("directRecipientReply"); }
-        boolean requiresBodyDrain() { return listenBodyEnd != 0; }
-        boolean bodyAlreadyDrained() { return listenBodyEnd == -1; }
-        void clearListenBody() { listenBodyEnd = 0; }
-        boolean readsDirectReply(NativeVoiceSettings settings) {
-            return directRecipientReply() && settings.mode().equals("speak") && settings.text("readAloud").equals("summaries") &&
-                settings.flag("readRecipientDirectReplies");
+        boolean hasPlaybackOverride() { return playbackOverride != null; }
+        boolean playbackChanged(String changedThread) {
+            return automatic && (changedThread == null ? hasPlaybackOverride() : changedThread.equals(threadId));
         }
-        DirectReply directReply(boolean cleanup) {
-            JSONObject result = envelope.optJSONObject("payload").optJSONObject("assistantResult");
-            if (result == null) return null;
-            for (String phase : FINAL_REPLY_PHASES) {
-                JSONObject section = result.optJSONObject(phase);
-                if (section == null) continue;
-                String speech = preparePart(section.optString("text"), cleanup);
-                if (!speech.isEmpty()) return new DirectReply(section, speech, phase.equals("final"));
-            }
-            return null;
+        boolean requiresBodyDrain() { return listenBodyEnd > 0; }
+        private String readAloud(NativeVoiceSettings settings) {
+            return playbackOverride == null ? settings.text("readAloud") : playbackOverride.optString("readAloud");
+        }
+        private boolean announces(NativeVoiceSettings settings) {
+            return playbackOverride == null ? settings.flag("announceEvents") : playbackOverride.optBoolean("announceEvents");
         }
         int listenBodyChunk(List<String> chunks) {
             int remaining = listenBodyEnd;
@@ -184,33 +173,38 @@ final class NativeVoiceQueue {
             return -1;
         }
         private String automaticSpeech(JSONObject payload, NativeVoiceSettings settings) {
-            String content = settings.text("readAloud");
-            boolean announce = settings.flag("announceEvents"), cleanup = settings.flag("cleanSpeechText");
-            if (!content.equals("summaries") || !summary() && !readsDirectReply(settings)) return speech(payload, announce, content, cleanup);
+            String content = readAloud(settings);
+            boolean announce = announces(settings), cleanup = settings.flag("cleanSpeechText");
+            boolean fullReply = playbackOverride != null && event.equals("turn.completed") && content.equals("messages");
+            if (!fullReply && !(summary() && content.equals("summaries"))) return speech(payload, announce, content, cleanup);
             String preamble = speech(payload, announce, "none", cleanup);
-            if (summary()) {
-                String body = preparePart(payload.optString("summaryText"), cleanup);
-                return body.isEmpty() ? preamble : presentBody(preamble, body, false, cleanup);
+            if (summary()) return presentBody(preamble, preparePart(payload.optString("summaryText"), cleanup), false, cleanup);
+            JSONObject result = payload.optJSONObject("assistantResult");
+            for (String phase : FINAL_REPLY_PHASES) {
+                JSONObject section = result == null ? null : result.optJSONObject(phase);
+                if (section == null) continue;
+                String body = preparePart(section.optString("text"), cleanup);
+                if (!body.isEmpty()) return presentBody(preamble, body, section.has("truncation"), cleanup);
             }
-            DirectReply body = directReply(cleanup);
-            return body == null ? preamble : presentBody(preamble, body.speech, body.truncated, cleanup);
+            return preamble;
         }
-        /** The selected body is speakable. An empty remainder means its matching early prefix already played in full. */
-        String presentBody(String preamble, String remainder, boolean truncated, boolean cleanup) {
+        private String presentBody(String preamble, String body, boolean truncated, boolean cleanup) {
+            if (body.isEmpty()) return preamble;
             String separator = cleanup ? "\n\n" : "\n";
-            String spoken = preamble;
-            if (remainder.isEmpty()) listenBodyEnd = -1;
-            else {
-                spoken = preamble.isEmpty() ? remainder : preamble + separator + remainder;
-                listenBodyEnd = spoken.length();
-            }
-            if (!truncated) return spoken;
-            return spoken.isEmpty() ? TRUNCATED_REPLY : spoken + separator + TRUNCATED_REPLY;
+            String spoken = preamble.isEmpty() ? body : preamble + separator + body;
+            listenBodyEnd = spoken.length();
+            return truncated ? spoken + separator + TRUNCATED_REPLY : spoken;
         }
         boolean followupModePermits(NativeVoiceSettings settings) {
-            boolean summaries = settings.mode().equals("speak") && settings.text("readAloud").equals("summaries");
-            if (summary()) return summaries && requiresBodyDrain();
-            if (summaries && terminalTurn()) return directRecipientReply() && settings.flag("readRecipientDirectReplies") && requiresBodyDrain();
+            if (!settings.active()) return false;
+            if (settings.mode().equals("input")) return event.equals("turn.completed");
+            String content = readAloud(settings);
+            if (summary()) return content.equals("summaries") && requiresBodyDrain();
+            if (terminalTurn() && content.equals("summaries")) return false;
+            if (playbackOverride != null) {
+                if (event.equals("turn.completed") && content.equals("messages")) return requiresBodyDrain();
+                if (content.equals("none") && !announces(settings)) return false;
+            }
             return true;
         }
         boolean summarySourceCurrent(JSONObject context) {
@@ -397,6 +391,15 @@ final class NativeVoiceQueue {
         while (iterator.hasNext()) {
             Item item = iterator.next();
             if (item.automatic) { bytes -= item.bytes; iterator.remove(); drop(item, reason); }
+        }
+    }
+    void discardPlayback(String changedThread) {
+        for (Iterator<Item> iterator = pending.iterator(); iterator.hasNext();) {
+            Item item = iterator.next();
+            if (!item.playbackChanged(changedThread)) continue;
+            bytes -= item.bytes;
+            iterator.remove();
+            drop(item, "settings_changed");
         }
     }
     boolean discardSourceSummaries(String threadId, String turnId) {

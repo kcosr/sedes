@@ -614,7 +614,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private boolean clientSuppressesFollowup(NativeVoiceQueue.Item item) {
         if (item == null) return false;
         String turn = clientTurn(item);
-        return (item.summary() || item.directRecipientReply() && item.requiresBodyDrain()) && closedSummaryListens.contains(item.threadId + "\n" + turn) ||
+        return (item.summary() || item.requiresBodyDrain()) && closedSummaryListens.contains(item.threadId + "\n" + turn) ||
             clientActions.suppresses(item.threadId, turn, System.currentTimeMillis());
     }
     /** Explicit user controls supersede a pending agent start, including its asynchronous target validation. */
@@ -1170,7 +1170,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     private boolean sealEarly(NativeEarlyReply reply, NativeVoiceQueue.Item terminal) {
         earlyReplies.remove(reply.id);
-        if (!reply.matchesNotice(terminal)) { retireOpening(reply, false); return false; }
+        if (terminal.hasPlaybackOverride() || !reply.matchesNotice(terminal)) { retireOpening(reply, false); return false; }
         trace(NativeVoiceDiagnostics.Event.EARLY_SEALED, reply.id, terminal.event, -1, null);
         if (clientSuppressesFollowup(terminal)) terminal.followUp = false;
         if (reply.skipped || !eligible(terminal) || terminal.speech.isEmpty() && !terminal.followUp) {
@@ -1263,6 +1263,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 if (established) recoverOutstanding();
                 return;
             }
+            if (event.equals(NativeVoiceSse.PLAYBACK_CHANGED)) {
+                NativeVoiceJson.keys(value, "threadId", "revision");
+                NativeVoiceJson.integer(value, "revision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
+                if (!value.has("threadId")) throw new IllegalArgumentException("invalid_threadId");
+                playbackChanged(value.isNull("threadId") ? null : NativeVoiceProtocol.uuid(value, "threadId"));
+                return;
+            }
             if (event.equals(NativeVoiceSse.PROGRESS_PARKED)) {
                 NativeVoiceJson.keys(value, "threadId", "progressParkRevision");
                 String threadId = NativeVoiceProtocol.uuid(value, "threadId");
@@ -1303,6 +1310,24 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             // A rejected reply can never drain. Retire this stream's barriers and reconnect instead of waiting forever.
             if (!invalidPolicy) streamFailed("invalid_notification_frame");
         }
+    }
+    private void playbackChanged(String threadId) {
+        if (threadId != null) {
+            for (NativeEarlyReply reply : new ArrayList<>(earlyReplies.values())) {
+                if (threadId.equals(reply.thread)) {
+                    retireOpening(reply, false);
+                    earlyReplies.remove(reply.id);
+                }
+            }
+        }
+        queue.discardPlayback(threadId);
+        if (active != null && active.notification != null && active.notification.playbackChanged(threadId) && !speechIndependent(active)) {
+            // A recording with its own captured audio belongs to the user. A pending automatic start can still be revoked.
+            if (active.recordingId == null) cancelPresentation("settings_changed");
+            else if (phase.equals("arming") && captureOwner != active && !active.captureEnded)
+                abortBeforeAudio(active, "ineligible", false, false);
+        }
+        scheduleEarlyDeadline(); publish(); handler.post(this::drain);
     }
     private void skipParkedProgress(String threadId, long revision) {
         queue.skipParkedProgress(threadId, revision);
@@ -1423,7 +1448,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 try { item.chunks.addAll(NativeVoiceQueue.chunks(reply.terminal(notice, settings, lastOutputOwner), item.speechLimit)); }
                 catch (IllegalArgumentException unsplittable) { failActive("speech_invalid_input"); return; }
                 item.listenBodyChunk = notice.listenBodyChunk(item.chunks);
-                item.responseBodyDrained = notice.bodyAlreadyDrained();
+                item.responseBodyDrained = false;
                 item.terminalPrepared = true;
             }
             while (item.chunk < item.chunks.size() && blank(item.chunks.get(item.chunk))) item.chunk++;
@@ -1499,7 +1524,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         clearSpeechTimeout(item); noteSubmitted(item);
         NativeVoiceQueue.Item notice = item.notification;
         if (item.earlyPart != null && notice != null) {
-            notice.early.drained(item.earlyPart, item.outputSubmitted); item.earlyPart = null;
+            notice.early.drained(item.earlyPart); item.earlyPart = null;
         }
         if (item.outputSubmitted && item.chunk == item.listenBodyChunk) item.responseBodyDrained = true;
         item.ttsId = null; item.chunk++; item.outputSubmitted = false;
@@ -3732,7 +3757,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "recognitionThreadTitle", active.targetTitle, "automatic", active.automatic, "recording", recording);
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 19, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 20, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready,
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,

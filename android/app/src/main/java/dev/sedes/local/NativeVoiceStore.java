@@ -189,7 +189,7 @@ final class NativeVoiceStore {
         JSONObject value = read(DEVICE_BINDING, PREFERENCES_RECORD);
         if (value == null) return NativeVoicePreferences.defaults();
         int version = value.optInt("settingsVersion", -1);
-        boolean upgrade = version == 9 || version == 10;
+        boolean upgrade = version >= 9 && version < NativeVoiceSettings.RECORD_VERSION;
         NativeVoicePreferences preferences;
         try { preferences = upgrade ? NativeVoicePreferences.upgradeRecord(value) : NativeVoicePreferences.fromRecord(value); }
         catch (RuntimeException error) { throw new CorruptRecord(PREFERENCES_RECORD, error); }

@@ -1,24 +1,125 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace, overlaySettled } from "./helpers.js";
-import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
+import { installElectronVoiceFixture, installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
 
 test.use({ hasTouch: true });
 
-test("summary playback offers direct recipient replies on the mobile Voice settings page", async ({ page }, testInfo) => {
-  await installVoiceFixture(page);
-  await page.setViewportSize({ width: 390, height: 800 });
+const voiceAction = { name: "Voice playback…", exact: true } as const;
+
+async function expectDesktopThreadMenus(page: Page, title: string, voiceEnabled: boolean) {
+  const header = page.getByTestId("thread-actions-menu").or(page.getByTestId("thread-settings-sheet"));
+  const sidebar = page.getByTestId("thread-context-menu").or(page.getByTestId("thread-actions-sheet"));
+  const row = page.getByTestId("desktop-sidebar").getByTestId("thread-row-link").filter({ hasText: title });
+  for (const [trigger, menu, button] of [
+    [page.getByRole("button", { name: "Thread actions", exact: true }), header, "left"], [row, sidebar, "right"],
+  ] as const) {
+    await trigger.click({ button });
+    await expect(menu).toBeVisible();
+    const action = menu.getByRole("menuitem", voiceAction);
+    if (voiceEnabled) await expect(action).toBeVisible();
+    else await expect(action).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  }
+}
+
+async function toggleDeviceVoice(page: Page, enabled: boolean) {
+  await page.getByRole("button", { name: "Quick settings", exact: true }).click();
+  const quick = page.getByRole("dialog", { name: "Quick settings" });
+  const voice = quick.getByRole("switch", { name: "Voice enabled" });
+  await expect(voice).toBeChecked({ checked: !enabled });
+  await voice.click();
+  await expect(voice).toBeChecked({ checked: enabled });
+  await page.keyboard.press("Escape");
+  await expect(quick).toBeHidden();
+}
+
+test("web omits device voice from Settings, Quick settings and both thread menus", async ({ page }) => {
+  const playbackRequests: string[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/application/thread-playback") playbackRequests.push(request.url());
+  });
+  await openSedesWorkspace(page);
+  await createDraftThread(page, "Browser visibility");
+  await expectDesktopThreadMenus(page, "Browser visibility", false);
+  await page.getByRole("button", { name: "Quick settings", exact: true }).click();
+  const quick = page.getByRole("dialog", { name: "Quick settings" });
+  await expect(quick.getByRole("switch", { name: "Notifications enabled" })).toBeVisible();
+  await expect(quick.getByRole("group", { name: "Voice", exact: true })).toHaveCount(0);
+  await expect(quick.getByRole("switch", { name: "Voice enabled" })).toHaveCount(0);
   await page.goto("/settings/voice");
-  const readAloud = page.getByRole("combobox", { name: "Read aloud" });
-  const directReplies = page.getByRole("switch", { name: "Read recipient’s direct replies" });
-  await expect(readAloud).toContainText("Messages");
-  await expect(directReplies).toHaveCount(0);
-  await readAloud.click();
-  await page.getByRole("option", { name: "Summaries" }).click();
-  await expect(directReplies).not.toBeChecked();
-  await directReplies.click();
-  await expect(directReplies).toBeChecked();
+  await expect(page.getByTestId("settings-view")).toBeVisible();
+  await expect(page.getByTestId("settings-page").filter({ hasText: "Notifications" }).first()).toBeVisible();
+  await expect(page.getByTestId("settings-page").and(page.locator('[data-page="voice"]'))).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Voice", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reset thread overrides…" })).toHaveCount(0);
+  expect(playbackRequests).toEqual([]);
+});
+
+test("thread playback shares overrides between Android and Electron and follows each device's live audio mode", async ({ page, browser }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await openSedesWorkspace(page);
+  const threadPath = await createDraftThread(page, "Summarizer");
+  await toggleDeviceVoice(page, false);
+  await expectDesktopThreadMenus(page, "Summarizer", false);
+  await toggleDeviceVoice(page, true);
+
+  // The Electron renderer starts with its independent device mode Off and the same server-side overrides.
+  const other = await browser.newPage({ viewport: { width: 1280, height: 840 } });
+  await installElectronVoiceFixture(other);
+  await other.goto(threadPath);
+  await expectDesktopThreadMenus(other, "Summarizer", false);
+  await toggleDeviceVoice(other, true);
+  await expectDesktopThreadMenus(other, "Summarizer", true);
+  await toggleDeviceVoice(other, false);
+  await other.goto("/settings/voice");
+  await expect(other.getByRole("heading", { name: "Voice", exact: true })).toBeVisible();
+  await expect(other.getByRole("combobox", { name: "Audio mode" })).toHaveValue("off");
+  const reset = other.getByRole("button", { name: "Reset thread overrides…" });
+  await expect(reset).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+  const playbackAction = page.getByRole("menuitem", { name: "Voice playback…", exact: true });
+  await expect(playbackAction).toContainText("Use default");
+  await playbackAction.click();
+  const editor = page.getByRole("dialog", { name: "Voice playback", exact: true });
+  const content = editor.getByRole("combobox", { name: "Read aloud" });
+  const announce = editor.getByRole("switch", { name: "Announce events" });
+  await expect(content).toBeDisabled();
+  await expect(announce).toBeChecked();
+  await editor.getByText("Override for thread", { exact: true }).click();
+  await expect(content).toBeEnabled();
+  await expect(content).toHaveValue("messages");
+  await expect(announce).not.toBeChecked();
   await expectNoPageOverflow(page);
-  await capture(page, testInfo, "voice-settings-direct-recipient-replies.png");
+  await capture(page, testInfo, "thread-voice-playback-mobile.png");
+  await editor.getByRole("button", { name: "Close" }).click();
+  await expect(editor).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
+  const row = page.getByTestId("thread-row-link").filter({ hasText: "Summarizer" }).filter({ visible: true });
+  await row.dispatchEvent("pointerdown", { pointerType: "touch", button: 0, clientX: 8, clientY: 8 });
+  const sidebarAction = page.getByTestId("thread-actions-sheet").getByRole("menuitem", { name: "Voice playback…", exact: true });
+  await expect(sidebarAction).toContainText("Full replies");
+  await sidebarAction.tap();
+  await expect(content).toBeEnabled();
+  await content.selectOption("summaries");
+  await expect(content).toHaveValue("summaries");
+
+  await reset.click();
+  const confirmation = other.getByRole("dialog", { name: "Reset playback overrides for 1 thread?" });
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(content).toBeEnabled();
+  await reset.click();
+  await confirmation.getByRole("button", { name: "Reset overrides", exact: true }).click();
+  await expect(reset).toHaveCount(0);
+  await expect(content).toBeDisabled();
+  await expect(content).toHaveValue("messages");
+  await expect(announce).toBeChecked();
+  await other.close();
 });
 
 test("Android upload quality follows optional model capabilities and preserves an unsupported selection until changed", async ({ page }, testInfo) => {

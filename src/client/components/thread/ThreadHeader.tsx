@@ -1,3 +1,4 @@
+import { ThreadPlaybackDialog, ThreadPlaybackMenuItem } from "../../voice/ThreadPlaybackDialog.js";
 import { leaveArchivedThread } from "../../operations/thread-archive.js";
 import { useThreadRename, ThreadRenameEditor } from "../../operations/thread-rename.js";
 import { ThreadEnvironmentVariables } from "../environment-variables/ThreadEnvironmentVariables.js";
@@ -244,6 +245,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   const [parkImpact, setParkImpact] = useState<ThreadArchiveImpact>();
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
   const [sessionStatsOpen, setSessionStatsOpen] = useState(false);
+  const [playbackOpen, setPlaybackOpen] = useState(false);
   const [agentToolsOpen, setAgentToolsOpen] = useState(false);
   const [environmentVariablesOpen, setEnvironmentVariablesOpen] = useState(false);
   const [workspaceDeleteTarget, setWorkspaceDeleteTarget] =
@@ -770,6 +772,8 @@ export const ThreadHeader = memo(function ThreadHeader({
                       <DropdownMenuSeparator />
                     </>
                   )}
+                  {actionsOpen && <ThreadPlaybackMenuItem Item={DropdownMenuItem} store={applicationStore.threadPlayback}
+                    threadId={snapshot.thread.id} onSelect={() => closeActionsBefore(() => setPlaybackOpen(true))} />}
                   <DropdownMenuItem
                     aria-label={`Agent tools… ${agentToolPolicySummary(snapshot.agentTools)}`}
                     onSelect={() =>
@@ -1084,6 +1088,9 @@ export const ThreadHeader = memo(function ThreadHeader({
           {pinError}
         </p>
       )}
+      {active && playbackOpen && <ThreadPlaybackDialog key={snapshot.thread.id} store={applicationStore.threadPlayback}
+        threadId={snapshot.thread.id} title={snapshot.thread.title.text || "Untitled thread"} returnFocusRef={actionsTrigger}
+        onClose={() => setPlaybackOpen(false)} />}
       {active && environmentVariablesOpen && <ThreadEnvironmentVariables key={snapshot.thread.id} api={applicationStore.api} threadId={snapshot.thread.id}
         title={snapshot.thread.title.text || "Untitled thread"} onClose={() => setEnvironmentVariablesOpen(false)} returnFocusRef={actionsTrigger}
         forkUnavailableReason={variableForkNeedsRecovery ? "Resolve the existing fork attempt before forking with changed variables." : disabled ? "The thread must be connected and available to fork." : !latestFork.available ? latestForkUnavailableReason ?? "This thread cannot be forked right now." : undefined}

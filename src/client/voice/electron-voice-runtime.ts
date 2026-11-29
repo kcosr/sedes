@@ -5,12 +5,13 @@ import { notificationPolicySchema, progressParkedSchema, selectedAssistantResult
 import { earlyReplyFrameSchema, type EarlyReplyFrame } from "../../shared/protocol/early-reply.js";
 import { ElectronEarlyReply, type EarlySpeechChunk } from "./electron-early-reply.js";
 import { ElectronEarlyOutput } from "./electron-early-output.js";
+import { threadPlaybackChangedSchema } from "../../shared/protocol/thread-playback.js";
 import { directInputReceiptSchema, directInputRequestBodySchema, threadInputContextSchema, type ThreadInputContext } from "../../shared/protocol/thread-input.js";
 import { configuredSedesServer } from "../app/server-endpoint.js";
 import { ElectronVoiceAudio, type ElectronVoiceCaptureOptions, type ElectronVoicePlayback, type ElectronVoicePlaybackOptions } from "./electron-voice-audio.js";
 import { ElectronVoiceConnection, type ElectronVoiceConnectionCallbacks, type ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
 import { electronSpeech, type ElectronSpeechCatalog } from "./electron-speech-plugin.js";
-import { automaticTargetCurrent, directReplyBody, ElectronVoiceQueue, notificationEligible, notificationListens, readsDirectRecipientReply, sameReplay, summarySourceCurrent, stopCommand, voiceChunks, voiceItemText, type ElectronVoiceQueueItem } from "./electron-voice-policy.js";
+import { automaticTargetCurrent, finalReplyBody, ElectronVoiceQueue, notificationEligible, notificationListens, readsThreadFinal, sameReplay, summarySourceCurrent, stopCommand, voiceChunks, voiceItemText, type ElectronVoiceQueueItem } from "./electron-voice-policy.js";
 import { base64Pcm, MemoryVoiceRecording } from "./electron-voice-recording.js";
 import { desktopVoiceSettings, ElectronVoicePreferences, emptyElectronVoiceState, type ElectronVoiceBinding, type VoicePreferenceStorage } from "./electron-voice-state.js";
 import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
@@ -902,6 +903,26 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (active && stale(active.threadId, progressParkRevision(active))) this.#cancelActive();
     this.#scheduleDrain(); this.#publish();
   }
+  #discardThreadPlayback(threadId: string | null): void {
+    const affected = (item: ElectronVoiceQueueItem) => !item.replay &&
+      (threadId === null ? !!item.notification?.playbackOverride : item.threadId === threadId);
+    for (const [id, reply] of this.#early) {
+      if (reply.identity.threadId === threadId) {
+        this.#releaseEarly(reply);
+        this.#early.delete(id);
+      }
+    }
+    for (let index = this.#queue.items.length - 1; index >= 0; index--) {
+      if (affected(this.#queue.items[index]!)) {
+        this.#discardQueuedItem(this.#queue.items.splice(index, 1)[0]!);
+        this.#queue.drop("thread_playback_changed");
+      }
+    }
+    const active = this.#active;
+    if (active?.automatic && active.item && affected(active.item) && !active.captureStarted && !active.finalized) this.#cancelActive();
+    this.#scheduleDrain();
+    this.#publish();
+  }
   #frame(event: Parameters<ElectronVoiceConnectionCallbacks["frame"]>[0], raw: unknown): void {
     if (event === "voice_early_reply") {
       const parsed = earlyReplyFrameSchema.safeParse(raw);
@@ -913,6 +934,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       return;
     }
     try {
+      if (event === "thread_playback_changed") {
+        this.#discardThreadPlayback(threadPlaybackChangedSchema.parse(raw).threadId);
+        return;
+      }
       if (event === "progress_parked") {
         const { threadId, progressParkRevision } = progressParkedSchema.parse(raw);
         this.#discardParkedProgress(threadId, progressParkRevision);
@@ -934,7 +959,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       if (reply && item.threadId === reply.identity.threadId && notice.payload.turn?.id === reply.identity.turnId) {
         const existing = this.#queue.items.find(other => other.early === reply) ?? (this.#active?.item?.early === reply ? this.#active.item : undefined);
         if (existing?.notification || this.#queue.seen.has(item.id)) return;
-        if (notice.payload.event === reply.identity.event &&
+        if (!notice.playbackOverride && notice.payload.event === reply.identity.event &&
             (notice.payload.event !== "turn.progress" || notice.payload.progress?.itemId === reply.identity.itemId)) {
           this.#trace("early_sealed");
           if (reply.suppressed || !this.#eligible(item) || !voiceItemText(item, this.#state.settings) && !notificationListens(notice, this.#state.settings)) {
@@ -1080,8 +1105,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       const fresh = await validateSeal();
       this.#assertCurrent(active);
       if (!fresh || !this.#eligible(item)) { this.#finish(active); return; }
-      const { audioMode, readAloud, announceEvents, readRecipientDirectReplies, cleanSpeechText } = item.early.presentationSettings(this.#state.settings);
-      Object.assign(settings, { audioMode, readAloud, announceEvents, readRecipientDirectReplies, cleanSpeechText });
+      const { audioMode, readAloud, announceEvents, cleanSpeechText } = item.early.presentationSettings(this.#state.settings);
+      Object.assign(settings, { audioMode, readAloud, announceEvents, cleanSpeechText });
       const parts = this.#sealedSpeechParts(item, settings);
       chunks = parts.flatMap(part => voiceChunks(part, Math.min(settings.speechTextLimit, modelLimit)));
       item.early.detach();
@@ -1110,7 +1135,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       action.command.sourceThreadId === item.threadId && action.command.sourceTurnId === item.notification?.payload.turn?.id && action.command.expiresAt > this.#now());
     const notice = item.notification;
     if (notice) active.followupBodyDrained = item.event === "turn.summary_published" ? notificationListens(notice, settings)
-      : readsDirectRecipientReply(notice, settings) && !!directReplyBody(notice, settings.cleanSpeechText);
+      : readsThreadFinal(notice, settings) && !!finalReplyBody(notice, settings.cleanSpeechText);
     const listens = !listenReserved && !endingSource && (item.replay ? this.#state.settings.autoListen
       : notice && this.#eligible(item) && this.#mayListen(notice, active.followupBodyDrained));
     if (listens && active.target && this.#sessionReady()) await this.#listen(active);
@@ -1377,8 +1402,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const current = this.#state.settings;
     if (!notificationListens(notice, current)) return false;
     const { thread, turn, event } = notice.payload;
-    // A setting changed during playback or arming cannot retroactively supply an audible recipient or summary body.
-    if (!bodyDrained) return event !== "turn.summary_published" && !readsDirectRecipientReply(notice, current);
+    // A setting changed during playback or arming cannot retroactively supply an audible final reply or summary.
+    if (!bodyDrained) return event !== "turn.summary_published" && !readsThreadFinal(notice, current);
     return !!thread && !!turn && !this.#closedSummaryFollowups.has(JSON.stringify([thread.id, turn.id]));
   }
   #closeSummaryFollowup(threadId: string, turnId: string): void {

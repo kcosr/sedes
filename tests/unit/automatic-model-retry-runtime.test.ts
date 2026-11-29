@@ -236,9 +236,11 @@ describe("automatic retry runtime admission", () => {
     { source: "user", firstSend: false, retries: 2 },
     { source: "thread_notification", firstSend: true, retries: 2 },
     { source: "agent_control", firstSend: false, retries: 1 },
-  ] as const)("attributes the reply after $retries automatic retries to its $source root", async options => {
+  ] as const)("retains input freshness and thread playback through $retries retries of a $source turn", async options => {
     const f = fixture(options);
     const notifications = new NotificationService({ repository: new NotificationRepository(f.database) });
+    const playbackOverride = { announceEvents: true, readAloud: "messages" as const };
+    notifications.mutateThreadPlayback(f.scope, 0, { threadId: f.threadId, override: playbackOverride });
     try {
       const delivery = defaultNotificationDelivery();
       delivery["turn.completed"].voice = "speak";
@@ -274,21 +276,8 @@ describe("automatic retry runtime admission", () => {
       await lifecycle.completion(f.scope, completed, "live", undefined, freshness);
       expect(frames).toHaveLength(1);
       const envelope = voiceNotificationSchema.parse(JSON.parse(frames[0]!.split("\n")[1]!.slice("data: ".length)));
-      expect(envelope.directRecipientReply).toBe(options.source === "user" ? true : undefined);
-      expect(envelope.payload).not.toHaveProperty("directRecipientReply");
-
-      // An unresolved duplicate, then its conflicting finalized turn, cannot authorize the link.
-      const duplicate = randomUUID();
-      f.completions.recordAccepted(f.scope, f.threadId, { operationId: duplicate, backendCorrelation: duplicate, acceptedAt: Date.now() });
-      f.completions.observeCompletion(f.scope, f.threadId, duplicate, {
-        completionIdentity: failed.completionIdentity, observedAt: Date.now(), createAttention: false,
-      });
-      expect(f.completions.hasHumanRootSubmit(f.scope, f.threadId, turnId, [])).toBe(false);
-      f.completions.observeCompletion(f.scope, f.threadId, duplicate, {
-        completionIdentity: failed.completionIdentity, observedAt: Date.now(), createAttention: true,
-        finalized: { applicationTurnId: randomUUID(), outcome: "failed", result: { text: "Conflicting turn" }, classifiedResult: null },
-      });
-      expect(f.completions.hasHumanRootSubmit(f.scope, f.threadId, turnId, [])).toBe(false);
+      expect(envelope.playbackOverride).toEqual(playbackOverride);
+      expect(envelope.payload.turn?.id).toBe(turnId);
     } finally { await notifications.close(); }
   });
 

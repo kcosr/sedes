@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { ElectronEarlyReply } from "./electron-early-reply.js";
 import { ElectronEarlyOutput } from "./electron-early-output.js";
 import { electronVoiceDefaults } from "./electron-voice-state.js";
-import type { VoiceNotification } from "../../shared/protocol/notification.js";
 import type { EarlyReplyFrame } from "../../shared/protocol/early-reply.js";
 
 const common = { replyId: "a".repeat(64), threadId: crypto.randomUUID(), turnId: "turn", itemId: "source", generation: 1 };
@@ -123,20 +122,6 @@ describe("Electron early phrasing and source reconciliation", () => {
     append(reply, 1, fresh, closed);
     expect(next()).toBe(qualifies ? "now." + fresh : "now.");
     expect(next()).toBeUndefined();
-  });
-  it("reconciles a drained final prefix when a marked reply seals after switching to Summaries", () => {
-    const prefix = "This sentence has exactly six words.";
-    const reply = source(prefix);
-    reply.frontier = reply.next(settings, "responsive", 1000)!.frontier;
-    const body = prefix + " The tail.";
-    const notice: VoiceNotification = { generation: 1, sourceEventId: common.replyId, voice: "speak", directRecipientReply: true,
-      payload: { schemaVersion: 6, notificationId: common.replyId, occurredAt: "2026-11-28T00:00:00.000Z", event: "turn.completed",
-        title: "Agent finished", message: "Title", thread: { id: common.threadId, title: "Title" }, turn: { id: common.turnId },
-        assistantResult: { partial: { text: "Partial" }, final: { text: body } } } };
-    const selected = { ...settings, audioMode: "speak" as const, readAloud: "summaries" as const, readRecipientDirectReplies: true };
-    expect(reply.continuation(notice, selected, common.replyId)).toEqual(["The tail."]);
-    const fallback = { ...notice, payload: { ...notice.payload, assistantResult: { unclassified: { text: body } } } };
-    expect(reply.continuation(fallback, selected, common.replyId)).toEqual([body]);
   });
   it.each(["responsive", "balanced", "natural"] as const)("speaks the Both preamble immediately and only once in %s", mode => {
     const reply = source("Yes.");

@@ -12,7 +12,7 @@ export const notificationEventOptions: ReadonlyArray<{
     label: "Turn completed",
     description: "An agent finishes a turn successfully.",
   },
-  { value: "turn.summary_published", label: "Summary published", description: "A recipient agent publishes a summary for an automatically routed turn." },
+  { value: "turn.summary_published", label: "Summary published", description: "The recipient publishes a summary or selects the original reply for an automatically routed turn." },
   {
     value: "turn.failed",
     label: "Turn failed",

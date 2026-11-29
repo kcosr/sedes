@@ -1,8 +1,8 @@
+import type { ThreadPlaybackOverride, ThreadPlaybackOverrides } from "../../shared/protocol/thread-playback.js";
 import type { RoutedTurnPolicy } from "../db/repositories/notification-turn-policy.js";
 import type { ClassifiedAssistantResult } from "../../shared/protocol/completion-result.js";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { EarlyReplyFrame, EarlyReplyInterest } from "../../shared/protocol/early-reply.js";
-import { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import { readProgressParkState } from "../db/repositories/progress-park-state.js";
 import { EarlyReplyDelivery } from "./early-reply-delivery.js";
 import { EarlyReplyPublication, type EarlyReplyAuthority } from "./early-reply-publication.js";
@@ -15,6 +15,7 @@ import {
   type VoiceAction,
   type VoiceRecognitionTarget,
   type NotificationEventPayload,
+  type NotificationAssistantResultPhase,
   type NotificationPayload,
   type NotificationSettings,
   type NotificationTestResult,
@@ -59,6 +60,13 @@ type Subscriber = { readonly scope: RequestScope; readonly listener: (frame: str
 const sameScope = (left: RequestScope, right: RequestScope) =>
   left.tenantId === right.tenantId && left.principalId === right.principalId;
 
+function overrideSelectsReplyEvent(event: NotificationEventPayload["event"], playback?: ThreadPlaybackOverride): boolean {
+  if (!playback) return false;
+  if (event === "turn.completed") return playback.announceEvents || playback.readAloud === "messages";
+  if (event === "turn.summary_published") return playback.announceEvents || playback.readAloud === "summaries";
+  return false;
+}
+
 /** Passive, best-effort hooks. No durable delivery queue, receipts, or retries. */
 export class NotificationService {
   readonly #pending: Pending[] = [];
@@ -75,7 +83,7 @@ export class NotificationService {
   }>();
   readonly #earlyReplies = new Map<string, EarlyReplyPublication>();
   readonly #pendingProgress = new Set<string>();
-  readonly #deferred = new Map<object, RequestScope>();
+  readonly #deferred = new Map<object, { scope: RequestScope; threadId?: string; overridden: boolean }>();
   readonly #routing = new Set<Promise<void>>();
   #subscriberSequence = 0;
   #closed = false;
@@ -95,6 +103,28 @@ export class NotificationService {
 
   read(scope: RequestScope): NotificationSettings {
     return this.input.repository.read(scope);
+  }
+
+  /** Reading a provider-owned original may wake a thread and page its history. Only a script
+   * or a connected voice client can use that text; ordinary inventory subscriptions cannot. */
+  canDeliverOriginalReading(scope: RequestScope, threadId: string, expectedGeneration: number, voicePossible: boolean): boolean {
+    if (this.#closed) return false;
+    const { generation, settings } = this.input.repository.readDispatch(scope);
+    if (generation !== expectedGeneration || !settings.enabled || settings.silenced) return false;
+    const channel = settings.delivery["turn.summary_published"];
+    if (this.#canQueueScript(channel.script)) return true;
+    if (!voicePossible) return false;
+    for (const stream of this.#voiceStreams.values()) {
+      if (stream.subscriber && sameScope(scope, stream.scope)) {
+        const override = this.input.repository.readThreadPlayback(scope, threadId);
+        return override ? overrideSelectsReplyEvent("turn.summary_published", override) : channel.voice !== "none";
+      }
+    }
+    return false;
+  }
+
+  #canQueueScript(selected: boolean): boolean {
+    return selected && this.#pending.length < MAX_PENDING;
   }
 
   /** Captured at completion observation; reconnecting streams cannot join later. */
@@ -219,7 +249,8 @@ export class NotificationService {
     const key = scopedReplyKey(scope, replyId);
     if (this.#earlyReplies.has(key) || [...this.#earlyReplies.values()].filter(group => sameScope(scope, group.scope)).length >= 64) return;
     const {generation, settings} = this.input.repository.readDispatch(scope);
-    if (!settings.enabled || settings.silenced || settings.delivery[source.event].voice === "none" ||
+    if (!settings.enabled || settings.silenced || this.input.repository.readThreadPlayback(scope, threadId) ||
+        settings.delivery[source.event].voice === "none" ||
         (source.event === "turn.completed" && !settings.assistantResultPhases.includes("final"))) return;
     if (this.input.routedPolicy?.(scope, threadId, source.applicationTurnId, source.backendCorrelations).quiet) return;
     const authority = captureAuthority();
@@ -290,6 +321,22 @@ export class NotificationService {
     }
   }
 
+  /** A thread preference edit affects automatic voice only. Keep unrelated turns and scripts in flight. */
+  threadPlaybackChanged(scope: RequestScope, threadId: string | null, revision: number): void {
+    for (const [key, pending] of this.#deferred) {
+      if (sameScope(scope, pending.scope) && (threadId === null ? pending.overridden : pending.threadId === threadId)) {
+        this.#deferred.delete(key);
+      }
+    }
+    for (const subscriber of this.#subscribers) {
+      if (sameScope(scope, subscriber.scope)) this.#deliver(subscriber, "thread_playback_changed", {threadId, revision});
+    }
+    // An early opening used device defaults. A reset of overridden threads cannot invalidate it.
+    for (const group of this.#earlyReplies.values()) {
+      if (group.threadId === threadId && sameScope(scope, group.scope)) group.cancel("policy_changed");
+    }
+  }
+
   update(
     scope: RequestScope,
     input: UpdateNotificationSettingsRequest,
@@ -304,6 +351,17 @@ export class NotificationService {
       this.#publishPolicy(scope);
     }
     return settings;
+  }
+
+  readThreadPlaybackOverrides(scope: RequestScope): ThreadPlaybackOverrides {
+    return this.input.repository.readThreadPlaybackOverrides(scope);
+  }
+
+  mutateThreadPlayback(scope: RequestScope, expectedRevision: number,
+    change: { threadId: string; override: ThreadPlaybackOverride | null } | null): ThreadPlaybackOverrides {
+    const result = this.input.repository.mutateThreadPlayback(scope, expectedRevision, change);
+    if (result.revision !== expectedRevision) this.threadPlaybackChanged(scope, change?.threadId ?? null, result.revision);
+    return result;
   }
 
   setSilenced(scope: RequestScope, silenced: boolean): NotificationSettings {
@@ -384,9 +442,14 @@ export class NotificationService {
       const channels = dispatch.settings.delivery[event.event];
       if (expectedGeneration !== undefined && dispatch.generation !== expectedGeneration) return;
       const independent = event.event === "thread.woke" || event.event.startsWith("automation.") || event.event === "turn.summary_published";
+      const canDeliverVoice = provenance === "live" && this.#subscriberCount(scope) > 0;
+      const playback = canDeliverVoice && event.thread
+        ? this.input.repository.readThreadPlayback(scope, event.thread.id) : undefined;
+      // A presentation override can enable speech, but cannot grant microphone authority.
+      const configuredVoice = channels.voice === "none" && overrideSelectsReplyEvent(event.event, playback) ? "speak" : channels.voice;
       let policy: RoutedTurnPolicy | undefined;
       const needsTurnPolicy = provenance === "live" && (channels.sendToThread ||
-        (channels.voice !== "none" && this.#subscriberCount(scope) > 0));
+        (configuredVoice !== "none" && canDeliverVoice));
       if (!independent && needsTurnPolicy && event.thread && this.input.routedPolicy) {
         try { policy = this.input.routedPolicy(scope,event.thread.id,event.turn?.id,correlations); }
         catch { policy = {routed:true,quiet:true}; }
@@ -402,8 +465,8 @@ export class NotificationService {
         void pending.finally(()=>this.#routing.delete(pending));
       }
       const quietReply = policy?.quiet && ["turn.completed","turn.progress","turn.partial"].includes(event.event);
-      const voice = quietReply ? "none" : policy?.quiet && channels.voice === "speakThenListen" ? "speak" : channels.voice;
-      const script = channels.script && this.#pending.length < MAX_PENDING;
+      const voice = quietReply ? "none" : policy?.quiet && configuredVoice === "speakThenListen" ? "speak" : configuredVoice;
+      const script = this.#canQueueScript(channels.script);
       const superseded = event.event.startsWith("turn.") && responseVoice?.superseded === true;
       const parkedProgress = event.event === "turn.progress" && !this.#progressCurrent(scope, event.thread?.id, responseVoice?.progressParkRevision);
       // Completion recipients must also predate the first live observation.
@@ -414,24 +477,26 @@ export class NotificationService {
         : superseded ? "superseded_by_input" : parkedProgress ? "progress_parked"
         : voice === "none" ? "voice_disabled" : !recipients.length ? "no_recipients" : undefined;
       if (!script && !recipients.length) { decision(suppressionReason, 0, voice); return; }
-      const payload = notificationPayload(event, dispatch.settings, assistantResult);
-      if (!payload) { decision("payload_unavailable", recipients.length, voice); return; }
-      if (script) {
-        this.#pending.push({ scope: { ...scope }, payload, generation: dispatch.generation });
+      const metadata = notificationPayload(event);
+      if (!metadata) { decision("payload_unavailable", recipients.length, voice); return; }
+      const phases = dispatch.settings.assistantResultPhases;
+      const scriptPayload = script ? withCompletionText(metadata, phases, assistantResult) : undefined;
+      if (scriptPayload) {
+        this.#pending.push({ scope: { ...scope }, payload: scriptPayload, generation: dispatch.generation });
         scriptQueued = true;
         this.#schedule();
       }
       decision(suppressionReason, recipients.length, voice);
       if (recipients.length) {
-        let directRecipientReply = false;
-        if (event.event === "turn.completed" && event.thread && event.turn && event.thread.id === dispatch.settings.recipientThreadId) {
-          try {
-            directRecipientReply = new SubmissionCompletionRepository(this.input.repository.database)
-              .hasHumanRootSubmit(scope, event.thread.id, event.turn.id, correlations ?? []);
-          } catch { /* Missing attribution leaves ordinary voice delivery available. */ }
+        let payload: NotificationPayload;
+        if (playback && event.event === "turn.completed") {
+          payload = playback.readAloud === "messages"
+            ? withCompletionText(metadata, ["final", "unclassified"], assistantResult) : metadata;
+        } else {
+          payload = scriptPayload ?? withCompletionText(metadata, phases, assistantResult);
         }
         return this.#voice(scope, sourceEventId, payload, voice, dispatch.generation, recipients, voiceContext,
-          responseVoice, directRecipientReply);
+          responseVoice, playback);
       }
     } catch {
       decision("processing_failed");
@@ -464,14 +529,14 @@ export class NotificationService {
     recipients: readonly Subscriber[],
     voiceContext: (() => VoiceNotificationContext) | undefined,
     responseVoice: ResponseVoiceFreshness | undefined,
-    directRecipientReply: boolean,
+    playbackOverride: ThreadPlaybackOverride | undefined,
   ): Promise<VoiceNotificationPublication | undefined> {
     try {
       const { settlement, ...context } = voiceContext?.() ?? {};
       const envelope = {
         payload, sourceEventId,
         voice, generation, ...context,
-        ...(directRecipientReply ? { directRecipientReply: true } : {}),
+        ...(playbackOverride ? { playbackOverride } : {}),
         ...(payload.event === "turn.progress" ? {progressParkRevision: responseVoice?.progressParkRevision} : {}),
         ...(payload.event.startsWith("turn.") && responseVoice ? { userInputRevision: responseVoice.userInputRevision } : {}),
       };
@@ -505,7 +570,7 @@ export class NotificationService {
       // Bound transient waiting independently from script capacity.
       if (this.#deferred.size >= MAX_DEFERRED_VOICE_PUBLICATIONS) return publish(undefined);
       const key = {};
-      this.#deferred.set(key, scope);
+      this.#deferred.set(key, {scope, threadId: payload.thread?.id, overridden: !!playbackOverride});
       let target: VoiceRecognitionTarget | undefined;
       try { target = await settlement; } catch { /* Announce without recognition authority. */ }
       if (this.#deferred.delete(key)) return publish(target);
@@ -586,8 +651,8 @@ export class NotificationService {
   }
 
   #discardPending(scope: RequestScope): void {
-    for (const [key, pendingScope] of this.#deferred) {
-      if (sameScope(scope, pendingScope)) this.#deferred.delete(key);
+    for (const [key, pending] of this.#deferred) {
+      if (sameScope(scope, pending.scope)) this.#deferred.delete(key);
     }
     for (let index = this.#pending.length - 1; index >= 0; index -= 1) {
       const pending = this.#pending[index]!;
@@ -644,11 +709,7 @@ export class NotificationService {
 }
 
 /** Event metadata is bounded independently of any source transcript size; only progress text shortens. */
-function notificationPayload(
-  event: NotificationEventPayload,
-  settings: NotificationSettings,
-  assistantResult: ClassifiedAssistantResult | undefined,
-): NotificationPayload | undefined {
+function notificationPayload(event: NotificationEventPayload): NotificationPayload | undefined {
   let payload: NotificationPayload = {
     ...structuredClone(event),
     schemaVersion: 6,
@@ -660,15 +721,16 @@ function notificationPayload(
       payload = { ...payload, progress: { phase: progress.phase, itemId: progress.itemId, ...text } };
     })) return undefined;
   }
-  if (
-    event.event === "turn.completed" &&
-    settings.assistantResultPhases.length > 0 &&
-    assistantResult !== undefined
-  ) {
+  return payload;
+}
+
+function withCompletionText(payload: NotificationPayload, phases: readonly NotificationAssistantResultPhase[],
+  assistantResult: ClassifiedAssistantResult | undefined): NotificationPayload {
+  if (payload.event === "turn.completed" && phases.length > 0 && assistantResult !== undefined) {
     // The result shares the payload budget; with no room the metadata is sent alone.
     const selected = selectAssistantResult(
       assistantResult,
-      settings.assistantResultPhases,
+      phases,
       payload,
     );
     if (selected) payload = { ...payload, assistantResult: selected };

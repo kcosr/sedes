@@ -15,11 +15,19 @@ describe("Assistant notification hook", () => {
     expect(run({ ...metadata, event, progress: { itemId: "item", text: "No phase" } }).status).toBe(1);
     expect(run({ ...metadata, event, progress: { phase: phase === "partial" ? "provisional" : "partial", itemId: "item", text: "Wrong phase" } }).status).toBe(1);
   });
-  it("speaks the summary on a summary publication", () => {
-    const result = run({ ...metadata, event: "turn.summary_published", summaryText: "Two issues were fixed." });
+  it.each([
+    ["Summary ready", "Two issues were fixed."],
+    ["Reply ready", "Here is the original reply."],
+  ])("speaks the selected reading with its supplied title %s", (title, summaryText) => {
+    const result = run({ ...metadata, event: "turn.summary_published", title, summaryText });
     expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout).ttsText).toMatch(/^Summary ready\..*Two issues were fixed\.$/);
+    expect(JSON.parse(result.stdout)).toMatchObject({ title: "Sedes: " + title, ttsText: title + ". Thread. " + summaryText });
     expect(run({ ...metadata, schemaVersion: 5 }).status).toBe(1);
+  });
+  it("gives a summary event with a blank title a spoken label", () => {
+    const result = run({ ...metadata, event: "turn.summary_published", title: "  ", summaryText: "Done." });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ title: "Sedes: Reply ready", ttsText: "Reply ready. Thread. Done." });
   });
   it("speaks selected sections in provisional, partial, unclassified, final order regardless of key order", () => {
     const result = run({ ...metadata, assistantResult: {

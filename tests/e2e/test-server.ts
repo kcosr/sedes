@@ -4817,6 +4817,7 @@ async function main(): Promise<void> {
   const agentToolPolicyDependencies = threadAgentToolPolicyReaderDependencies(database);
   const policySets = new ToolPolicyService(new ToolPolicyRepository(database), configurationFixture.repository, agentToolPolicyDependencies.agentToolCatalog, backendId => savedAgentAdapters.findByBackendInstanceId(backendId)?.typeId);
   const forks = new ThreadForkService({
+    onThreadPlaybackRemoved: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
     toolPolicies: agentToolPolicyDependencies.agentTools,
     principalToolClients: new PrincipalAgentToolClientRepository(database, createPrincipalAgentToolClientEligibility()),
     environmentVariables,
@@ -4931,6 +4932,7 @@ async function main(): Promise<void> {
       const hub = threadHubs.thread(eventScope, threadId);
       if (hub.projectionGeneration) hub.publish({ type: "turn_summary_changed", generation: hub.projectionGeneration, summary });
     },
+    canDeliverOriginalReading: notifications.canDeliverOriginalReading.bind(notifications),
     dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
     summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
       mutationsForSubmissions?.activity.summaryVoiceCurrent(eventScope, threadId, turnId, revision) ?? false,

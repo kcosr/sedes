@@ -1,3 +1,4 @@
+import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
@@ -61,6 +62,7 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
   const defaultThread = useDefaultThread();
   const threads = defaultThreadChoices(application.snapshot?.threads ?? [], defaultThread?.thread);
   const earlyReplyHelpId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState(false);
   const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
   const [devices, setDevices] = useState<NativeVoiceInputDevice[]>([]);
@@ -85,9 +87,14 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
     return () => { disposed = true; document.removeEventListener("visibilitychange", foreground); void handle?.remove(); };
   }, [store]);
   const native = state.native;
-  if (!native && state.loading) return <SettingsPage title="Voice"><p role="status">Connecting voice to this server…</p></SettingsPage>;
-  if (!native || !native.identity) return <SettingsPage title="Voice"><Callout tone="danger">{state.error ?? "Voice could not connect to this server."}</Callout>
-    <Button disabled={state.pending} onClick={() => { void store.reconnect().catch(() => undefined); }}>Retry voice connection</Button></SettingsPage>;
+  const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
+  if (!native || !native.identity) return <SettingsPage title="Voice" headingRef={heading}>
+    {!native && state.loading ? <p role="status">Connecting voice to this server…</p> : <>
+      <Callout tone="danger">{state.error ?? "Voice could not connect to this server."}</Callout>
+      <Button disabled={state.pending} onClick={() => { void store.reconnect().catch(() => undefined); }}>Retry voice connection</Button>
+    </>}
+    {resetOverrides}
+  </SettingsPage>;
   const settings = native.settings;
   const recordingWork = (native.active?.recording != null && ["arming", "listening", "recognizing"].includes(native.phase)) ||
     native.recordingRecovery?.stage === "recognizing";
@@ -99,7 +106,7 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
   const selectedDevice = selectedInputDevice(settings.inputDevice, devices);
   const voiceThreadLabel = settings.voiceThreadTitle ?? (settings.voiceThreadId
     ? threads.find(thread => thread.id === settings.voiceThreadId)?.title.text.trim() || "Untitled thread" : "Choose thread");
-  return <SettingsPage title="Voice" description="Preferences are saved on this device. The default thread is shared with General settings and quick navigation for this connection and account.">
+  return <SettingsPage title="Voice" headingRef={heading} description="Playback defaults are saved on this device. Thread playback overrides are shared across your devices.">
     {errors.length ? <Callout tone="danger" role="alert" action={<Button variant="outline" size="sm" onClick={() => store.dismissErrors()}>Clear errors</Button>}>
       {errors.length === 1 ? errors[0] : <ul className="grid gap-1">{errors.map(error => <li key={error}>{error}</li>)}</ul>}
     </Callout> : null}
@@ -116,10 +123,8 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
         <SwitchField label="Announce events" checked={settings.announceEvents} disabled={state.pending}
           onCheckedChange={announceEvents => update({ announceEvents })} />
         <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
-        {settings.readAloud === "summaries" && <SwitchField label="Read recipient’s direct replies"
-          checked={settings.readRecipientDirectReplies} disabled={state.pending}
-          onCheckedChange={readRecipientDirectReplies => update({ readRecipientDirectReplies })} />}
       </> : null}
+      {resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
         description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
         <Select value={native.speech.earlyReplyPlayback} disabled={state.pending}

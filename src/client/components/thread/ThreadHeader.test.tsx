@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { testThreadPlaybackStore, testThreadPlaybackVoice } from "../../../../tests/support/thread-playback-store.js";
 
 import { OperationOverlayHost } from "../../operations/OperationOverlay.js";
 vi.mock("../../operations/thread-readiness.js", () => ({ waitForOperationThreadReady: vi.fn(async () => undefined), setOperationThreadRegistry: vi.fn() }));
@@ -291,6 +292,7 @@ function fixture(
     for (const listener of applicationListeners) listener();
   };
   const applicationStore = {
+    threadPlayback: testThreadPlaybackStore(),
     api: {
       listWorkspaceFileRoots: vi.fn(async () => ({
         roots: [
@@ -1644,6 +1646,31 @@ describe("ThreadHeader automation chip", () => {
     renderHeader({ automations: true });
     await userEvent.click(screen.getByRole("button", { name: "Automations" }));
     expect(window.location.pathname).toBe("/threads/thread-1/automations");
+  });
+
+  it("omits voice playback from the header when native voice is unavailable", async () => {
+    const { applicationStore } = renderHeader();
+    const readOverrides = vi.spyOn(applicationStore.threadPlayback.api, "readThreadPlaybackOverrides");
+    const menu = await openThreadActions();
+    expect(within(menu).queryByRole("menuitem", { name: "Voice playback…" })).toBeNull();
+    expect(readOverrides).not.toHaveBeenCalled();
+  });
+
+  it("updates the header playback action as native voice turns on and off", async () => {
+    const setMode = await testThreadPlaybackVoice("off");
+    const { applicationStore } = renderHeader();
+    const readOverrides = vi.spyOn(applicationStore.threadPlayback.api, "readThreadPlaybackOverrides");
+    const menu = await openThreadActions();
+    const action = () => within(menu).queryByRole("menuitem", { name: "Voice playback…" });
+    expect(action()).toBeNull();
+    expect(readOverrides).not.toHaveBeenCalled();
+    act(() => setMode("input"));
+    await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(readOverrides).toHaveBeenCalled();
+    act(() => setMode("speak"));
+    expect(action()).toBeInTheDocument();
+    act(() => setMode("off"));
+    expect(action()).toBeNull();
   });
 
   it("opens the automation page from Thread actions, with Repeat", async () => {

@@ -118,14 +118,17 @@ async function fixture(observeNotifications = true) {
 }
 
 describe("live completion notification provenance", { timeout: 30_000 }, () => {
-  it("marks only human-started recipient replies on the voice envelope, including browser input without a device ID", async () => {
+  it("delivers browser and voice-input completions when only their thread enables playback", async () => {
     const current = await fixture();
     const { harness: h, notifications, completions } = current;
     const frames: string[] = [];
     notifications.subscribe(h.scope, frame => frames.push(frame));
-    const configure = (recipientThreadId: string) => {
+    const playbackOverride = { readAloud: "messages" as const, announceEvents: false };
+    const configure = (threadId: string) => {
       const { revision, silenced: _, ...settings } = notifications.read(h.scope);
-      notifications.update(h.scope, { ...settings, recipientThreadId, expectedRevision: revision });
+      settings.delivery["turn.completed"].voice = "none";
+      notifications.update(h.scope, { ...settings, expectedRevision: revision });
+      notifications.mutateThreadPlayback(h.scope, 0, { threadId, override: playbackOverride });
     };
     const create = (initialText: string) => h.lifecycle.createServerDraft(h.scope, {
       workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title: "Recipient", initialText,
@@ -149,38 +152,24 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         expectedDraftRevision: recipient.draft.revision,
       });
       const reply = await frameFor(browser, id);
-      expect(reply.directRecipientReply).toBe(true);
+      expect(reply).toMatchObject({ playbackOverride, voice: "speak" });
       expect(reply.origin).toBeUndefined();
-      expect(reply.payload).not.toHaveProperty("directRecipientReply");
-      expect(completions.hasHumanRootSubmit({ ...h.scope, principalId: randomUUID() }, id, reply.payload.turn!.id, [browser])).toBe(false);
-      expect(completions.hasHumanRootSubmit(h.scope, id, "another-turn", [browser])).toBe(false);
+      expect(reply.payload).not.toHaveProperty("playbackOverride");
 
       const followUp = randomUUID();
       await h.mutations.admitInput(h.scope, id, { mutationId: followUp, text: "Human follow-up",
         origin: { clientId: randomUUID() }, runningPolicy: { mode: "queue" } });
-      expect((await frameFor(followUp, id)).directRecipientReply).toBe(true);
+      expect(await frameFor(followUp, id)).toMatchObject({ playbackOverride, voice: "speak" });
 
       const other = await current.send();
       const outside = voiceFrames(frames).find(frame => frame.payload.thread?.id === other);
-      expect(outside).toBeDefined();
-      expect(outside).not.toHaveProperty("directRecipientReply");
-
-      const otherRecipient = (await create("")).applicationThreadId;
-      configure(otherRecipient);
-      const notice = randomUUID();
-      await h.lifecycle.startNotificationFirstSend(h.scope, otherRecipient, { mutationId: notice, text: "A thread notice",
-        expectedThreadRevision: h.inventoryRepository.getThread(h.scope, otherRecipient).thread.revision, onAdmission() {},
-        inputOrigin: { kind: "thread_notification", deliveryId: notice, sourceThreadId: id, sourceThreadLabel: { text: "Source" },
-          event: "turn.completed", automatic: true, allowRecipientVoice: true } });
-      expect(await frameFor(notice, otherRecipient)).not.toHaveProperty("directRecipientReply");
-
-      await vi.waitFor(() => expect(current.executor.mock.calls.some(([call]) =>
-        call.payload.turn?.id === reply.payload.turn?.id)).toBe(true));
-      expect(current.executor.mock.calls.every(([call]) => !("directRecipientReply" in call.payload))).toBe(true);
+      expect(outside).toBeUndefined();
+      expect(current.executor.mock.calls.some(([call]) => call.payload.thread?.id === other)).toBe(true);
+      expect(current.executor.mock.calls.every(([call]) => !("playbackOverride" in call.payload))).toBe(true);
     } finally { await current.close(); }
   });
 
-  it.each([true, false])("uses the turn's Submit when a same-turn Steer finishes first (human root = %s)", async humanRoot => {
+  it.each([true, false])("applies the routed reply voice rule to the turn that started an overridden thread (human root = %s)", async humanRoot => {
     const current = await fixture();
     const { harness: h, notifications } = current;
     const responses = vi.spyOn(h.driver, "scheduleScriptedResponse").mockImplementation(() => {});
@@ -192,12 +181,15 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
       });
       const id = created.applicationThreadId;
       const { revision, silenced: _, ...settings } = notifications.read(h.scope);
+      settings.delivery["turn.completed"].voice = "none";
       notifications.update(h.scope, { ...settings, recipientThreadId: id, expectedRevision: revision });
+      const playbackOverride = { readAloud: "messages" as const, announceEvents: true };
+      notifications.mutateThreadPlayback(h.scope, 0, { threadId: id, override: playbackOverride });
       const root = randomUUID();
       const steer = randomUUID();
       const origin = { kind: "thread_notification" as const, deliveryId: humanRoot ? steer : root,
         sourceThreadId: randomUUID(), sourceThreadLabel: { text: "Source" }, event: "turn.completed" as const,
-        automatic: true, allowRecipientVoice: !humanRoot };
+        automatic: true, allowRecipientVoice: false };
       const threadRevision = () => h.inventoryRepository.getThread(h.scope, id).thread.revision;
       if (humanRoot) {
         await h.mutations.mutate(h.scope, id, { kind: "deliver", mode: "submit", mutationId: root,
@@ -239,8 +231,13 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         delete record.snapshot.activeBackendTurnId;
         h.driver.emit(record, { type: "turn_completed", turn: terminal });
         h.driver.emit(record, { type: "run_state_changed", state: "idle" });
-        await vi.waitFor(() => expect(voiceFrames(frames)).toHaveLength(1), { timeout: 10_000 });
-        expect(voiceFrames(frames)[0]!.directRecipientReply).toBe(humanRoot ? true : undefined);
+        await vi.waitFor(() => expect(current.executor).toHaveBeenCalledOnce(), { timeout: 10_000 });
+        await Promise.all(current.publications);
+        if (humanRoot) {
+          expect(voiceFrames(frames)).toMatchObject([{ playbackOverride, voice: "speak" }]);
+        } else {
+          expect(voiceFrames(frames)).toEqual([]);
+        }
       } finally { lease.release(); }
     } finally { vi.restoreAllMocks(); await current.close(); }
   });

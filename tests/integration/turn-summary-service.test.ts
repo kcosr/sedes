@@ -3,6 +3,7 @@ import { ConversationCreationRepository } from "../../src/server/db/repositories
 import { ThreadForceResetRepository } from "../../src/server/db/repositories/thread-force-reset-repository.js";
 import Database from "better-sqlite3";
 import { turnSummariesMigration } from "../../src/server/db/migrations/181-turn-summaries.js";
+import { turnSummaryBodySchema } from "../../src/shared/protocol/notification.js";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -46,28 +47,23 @@ const sourceDigest = summarySourceDigest(turn, items)!;
 
 describe("turn summary publication", { timeout: 30_000 }, () => {
   it("selects final and unclassified text while digesting ordered original messages before classification", () => {
-    const sections = {
-      partial: { text: "Partial answer" },
-      provisional: null,
-      unclassified: { text: "Without a label" },
-      final: { text: "Final reply" },
-    };
-    expect(selectedSummarySource(turn, items, sections)).toMatchObject({
-      userText: "What changed?",
-      replyText: "Final reply",
-      sourceDigest,
+    const progress = { responsePhase: "partial" as const, markdown: { text: "p".repeat(20_000) } };
+    const fallback = { markdown: { text: "Without a label" } };
+    const final = { responsePhase: "final" as const, markdown: { text: "Final reply" } };
+    expect(selectedSummarySource(turn, items, [progress, fallback, final])).toMatchObject({
+      userText: "What changed?", replyText: "Final reply", sourceDigest,
     });
-    expect(selectedSummarySource(turn, items, { ...sections, final: null })).toMatchObject({
-      replyText: "Without a label",
-      sourceDigest,
+    expect(selectedSummarySource(turn, items, [progress, fallback, { ...final, markdown: { text: "  " } }])).toMatchObject({
+      replyText: "Without a label", replyTruncated: false, sourceDigest,
     });
+    expect(selectedSummarySource(turn, items, [{ markdown: { text: " ".repeat(20_000) } }])?.replyText).toBeNull();
     const failed: ConversationTurn = {
       ...turn,
       status: "failed",
       failure: { message: { text: "Transport closed" } },
     };
     expect(
-      selectedSummarySource(failed, items, { ...sections, final: null, unclassified: null }),
+      selectedSummarySource(failed, items, [progress]),
     ).toMatchObject({ failureMessage: "Transport closed", replyText: null, sourceDigest });
     expect(summarySourceDigest(turn, { user: items.user! })).toBeUndefined();
     expect(summarySourceDigest({ ...turn, orderedItemIds: ["assistant", "user"] }, items)).not.toEqual(
@@ -261,26 +257,23 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
       const changed = vi.fn();
       const live = vi.fn();
       let generation = 9;
+      let originalChannelEnabled = true;
       let currentTurn = turn.id;
       let authorized = true;
+      const canonical = selectedSummarySource(turn, items, [{ markdown: { text: "Final reply" } }])!;
+      const readSource = vi.fn(async () => canonical);
+      const onError = vi.fn();
       const service = new TurnSummaryService(repository, {
-        source: async () =>
-          selectedSummarySource(turn, items, {
-            partial: null,
-            provisional: null,
-            final: null,
-            unclassified: null,
-          })!,
+        source: readSource,
         assertPublishEnabled: () => {
           if (!authorized) throw new Error("disabled");
         },
         onChanged: changed,
         onLiveSummary: live,
         dispatchGeneration: () => generation,
+        canDeliverOriginalReading: (_scope, _threadId, expected) => originalChannelEnabled && expected === generation,
         summaryVoiceCurrent: async (_scope, _threadId, turnId, revision) => turnId === currentTurn && revision === 1,
-        onError: (error) => {
-          throw error;
-        },
+        onError,
       });
       const recipientContext = {
         tenantId: h.scope.tenantId,
@@ -402,7 +395,7 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
       await expect(publish(first, "Short reply")).resolves.toMatchObject({ revision: 1 });
       await expect(publish(first, "Conflicting")).rejects.toThrow("different summary decision");
       expect(changed).toHaveBeenCalledTimes(1);
-      expect(live.mock.calls[0]?.[1]).toMatchObject({ summaryText: "Short reply", voiceCurrent: true });
+      expect(live.mock.calls[0]?.[1]).toMatchObject({ decisionKind: "summary", summaryText: "Short reply", voiceCurrent: true });
       const older = await admit();
       const newest = await admit("manual");
       await expect(publish(older, "Too late")).rejects.toThrow("superseded");
@@ -447,6 +440,71 @@ describe("turn summary publication", { timeout: 30_000 }, () => {
         publish(await admit("manual", 10, "retry"), "Accepted retried input"),
       ).resolves.toMatchObject({ available: true });
       await expect(publish(randomUUID(), "Wrong delivery")).rejects.toThrow("does not authorize");
+
+      const chooseOriginal = (deliveryId: string) => service.publish({ deliveryId, result: { kind: "use_original" } }, recipientContext);
+      const automatic = () => admit("automatic", generation);
+      originalChannelEnabled = false;
+      readSource.mockClear();
+      live.mockClear();
+      expect((await chooseOriginal(await automatic())).available).toBe(false);
+      expect(readSource).not.toHaveBeenCalled();
+      expect(live).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+
+      originalChannelEnabled = true;
+      readSource.mockImplementationOnce(async () => { originalChannelEnabled = false; return canonical; });
+      await chooseOriginal(await automatic());
+      expect(live).not.toHaveBeenCalled();
+      originalChannelEnabled = true;
+      const originalId = await automatic();
+      currentTurn = turn.id;
+      readSource.mockClear();
+      live.mockClear();
+      const decision = await chooseOriginal(originalId);
+      expect(decision.available).toBe(false);
+      expect(service.read(h.scope, original, turn.id)).toMatchObject({ revision: decision.revision, text: null });
+      expect(live.mock.calls[0]?.[1]).toMatchObject({ decisionKind: "use_original", summaryText: "Final reply", voiceCurrent: true });
+      expect(await chooseOriginal(originalId)).toEqual(decision);
+      await chooseOriginal(await admit("manual", generation));
+      expect(readSource).toHaveBeenCalledTimes(1);
+      expect(live).toHaveBeenCalledTimes(1);
+
+      readSource.mockResolvedValueOnce({ ...canonical, sourceDigest: "different" });
+      await chooseOriginal(await automatic());
+      readSource.mockResolvedValueOnce({ ...canonical, replyText: "  " });
+      await chooseOriginal(await automatic());
+      readSource.mockResolvedValueOnce({ ...canonical, replyText: null });
+      await chooseOriginal(await automatic());
+      const unavailable = new Error("History unavailable");
+      readSource.mockRejectedValueOnce(unavailable);
+      await chooseOriginal(await automatic());
+      expect(onError.mock.calls).toEqual([[unavailable]]);
+      // The earlier decision is still the published revision while a newer notification is admitted.
+      const superseded = await automatic();
+      readSource.mockImplementationOnce(async () => { await automatic(); return canonical; });
+      await chooseOriginal(superseded);
+      readSource.mockImplementationOnce(async () => { generation += 1; return canonical; });
+      await chooseOriginal(await automatic());
+      readSource.mockImplementationOnce(async () => {
+        repository.invalidate(h.scope, original, turn.id, "a".repeat(64));
+        return canonical;
+      });
+      await chooseOriginal(await automatic());
+      await service.readSource(h.scope, original, turn.id);
+      expect(live).toHaveBeenCalledTimes(1);
+
+      currentTurn = "later";
+      const escaped = "Quoted reply\n" + "\u0001".repeat(8_192) + "late text";
+      readSource.mockResolvedValueOnce({ ...canonical, replyText: escaped, replyTruncated: true });
+      await chooseOriginal(await automatic());
+      expect(live).toHaveBeenCalledTimes(2);
+      const bounded = live.mock.calls.at(-1)?.[1];
+      expect(bounded.voiceCurrent).toBe(false);
+      expect(bounded.summaryText).toMatch(/^Quoted reply\n/);
+      expect(bounded.summaryText).toMatch(/…$/);
+      expect(turnSummaryBodySchema.safeParse(bounded.summaryText).success).toBe(true);
+      expect(service.read(h.scope, original, turn.id).text).toBeNull();
+      expect(onError.mock.calls).toEqual([[unavailable]]);
     } finally {
       await h.close();
     }

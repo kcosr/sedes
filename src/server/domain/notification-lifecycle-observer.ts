@@ -164,7 +164,7 @@ export class NotificationLifecycleObserver<Publication = void> {
     try {
       const context = this.#context(scope, summary.threadId);
       return this.emit(scope, {event:"turn.summary_published", occurredAt:new Date().toISOString(),
-        title:"Summary ready", message:context.thread.title, ...context, turn:{id:summary.turnId}, summaryText:summary.summaryText},
+        title: summary.decisionKind === "use_original" ? "Reply ready" : "Summary ready", message:context.thread.title, ...context, turn:{id:summary.turnId}, summaryText:summary.summaryText},
         JSON.stringify(["turn.summary_published",summary.deliveryId,summary.revision]), "live", undefined, undefined,
         undefined, {userInputRevision:summary.userInputRevision ?? 0,superseded:!summary.voiceCurrent}, undefined, summary.dispatchGeneration, summary.sourceOrigin);
     } catch { /* The durable overlay is independent of device delivery. */ }

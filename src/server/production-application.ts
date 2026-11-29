@@ -1360,6 +1360,7 @@ export async function startProductionApplication(
         runtimeModules.automationExecutionPolicy,
       );
     const forks = new ThreadForkService({
+      onThreadPlaybackRemoved: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
       toolPolicies: agentToolPolicies,
       principalToolClients: principalAgentToolClients,
       environmentVariables,
@@ -1497,6 +1498,7 @@ export async function startProductionApplication(
         const hub = threadHubs.thread(eventScope, threadId);
         if (hub.projectionGeneration) hub.publish({type: "turn_summary_changed", generation: hub.projectionGeneration, summary});
       },
+      canDeliverOriginalReading: notifications.canDeliverOriginalReading.bind(notifications),
       dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
       summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
         mutations?.activity.summaryVoiceCurrent(eventScope, threadId, turnId, revision) ?? false,

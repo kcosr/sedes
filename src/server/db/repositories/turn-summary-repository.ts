@@ -79,7 +79,7 @@ export class TurnSummaryRepository {
       this.db
         .prepare(
           `SELECT 1 FROM turn_summaries WHERE ${keyFields} AND turn_id = ?
-      AND published_delivery_id = ? AND revision = ? AND summary_text IS NOT NULL`,
+      AND published_delivery_id = latest_delivery_id AND published_delivery_id = ? AND source_digest = ? AND revision = ?`,
         )
         .get(
           scope.tenantId,
@@ -87,6 +87,7 @@ export class TurnSummaryRepository {
           delivery.sourceThreadId,
           delivery.sourceTurnId,
           delivery.deliveryId,
+          delivery.sourceDigest,
           revision,
         ),
     );

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,7 @@ vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => !platform.e
 
 const thread = (id: string, title: string) => ({ id, title: { text: title }, available: true, inventoryState: "active" }) as unknown as NormalizedApplicationThreadSummary;
 const application = { snapshot: { threads: [thread("long", "T".repeat(600)), thread("untitled", ""), thread("named", "Release review")] } };
-const applicationStore = { subscribe: () => () => undefined, getSnapshot: () => application } as unknown as ApplicationClientStore;
+const applicationStore = { threadPlayback: testThreadPlaybackStore(), subscribe: () => () => undefined, getSnapshot: () => application } as unknown as ApplicationClientStore;
 const actions = voiceActions();
 async function renderPage(state: NativeVoiceState | Error, setup?: (fake: ReturnType<typeof fakeVoicePlugin>) => void) {
   const fake = fakeVoicePlugin();
@@ -32,6 +33,7 @@ async function renderPage(state: NativeVoiceState | Error, setup?: (fake: Return
 }
 const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
 beforeEach(() => {
+  Object.assign(applicationStore, { threadPlayback: testThreadPlaybackStore() });
   platform.electron = false;
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
   Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() });
@@ -65,25 +67,32 @@ describe("voice settings page", () => {
     }
     store.dispose();
   });
-  it.each(["Android", "Electron"])("saves the recipient's direct-reply switch only in Speak and Summaries on %s", async client => {
-    platform.electron = client === "Electron";
-    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", readAloud: "summaries" }) });
-    const changed = { ...native, stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, readRecipientDirectReplies: true } };
-    const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue(changed));
-    const control = () => screen.queryByRole("switch", { name: "Read recipient’s direct replies" });
-    expect(control()).not.toBeChecked();
-    fireEvent.click(control()!);
-    await waitFor(() => expect(control()).toBeChecked());
-    expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
-      expectedRevision: 0, patch: { readRecipientDirectReplies: true } });
-    let stateRevision = 2;
-    for (const [audioMode, readAloud] of [["speak", "messages"], ["speak", "none"], ["input", "summaries"], ["off", "summaries"]] as const) {
-      act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision, settings: { ...changed.settings, audioMode, readAloud } }));
-      expect(control()).toBeNull();
-    }
-    act(() => fake.emit("stateChanged", { ...changed, stateRevision: ++stateRevision }));
-    expect(control()).toBeChecked();
-    store.dispose();
+  it("requires confirming the current override count when another client changes it", async () => {
+    const overrides = applicationStore.threadPlayback;
+    const full = { readAloud: "messages", announceEvents: false } as const;
+    await renderPage(voiceSnapshot());
+    expect(screen.queryByRole("button", { name: "Reset thread overrides…" })).toBeNull();
+    await act(() => overrides.set("first", full, 0));
+    fireEvent.click(screen.getByRole("button", { name: "Reset thread overrides…" }));
+    const first = screen.getByRole("dialog", { name: "Reset playback overrides for 1 thread?" });
+    await act(() => overrides.set("second", full, 1));
+    expect(within(first).getByRole("button", { name: "Reset overrides" })).toBeDisabled();
+    fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset thread overrides…" }));
+    const updated = screen.getByRole("dialog", { name: "Reset playback overrides for 2 threads?" });
+    fireEvent.click(within(updated).getByRole("button", { name: "Reset overrides" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reset thread overrides…" })).toBeNull());
+    expect(overrides.getSnapshot().data?.overrides).toEqual({});
+  });
+  it("can reset shared overrides while native voice is disconnected", async () => {
+    const overrides = applicationStore.threadPlayback;
+    await overrides.set("first", { readAloud: "messages", announceEvents: false }, 0);
+    await renderPage(new Error("Offline"));
+    await userEvent.click(screen.getByRole("button", { name: "Reset thread overrides…" }));
+    const confirmation = screen.getByRole("dialog", { name: "Reset playback overrides for 1 thread?" });
+    await userEvent.click(within(confirmation).getByRole("button", { name: "Reset overrides" }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Voice", level: 1 })).toHaveFocus());
+    expect(overrides.getSnapshot().data?.overrides).toEqual({});
   });
   it.each(["Android", "Electron"])("saves Early reply playback on %s and retains the choice while hidden", async client => {
     platform.electron = client === "Electron";

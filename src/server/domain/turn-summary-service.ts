@@ -1,6 +1,8 @@
+import { turnSummaryBodySchema } from "../../shared/protocol/notification.js";
 import type { ConversationItem, ConversationTurn } from "../../shared/protocol/conversation.js";
 import {
   publishTurnSummaryRequestSchema,
+  type PublishTurnSummaryRequest,
   type TurnSummaryState,
 } from "../../shared/protocol/turn-summaries.js";
 import type { ClientOrigin } from "../../shared/protocol/thread-input.js";
@@ -8,6 +10,7 @@ import type { TrustedToolInvocationContext } from "../agent-tools/contracts/agen
 import { summarySourceDigest, type SummarySourceTurn } from "../conversations/turn-summary-source.js";
 import type { SummaryDelivery, TurnSummaryRepository } from "../db/repositories/turn-summary-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
+import { fitBoundedText } from "./assistant-result-selection.js";
 import { DomainError } from "./errors.js";
 
 export interface LiveTurnSummary {
@@ -16,6 +19,7 @@ export interface LiveTurnSummary {
   readonly deliveryId: string;
   readonly revision: number;
   readonly summaryText: string;
+  readonly decisionKind: PublishTurnSummaryRequest["result"]["kind"];
   readonly dispatchGeneration: number;
   readonly userInputRevision: number | null;
   readonly voiceCurrent: boolean;
@@ -27,6 +31,19 @@ type ProjectedTurns = {
   readonly itemsById: Readonly<Record<string, ConversationItem>>;
 };
 
+/** The source projection already fits the raw text limit; JSON escapes can cost more on the wire. */
+function originalReading(source: SummarySourceTurn, expectedDigest: string): string | undefined {
+  if (source.sourceDigest !== expectedDigest || !source.replyText?.trim()) return;
+  let text = source.replyText;
+  if (turnSummaryBodySchema.safeParse(text).success) return text;
+  fitBoundedText(
+    { text },
+    () => text === "" || turnSummaryBodySchema.safeParse(text).success,
+    (candidate) => { text = candidate.text; },
+  );
+  return text || undefined;
+}
+
 export class TurnSummaryService {
   constructor(
     private readonly repository: TurnSummaryRepository,
@@ -35,6 +52,9 @@ export class TurnSummaryService {
       readonly assertPublishEnabled: (scope: RequestScope, threadId: string) => void;
       readonly onChanged: (scope: RequestScope, threadId: string, summary: TurnSummaryState) => void;
       readonly dispatchGeneration: (scope: RequestScope) => number;
+      readonly canDeliverOriginalReading: (
+        scope: RequestScope, threadId: string, expectedGeneration: number, voicePossible: boolean,
+      ) => boolean;
       readonly summaryVoiceCurrent: (
         scope: RequestScope, threadId: string, turnId: string, userInputRevision: number,
       ) => Promise<boolean>;
@@ -94,8 +114,8 @@ export class TurnSummaryService {
     if (!replayed) {
       const delivery = this.repository.existingDelivery(scope, request.deliveryId)!;
       this.changed(scope, delivery.sourceThreadId, summary);
-      if (request.result.kind === "summary" && delivery.origin === "automatic") {
-        await this.publishLive(scope, delivery, summary.revision, request.result.text).catch(
+      if (delivery.origin === "automatic") {
+        await this.publishLive(scope, delivery, summary.revision, request.result).catch(
           this.input.onError,
         );
       }
@@ -115,10 +135,18 @@ export class TurnSummaryService {
     scope: RequestScope,
     delivery: SummaryDelivery,
     revision: number,
-    summaryText: string,
+    result: PublishTurnSummaryRequest["result"],
   ) {
     const { dispatchGeneration, userInputRevision, sourceThreadId: threadId, sourceTurnId: turnId } = delivery;
-    if (dispatchGeneration === null || this.input.dispatchGeneration(scope) !== dispatchGeneration) return;
+    if (dispatchGeneration === null) return;
+    const canPublish = (voicePossible: boolean) => result.kind === "use_original"
+      ? this.input.canDeliverOriginalReading(scope, threadId, dispatchGeneration, voicePossible)
+      : this.input.dispatchGeneration(scope) === dispatchGeneration;
+    if (!canPublish(userInputRevision !== null)) return;
+    const summaryText = result.kind === "summary"
+      ? result.text
+      : originalReading(await this.input.source(scope, threadId, turnId), delivery.sourceDigest);
+    if (!summaryText) return;
     let voiceCurrent = false;
     if (userInputRevision !== null) {
       try {
@@ -128,7 +156,7 @@ export class TurnSummaryService {
       }
     }
     if (
-      this.input.dispatchGeneration(scope) !== dispatchGeneration ||
+      !canPublish(voiceCurrent) ||
       !this.repository.isPublished(scope, delivery, revision)
     )
       return;
@@ -137,6 +165,7 @@ export class TurnSummaryService {
       turnId,
       revision,
       deliveryId: delivery.deliveryId,
+      decisionKind: result.kind,
       summaryText,
       dispatchGeneration,
       userInputRevision,
