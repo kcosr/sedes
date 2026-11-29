@@ -86,7 +86,7 @@ User-facing changes are collected here before release. See the
   `get/create/update/set_state@3`. See [agent tool contracts](docs/internals/agent-tools.md#catalog-and-effects).
   Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. Thread send advances to version 4 and reports its admission mode. See [tool policy sets](docs/user/tool-policies.md).
   ([#96](https://github.com/kcosr/sedes/pull/96), [#112](https://github.com/kcosr/sedes/pull/112), [#116](https://github.com/kcosr/sedes/pull/116), [#142](https://github.com/kcosr/sedes/pull/142), [#156](https://github.com/kcosr/sedes/pull/156))
-  ([#163](https://github.com/kcosr/sedes/pull/163))
+  ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182))
 
 - Upgrade execution sidecars with the server for runtime wire version **17**
   and negotiated traffic compression. Incompatible active services retain the
@@ -131,6 +131,7 @@ User-facing changes are collected here before release. See the
 ### Added
 
 - Agent message sends report **Submit**, **Steer**, or **Queue** on admission. Callback requests from one thread for the same recipient turn share one terminal report, with final answer text preferred. Use the send’s operation ID to read later messages in that turn with `thread.messages`.
+  ([#182](https://github.com/kcosr/sedes/pull/182))
 
 - Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with shared per-thread playback overrides and a reset in Voice settings. Summaries mode also reads the original reply when the summarizer explicitly selects it. To hear regular replies from a summarizer, select **Full replies** in its thread’s **Voice playback** menu. See [Notifications](docs/user/settings.md#notifications).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181))
