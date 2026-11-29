@@ -425,14 +425,12 @@ browser; reconnecting or redisplaying the same pending dialog does not notify
 again. Answering, approving, rejecting, or dismissing a request does not send a
 notification or affect an already emitted hook.
 
-The bell in application navigation **silences** automatic script, voice and recipient-thread notifications without
-changing their configuration. A blue bell indicates notifications are enabled
-and unsilenced; a gray slashed bell indicates they are silenced or disabled in
-Settings. Silence follows the user across clients and
-restarts. Resuming does not send a backlog. Opening a thread, acknowledging its
-completion, or dismissing a wake reminder has no effect on these passive hooks.
-An already running script cannot be unsent. Silence cancels automatic voice
-work, while explicit microphone recording remains available.
+Open **Quick settings** using the sliders in the navigation bar. Changes apply immediately.
+
+- **Notifications → Enabled** pauses or resumes automatic script, voice and recipient-thread delivery across your clients. First turn on **Enable notifications** in the full settings. Resuming applies only to new events. A script already running can finish, and explicit recording remains available.
+- **Send completed turns to thread** changes **Turn completed → Send to thread** for the configured recipient. You can still use **Notify** on an individual turn.
+- **Replies → Show summaries by default** switches **Default reply view** between **Full** and **Summary when available**.
+- On Android and Electron, **Voice → Enabled** turns voice off on this device or restores its last **Input** or **Speak** mode. The first enable uses **Speak**. Configure speech in **Settings → Voice** first.
 
 **Send test notification** invokes the script using the fields currently in the
 form, including unsaved edits. It works while disabled or silenced and displays

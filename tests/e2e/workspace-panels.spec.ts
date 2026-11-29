@@ -580,10 +580,10 @@ test.describe("panel workbench", () => {
       await expectNoPageOverflow(page);
       expect(await scrolls()).toBe(scrolling);
       await capture(page, testInfo, `panels-phone-bar-${width}.png`);
-      // ☰, the bell and ▾ are never clipped.
+      // ☰, Quick settings and ▾ are never clipped.
       for (const control of [
         bar.getByRole("button", { name: "Open thread navigation" }),
-        bar.getByRole("button", { name: /notifications$/ }),
+        bar.getByRole("button", { name: "Quick settings", exact: true }),
         bar.getByRole("button", { name: "Panels", exact: true }),
       ]) {
         const box = (await control.boundingBox())!;

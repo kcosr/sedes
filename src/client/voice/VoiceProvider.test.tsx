@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fakeVoicePlugin, VOICE_CONNECTION, VOICE_IDENTITY, VOICE_ORIGIN_ID, voiceSnapshot } from "./native-voice-test-fixture.js";
+import { fakeVoicePlugin, VOICE_CONNECTION, VOICE_IDENTITY, VOICE_ORIGIN_ID, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
+
+import { QuickSettings } from "../components/QuickSettings.js";
+import { ApiClient } from "../api/ApiClient.js";
+import { NotificationSettingsStore } from "../stores/NotificationSettingsStore.js";
 
 const voice = vi.hoisted(() => ({ fake: undefined as unknown as ReturnType<typeof fakeVoicePlugin>, android: false, appListener: vi.fn() }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => voice.android, isElectronClient: () => !voice.android }));
@@ -48,6 +52,38 @@ describe("packaged voice provider", () => {
     view.unmount();
     await waitFor(() => expect(voice.fake.remove).toHaveBeenCalled());
   });
+  it.each([["Android", true, "input"], ["Electron", false, "speak"]] as const)(
+    "%s Quick settings restores the device mode and checks speech setup before enabling", async (_platform, android, mode) => {
+      voice.android = android;
+      const api = new ApiClient();
+      vi.spyOn(api, "readNotificationSettings").mockRejectedValue(new Error("Notifications unavailable"));
+      const notifications = new NotificationSettingsStore(api);
+      let current = voiceSnapshot({ settings: voiceSettings({ audioMode: mode }),
+        speech: { ...voiceSnapshot().speech, credentialConfigured: true } });
+      voice.fake.plugin.setConnection.mockImplementation(async () => current);
+      voice.fake.plugin.getState.mockImplementation(async () => current);
+      const write = vi.mocked(voice.fake.asPlugin.updateSettings);
+      write.mockImplementation(async ({ patch }) => (current = { ...current, stateRevision: current.stateRevision + 1,
+        settingsRevision: current.settingsRevision + 1, settings: { ...current.settings, ...patch } }));
+      render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+        <QuickSettings store={notifications} />
+      </VoiceProvider>);
+      fireEvent.click(screen.getByRole("button", { name: "Quick settings" }));
+      const toggle = await screen.findByRole("switch", { name: "Voice enabled" });
+      await waitFor(() => expect(toggle).toBeChecked());
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).not.toBeChecked());
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toBeChecked());
+      expect(write.mock.calls.map(([input]) => input.patch)).toEqual([{ audioMode: "off" }, { audioMode: mode }]);
+
+      current = { ...current, stateRevision: current.stateRevision + 1, settings: { ...current.settings, audioMode: "off" },
+        speech: { ...current.speech, credentialConfigured: false } };
+      act(() => voice.fake.emit("stateChanged", current));
+      expect(toggle).toBeDisabled();
+      expect(toggle).toHaveAccessibleDescription("Set up speech in Voice settings.");
+      notifications.dispose();
+    });
   it("waits for desktop authentication before creating a voice binding", () => {
     render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }}><Consumer /></VoiceProvider>);
     expect(screen.getByRole("status")).toHaveTextContent("No voice binding");

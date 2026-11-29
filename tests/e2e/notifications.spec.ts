@@ -25,7 +25,7 @@ async function openNotifications(page: Page) {
 }
 
 test("notification settings persist and passive server scripts follow selected lifecycle events", async ({
-  page,
+  page, browser,
 }, testInfo) => {
   const workspace = path.join(
     loadE2ERunContext().workspacesDirectory,
@@ -215,26 +215,20 @@ test("notification settings persist and passive server scripts follow selected l
   expect(completion).not.toHaveProperty("prompt");
   expect(completion).not.toHaveProperty("transcript");
 
-  await page
-    .getByRole("button", {
-      name: "Silence notifications",
-      exact: true,
-    })
-    .click();
-  await expect(
-    page.getByRole("button", {
-      name: "Resume notifications",
-      exact: true,
-    }),
-  ).toBeVisible();
+  const quickTrigger = page.getByRole("button", { name: "Quick settings", exact: true });
+  const quick = page.getByRole("dialog", { name: "Quick settings" });
+  const notificationsEnabled = quick.getByRole("switch", { name: "Notifications enabled" });
+  await quickTrigger.click();
+  await expect(notificationsEnabled).toBeChecked();
+  await notificationsEnabled.click();
+  await expect(notificationsEnabled).not.toBeChecked();
   await page.reload();
-  await expect(
-    page.getByRole("button", {
-      name: "Resume notifications",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await capture(page, testInfo, "notification-thread-silenced.png");
+  await quickTrigger.click();
+  await expect(notificationsEnabled).not.toBeChecked();
+  await overlaySettled(quick);
+  await capture(page, testInfo, "quick-settings-desktop.png");
+  await page.keyboard.press("Escape");
+  await expect(quickTrigger).toBeFocused();
   await fillAndPersistDraft(
     page,
     "Complete this turn while notifications are silenced",
@@ -246,15 +240,10 @@ test("notification settings persist and passive server scripts follow selected l
   await expect(
     page.getByRole("button", { name: "Stop", exact: true }),
   ).toBeHidden({ timeout: 15_000 });
-  await page
-    .getByRole("button", { name: "Resume notifications", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", {
-      name: "Silence notifications",
-      exact: true,
-    }),
-  ).toBeVisible();
+  await quickTrigger.click();
+  await notificationsEnabled.click();
+  await expect(notificationsEnabled).toBeChecked();
+  await page.keyboard.press("Escape");
 
   const sessionResponse = await page.request.get("/api/application/session");
   expect(sessionResponse.ok()).toBe(true);
@@ -397,11 +386,29 @@ test("notification settings persist and passive server scripts follow selected l
   await settings.getByRole("switch", { name: "Enable notifications", exact: true }).uncheck();
   await settings.getByRole("button", { name: "Save notifications", exact: true }).click();
   await expect(settings.getByRole("button", { name: "Save notifications", exact: true })).toBeDisabled();
-  await page.goto(threadPath);
-  const sourceTurn = page.locator(`.conversation-turn[data-turn-id="${completion.turn!.id}"]`);
-  await sourceTurn.hover();
-  await sourceTurn.getByRole("button", { name: "Notify Partial notification", exact: true }).click();
-  await expect(sourceTurn.getByRole("status").filter({ hasText: /^Notification (admitted|queued)$/ })).toBeVisible();
+  const mobile = await browser.newPage({
+    baseURL: testInfo.project.use.baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  try {
+    await mobile.goto(threadPath);
+    const footer = mobile.locator(`.conversation-turn[data-turn-id="${completion.turn!.id}"] .turn-fork-controls`).last();
+    const notify = footer.getByRole("button", { name: "Notify Partial notification", exact: true });
+    await notify.scrollIntoViewIfNeeded();
+    const copy = footer.getByRole("button", { name: "Copy response", exact: true });
+    const buttonSpacing = async () => {
+      const [sendBox, copyBox] = await Promise.all([notify.boundingBox(), copy.boundingBox()]);
+      if (!sendBox || !copyBox) throw new Error("Expected visible Notify and Copy controls");
+      return { x: copyBox.x - sendBox.x, y: copyBox.y - sendBox.y };
+    };
+    const spacing = await buttonSpacing();
+    await notify.tap();
+    await expect(notify.locator(".lucide-check")).toBeVisible();
+    await expect(footer.getByRole("status").filter({ hasText: /^Notification (admitted|queued)$/ })).toHaveClass("sr-only");
+    expect(await buttonSpacing()).toEqual(spacing);
+    await capture(mobile, testInfo, "notify-footer-mobile.png");
+  } finally {
+    await mobile.close();
+  }
   await page.goto(`/threads/${codexThreadId}`);
   const incoming = page.locator('details[data-message-origin="thread_notification"]').last();
   await expect(incoming.locator("summary")).toContainText("Thread notification");

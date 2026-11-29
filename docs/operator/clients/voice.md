@@ -350,7 +350,7 @@ The footer captures the version displayed when you tap the speaker. Full uses th
 A replay joins the voice queue behind current speech or recording, and starts at
 once when voice is idle. The card then shows **Speaking · Replay**. It plays in
 Input and Speak mode and ignores the filters for automatic playback:
-notification enablement, per-event Voice actions, the Silence bell, **Only play
+notification enablement, per-event Voice actions, the notification switch in Quick settings, **Only play
 from default thread**, and **Ignore voice started on other devices**.
 **Clean up formatting for speech** and the speech text limit apply. A replay
 reads the reply only, without a context line whatever **Read aloud** selects.
@@ -629,8 +629,8 @@ voice** when a session needs it.
   device.
   Select Input or Speak in the Voice sheet or **Settings → Voice** to
   enable voice again. Configure the speech provider and credential first.
-- The navigation **Silence notifications** bell cancels automatic voice work
-  and silences scripts across clients. Explicit recording remains available.
+- Turning off **Quick settings → Notifications → Enabled** cancels automatic voice work
+  and pauses scripts and recipient-thread delivery across clients. Explicit recording remains available.
 - With **Recognize stop command**, only the complete utterances “stop” and
   “stop listening” are consumed locally. “Stop the server” is ordinary input.
 
