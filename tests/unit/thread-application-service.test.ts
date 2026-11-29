@@ -609,7 +609,7 @@ describe("ThreadApplicationService", () => {
     expect(retryPending).not.toHaveBeenCalled();
   });
 
-  it("fits pages only after including the complete application envelope", async () => {
+  it("fits optional pages and rejects mandatory data that leaves no room for summary descriptors", async () => {
     const state = { ...inventory(), stashes: Array.from({ length: 120 }, (_, index) => ({
       id: `padding-${index}`, text: "s".repeat(200_000), contextExcerpts: [], attachments: [], taskReferences: [],
       createdAt: "2026-10-11T00:00:00.000Z",
@@ -635,6 +635,17 @@ describe("ThreadApplicationService", () => {
     expect(result.itemsById[native.id]).toEqual(native);
     expect(result.turnsById["turn-1"]).toMatchObject({ revision: 0, orderedItemIds: [native.id] });
     expect(serializedUtf8Bytes(result)).toBe(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 100);
+
+    // The native window itself still fits. Its mandatory future descriptor does not.
+    const exact = { ...native, markdown: { text: native.markdown.text + "x".repeat(100) } };
+    current.capture.mockResolvedValue({
+      ...capture,
+      state: { ...capture.state, timeline: { ...capture.state.timeline, itemsById: { [exact.id]: exact } } },
+    });
+    await expect(current.service.snapshot(scope, "thread-1")).rejects.toMatchObject({
+      code: "thread_payload_too_large",
+      retryable: false,
+    });
   });
 
   it("reads saved agent-tool policy and location without consulting a bound provider", async () => {

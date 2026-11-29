@@ -519,7 +519,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           const timeline = runtime.actor.timeline;
           const settled = runtime.actor.authoritativelySettled;
           if (!directInputRuntimeReady({ settled, runState: timeline.runState })) throw transientAdmission("Input cannot be delivered while the runtime is transitional.");
-          const modes = runtime.hub.snapshot?.capabilities.deliveryModes ?? [];
+          const modes = runtime.hub.retainedControls?.capabilities.deliveryModes ?? [];
           const steer = modes.find(mode => mode.id === "steer");
           // A backend without Steer has no valid target shape; fail closed rather than queue.
           if (request.runningPolicy.mode === "steer" && (!steer || request.runningPolicy.target.kind !== steer.steerTarget)) {
@@ -715,16 +715,16 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             // The hub publishes availability asynchronously. During a turn transition
             // its controls can still describe the previous run state. Use its thread
             // settings with the current owner's capabilities and the durable gates above.
-            const snapshot = runtime.hub.snapshot;
-            if (!snapshot || snapshot.capabilities.interactionMode !== "interactive" ||
-                !initialThreadSettingsReady({settingDescriptors: snapshot.capabilities.settings, settings: snapshot.settings})) {
+            const controls = runtime.hub.retainedControls;
+            if (!controls || controls.capabilities.interactionMode !== "interactive" ||
+                !initialThreadSettingsReady({settingDescriptors: controls.capabilities.settings, settings: controls.settings})) {
               throw new DomainError("invalid_transition", "Choose a writable, input-ready recipient thread.");
             }
             const backend = observed.backendCapabilities;
             const preferred = this.input.inventory.getDeliveryPreference(scope, threadId);
             let resolvedSteerTarget: SteerTarget | undefined;
             if (runState === "running" && preferred.mode === "steer" && backend.deliveryModes.includes("steer") &&
-                !snapshot.recovery && observed.blockingInteractionIds.length === 0 &&
+                !controls.recovery && observed.blockingInteractionIds.length === 0 &&
                 !new QueuedInputRepository(this.input.bindings.database).hasSteerBlockingInput(scope, threadId)) {
               if (backend.steerTarget === "conversation") resolvedSteerTarget = {kind: "conversation"};
               else if (backend.steerTarget === "turn" && activeTurnId) resolvedSteerTarget = {kind: "turn", turnId: activeTurnId};
@@ -1375,7 +1375,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       applicationThreadId,
     );
     try {
-      const steer = runtime.hub.snapshot?.capabilities.deliveryModes.find(
+      const steer = runtime.hub.retainedControls?.capabilities.deliveryModes.find(
         ({ id }) => id === "steer",
       );
       if (
@@ -1937,7 +1937,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           "Input cannot be delivered while the thread state is transitional or uncertain.",
         );
       }
-      const steer = runtime.hub.snapshot?.capabilities.deliveryModes.find(
+      const steer = runtime.hub.retainedControls?.capabilities.deliveryModes.find(
         ({ id }) => id === "steer",
       );
       const currentSteerTarget: SteerTarget | undefined =
@@ -1991,7 +1991,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         );
       }
       const projectedDelivery =
-        runtime.hub.snapshot?.capabilities.deliveryModes.find(
+        runtime.hub.retainedControls?.capabilities.deliveryModes.find(
           ({ id }) => id === resolvedDeliveryMode,
         );
       if (!projectedDelivery?.available) {
@@ -2395,7 +2395,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     try {
       const timeline = runtime.actor.timeline;
       const projectedSteer =
-        runtime.hub.snapshot?.capabilities.deliveryModes.find(
+        runtime.hub.retainedControls?.capabilities.deliveryModes.find(
           ({ id }) => id === "steer",
         );
       if (

@@ -275,7 +275,7 @@ export class ThreadRuntimeRestoreFailedError extends Error {
 function canAutomaticallyRelease(runtime: EstablishedRuntime): boolean {
   return runtime.actor.canAutomaticallyEvict &&
     (runtime.actor.automaticEviction !== "client_detach" ||
-      !runtime.hub.snapshot || runtime.hub.snapshot.interactions.length === 0);
+      !runtime.hub.retainedControls?.interactions.length);
 }
 
 interface ThreadArchiveMaintenance {

@@ -3,7 +3,7 @@ import { initialThreadSettingsReady, threadInputDeliveryAvailability } from "./t
 import { turnSummaryReserveBytes } from "./turn-summary-budget.js";
 import { serializedUtf8Bytes, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES } from "../../shared/protocol/payload.js";
 import type { TurnSummaryDescriptor } from "../../shared/protocol/turn-summaries.js";
-import { DomainError } from "../domain/errors.js";
+import { threadPayloadTooLarge } from "../domain/errors.js";
 import { fitApplicationItemsToSnapshot } from "./application-publication-projection.js";
 import type { UsageService } from "../usage/usage-service.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
@@ -840,7 +840,7 @@ export class ThreadApplicationService {
     const fitted = fitApplicationItemsToSnapshot(candidate,
       serializedUtf8Bytes(candidate) + turnSummaryReserveBytes(candidate.orderedTurnIds));
     if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES) {
-      throw new DomainError("runtime_unavailable", "The conversation exceeds the normalized snapshot byte limit.", true);
+      throw threadPayloadTooLarge();
     }
     if (capture.status === "connected" && readTurnSummaries && fitted.snapshot.orderedTurnIds.length) {
       capture.assertCurrentSummarySource?.();

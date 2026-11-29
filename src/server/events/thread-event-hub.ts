@@ -1,3 +1,4 @@
+import { threadPayloadTooLarge } from "../domain/errors.js";
 import { randomUUID } from "node:crypto";
 import {
   MAXIMUM_NORMALIZED_TIMELINE_ITEMS,
@@ -157,6 +158,11 @@ export class ThreadEventHub {
 
   get snapshot(): NormalizedThreadSnapshot | undefined {
     return this.#summaryDirty ? undefined : this.#snapshot;
+  }
+
+  /** Runtime admissions and detach decisions use the last published controls during summary recovery. */
+  get retainedControls(): Pick<NormalizedThreadSnapshot, "capabilities" | "settings" | "recovery" | "interactions"> | undefined {
+    return this.#snapshot;
   }
 
   get sourceSnapshot(): NormalizedThreadSnapshot | undefined {
@@ -321,7 +327,7 @@ export class ThreadEventHub {
     }
     const fitted = fitApplicationItemsToSnapshot(source, bytes, pages, itemCount);
     if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES ||
-      itemCount - pages.size + fitted.applicationIds.size > MAXIMUM_NORMALIZED_TIMELINE_ITEMS) throw new Error("thread_projection_snapshot_limit_exceeded");
+      itemCount - pages.size + fitted.applicationIds.size > MAXIMUM_NORMALIZED_TIMELINE_ITEMS) throw threadPayloadTooLarge();
     const omittedPageEvent = events.some(event => event.type === "item_upsert" && isApplicationPublicationItem(event.item) && !fitted.applicationIds.has(event.item.id));
     if (prefixOverflow || omittedPageEvent || !samePageIds(fitted.applicationIds, expectedPageIds)) {
       const event = normalizedThreadEventSchema.parse({ type: "snapshot", generation: events[0]!.generation, snapshot: fitted.snapshot });
@@ -379,7 +385,7 @@ export class ThreadEventHub {
       const itemCount = Object.keys(sourceSnapshot.itemsById).length;
       const pages = new Map(Object.entries(sourceSnapshot.itemsById).filter((entry): entry is [string, ApplicationPublicationItem] => isApplicationPublicationItem(entry[1])));
       const fitted = fitApplicationItemsToSnapshot(sourceSnapshot, bytes, pages, itemCount);
-      if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES) throw new Error("thread_projection_snapshot_limit_exceeded");
+      if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES) throw threadPayloadTooLarge();
       event = normalizedThreadEventSchema.parse({ ...rawEvent, snapshot: fitted.snapshot });
       this.#sourceSnapshot = fitted.snapshot === sourceSnapshot && event.type === "snapshot" ? event.snapshot : sourceSnapshot;
       this.#sourceAdmissionBytes = bytes;
@@ -450,13 +456,9 @@ export class ThreadEventHub {
       const fitted = unchangedVisiblePages
         ? { snapshot: nextSource, serializedBytes: sourceBytes, applicationIds: this.#visibleApplicationIds }
         : fitApplicationItemsToSnapshot(nextSource, sourceBytes, pages, itemCount);
-      if (event.type === "history_prepend" && (
-        itemCount - pages.size + fitted.applicationIds.size > MAXIMUM_NORMALIZED_TIMELINE_ITEMS ||
-        fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES
-      )) throw new Error("thread_projection_history_limit_exceeded");
       if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES ||
         itemCount - pages.size + fitted.applicationIds.size > MAXIMUM_NORMALIZED_TIMELINE_ITEMS) {
-        throw new Error("thread_projection_snapshot_limit_exceeded");
+        throw threadPayloadTooLarge();
       }
       let expectedPageIds = this.#visibleApplicationIds;
       if (event.type === "history_prepend") {
@@ -940,7 +942,7 @@ function applyIncremental(
       if (
         next.orderedTurnIds.length > MAXIMUM_NORMALIZED_TIMELINE_TURNS
       ) {
-        throw new Error("thread_projection_history_limit_exceeded");
+        throw threadPayloadTooLarge();
       }
       break;
     }

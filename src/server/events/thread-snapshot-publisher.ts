@@ -1,3 +1,4 @@
+import { DomainError } from "../domain/errors.js";
 import type { ConversationBindingRepository } from "../db/repositories/conversation-binding-repository.js";
 import type { ThreadApplicationService } from "../conversations/thread-application-service.js";
 import type { RequestScope } from "../identity/identity-provider.js";
@@ -497,6 +498,7 @@ export class ThreadSnapshotPublisher {
 
 function isProjectionGuardFailure(error: unknown): boolean {
   return (
-    error instanceof Error && error.message.startsWith("thread_projection_")
+    (error instanceof Error && error.message.startsWith("thread_projection_")) ||
+    (error instanceof DomainError && error.code === "thread_payload_too_large")
   );
 }

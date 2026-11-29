@@ -1,3 +1,4 @@
+import { normalizedThreadSnapshot as snapshot } from "../support/normalized-thread-snapshot.js";
 import { turnSummaryReserveBytes } from "../../src/server/conversations/turn-summary-budget.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -65,135 +66,6 @@ it("fits shown images at snapshot limits and reveals their retained descriptor o
   expect(hub.snapshot!.itemsById[shown.id]).toEqual(shown);
   expect(hub.snapshot!.turnsById[page.turnId]!.orderedItemIds).toEqual(["native-answer", shown.id]);
 });
-
-function snapshot(): NormalizedThreadSnapshot {
-  return {
-    executionWorkspace: { kind: "direct" },
-    forkSource: {
-      selectedCompletedTurn: {
-        available: false,
-        unavailableReason: { text: "Forking is unavailable in this fixture." },
-      },
-      latestProviderSnapshot: {
-        available: false,
-        unavailableReason: { text: "Forking is unavailable in this fixture." },
-      },
-    },
-    summariesByTurnId: {},
-    forksByTurnId: {},
-    thread: {
-      id: "thread-1",
-      workspaceId: "workspace-1",
-      targetId: "target-1",
-      title: { text: "Thread" },
-      backend: { label: { text: "Pi" }, brand: "pi" },
-      backingState: "bound",
-      inventoryState: "active",
-      inventoryRevision: 0,
-      threadRevision: 0,
-      runState: "idle",
-      queuedInputCount: 0,
-      available: true,
-      lastActivityAt: "2026-07-30T15:00:00.000Z",
-      stateChangedAt: "2026-07-30T15:00:00.000Z",
-      automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
-    },
-    workspace: {
-      id: "workspace-1",
-      environmentId: "environment-1",
-      projectId: "project-1",
-      label: { text: "Workspace" },
-      displayPath: { text: "/workspace" },
-      available: true,
-    },
-    environment: {
-      id: "environment-1",
-      kind: "local" as const,
-      label: { text: "Machine" },
-      available: true,
-      directoryBrowsing: "available" as const,
-    },
-    draft: {
-      text: "",
-      contextExcerpts: [],
-      attachments: [],
-      taskReferences: [],
-      revision: 0,
-    },
-    stashes: [],
-    composerCommands: [],
-    agentTools: {
-      policySet: null,
-      runtimeAvailability: { availability: "available" },
-      enabled: false,
-      resourceScope: { allowOtherEnvironments: false, allowOtherProjects: true },
-      groups: [],
-      presentation: { surface: "native", mode: "individual" },
-      presentationOptions: [
-        { surface: "native", modes: ["progressive", "individual"] },
-        { surface: "cli", modes: ["progressive", "individual"] },
-      ],
-      revision: 0,
-    },
-    orderedTurnIds: [],
-    turnsById: {},
-    itemsById: {},
-    history: { hasOlder: false },
-    runState: "idle",
-    queue: [],
-    capabilities: {
-      nonblockingQuestions: false,
-      providerOutputArtifacts: { nativeImage: false },
-      composerAttachments: {
-        fileStaging: {
-          availability: "unavailable",
-          reason: { text: "Unavailable." },
-        },
-        nativeImage: {
-          availability: "unavailable",
-          reason: { text: "Unavailable." },
-        },
-        policy: {
-          maximumAttachments: 8,
-          maximumImages: 4,
-          maximumAggregateBytes: 67_108_864,
-          maximumFileBytes: 26_214_400,
-          maximumImageBytes: 16_777_216,
-          maximumImagePixels: 40_000_000,
-          maximumImageDimension: 16_384,
-          imageMediaTypes: [
-            "image/png",
-            "image/jpeg",
-            "image/gif",
-            "image/webp",
-          ],
-        },
-      },
-      revision: "capabilities-1",
-      backend: { label: { text: "Backend" } },
-      interactionMode: "interactive",
-      runState: "idle",
-      operations: [],
-      deliveryModes: [],
-      settings: [],
-      composerActions: [],
-      interactions: [],
-      providerFeatures: [],
-      history: { available: true, paginated: true },
-      automation: {
-        available: true,
-        canAttach: true,
-        canRunNow: true,
-        canCloneOnRun: true,
-      },
-    },
-    settings: { revision: 0, values: [] },
-    providerFeatures: [],
-    usage: {},
-    interactions: [],
-    attention: { automationContexts: [] },
-  };
-}
 
 function replacement(
   generation: string,
@@ -645,7 +517,7 @@ describe("ThreadEventHub", () => {
     expect(() => hub.publish({ type: "stashes_changed", generation: "native-bound", stashes: [
       ...native.stashes, { id: "too-large", text: "x".repeat(200), contextExcerpts: [], attachments: [], taskReferences: [],
         createdAt: "2026-10-11T00:00:00.000Z" },
-    ] })).toThrow("thread_projection_snapshot_limit_exceeded");
+    ] })).toThrow(expect.objectContaining({ code: "thread_payload_too_large", retryable: false }));
     expect(hub.snapshot?.itemsById).toEqual(native.itemsById);
   });
 
@@ -1164,7 +1036,7 @@ describe("ThreadEventHub", () => {
           itemsById: {},
         },
       }),
-    ).toThrow("thread_projection_history_limit_exceeded");
+    ).toThrow(expect.objectContaining({ code: "thread_payload_too_large", retryable: false }));
     expect(hub.snapshot?.orderedTurnIds).toHaveLength(
       MAXIMUM_NORMALIZED_TIMELINE_TURNS,
     );

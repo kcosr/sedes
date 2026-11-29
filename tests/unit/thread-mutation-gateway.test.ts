@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { normalizedThreadSnapshot } from "../support/normalized-thread-snapshot.js";
+import { ThreadEventHub } from "../../src/server/events/thread-event-hub.js";
 import { CODEX_SPEED_REF, speedArgumentsValue } from "../../src/shared/provider-features/codex-speed.js";
 import { AutomaticModelRetryService } from "../../src/server/conversations/automatic-model-retry-service.js";
 import { boundValue } from "../../src/server/conversations/payload-policy.js";
@@ -61,7 +63,7 @@ function deliveryHub(
   targetKind: "turn" | "conversation" = "turn",
 ) {
   return {
-    snapshot: {
+    retainedControls: {
       capabilities: {
         interactionMode: "interactive",
         settings: [],
@@ -2937,12 +2939,27 @@ describe("ThreadMutationGateway incremental publication", () => {
     );
   });
 
+  it("admits a composer submission from retained capabilities during summary recovery", async () => {
+    const subject = fixture({ runState: "idle" });
+    const hub = new ThreadEventHub();
+    const snapshot = normalizedThreadSnapshot();
+    snapshot.capabilities.deliveryModes = [{ id: "submit", label: { text: "Send" }, steerTarget: null, available: true }];
+    hub.publish({ type: "snapshot", generation: "input", snapshot });
+    expect(() => hub.publishSummaryChange({ turnId: "turn", revision: 0, available: false, origin: null })).toThrow();
+    expect(hub.snapshot).toBeUndefined();
+    const runtime = await subject.acquireRuntime();
+    subject.acquireRuntime.mockResolvedValue(Object.assign(runtime, { hub }));
+    await expect(subject.gateway.mutate(scope, "thread-1", {
+      kind: "deliver", mode: "submit", mutationId: "during-summary-recovery", expectedThreadRevision: 7, expectedDraftRevision: 2,
+    })).resolves.toMatchObject({ status: "delivery_queued", resolvedDeliveryMode: "submit" });
+  });
+
   it.each(["turn", "conversation"] as const)(
     "queues an observed %s Steer when the descriptor disappears before admission",
     async (kind) => {
       const subject = fixture({ runState: "running", deliveryMode: "steer", steerTargetKind: kind });
       const runtime = await subject.acquireRuntime();
-      runtime.hub.snapshot.capabilities.deliveryModes = runtime.hub.snapshot.capabilities.deliveryModes.filter(({ id }) => id !== "steer");
+      runtime.hub.retainedControls.capabilities.deliveryModes = runtime.hub.retainedControls.capabilities.deliveryModes.filter(({ id }) => id !== "steer");
       subject.acquireRuntime.mockResolvedValue(runtime);
       const steerTarget = kind === "turn" ? { kind, turnId: "turn-1" } : { kind };
       await expect(subject.gateway.mutate(scope, "thread-1", {

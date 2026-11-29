@@ -1,3 +1,4 @@
+import { threadPayloadTooLarge } from "../domain/errors.js";
 import { isDeepStrictEqual } from "node:util";
 import type { SseResponseWriter } from "./sse-response-writer.js";
 import type { Request } from "express";
@@ -131,12 +132,7 @@ function classifyThreadStreamLoadError(error: unknown): unknown {
     error instanceof Error &&
     error.message === "sse_event_frame_byte_limit_exceeded"
   ) {
-    return new ApiError(
-      413,
-      "thread_payload_too_large",
-      "This thread is too large to display safely.",
-      false,
-    );
+    return threadPayloadTooLarge();
   }
   return error;
 }

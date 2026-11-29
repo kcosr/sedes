@@ -104,7 +104,7 @@ import {
   backendNormalizedMigrations,
 } from "../../src/server/db/migrate.js";
 import { AutomationService } from "../../src/server/domain/automation-service.js";
-import { DomainError } from "../../src/server/domain/errors.js";
+import { DomainError, threadPayloadTooLarge } from "../../src/server/domain/errors.js";
 import { InventoryService } from "../../src/server/domain/inventory-service.js";
 import { ConversationTurnBookmarkService } from "../../src/server/domain/conversation-turn-bookmark-service.js";
 import { CannedPromptService } from "../../src/server/domain/canned-prompt-service.js";
@@ -664,7 +664,7 @@ async function fixture(
     readonly activitySecret?: string;
     readonly outputImage?: NormalizedImage;
     readonly runtimeAcquireError?: unknown;
-    readonly quietSnapshotError?: unknown;
+    readonly snapshotError?: DomainError;
     readonly agentTools?: AgentToolRouterDependencies;
     readonly providerPulseEnabled?: boolean;
     readonly experimentalUsageEnabled?: boolean;
@@ -816,6 +816,7 @@ async function fixture(
       })();
     },
     async snapshot(scope: RequestScope, threadId: string) {
+      if (options.snapshotError) throw options.snapshotError;
       return threadSnapshot(
         repository,
         scope,
@@ -1177,7 +1178,6 @@ async function fixture(
     ) {
       const quiet = threadRuntimes.quiet(scope, threadId);
       try {
-        if (options.quietSnapshotError) throw options.quietSnapshotError;
         return quiet.publishIfUnowned(await snapshots.snapshot(scope, threadId),
         )!;
       } finally {
@@ -8702,13 +8702,11 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
-  it("releases a quiet hub when initial stream snapshot composition fails", async () => {
-    const current = await fixture({
-      quietSnapshotError: new DomainError(
-        "workspace_missing",
-        "Workspace missing",
-      ),
-    });
+  it.each([
+    { error: new DomainError("workspace_missing", "Workspace missing"), status: 404 },
+    { error: threadPayloadTooLarge(), status: 413 },
+  ])("reports a snapshot failure consistently over HTTP ($status) and SSE and releases its quiet hub", async ({ error, status }) => {
+    const current = await fixture({ snapshotError: error });
     try {
       const workspace = await current
         .mutate(request(current.app).post("/api/workspaces/open"))
@@ -8727,6 +8725,9 @@ describe("normalized HTTP application contract", () => {
           title: "Snapshot failure",
         })
         .expect(201);
+      const expected = { code: error.code, message: error.message, retryable: false };
+      await current.withHost(request(current.app).get(`/api/threads/${created.body.threadId}?activityDetail=full`))
+        .expect(status, { error: expected });
       const response = await current
         .withHost(
           request(current.app).get(
@@ -8735,6 +8736,8 @@ describe("normalized HTTP application contract", () => {
         )
         .expect(200);
       expect(response.text).toContain("event: thread-load-error");
+      expect(response.text).toContain(JSON.stringify(expected));
+      expect(response.text).not.toContain("event: thread-live");
       await vi.waitFor(() => expect(current.quietHubs.size).toBe(0));
     } finally {
       current.close();

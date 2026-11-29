@@ -21,7 +21,7 @@ import {
   MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
   serializedUtf8Bytes,
 } from "../../shared/protocol/payload.js";
-import { DomainError } from "../domain/errors.js";
+import { DomainError, threadPayloadTooLarge } from "../domain/errors.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { ThreadRuntimeCoordinator } from "../events/thread-runtime-coordinator.js";
 import type { ConversationActor, ConversationActorSnapshotState } from "./conversation-actor.js";
@@ -526,11 +526,7 @@ export class ThreadHistoryService {
           break;
         }
         if (requestedLimit === 1) {
-          throw new DomainError(
-            "runtime_unavailable",
-            "One earlier conversation turn is too large to transfer within the normalized history window.",
-            true,
-          );
+          throw threadPayloadTooLarge("One earlier conversation turn is too large to transfer within the normalized history window.");
         }
         requestedLimit = Math.max(1, Math.floor(requestedLimit / 2));
       }

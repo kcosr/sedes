@@ -1089,8 +1089,8 @@ describe("ThreadHistoryService", () => {
     await expect(
       service.loadOlder(scope, "thread-1", window.olderCursor, 5),
     ).rejects.toMatchObject({
-      code: "runtime_unavailable",
-      retryable: true,
+      code: "thread_payload_too_large",
+      retryable: false,
       message:
         "One earlier conversation turn is too large to transfer within the normalized history window.",
     });
@@ -1216,8 +1216,8 @@ describe("ThreadHistoryService", () => {
     await expect(
       service.loadOlder(scope, "thread-1", window.olderCursor, 5),
     ).rejects.toMatchObject({
-      code: "runtime_unavailable",
-      retryable: true,
+      code: "thread_payload_too_large",
+      retryable: false,
       message:
         "One earlier conversation turn is too large to transfer within the normalized history window.",
     });

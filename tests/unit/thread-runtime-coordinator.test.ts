@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { normalizedThreadSnapshot } from "../support/normalized-thread-snapshot.js";
 import type { ConversationEventBridge } from "../../src/server/events/conversation-event-bridge.js";
 import {
   ScopedThreadEventHubRegistry,
@@ -492,6 +493,31 @@ describe("ThreadRuntimeCoordinator", () => {
       expect(fixture.interactionDetach).toHaveBeenCalledOnce();
       expect(fixture.interactionRelease).not.toHaveBeenCalled();
       expect(current.close).not.toHaveBeenCalled();
+    } finally { await fixture.coordinator.close(); vi.useRealTimers(); }
+  });
+
+  it("retains pending approvals across summary recovery until a ready snapshot clears them", async () => {
+    vi.useFakeTimers();
+    const current = resettableActor({ generation: "resident", canAutomaticallyEvict: true, automaticEviction: "client_detach" });
+    const fixture = resetCoordinator([current.actor], 10);
+    try {
+      const runtime = await fixture.coordinator.acquire(scope, "thread-1");
+      const snapshot = normalizedThreadSnapshot();
+      const approval = { id: "pending", threadId: "thread-1", kind: "confirmation" as const, sourceLabel: { text: "Provider" },
+        title: { text: "Approval" }, message: { text: "Continue?" }, openedAt: "2026-07-30T15:00:00.000Z",
+        secret: false, destructive: false, cancellable: true };
+      runtime.hub.publish({ type: "snapshot", generation: "resident", snapshot: { ...snapshot, interactions: [approval] } });
+      expect(() => runtime.hub.publishSummaryChange({ turnId: "turn", revision: 0, available: false, origin: null })).toThrow();
+      expect(runtime.hub.currentCheckpoint()).toBeUndefined();
+      runtime.release();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fixture.actorRelease[0]).not.toHaveBeenCalled();
+      expect(fixture.interactionDetach).not.toHaveBeenCalled();
+      const recovered = await fixture.coordinator.acquire(scope, "thread-1");
+      recovered.hub.publish({ type: "snapshot", generation: "resident", snapshot });
+      recovered.release();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fixture.interactionDetach).toHaveBeenCalledOnce();
     } finally { await fixture.coordinator.close(); vi.useRealTimers(); }
   });
 
