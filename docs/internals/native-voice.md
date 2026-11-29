@@ -1096,6 +1096,8 @@ item’s `active.threadId` and **Listening** uses `active.recognitionThreadId`.
 The card edge, tile and phase label are blue when that thread’s Chat is visible
 with the sidebar closed and red otherwise. Each native state update supplies
 the current item, including when the queue advances or Auto-listen begins.
+On Electron the outline is blue during playback and red during recording on
+every view.
 The existing animated status icon opens the quick sheet and carries a small
 caret. The title/status area opens the voice target thread. A separate 14 px
 chevron in a 24 px tap area sits immediately after the title and opens the

@@ -12,6 +12,8 @@ type ThreadPickerRowProps = ComponentProps<"button"> & {
   readonly thread: NormalizedApplicationThreadSummary;
   readonly location?: ThreadReferenceLocation;
   readonly backgroundWorkCurrent: boolean;
+  // The Android voice picker uses these markers in its two-line rows.
+  // Its 500px popover stays within the 620px compact layout breakpoint.
   readonly isDefault?: boolean;
   readonly isViewed?: boolean;
 };
