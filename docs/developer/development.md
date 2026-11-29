@@ -144,9 +144,11 @@ report remain within that invocation.
 
 Use `test:e2e:serial` to diagnose ordering, `test:e2e:prebuilt` for one-lane
 iteration against an already verified build, and `test:e2e:parallel:prebuilt`
-for the normal isolated four-lane schedule without rebuilding. Explicit
-`--lanes=N` values from 1 through 12 remain available; use 12 only on a host
-provisioned for twelve concurrent servers and browsers. Run these npm commands,
+for the normal isolated schedule without rebuilding. By default the
+coordinator runs one lane per four logical processors, from four lanes up to
+eight. Explicit `--lanes=N` values from 1 through 16 remain available; use more
+than eight only on a host provisioned for that many concurrent servers and
+browsers. Run these npm commands,
 not raw Playwright. Every spec must be independently runnable and must not rely
 on another spec's process, state, workspace, or order.
 
