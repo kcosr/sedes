@@ -57,7 +57,6 @@ import type {
   SteerTurnInput,
   SteerTurnResult,
 } from "../../src/server/backends/contracts.js";
-import type { ThreadApplicationOperation } from "../../src/shared/protocol/api.js";
 import { CodexBackendThreadPersistenceAdapter } from "../../src/server/backends/codex/codex-backend-thread-persistence-adapter.js";
 import { CodexSavedAgentBackendAdapter } from "../../src/server/backends/codex/codex-saved-agent-adapter.js";
 import type { CodexExecutionSettingsProvider } from "../../src/server/backends/codex/codex-conversation-handle.js";
@@ -156,6 +155,7 @@ import { ThreadMutationGateway } from "../../src/server/conversations/thread-mut
 import type {
   BackendActionSettingsGuard,
   ThreadActionPersistenceProvider,
+  ThreadPerformAction,
 } from "../../src/server/conversations/thread-mutation-gateway.js";
 import {
   QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY,
@@ -1493,11 +1493,6 @@ function testSettings(threadId: string): TestSettings {
   );
 }
 
-type TestPerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->["operation"];
-
 class TestActionPersistence implements ThreadActionPersistenceProvider {
   async afterInterruptAccepted(): Promise<boolean> {
     return false;
@@ -1515,7 +1510,7 @@ class TestActionPersistence implements ThreadActionPersistenceProvider {
   constructor(readonly database: Database.Database) {}
 
   driverAction(
-    operation: TestPerformOperation,
+    operation: ThreadPerformAction,
     applicationOperationId: string,
   ): RegisteredBackendActionInput {
     if (operation.action === "rename" || operation.action === "compact") {
@@ -1561,7 +1556,7 @@ class TestActionPersistence implements ThreadActionPersistenceProvider {
     input: {
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: TestPerformOperation;
+      readonly operation: ThreadPerformAction;
     },
   ): void {
     if (input.operation.action === "compact") return;
@@ -1572,7 +1567,7 @@ class TestActionPersistence implements ThreadActionPersistenceProvider {
             UPDATE application_threads
             SET title = ?, revision = revision + 1, updated_at = ?
             WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
-              AND revision = ?
+              AND backing_state = 'bound'
           `,
         )
         .run(
@@ -1581,9 +1576,8 @@ class TestActionPersistence implements ThreadActionPersistenceProvider {
           scope.tenantId,
           scope.principalId,
           applicationThreadId,
-          input.expectedThreadRevision,
         );
-      if (changed.changes !== 1) throw new Error("e2e_thread_revision_changed");
+      if (changed.changes !== 1) throw new Error("e2e_rename_target_changed");
       return;
     }
     const current = testSettings(applicationThreadId);

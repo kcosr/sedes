@@ -420,6 +420,7 @@ describe("Grok backend thread persistence adapter", () => {
         readonly revision: number;
       }
     ).revision;
+    new InventoryRepository(database).markDiscoveredAvailable(scope, thread.id, { updatedAt: 239, now: 239 });
     actions.persistAccepted(scope, thread.id, {
       mutationId: "rename-1",
       expectedThreadRevision: renameThreadRevision,
@@ -436,17 +437,8 @@ describe("Grok backend thread persistence adapter", () => {
         .get(scope.tenantId, scope.principalId, thread.id),
     ).toEqual({
       title: "Persisted Grok title",
-      revision: renameThreadRevision + 1,
+      revision: renameThreadRevision + 2,
     });
-    expect(() =>
-      actions.persistAccepted(scope, thread.id, {
-        mutationId: "rename-stale",
-        expectedThreadRevision: renameThreadRevision,
-        settingsGuard: { kind: "proven_applied" },
-        operation: { action: "rename", title: "Stale title" },
-        now: 250,
-      }),
-    ).toThrow(/changed/i);
     expect(() =>
       actions.persistAccepted(
         { tenantId: scope.tenantId, principalId: "other-principal" },

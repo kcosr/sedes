@@ -1,8 +1,8 @@
-import type { ThreadApplicationOperation } from "../../../shared/protocol/api.js";
 import type {
   BackendActionSettingsGuard,
   ProviderFeatureMutationActor,
   ThreadActionPersistenceProvider,
+  ThreadPerformAction,
 } from "../../conversations/thread-mutation-gateway.js";
 import type { PiConversationRepository } from "./pi-conversation-repository.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
@@ -17,11 +17,6 @@ import {
   type ProviderFeatureConcurrency,
 } from "../../provider-features/contracts.js";
 import type { ProviderFeatureRef } from "../../../shared/protocol/provider-feature.js";
-
-type PerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->;
 
 export class PiThreadActionPersistence implements ThreadActionPersistenceProvider {
   async afterInterruptAccepted(
@@ -45,6 +40,7 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
   constructor(
     readonly pi: Pick<PiConversationRepository, "database" | "getSettings" | "updateSettings">,
     readonly preferences: ConnectionSettingPreferenceRepository,
+    readonly backendInstanceId: string,
   ) {
     if (pi.database !== preferences.database) {
       throw new Error("pi_action_preference_database_mismatch");
@@ -52,7 +48,7 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
   }
 
   driverAction(
-    operation: PerformOperation["operation"],
+    operation: ThreadPerformAction,
     applicationOperationId: string,
   ): RegisteredBackendActionInput {
     if (operation.action === "rename" || operation.action === "compact") {
@@ -101,7 +97,7 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: PerformOperation["operation"];
+      readonly operation: ThreadPerformAction;
       readonly now: number;
     },
   ): void {
@@ -110,9 +106,9 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
         .prepare(
           `
             UPDATE application_threads
-            SET title = ?, revision = revision + 1, updated_at = ?
+            SET title = ?, revision = revision + 1, updated_at = max(updated_at, ?)
             WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
-              AND revision = ?
+              AND backend_instance_id = ? AND backing_state = 'bound'
           `,
         )
         .run(
@@ -121,10 +117,10 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
           scope.tenantId,
           scope.principalId,
           applicationThreadId,
-          input.expectedThreadRevision,
+          this.backendInstanceId,
         );
       if (changed.changes !== 1) {
-        throw new Error("pi_action_thread_revision_changed");
+        throw new Error("pi_action_rename_target_unavailable");
       }
       const generation = this.pi.database
         .prepare(

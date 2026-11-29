@@ -228,7 +228,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   const narrowHeader = useMediaQuery(NARROW_HEADER_MEDIA_QUERY);
   const navigationControls = useContext(NavigationControlsContext);
   const titleEdit = useThreadRename(applicationStore, snapshot.thread, "header");
-  const renaming = Boolean(titleEdit.edit);
+  const renaming = active && Boolean(titleEdit.edit);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   useEffect(() => {
     if (findOpen) setMobileToolsOpen(true);
@@ -458,10 +458,10 @@ export const ThreadHeader = memo(function ThreadHeader({
   const variableForkNeedsRecovery = latestFork.attempt?.phase === "request_failed" || latestFork.attempt?.phase === "recovery_required";
   const latestForkUnavailableDescriptionId = `latest-fork-unavailable-${snapshot.thread.id}`;
   useEffect(() => {
-    if (renaming || !restoreTitleFocus.current) return;
+    if (!active || renaming || !restoreTitleFocus.current) return;
     restoreTitleFocus.current = false;
     titleTrigger.current?.focus();
-  }, [renaming]);
+  }, [active, renaming]);
 
   const mutateInventory = async (
     action:

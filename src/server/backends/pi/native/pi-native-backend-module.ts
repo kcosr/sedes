@@ -139,7 +139,7 @@ class PiNativeModuleRuntime implements BackendModuleRuntime {
     this.discoveryPersistence = persistence;
     this.presentation = new PiThreadPresentationProvider(repository, prepared.modelPolicy,
       { backendKind: "pi_native", connectionKind: "pi_rpc" });
-    this.actionPersistence = new PiThreadActionPersistence(repository, preferences);
+    this.actionPersistence = new PiThreadActionPersistence(repository, preferences, context.instance.id);
     this.automationExecutionPolicy = new PiAutomationExecutionPolicy(repository, prepared.modelPolicy);
     this.savedAgents = new PiSavedAgentAdapter({ preferences, persistence, resolveDefaults,
       profile: { backendKind: "pi_native", connectionKind: "pi_rpc", label: "Pi" } });

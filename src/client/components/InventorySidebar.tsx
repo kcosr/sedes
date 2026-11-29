@@ -2658,6 +2658,7 @@ interface GroupModeRowOptions {
   readonly beforeSelect?: () => void;
   readonly containerTag?: "li" | "div";
   readonly containerClassName?: string;
+  readonly renameSurface?: string;
   readonly containerTestId?: string;
   readonly stackGroupId?: string;
   readonly stackProjectId?: string;
@@ -3142,6 +3143,7 @@ function ThreadStackItem({
     selected: stackSelected,
     showGroupLabel: stack.kind === "group",
     showProjectLabel: stack.kind === "project" ? true : undefined,
+    renameSurface: `stack-face:${stack.kind}:${stack.id}`,
     containerClassName: "thread-stack-item",
     containerTestId:
       stack.kind === "group" ? "thread-group-stack" : "project-stack",
@@ -3222,6 +3224,7 @@ function ThreadStackItem({
         }
         renderMember={(member, { close, isSelected }) =>
           renderRow(member, {
+            renameSurface: `stack-member:${stack.kind}:${stack.id}`,
             selected: isSelected,
             showGroupLabel: stack.kind !== "group",
             showProjectLabel: stack.kind !== "project",
@@ -3511,6 +3514,7 @@ function FlatGroupList({
             beforeSelect={options.beforeSelect}
             containerTag={options.containerTag}
             containerClassName={options.containerClassName}
+            renameSurface={options.renameSurface ?? "flat"}
             containerTestId={options.containerTestId}
             stackGroupId={options.stackGroupId}
             stackProjectId={options.stackProjectId}
@@ -3667,6 +3671,7 @@ function FlatRowItemContent(
     environmentTintStyle,
     showGroupLabel = true,
     beforeSelect,
+    renameSurface,
     containerTag = "li",
     containerClassName,
     containerTestId,
@@ -3705,6 +3710,7 @@ function FlatRowItemContent(
     readonly beforeSelect?: () => void;
     readonly containerTag?: "li" | "div";
     readonly containerClassName?: string;
+    readonly renameSurface: string;
     readonly containerTestId?: string;
     readonly stackGroupId?: string;
     readonly stackProjectId?: string;
@@ -3729,7 +3735,7 @@ function FlatRowItemContent(
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
   const [parkImpact, setParkImpact] = useState<ThreadArchiveImpact>();
   const [snoozeOpen, setSnoozeOpen] = useState(false);
-  const titleEdit = useThreadRename(store, thread, `flat:${containerTestId ?? containerTag}:${stackGroupId ?? stackProjectId ?? ""}`);
+  const titleEdit = useThreadRename(store, thread, renameSurface);
   const renaming = Boolean(titleEdit.edit);
   const restoreRowFocus = useRef(false);
   const listItem = useRef<HTMLElement | null>(null);

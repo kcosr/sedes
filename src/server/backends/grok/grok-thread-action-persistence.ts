@@ -1,10 +1,10 @@
 import type Database from "better-sqlite3";
-import type { ThreadApplicationOperation } from "../../../shared/protocol/api.js";
 import type { ProviderFeatureRef } from "../../../shared/protocol/provider-feature.js";
 import type {
   BackendActionSettingsGuard,
   ProviderFeatureMutationActor,
   ThreadActionPersistenceProvider,
+  ThreadPerformAction,
 } from "../../conversations/thread-mutation-gateway.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
@@ -17,11 +17,6 @@ import type { CompiledBackendModelPolicy } from "../model-policy.js";
 import type { GrokModelEffortCatalog } from "./grok-model-effort-catalog.js";
 import { decodeGrokModelSetting } from "./grok-setting-values.js";
 import type { GrokThreadRepository } from "./grok-thread-repository.js";
-
-type PerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->["operation"];
 
 export class GrokThreadActionPersistence implements ThreadActionPersistenceProvider {
   constructor(
@@ -48,7 +43,7 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
     return false;
   }
 
-  isLocalOperation(operation: PerformOperation): boolean {
+  isLocalOperation(operation: ThreadPerformAction): boolean {
     return (
       operation.action === "set_setting" &&
       (operation.settingId === "model" ||
@@ -57,7 +52,7 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
   }
 
   driverAction(
-    operation: PerformOperation,
+    operation: ThreadPerformAction,
     applicationOperationId: string,
   ): RegisteredBackendActionInput {
     if (operation.action === "rename") {
@@ -73,7 +68,7 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: PerformOperation;
+      readonly operation: ThreadPerformAction;
       readonly now: number;
     },
   ): void {
@@ -91,10 +86,9 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
       const changed = this.database
         .prepare(
           `UPDATE application_threads
-           SET title = ?, revision = revision + 1, updated_at = ?
+           SET title = ?, revision = revision + 1, updated_at = max(updated_at, ?)
            WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
-             AND backend_instance_id = ? AND backing_state = 'bound'
-             AND revision = ?`,
+             AND backend_instance_id = ? AND backing_state = 'bound'`,
         )
         .run(
           operation.title,
@@ -103,7 +97,6 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
           scope.principalId,
           applicationThreadId,
           this.backendInstanceId,
-          input.expectedThreadRevision,
         );
       if (changed.changes !== 1) throw threadChanged();
       this.#advanceInventoryGeneration(scope);
@@ -129,7 +122,7 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "set_setting" }
       >;
       readonly now: number;

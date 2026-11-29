@@ -81,10 +81,10 @@ function transientAdmission(message: string): DomainError {
   return new DomainError("runtime_unavailable", `${message} Retry the same input.`, true);
 }
 
-type PerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->;
+type PerformRequest = Extract<ThreadApplicationOperation, { readonly kind: "perform" }>;
+type RenameRequest = Extract<ThreadApplicationOperation, { readonly kind: "rename" }>;
+export type ThreadPerformAction = PerformRequest["operation"] | { readonly action: "rename"; readonly title: string };
+type BackendActionRequest = Omit<PerformRequest, "kind" | "operation"> & { readonly operation: ThreadPerformAction };
 
 function clearedDeliveryDraft(revision: number, updatedAt: number) {
   return {
@@ -166,12 +166,12 @@ export interface ThreadActionPersistenceProvider {
   persistLocalRename?(
     scope: RequestScope,
     applicationThreadId: string,
-    input: { readonly title: string; readonly expectedThreadRevision: number; readonly now: number },
+    input: { readonly title: string; readonly now: number },
   ): void;
   /** Local next-turn settings never cross a provider boundary at mutation time. */
-  isLocalOperation?(operation: PerformOperation["operation"]): boolean;
+  isLocalOperation?(operation: ThreadPerformAction): boolean;
   driverAction(
-    operation: PerformOperation["operation"],
+    operation: ThreadPerformAction,
     applicationOperationId: string,
   ): RegisteredBackendActionInput;
   persistAccepted(
@@ -181,7 +181,7 @@ export interface ThreadActionPersistenceProvider {
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: PerformOperation["operation"];
+      readonly operation: ThreadPerformAction;
       readonly now: number;
     },
   ): void;
@@ -189,7 +189,7 @@ export interface ThreadActionPersistenceProvider {
   afterPersistAccepted(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: PerformOperation["operation"],
+    operation: ThreadPerformAction,
   ): Promise<void>;
   /** Required per-action quietness policy shared by projection and enforcement. */
   providerFeatureConcurrency(
@@ -202,7 +202,7 @@ export interface ThreadActionPersistenceProvider {
    */
   requiresRuntimeProviderFeature?(
     operation: Extract<
-      PerformOperation["operation"],
+      ThreadPerformAction,
       { readonly action: "perform_provider_feature" }
     >,
     backingState: "unbound" | "creating" | "bound" | "creation_unknown",
@@ -214,7 +214,7 @@ export interface ThreadActionPersistenceProvider {
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation["operation"],
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
       readonly now: number;
@@ -244,7 +244,7 @@ export interface ThreadActionPersistenceProvider {
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation["operation"],
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
     },
@@ -274,17 +274,30 @@ export type AgentThreadDirectSendResult =
   | { readonly status: "aborted"; readonly operationId: string };
 
 function backendActionReceiptKind(
-  operation: PerformOperation["operation"],
+  request: PerformRequest | RenameRequest,
 ): "conversation_rename" | "conversation_compact" | "conversation_settings" {
-  if (operation.action === "rename") return "conversation_rename";
-  if (operation.action === "compact") return "conversation_compact";
+  if (request.kind === "rename") return "conversation_rename";
+  if (request.operation.action === "compact") return "conversation_compact";
   return "conversation_settings";
+}
+
+function replayBackendAction(record: BackendActionOperationRecord): PerformRequest | RenameRequest {
+  if (record.operation.action === "rename") {
+    return { kind: "rename", mutationId: record.mutationId, title: record.operation.title };
+  }
+  return {
+    kind: "perform",
+    mutationId: record.mutationId,
+    expectedThreadRevision: record.expectedThreadRevision,
+    ...(record.expectedSettingsRevision === undefined ? {} : { expectedSettingsRevision: record.expectedSettingsRevision }),
+    operation: record.operation,
+  };
 }
 
 function validateStagedSetting(
   presentation: ThreadApplicationPresentation,
   operation: Extract<
-    PerformOperation["operation"],
+    ThreadPerformAction,
     { readonly action: "set_setting" }
   >,
 ): void {
@@ -980,17 +993,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       scope,
     )) {
       try {
-        await this.mutate(scope, operation.threadId, {
-          kind: "perform",
-          mutationId: operation.mutationId,
-          expectedThreadRevision: operation.expectedThreadRevision,
-          ...(operation.expectedSettingsRevision === undefined
-            ? {}
-            : {
-                expectedSettingsRevision: operation.expectedSettingsRevision,
-              }),
-          operation: operation.operation,
-        });
+        await this.mutate(scope, operation.threadId, replayBackendAction(operation));
       } catch {
         // Preserve uncertainty when the backend is unavailable or cannot yet
         // reconcile its durable action marker.
@@ -1100,12 +1103,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (operation.kind !== "interrupt" && operation.kind !== "cancel_queued_input") {
       const thread = this.input.inventory.getThread(scope, applicationThreadId).thread;
       if (
-        operation.kind === "perform" && operation.operation.action === "rename" &&
-        this.input.operations.isAcceptedRename(scope, applicationThreadId, {
-          mutationId: operation.mutationId,
-          expectedThreadRevision: operation.expectedThreadRevision,
-          operation: operation.operation,
-        })
+        operation.kind === "rename" &&
+        this.input.operations.isAcceptedRename(scope, applicationThreadId, operation)
       ) {
         return { status: "accepted", operationId: operation.mutationId };
       }
@@ -1143,9 +1142,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         (operation.kind === "interrupt" &&
           unresolvedOperation.operationKind === "conversation_interrupt" &&
           unresolvedOperation.mutationId === operation.operationId) ||
-        (operation.kind === "perform" &&
-          unresolvedOperation.operationKind ===
-            backendActionReceiptKind(operation.operation) &&
+        ((operation.kind === "rename" || operation.kind === "perform") &&
+          unresolvedOperation.operationKind === backendActionReceiptKind(operation) &&
           unresolvedOperation.mutationId === operation.mutationId) ||
         (operation.kind === "respond" &&
           unresolvedOperation.operationKind ===
@@ -1751,17 +1749,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         scope,
         unresolved.mutationId,
       );
-      return this.#perform(scope, applicationThreadId, {
-        kind: "perform",
-        mutationId: action.mutationId,
-        expectedThreadRevision: action.expectedThreadRevision,
-        ...(action.expectedSettingsRevision === undefined
-          ? {}
-          : {
-              expectedSettingsRevision: action.expectedSettingsRevision,
-            }),
-        operation: action.operation,
-      });
+      return this.#perform(scope, applicationThreadId, replayBackendAction(action));
     }
     if (unresolved.operationKind === "conversation_interaction_response") {
       const response = this.input.operations.getInteractionResponse(
@@ -2671,14 +2659,22 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   async #perform(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: PerformOperation,
+    request: PerformRequest | RenameRequest,
   ): Promise<ThreadApplicationMutationResult> {
-    if (operation.operation.action === "perform_provider_feature") {
+    if (request.kind === "perform" && request.operation.action === "perform_provider_feature") {
       return this.#performProviderFeature(scope, applicationThreadId, {
-        ...operation,
-        operation: operation.operation,
+        ...request,
+        operation: request.operation,
       });
     }
+    const aggregate = this.input.inventory.getThread(scope, applicationThreadId);
+    const operation: BackendActionRequest = request.kind === "rename" ? {
+      mutationId: request.mutationId,
+      // Native receipts record the observed revision, including for recovery.
+      // A title write is independent of that revision.
+      expectedThreadRevision: aggregate.thread.revision,
+      operation: { action: "rename", title: request.title },
+    } : request;
     const priorReceipt = this.input.operations.findBackendAction(
       scope,
       operation.mutationId,
@@ -2706,10 +2702,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         };
       }
     }
-    const aggregate = this.input.inventory.getThread(
-      scope,
-      applicationThreadId,
-    );
     if (
       aggregate.thread.availability !== "available" ||
       aggregate.inventory.inventoryState === "archived"
@@ -2873,20 +2865,8 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           operationId: receipt.applicationOperationId,
         };
       }
-      if (
-        receipt.state !== "prepared" ||
-        aggregate.thread.revision !== operation.expectedThreadRevision
-      ) {
-        if (receipt.state === "prepared") {
-          this.input.operations.rejectBackendActionProvenNotApplied(
-            scope,
-            operation.mutationId,
-          );
-        }
-        throw new DomainError(
-          "conflict",
-          "The thread changed in another client.",
-        );
+      if (receipt.state !== "prepared") {
+        return { status: "recovery_required", retryable: true };
       }
       const persistLocalRename = provider.persistLocalRename.bind(provider);
       const title = operation.operation.title;
@@ -2894,7 +2874,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         this.input.operations.database.transaction(() => {
           persistLocalRename(scope, applicationThreadId, {
             title,
-            expectedThreadRevision: operation.expectedThreadRevision,
             now: this.#now(),
           });
           this.input.operations.acceptBackendAction(
@@ -2922,7 +2901,6 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     ) {
       this.input.inventory.renameThread(scope, applicationThreadId, {
         title: operation.operation.title,
-        expectedRevision: operation.expectedThreadRevision,
         mutationId: operation.mutationId,
         now: this.#now(),
       });
@@ -2954,15 +2932,14 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         };
       }
       if (
+        operation.operation.action !== "rename" &&
         receipt.state === "prepared" &&
         aggregate.thread.revision !== operation.expectedThreadRevision
       ) {
-        if (receipt.state === "prepared") {
-          this.input.operations.rejectBackendActionProvenNotApplied(
-            scope,
-            operation.mutationId,
-          );
-        }
+        this.input.operations.rejectBackendActionProvenNotApplied(
+          scope,
+          operation.mutationId,
+        );
         throw new DomainError(
           "conflict",
           "The thread changed in another client.",
@@ -3026,7 +3003,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
               operationId: receipt.applicationOperationId,
             };
           }
-          if (aggregate.thread.revision !== receipt.expectedThreadRevision) {
+          if (operation.operation.action !== "rename" && aggregate.thread.revision !== receipt.expectedThreadRevision) {
             this.input.operations.rejectBackendActionProvenNotApplied(
               scope,
               operation.mutationId,
@@ -3337,9 +3314,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   async #performProviderFeature(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: PerformOperation & {
+    operation: PerformRequest & {
       readonly operation: Extract<
-        PerformOperation["operation"],
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
     },

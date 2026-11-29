@@ -380,6 +380,23 @@ describe("delivery mutation receipts", () => {
   });
 });
 
+describe("thread rename", () => {
+  const mutationId = "b787c0fe-22a2-4b04-bd31-68badc413044";
+
+  it("accepts a normalized title and mutation ID without an aggregate revision", () => {
+    const rename = { kind: "rename", mutationId, title: "  New\ntitle  " };
+    expect(threadApplicationOperationSchema.parse(rename)).toEqual({ ...rename, title: "New title" });
+    for (const invalid of [
+      { ...rename, title: " " },
+      { ...rename, expectedThreadRevision: 4 },
+      { kind: "perform", mutationId, expectedThreadRevision: 4, operation: { action: "rename", title: "Old shape" } },
+      { kind: "perform", mutationId, operation: { action: "compact" } },
+    ]) {
+      expect(threadApplicationOperationSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+});
+
 describe("queued input actions", () => {
   const mutationId = "10000000-0000-4000-8000-000000000001";
   const queue = [
@@ -2506,7 +2523,7 @@ describe("application sidebar background-work wire contract", () => {
     }).success).toBe(false);
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(193);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(194);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

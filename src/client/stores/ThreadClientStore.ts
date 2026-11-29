@@ -2458,7 +2458,7 @@ export class ThreadClientStore {
   }
 
   #requirePerformCapability(operation: PerformOperation): void {
-    if (operation.action === "rename" || operation.action === "compact") {
+    if (operation.action === "compact") {
       this.#requireOperation(operation.action);
       return;
     }

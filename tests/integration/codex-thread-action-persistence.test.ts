@@ -787,7 +787,7 @@ describe("Codex interactive action persistence", () => {
     expect(forbiddenRespawn).not.toHaveBeenCalled();
   });
 
-  it("commits accepted rename and compact beside their durable receipts", () => {
+  it("commits a rename across discovery activity and records rename and compact receipts", () => {
     const current = fixture();
     const initial = current.inventory.getThread(
       current.scope,
@@ -820,6 +820,9 @@ describe("Codex interactive action persistence", () => {
       current.scope,
       rename.mutationId,
     );
+    current.inventory.markDiscoveredAvailable(current.scope, current.codexThreadId, {
+      updatedAt: 390, now: 390,
+    });
     current.database.transaction(() => {
       current.persistence.persistAccepted(
         current.scope,
@@ -842,7 +845,7 @@ describe("Codex interactive action persistence", () => {
     ).thread;
     expect(renamed).toMatchObject({
       title: "Renamed by Codex",
-      revision: initial.revision + 1,
+      revision: initial.revision + 2,
     });
     const generationAfter = current.database
       .prepare(
@@ -856,7 +859,7 @@ describe("Codex interactive action persistence", () => {
       readonly inventoryGeneration: number;
     };
     expect(generationAfter.inventoryGeneration).toBe(
-      generationBefore.inventoryGeneration + 1,
+      generationBefore.inventoryGeneration + 2,
     );
     expect(
       current.operations.prepareBackendAction(

@@ -5527,9 +5527,9 @@ describe("normalized HTTP application contract", () => {
         .expect(200)).body,
       ).toMatchObject({ threadId: unboundThreadId, threadTitle: "Unbound direct input", userInputRevision: 0, authority: "unbound", automaticListenEligible: false,
       });
-      current.repository.renameThread(current.owner, threadId, {
-        title: "Renamed direct input", expectedRevision: current.repository.getThread(current.owner, threadId).thread.revision,
-        mutationId: randomUUID(), now: Date.now(),
+      const renameTime = Date.now();
+      current.repository.markDiscoveredAvailable(current.owner, threadId, {
+        title: "Renamed direct input", updatedAt: renameTime, now: renameTime,
       });
       expect((await current
         .withHost(request(current.app).get(`/api/threads/${threadId}/input-context`,
@@ -8675,13 +8675,8 @@ describe("normalized HTTP application contract", () => {
         },
       });
       await vi.waitFor(() => expect(current.quietHubs.size).toBe(0));
-      const latest = current.repository.getThread(
-        current.owner,
-        created.body.threadId,
-      );
       current.repository.renameThread(current.owner, created.body.threadId, {
         title: "Fresh after reconnect",
-        expectedRevision: latest.thread.revision,
         mutationId: randomUUID(),
         now: Date.now(),
       });

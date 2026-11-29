@@ -182,7 +182,7 @@ class PiBackendModuleRuntime implements BackendModuleRuntime {
     this.threadPersistence = persistence;
     this.bindingDetails = persistence;
     this.presentation = new PiThreadPresentationProvider(pi, modelPolicy);
-    this.actionPersistence = new PiThreadActionPersistence(pi, preferences);
+    this.actionPersistence = new PiThreadActionPersistence(pi, preferences, context.instance.id);
     this.discoveryPersistence = persistence;
     this.savedAgents = new PiSavedAgentAdapter({
       preferences,

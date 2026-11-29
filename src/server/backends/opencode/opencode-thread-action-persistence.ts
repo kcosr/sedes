@@ -31,6 +31,17 @@ export class OpenCodeThreadActionPersistence implements ThreadActionPersistenceP
     const operation = input.operation;
     this.input.database.transaction(() => {
       const current = this.input.settings.get(scope, applicationThreadId);
+      if (operation.action === "rename") {
+        if (!operation.title.trim()) throw unavailable();
+        const changed = this.input.database.prepare(`UPDATE application_threads SET title=?, revision=revision+1, updated_at=max(updated_at,?)
+          WHERE tenant_id=? AND owner_principal_id=? AND id=? AND backend_instance_id=? AND backing_state='bound'`)
+          .run(operation.title, input.now, scope.tenantId, scope.principalId, applicationThreadId, this.input.backendInstanceId);
+        if (changed.changes !== 1) throw unavailable();
+        const generation = this.input.database.prepare(`UPDATE principal_generations SET inventory_generation=inventory_generation+1 WHERE tenant_id=? AND principal_id=?`)
+          .run(scope.tenantId, scope.principalId);
+        if (generation.changes !== 1) throw unavailable();
+        return;
+      }
       if (operation.action === "set_setting" && operation.value !== null) {
         let desired;
         if (operation.settingId === "model") {
@@ -42,18 +53,13 @@ export class OpenCodeThreadActionPersistence implements ThreadActionPersistenceP
         } else throw unavailable();
         this.input.settings.updateDesired(scope, applicationThreadId, { desired, now: input.now,
           expectedRevision: input.settingsGuard.kind === "staged" ? input.settingsGuard.expectedRevision : current.revision });
-      } else if (operation.action !== "compact" && (operation.action !== "rename" || !operation.title.trim())) throw unavailable();
+      } else if (operation.action !== "compact") throw unavailable();
       const changed = this.input.database.prepare(`UPDATE application_threads SET
-        ${operation.action === "rename" ? "title=?," : ""} revision=revision+1, updated_at=max(updated_at,?)
+        revision=revision+1, updated_at=max(updated_at,?)
         WHERE tenant_id=? AND owner_principal_id=? AND id=? AND backend_instance_id=? AND revision=?`)
-        .run(...(operation.action === "rename" ? [operation.title] : []), input.now, scope.tenantId, scope.principalId,
+        .run(input.now, scope.tenantId, scope.principalId,
           applicationThreadId, this.input.backendInstanceId, input.expectedThreadRevision);
       if (changed.changes !== 1) throw unavailable();
-      if (operation.action === "rename") {
-        const generation = this.input.database.prepare(`UPDATE principal_generations SET inventory_generation=inventory_generation+1 WHERE tenant_id=? AND principal_id=?`)
-          .run(scope.tenantId, scope.principalId);
-        if (generation.changes !== 1) throw unavailable();
-      }
     })();
   }
   async afterPersistAccepted(): Promise<void> { /* The driver already proved the exact native readback. */ }

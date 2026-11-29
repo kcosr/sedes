@@ -45,7 +45,7 @@ test("Antigravity production connection streams, stops, requests permission and 
   const title = page.getByRole("textbox", { name: "Thread title", exact: true });
   await title.fill("My Antigravity thread");
   const renamed = page.waitForResponse(response => response.request().method() === "POST" &&
-    response.url().endsWith("/operations") && response.request().postDataJSON().operation?.action === "rename");
+    response.url().endsWith("/operations") && response.request().postDataJSON().kind === "rename");
   await title.press("Enter");
   const renameResponse = await renamed;
   expect(renameResponse.ok(), await renameResponse.text()).toBe(true);
@@ -57,7 +57,7 @@ test("Antigravity production connection streams, stops, requests permission and 
   expect(await replay.json()).toEqual(await renameResponse.json());
   const collision = await page.request.post(operationUrl, {
     headers,
-    data: { ...renameInput, operation: { action: "rename", title: "Conflicting replay" } },
+    data: { ...renameInput, title: "Conflicting replay" },
   });
   expect(collision.status()).toBe(409);
   await expect(page.getByRole("heading", { name: "My Antigravity thread", exact: true })).toBeVisible();
@@ -299,32 +299,42 @@ test("desktop and mobile sidebar actions preserve the running thread while updat
       await menu.getByRole("menuitem", { name: "Rename", exact: true }).click();
       const editor = sidebar.getByRole("textbox", { name: "Thread title" });
       await editor.fill(desiredTitle);
+      if (!mobile) {
+        // Another turn updates the same thread while the title editor stays open.
+        const revision = (await fixture.thread(target)).thread.threadRevision;
+        await fixture.send(target, "hello again");
+        await expect.poll(async () => (await fixture.thread(target)).orderedTurnIds.length).toBe(2);
+        await expect.poll(async () => (await fixture.thread(target)).runState).toBe("idle");
+        expect((await fixture.thread(target)).thread.threadRevision).toBeGreaterThan(revision);
+      }
       const lostReply = mobile ? page.waitForEvent("requestfailed", request => request.url() === renameUrl) : undefined;
       await editor.press("Enter");
       if (mobile) {
         expect((await lostReply)!.failure()?.errorText).toContain("ERR_FAILED");
-        await expect(sidebar.getByRole("button", { name: "Check rename status" })).toBeVisible();
+        const feedback = page.getByRole("dialog", { name: "Rename not confirmed" });
+        await expect(feedback).toBeVisible();
+        await expect(feedback).toHaveAccessibleDescription(desiredTitle);
+        await expect(page.getByRole("dialog", { name: "Rename not confirmed", includeHidden: true })).toHaveCount(1);
         browserDiagnostics.allowNetworkFailures = false;
         await capture(page, testInfo, "background-thread-actions-mobile.png");
+        await feedback.getByRole("button", { name: "Dismiss", exact: true }).click();
+        await expect(feedback).toBeHidden();
         await page.getByRole("button", { name: "Close thread navigation" }).click();
         await page.getByRole("button", { name: "Open thread navigation" }).click();
-        await expect(editor).toHaveValue(desiredTitle);
-        await expect(editor).not.toBeEditable();
-        await sidebar.getByRole("button", { name: "Dismiss", exact: true }).click();
         await expect(editor).toBeHidden();
         await expect(row.getByTestId("thread-row-link")).toBeVisible();
         const reopened = await openMenu();
         await expect(reopened.getByRole("menuitem", { name: "Archive", exact: true })).toBeEnabled();
         await reopened.getByRole("menuitem", { name: "Rename", exact: true }).click();
-        await expect(editor).toHaveValue(desiredTitle);
-        await expect(editor).not.toBeEditable();
-        await sidebar.getByRole("button", { name: "Check rename status" }).click();
+        await expect(feedback).toHaveAccessibleDescription(desiredTitle);
+        await feedback.getByRole("button", { name: "Check rename status" }).click();
+        await expect(feedback).toBeHidden();
       }
       await expect(editor).toBeHidden();
       await expect(row).toContainText(desiredTitle);
       expect(requests).toHaveLength(mobile ? 2 : 1);
       if (mobile) expect(requests[1]).toEqual(requests[0]);
-      expect(requests[0]).toMatchObject({ kind: "perform", operation: { action: "rename", title: desiredTitle } });
+      expect(requests[0]).toEqual({ kind: "rename", mutationId: expect.any(String), title: desiredTitle });
       await page.unroute(renameUrl);
 
       const archived = page.waitForResponse(response =>

@@ -44,7 +44,7 @@ function fixture() {
   }
   const read = (id: string) => inventory.getThread(scope, id).thread;
   const draftRename = (id: string, title: string, now: number) => inventory.renameThread(scope, id, {
-    title, expectedRevision: read(id).revision, mutationId: randomUUID(), now,
+    title, mutationId: randomUUID(), now,
   });
   function nativeReceipt(id: string, title: string, now: number, accepted: boolean) {
     const mutationId = randomUUID();
