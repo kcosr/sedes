@@ -523,6 +523,7 @@ User-facing changes are collected here before release. See the
 ### Fixed
 
 - Saving a thread title no longer flashes a waiting message in the header or sidebar.
+  ([#183](https://github.com/kcosr/sedes/pull/183))
 
 - Archive and Rename now finish from the sidebar even when a different chat is
   open. Archive saves retained backend updates first, and Rename keeps an
