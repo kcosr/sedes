@@ -2224,6 +2224,28 @@ describe("archive of an unattended Claude query", () => {
     }
   });
 
+  it.each(["body channel closes", "socket write fails"] as const)("rechecks an initial archive probe when its %s", async failure => {
+    const streams = vi.spyOn(socketStreams, "sidecarSocketByteStream");
+    const f = await archiveFixture();
+    const lookup = ClaudeSidecarRuntimeConnection.prototype.lookup;
+    vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "lookup").mockImplementationOnce(async function(this: ClaudeSidecarRuntimeConnection, ...args) {
+      const runtimeId = await lookup.call(this, ...args);
+      if (failure === "body channel closes") await f.carrier.close();
+      else vi.spyOn(streams.mock.results[0]!.value, "write").mockRejectedValueOnce(new Error("socket closed"));
+      return runtimeId;
+    });
+    const existing = vi.mocked(f.sidecarRuntime.acquireExisting).mockResolvedValueOnce(f.carrier.lease)
+      .mockImplementationOnce(async () => (await f.attach()).lease);
+    const archive = f.driver.prepareArchive(f.input).catch((error: unknown) => error);
+    if (failure === "socket write fails") {
+      await expect(f.carrier.mainTransport.closed).resolves.toMatchObject({ reason: "sidecar_stream_write_failed" });
+      await f.carrier.close();
+    }
+    expect(await archive).toEqual({ outcome: "released" });
+    expect(existing).toHaveBeenCalledTimes(2);
+    expect(f.sidecarRuntime.acquire).not.toHaveBeenCalled();
+  });
+
   it.each(["service absent", "service replaced", "runtime absent", "runtime replaced", "carrier closes again"] as const)(
     "refuses archive when the initial prepare loses its reply and the recheck finds %s", async failure => {
       const f = await archiveFixture();

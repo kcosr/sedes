@@ -40,9 +40,11 @@ const archiveOwnerSchema = z.tuple([z.string(), z.string().uuid(), z.string().uu
 function archiveCarrierClosed(error: unknown): boolean {
   if (error instanceof SidecarProtocolDeliveryError) {
     return error.message === "sidecar_protocol_peer_closed" || error.message === "sidecar_transport_closed" ||
-      error.message === "sidecar_transport_closed_during_write" || error.message.startsWith("sidecar_transport_closed:");
+      error.message === "sidecar_transport_closed_during_write" || error.message === "sidecar_stream_write_failed" ||
+      error.message.startsWith("sidecar_transport_closed:");
   }
-  return error instanceof Error && error.constructor === Error && error.message === "sidecar_protocol_peer_closed";
+  return error instanceof Error && error.constructor === Error &&
+    (error.message === "sidecar_protocol_peer_closed" || error.message === "sidecar_runtime_body_channel_closed");
 }
 
 export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
