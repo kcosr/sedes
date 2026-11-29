@@ -526,6 +526,7 @@ User-facing changes are collected here before release. See the
 
 - Creating a thread stack or moving a thread into an existing stack updates the
   sidebar without waiting for unrelated backend health checks during ordinary moves.
+  ([#189](https://github.com/kcosr/sedes/pull/189))
 
 - On Android, the sidebar stays open while you choose a voice target, record, or
   send speech. Tap the voice bar’s title, status, or empty space to open its thread.
