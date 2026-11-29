@@ -529,7 +529,12 @@ Run the turn-summary browser measurement against a current build with
 It records the first thread SSE frame and the first correct displayed reply separately,
 along with body request counts and response bytes for cold and retained-store opens.
 Full view needs zero historical summary reads. Ten simultaneously visible available
-turns in cold Summary view fit in one body batch. A live publication carries its text.
+turns in cold Summary view fit in one body batch. The benchmark also checks that
+13 simultaneously requested summaries split into batches of 12 and one, and
+that offscreen and Full rows wait until their bodies are needed.
+When copying the benchmark into a revision that predates protocol 193 to collect
+comparison data, set `SEDES_MEASURE_LEGACY_TURN_SUMMARIES=1` for that run.
+A live publication carries its text.
 Keep summary text out of diagnostic reports.
 
 The table compares protocol 192 (`f555d4f9c`) with protocol 193 in the same
