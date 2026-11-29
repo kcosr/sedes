@@ -82,13 +82,13 @@ Headset and notification Start use that same choice, followed by the pinned
 default, retained destination, visible thread, or saved default. Idle headset or notification **Next** releases
 the retained destination. Automatic notification replies keep their own targets.
 The popup lists your saved default first, the thread you’re viewing next if it
-differs, and other available threads by most recent activity. A house marks
-the saved default, an eye marks the viewed thread, and a checkmark shows the
-voice destination. You can search by thread title, project, workspace path,
-environment, execution target, or backend. The keyboard stays closed until
-you tap the search field. **Default thread** in the voice sheet or
-**Settings → Voice** edits the same shared choice as **Settings → General**
-and the thread’s sidebar menu.
+differs, and other available threads by most recent activity. On the project
+line, a house marks the saved default and an eye marks the viewed thread.
+The checkmark shows the voice destination. You can search by thread title,
+project, workspace path, environment, execution target, or backend. The
+keyboard stays closed until you tap the search field. **Default thread** in
+the voice sheet or **Settings → Voice** edits the same shared choice as
+**Settings → General** and the thread’s sidebar menu.
 Once recognition finishes, its target and delivery policy stay fixed through
 any connection recovery. The left status icon opens the **Voice** sheet with
 **Audio mode**, **Auto-listen**, **Keep listening by default**, **Follow composer mode**, **Pin default
@@ -108,8 +108,10 @@ thread, **Target this thread** appears left of Keep listening and moves the
 entire unsent recording to the available viewed thread without restarting
 capture or changing queued replies. Send works with or without Keep listening.
 Idle hides unavailable target and Stop actions,
-while Record/Send stays at the right edge. The outline is blue while speaking
-and red while recording.
+while Record/Send stays at the right edge. The outline is blue while speaking.
+On Android, the outline and **Listening** indicator turn green when you’re
+looking at the chat receiving the recording. They turn red when you open the
+sidebar, view another thread or panel, or direct the recording elsewhere.
 
 Spoken input queues while a thread is running. Enable **Follow composer's
 selected mode** to use the client's Queue/Steer preference instead. When

@@ -38,11 +38,11 @@ export function ThreadPickerRow({
       {glyphLabel ? flatRowGlyphIcon(glyphKind) : null}
     </span>
     <BackendBrandIcon brand={thread.backend.brand} size={15} className="shrink-0" data-backend-brand={thread.backend.brand} aria-hidden="true" />
-    <span className="composer-thread-picker-title flex items-center gap-1">
-      <span className="truncate">{title}</span>
-      {isDefault && <span className="inline-flex shrink-0" title="Default thread" aria-hidden="true"><House className="size-3.5" /></span>}
-      {isViewed && <span className="inline-flex shrink-0" title="This thread" aria-hidden="true"><Eye className="size-3.5" /></span>}
-    </span>
+    <span className="composer-thread-picker-title truncate">{title}</span>
+    {isDefault && <span className={cn("row-start-2 inline-flex justify-self-center", isViewed ? "col-start-1" : "col-start-2")}
+      title="Default thread" aria-hidden="true"><House className="size-3.5" /></span>}
+    {isViewed && <span className="col-start-2 row-start-2 inline-flex justify-self-center"
+      title="This thread" aria-hidden="true"><Eye className="size-3.5" /></span>}
     <span className="composer-thread-picker-context">
       <span className="composer-thread-picker-project composer-thread-picker-location" title={location?.project}>
         {location?.project && <><Folder size={13} aria-hidden="true" /><span className="truncate">{location.project}</span></>}

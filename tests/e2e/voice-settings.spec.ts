@@ -1,11 +1,31 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.js";
 import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace, overlaySettled } from "./helpers.js";
 import { installElectronVoiceFixture, installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
+import { openPanel, quickButton } from "./workspace-panel-helpers.js";
 
 test.use({ hasTouch: true });
 
 const voiceAction = { name: "Voice playback…", exact: true } as const;
+
+async function expectPickerMarker(row: Locator, title: string, aboveSelector = "[data-backend-brand]") {
+  const marker = row.getByTitle(title, { exact: true });
+  await expect(marker).toBeVisible();
+  const position = await marker.evaluate((element, aboveSelector) => {
+    const row = element.closest("button")!;
+    const marker = element.getBoundingClientRect();
+    const above = row.querySelector(aboveSelector)!.getBoundingClientRect();
+    const folder = row.querySelector(".composer-thread-picker-project svg")!.getBoundingClientRect();
+    return {
+      columnOffset: marker.x + marker.width / 2 - (above.x + above.width / 2),
+      lineOffset: marker.y + marker.height / 2 - (folder.y + folder.height / 2),
+      gapBeforeFolder: folder.left - marker.right,
+    };
+  }, aboveSelector);
+  expect(Math.abs(position.columnOffset)).toBeLessThanOrEqual(1);
+  expect(Math.abs(position.lineOffset)).toBeLessThanOrEqual(1);
+  expect(position.gapBeforeFolder).toBeGreaterThan(0);
+}
 
 async function expectDesktopThreadMenus(page: Page, title: string, voiceEnabled: boolean) {
   const header = page.getByTestId("thread-actions-menu").or(page.getByTestId("thread-settings-sheet"));
@@ -22,6 +42,24 @@ async function expectDesktopThreadMenus(page: Page, title: string, voiceEnabled:
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
   }
+}
+
+async function expectRecordingColor(card: Locator, tone: "success" | "destructive") {
+  // Resolve the active theme's color mix to the same CSS representation as the painted border.
+  const colors = await card.evaluate((element, tone) => {
+    const probe = document.createElement("span");
+    probe.style.color = `var(--${tone})`;
+    probe.style.borderTopColor = `var(--${tone}-border)`;
+    element.append(probe);
+    const style = getComputedStyle(probe);
+    const colors = { foreground: style.color, border: style.borderTopColor };
+    probe.remove();
+    return colors;
+  }, tone);
+  await expect(card).toHaveCSS("border-top-color", colors.border);
+  await expect(card.locator(".voice-card-phase")).toHaveCSS("color", colors.foreground);
+  await expect(card.locator(".voice-card-tile")).toHaveCSS("color", colors.foreground);
+  await expect(card.locator(".voice-card-rec")).toHaveCSS("background-color", colors.foreground);
 }
 
 async function toggleDeviceVoice(page: Page, enabled: boolean) {
@@ -171,14 +209,21 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await expect(choices.nth(0)).toHaveAccessibleName(defaultTitle);
   await expect(choices.nth(1)).toHaveAccessibleName(viewedTitle);
   await expect(picker.getByRole("button", { name: targetTitle, exact: true })).toHaveAttribute("aria-current", "true");
-  await expect(choices.nth(0).getByTitle("Default thread", { exact: true })).toBeVisible();
-  await expect(choices.nth(1).getByTitle("This thread", { exact: true })).toBeVisible();
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expectPickerMarker(choices.nth(0), "Default thread");
+    await expectPickerMarker(choices.nth(1), "This thread");
+    await expectNoPageOverflow(page);
+  }
   // A section label would add height outside the tappable thread row.
   const largestInset = await choices.evaluateAll(buttons => Math.max(...buttons.map(button =>
     button.closest("li")!.getBoundingClientRect().height - button.getBoundingClientRect().height)));
   expect(largestInset).toBeLessThanOrEqual(2);
-  await expectNoPageOverflow(page);
   await capture(page, testInfo, "android-voice-destination-picker-with-drawer.png");
+  await publishVoiceState(page, { settings: { ...voiceFixtureState().settings, voiceThreadId: viewedPath.split("/").at(-1)!, voiceThreadTitle: viewedTitle } });
+  const viewedChoice = picker.getByRole("button", { name: viewedTitle, exact: true });
+  await expectPickerMarker(viewedChoice, "Default thread", ".flat-row-glyph");
+  await expectPickerMarker(viewedChoice, "This thread");
   await targetTrigger.tap();
   await expect(picker).toBeHidden();
   await expect(drawer).toBeVisible();
@@ -191,7 +236,7 @@ test("Android voice controls keep the thread drawer open until the card body is 
     active: { id: "sidebar-input", eventKind: "manual", threadId: targetId, threadTitle: targetTitle,
       recognitionThreadId: targetId, recognitionThreadTitle: targetTitle, automatic: false,
       recording: { id: "sidebar-recording", keepListening: false, reconnecting: false } },
-    actions: { ...voiceFixtureState().actions, canStart: false, canStop: true, canSend: true, canSetKeepListening: true, keepListeningBlockedReason: null } });
+    actions: { ...voiceFixtureState().actions, canStart: false, canStop: true, canSend: true, canRetarget: true, canSetKeepListening: true, keepListeningBlockedReason: null } });
   const keep = card.getByRole("button", { name: "Keep listening", exact: true });
   const keepBounds = (await keep.boundingBox())!;
   // The touch target includes the narrow margin just outside the painted button.
@@ -199,6 +244,45 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await expect(keep).toHaveAttribute("aria-pressed", "true");
   await expect(drawer).toBeVisible();
   await capture(page, testInfo, "android-voice-recording-with-drawer.png");
+
+  const selectRecordingThread = async (title: string) => {
+    await card.getByRole("button", { name: /^Change recording thread:/u }).tap();
+    await picker.getByRole("button", { name: title, exact: true }).tap();
+    await expect(picker).toBeHidden();
+  };
+  await selectRecordingThread(viewedTitle);
+  await expect(card.locator(".voice-card-title")).toHaveText(viewedTitle);
+  await expect(drawer).toBeVisible();
+  await expectRecordingColor(card, "destructive");
+  const closeDrawer = page.getByRole("button", { name: "Close thread navigation", exact: true });
+  await closeDrawer.tap();
+  await expectRecordingColor(card, "success");
+
+  await openPanel(page, "Tasks");
+  await expectRecordingColor(card, "destructive");
+  await quickButton(page, "Chat").tap();
+  await expectRecordingColor(card, "success");
+  await capture(page, testInfo, "android-voice-recording-in-destination-chat.png");
+  await page.evaluate(() => window.__voiceFixture.holdRetarget());
+  try {
+    await selectRecordingThread(targetTitle);
+    await expect(keep).toBeDisabled();
+    await expectRecordingColor(card, "success");
+  } finally {
+    await page.evaluate(() => window.__voiceFixture.settleRetarget());
+  }
+  await expectRecordingColor(card, "destructive");
+  await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
+  await card.getByRole("button", { name: `Open thread: ${targetTitle}`, exact: true }).tap();
+  await expect(page).toHaveURL(new RegExp(`${targetPath}$`, "u"));
+  await expectRecordingColor(card, "success");
+  await openDrawer.tap();
+  await expectRecordingColor(card, "destructive");
+  await drawer.getByTestId("thread-row-link").filter({ hasText: viewedTitle }).tap();
+  await expect(drawer).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
+  await expectRecordingColor(card, "destructive");
+  await openDrawer.tap();
   await card.getByRole("button", { name: "Send voice recording", exact: true }).tap();
   await expect(card).toContainText("Recognizing");
   await expect(drawer).toBeVisible();

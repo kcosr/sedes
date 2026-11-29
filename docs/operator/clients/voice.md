@@ -558,7 +558,9 @@ viewed thread. It uses the same target icon and hides
 unavailable target and Stop actions so the text can use their space.
 Record/Send stays at the right edge,
 and microphone preparation shows progress there. The outline is blue while
-speaking and red while recording.
+speaking. During Android recording, the outline and **Listening** indicator
+are green when the destination chat is visible and the sidebar is closed.
+They are red in other views and update when the recording changes destination.
 
 While **Listening** on a different thread, the target icon offers **Target this
 thread** when the viewed thread can accept a recording. It moves the entire

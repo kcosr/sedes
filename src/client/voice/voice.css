@@ -50,8 +50,19 @@
   color: var(--foreground);
 }
 
-.voice-card[data-tone="destructive"] {
-  border-color: var(--destructive-border);
+.voice-card[data-tone="recording"] {
+  --voice-recording-color: var(--destructive);
+  --voice-recording-soft: var(--destructive-soft);
+  --voice-recording-border: var(--destructive-border);
+  border-color: var(--voice-recording-border);
+}
+
+/* Android's confirmed target is green only while its loaded Chat is on stage.
+   Other panels park Chat outside the stage and TUI hides the chat surface. */
+.application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .workspace-panel-chat .chat-thread-panel:not([hidden])) + .voice-dock .voice-card[data-recording-target-matches-route] {
+  --voice-recording-color: var(--success);
+  --voice-recording-soft: var(--success-soft);
+  --voice-recording-border: var(--success-border);
 }
 
 .voice-card[data-tone="info"] {
@@ -185,10 +196,10 @@
   color: var(--info);
 }
 
-.voice-card-tile[data-tone="destructive"] {
-  border-color: var(--destructive-border);
-  background: var(--destructive-soft);
-  color: var(--destructive);
+.voice-card-tile[data-tone="recording"] {
+  border-color: var(--voice-recording-border);
+  background: var(--voice-recording-soft);
+  color: var(--voice-recording-color);
 }
 
 .voice-card-tile[data-tone="warning"] {
@@ -210,7 +221,7 @@
   width: 8px;
   height: 8px;
   border-radius: 999px;
-  background: var(--destructive);
+  background: currentColor;
   box-shadow: 0 0 0 2px var(--secondary);
 }
 
@@ -253,8 +264,8 @@
 }
 
 @keyframes voice-card-pulse {
-  0%, 100% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 2px var(--destructive-soft); }
-  50% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 6px var(--destructive-soft); }
+  0%, 100% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 2px var(--voice-recording-soft); }
+  50% { box-shadow: 0 0 0 2px var(--secondary), 0 0 0 6px var(--voice-recording-soft); }
 }
 
 /* Two lines. */
@@ -322,7 +333,7 @@
 }
 
 .voice-card-phase[data-tone="info"] { color: var(--info); }
-.voice-card-phase[data-tone="destructive"] { color: var(--destructive); }
+.voice-card-phase[data-tone="recording"] { color: var(--voice-recording-color); }
 .voice-card-phase[data-tone="warning"] { color: var(--warning); }
 
 /* Line 1 names the card's thread. The only leading glyph is a transient

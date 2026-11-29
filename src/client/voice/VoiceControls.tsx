@@ -21,7 +21,7 @@ import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import "./voice.css";
 
 /** Card text: parts joined by dots, a named thread, or a muted placeholder. */
-type Tone = "info" | "destructive" | "warning";
+type Tone = "info" | "recording" | "warning";
 type Part = string | { phase: string; tone?: Tone } | { alert: string; tone?: Tone } | { optional: string } | { reconnecting: true };
 type Line = { parts: Part[] } | { thread: string; reconnecting?: boolean } | { empty: string } | { saved: { label: string; thread: string } };
 
@@ -139,6 +139,9 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const failed = phase === "error" || missingRecovery;
   const speaking = phase === "synthesizing" || phase === "speaking" || phase === "waiting_for_reply_text";
   const recording = phase === "listening";
+  const phaseTone = recording ? "recording" : phase === "speaking" ? "info" : undefined;
+  const recordingTargetMatchesRoute = android && recording && documentVisible &&
+    threadId !== null && active?.recognitionThreadId === threadId;
   const capture = active?.recording;
   const recordingTools = recording && capture != null;
   const retargets = !off && native.actions.canRetarget && capture != null;
@@ -168,7 +171,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const message = actionMessage ?? (failed ? latest?.message ?? (missingRecovery && !needsStorageRetry ? "Voice storage needs attention. Open voice settings to retry." : cardReadiness(native.readiness)) : undefined);
   const kind = speaking && active?.eventKind ? eventLabels.get(active.eventKind) : undefined;
   const phaseWord: Part = actionMessage && !recording ? { alert: actionMessage, tone: "warning" }
-    : { phase: phaseLabel(phase), tone: recording ? "destructive" : phase === "speaking" ? "info" : undefined };
+    : { phase: phaseLabel(phase), tone: phaseTone };
   let tile: ReactNode, tone: string | undefined, line1: Line, line2: Line;
   const errorLook = (!off || needsStorageRetry || state.uncertainInputWarning !== undefined) && (failed || (!busy && message !== undefined));
   // The card's thread: the idle start target, the spoken notice's thread, or the recording target; Off and an error have none.
@@ -203,7 +206,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       tile = phase === "speaking" ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
         : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" /><span className="voice-card-rec" aria-hidden="true" /></>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
-      tone = phase === "speaking" ? "info" : recording ? "destructive" : undefined;
+      tone = phaseTone;
       const queued = speaking && native.queue.count > 0 ? `${native.queue.count} queued` : undefined;
       // A failed action takes the phase word's place. Beside a thread's phase and queue count, the kind gives way first on a narrow card.
       // Thread-less speech puts the phase on its own line, so its kind stays visible with the queue on line 2.
@@ -261,7 +264,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   </span>;
   return <>
     {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
-      <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={recording ? "destructive" : phase === "speaking" ? "info" : undefined}
+      <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
+        data-recording-target-matches-route={recordingTargetMatchesRoute || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}
