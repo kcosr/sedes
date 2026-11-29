@@ -1,9 +1,12 @@
 import {
+  APPLICATION_SNAPSHOT_COLLECTION_LIMITS,
   normalizedApplicationEventSchema,
   normalizedApplicationSnapshotSchema,
   type NormalizedApplicationSnapshot as Snapshot,
   type NormalizedApplicationEvent as Event,
+  type ThreadGroupsChangedEvent,
 } from "../../shared/protocol/application.js";
+import { compareThreadGroups } from "../../shared/protocol/thread-groups.js";
 import { MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES } from "../../shared/protocol/payload.js";
 
 export const MAXIMUM_APPLICATION_INCREMENTAL_REFERENCE_CHECKS = 64;
@@ -25,6 +28,12 @@ type Collection = (typeof COLLECTIONS)[number];
 type Values = { [K in Collection]: Snapshot[K][number] };
 type Value = Values[Collection];
 type Entry = { value: Value; json: string; references: readonly string[] };
+type EntryChange = {
+  collection: Collection;
+  id: string;
+  prior: Entry | undefined;
+  next: Entry | undefined;
+};
 type Lookup = <K extends Collection>(
   collection: K,
   id: string,
@@ -131,6 +140,9 @@ export class ApplicationProjection {
       ...fields,
       defaultNewThreadTargetId: this.#defaultTarget,
     });
+    // The index inserts new groups in constant time. Checkpoints present them
+    // in the same name order as a fresh capture and the live client.
+    snapshot.groups.sort(compareThreadGroups);
     assert(
       bytes(snapshot) === this.#bytes,
       "application_projection_byte_ledger_mismatch",
@@ -189,7 +201,7 @@ export class ApplicationProjection {
       event.type !== "snapshot",
       "application_projection_snapshot_requires_replacement",
     );
-    const version = this.#version;
+    if (event.type === "thread_groups_changed") return this.#prepareThreadGroups(event);
     if (event.type === "account_usages_changed") return this.#prepareAccountUsages(event.accountUsages);
     let collection: Collection | undefined;
     let id = "";
@@ -265,11 +277,6 @@ export class ApplicationProjection {
           (prior.value as Values["tasks"]).revision,
         "application_task_revision_regressed",
       );
-    if (entries && value && !prior)
-      assert(
-        entries.size < (collection === "environments" ? 256 : 10_000),
-        "application_projection_collection_limit",
-      );
     const lookup: Lookup = <K extends Collection>(name: K, entityId: string) =>
       name === collection && entityId === id
         ? (value as Values[K] | undefined)
@@ -327,35 +334,96 @@ export class ApplicationProjection {
         this.#validate(name, this.get(name, entityId)!, lookup);
       }
     }
-    const oldBytes = prior ? Buffer.byteLength(prior.json, "utf8") : 0;
-    const newBytes = json ? Buffer.byteLength(json, "utf8") : 0;
-    let nextBytes = this.#bytes + newBytes - oldBytes;
-    if (entries && !prior && value && entries.size > 0) nextBytes++;
-    if (entries && prior && !value && entries.size > 1) nextBytes--;
-    assert(
-      nextBytes <= MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
-      "application_projection_snapshot_limit",
-    );
-    const references =
-      collection && value ? this.#references(collection, value) : [];
+    if (!collection || !changed) return this.#prepareChanges([]);
+    const next = value && json !== undefined
+      ? { value, json, references: this.#references(collection, value) }
+      : undefined;
+    return this.#prepareChanges([{ collection, id, prior, next }]);
+  }
+
+  #prepareThreadGroups(event: ThreadGroupsChangedEvent): () => void {
+    const changes: EntryChange[] = [];
+    const stagedGroupIds = new Set<string>();
+    for (const group of event.groups) {
+      stagedGroupIds.add(group.id);
+      const prior = this.#collections.get("groups")!.get(group.id);
+      if (prior) {
+        const old = prior.value as Values["groups"];
+        assert(group.revision >= old.revision, "application_group_revision_regressed");
+        assert(group.revision !== old.revision || group.name === old.name, "application_group_name_conflict");
+      }
+      const json = JSON.stringify(group);
+      if (json !== prior?.json) {
+        changes.push({
+          collection: "groups",
+          id: group.id,
+          prior,
+          next: { value: group, json, references: [] },
+        });
+      }
+    }
+
+    for (const { threadId, groupId, groupAssignmentRevision } of event.memberships) {
+      const prior = this.#collections.get("threads")!.get(threadId);
+      assert(prior);
+      const thread = prior.value as Values["threads"];
+      assert(groupAssignmentRevision >= thread.groupAssignmentRevision, "application_thread_revision_regressed");
+      if (groupAssignmentRevision === thread.groupAssignmentRevision) {
+        assert(groupId === thread.groupId, "application_group_assignment_conflict");
+        continue;
+      }
+      assert(groupId === null || stagedGroupIds.has(groupId) || this.get("groups", groupId));
+      const value = Object.freeze({ ...thread, groupId, groupAssignmentRevision });
+      changes.push({
+        collection: "threads",
+        id: threadId,
+        prior,
+        next: {
+          value,
+          json: JSON.stringify(value),
+          references: this.#references("threads", value),
+        },
+      });
+    }
+    return this.#prepareChanges(changes);
+  }
+
+  /** Account for every change before installing any of their values or references. */
+  #prepareChanges(changes: EntryChange[]): () => void {
+    const version = this.#version;
+    const sizes = new Map<Collection, number>();
+    let nextBytes = this.#bytes;
+    let changedBytes = 0;
+    for (const { collection, prior, next } of changes) {
+      const oldBytes = prior ? Buffer.byteLength(prior.json, "utf8") : 0;
+      const newBytes = next ? Buffer.byteLength(next.json, "utf8") : 0;
+      nextBytes += newBytes - oldBytes;
+      changedBytes += newBytes + oldBytes;
+      if (!prior || !next) {
+        const size = sizes.get(collection) ?? this.#collections.get(collection)!.size;
+        const newSize = size + (next ? 1 : -1);
+        assert(newSize <= APPLICATION_SNAPSHOT_COLLECTION_LIMITS[collection], "application_projection_collection_limit");
+        nextBytes += Math.max(0, newSize - 1) - Math.max(0, size - 1);
+        sizes.set(collection, newSize);
+      }
+    }
+    assert(nextBytes <= MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES, "application_projection_snapshot_limit");
     return () => {
-      assert(
-        version === this.#version,
-        "application_projection_prepared_update_stale",
-      );
-      if (collection && entries && changed) {
+      assert(version === this.#version, "application_projection_prepared_update_stale");
+      for (const { collection, id, prior, next } of changes) {
         const ownKey = key(collection, id);
+        const entries = this.#collections.get(collection)!;
         if (prior) this.#index(ownKey, prior.references, false);
-        if (value && json !== undefined) {
-          entries.set(id, { value, json, references });
-          this.#index(ownKey, references, true);
+        if (next) {
+          entries.set(id, next);
+          this.#index(ownKey, next.references, true);
         } else entries.delete(id);
       }
       this.#bytes = nextBytes;
       this.#version++;
-      if (changed) {
+      if (changes.length > 0) {
         this.#folds++;
-        this.#changedBytes += oldBytes + newBytes;
+        this.#changedBytes += changedBytes;
         this.#firstFoldAt ??= performance.now();
       }
     };

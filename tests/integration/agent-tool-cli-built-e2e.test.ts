@@ -370,7 +370,10 @@ describe("built Sedes agent-tool CLI", () => {
         threadControl: {
           inventory: new AgentThreadInventoryControlService({
             inventory, threads: inventory, lineage, archives, transitions, groupAssignments,
-            groups: new ThreadGroupService(groupAssignments, { publishAuthoritativeReplacement: vi.fn() }),
+            groups: new ThreadGroupService(groupAssignments, {
+              handoffThreadGroupChange: vi.fn(),
+              publishAuthoritativeReplacement: vi.fn(),
+            }),
           }),
           messages: { list: vi.fn() },
           send: { sendDirect: vi.fn() },

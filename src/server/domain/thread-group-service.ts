@@ -7,11 +7,14 @@ import type { ApplicationSnapshotPublicationBoundary } from "../application/appl
 import type { ThreadGroupRepository } from "../db/repositories/thread-group-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 
-/** Coordinates principal-owned group mutations with an atomic snapshot refresh. */
+/** Publishes principal-owned group changes after their transaction commits. */
 export class ThreadGroupService {
   constructor(
     readonly repository: ThreadGroupRepository,
-    readonly applicationSnapshots: Pick<ApplicationSnapshotPublicationBoundary, "publishAuthoritativeReplacement">,
+    readonly applicationSnapshots: Pick<
+      ApplicationSnapshotPublicationBoundary,
+      "handoffThreadGroupChange" | "publishAuthoritativeReplacement"
+    >,
   ) {}
 
   async updateAssignment(
@@ -29,7 +32,11 @@ export class ThreadGroupService {
             mutationId: input.mutationId,
             now,
           });
-    await this.applicationSnapshots.publishAuthoritativeReplacement(scope);
+    if (result.replayed) {
+      await this.applicationSnapshots.publishAuthoritativeReplacement(scope);
+    } else if (result.change) {
+      this.applicationSnapshots.handoffThreadGroupChange(scope, result.change);
+    }
     return { groupId: result.groupId, threadId };
   }
 

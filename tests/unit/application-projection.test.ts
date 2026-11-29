@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApplicationEventHub } from "../../src/server/events/application-event-hub.js";
 import { ApplicationProjection } from "../../src/server/events/application-projection.js";
 import { NormalizedApplicationStore } from "../../src/client/stores/NormalizedApplicationStore.js";
 import {
@@ -139,6 +140,72 @@ function envelope(sequence: number, event: NormalizedApplicationEvent) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("indexed application projection", () => {
+  it("publishes group creation and reassignment as one replayable, client-equivalent update", () => {
+    const seed = snapshot();
+    const oldGroup = { id: uuid(5), name: "Zürich", revision: 2, memberCount: 1, activeMemberCount: 1 };
+    const newGroup = { id: uuid(6), name: "Amsterdam 😀", revision: 0, memberCount: 2, activeMemberCount: 1 };
+    const secondThread = thread({ id: uuid(7), inventoryState: "archived" });
+    seed.threads = [thread({ groupId: oldGroup.id, groupAssignmentRevision: 2, runState: "running" }), secondThread];
+    seed.groups = [oldGroup];
+    const hub = new ApplicationEventHub();
+    const baseline = hub.publish({ type: "snapshot", generation: hub.generation, snapshot: seed });
+    const groups = [{ ...oldGroup, memberCount: 0, activeMemberCount: 0 }, newGroup];
+    const memberships = [
+      { threadId, groupId: newGroup.id, groupAssignmentRevision: 3 },
+      { threadId: secondThread.id, groupId: newGroup.id, groupAssignmentRevision: 1 },
+    ];
+    const changed = hub.publish({ type: "thread_groups_changed", generation: hub.generation, groups, memberships });
+    expect(hub.canReplay(baseline.eventId)).toBe(true);
+    const subscriber = hub.subscribe(() => {}, baseline.eventId);
+    try {
+      expect(subscriber.replay).toEqual([changed]);
+      const client = new NormalizedApplicationStore();
+      client.apply(baseline);
+      expect(client.apply(subscriber.replay[0]!)).toEqual({ kind: "applied" });
+      const expected = {
+        ...seed,
+        groups: [newGroup, groups[0]],
+        threads: seed.threads.map((value, index) => ({
+          ...value, groupId: newGroup.id, groupAssignmentRevision: memberships[index]!.groupAssignmentRevision,
+        })),
+      };
+      const checkpoint = hub.currentCheckpoint()!;
+      expect(checkpoint.eventId).toBe(changed.eventId);
+      expect(checkpoint.event.snapshot).toEqual(expected);
+      expect(client.state.snapshot).toEqual(expected);
+      expect(hub.projection!.serializedBytes).toBe(bytes(expected));
+    } finally {
+      subscriber.close();
+      hub.close();
+    }
+  });
+
+  it("rejects an entire group update if any membership or group conflicts with its base", () => {
+    const seed = snapshot();
+    const original = { id: uuid(5), name: "Original", revision: 2, memberCount: 1, activeMemberCount: 1 };
+    seed.groups = [original];
+    seed.threads = [thread({ groupId: original.id, groupAssignmentRevision: 3 })];
+    const projection = new ApplicationProjection(seed);
+    const group = { ...original, id: uuid(6), name: "New" };
+    const membership = { threadId, groupId: group.id, groupAssignmentRevision: 4 };
+    const event = { type: "thread_groups_changed" as const, generation, groups: [group], memberships: [membership] };
+    const stale = projection.prepare(event);
+    for (const invalid of [
+      { ...event, memberships: [membership, { ...membership, threadId: uuid(8) }] },
+      { ...event, memberships: [{ ...membership, groupId: uuid(9) }] },
+      { ...event, memberships: [{ ...membership, groupAssignmentRevision: 2 }] },
+      { ...event, memberships: [{ ...membership, groupAssignmentRevision: 3 }] },
+      { ...event, groups: [group, { ...original, revision: 1 }] },
+      { ...event, groups: [group, { ...original, name: "Unexpected rename" }] },
+    ]) {
+      expect(() => projection.prepare(invalid)).toThrow();
+      expect(projection.materialize()).toEqual(seed);
+    }
+    update(projection, thread({ ...seed.threads[0], runState: "running" }));
+    expect(() => stale()).toThrow("application_projection_prepared_update_stale");
+    expect(projection.get("groups", group.id)).toBeUndefined();
+  });
+
   it("replaces quota observations atomically with exact client/checkpoint bytes and environment references", () => {
     const seed = snapshot();
     const projection = new ApplicationProjection(seed);
@@ -699,6 +766,12 @@ describe("indexed application projection", () => {
     const parse = vi.spyOn(normalizedApplicationSnapshotSchema, "parse");
     const stringify = vi.spyOn(JSON, "stringify");
     update(projection, thread({ id: uuid(500), threadRevision: 1 }));
+    projection.prepare({
+      type: "thread_groups_changed", generation,
+      groups: [{ id: uuid(55), name: "Planning", revision: 0, memberCount: 1, activeMemberCount: 1 }],
+      memberships: [{ threadId: uuid(500), groupId: uuid(55), groupAssignmentRevision: 1 }],
+    })();
+    expect(projection.get("threads", uuid(500))!.groupId).toBe(uuid(55));
     expect(parse).not.toHaveBeenCalled();
     expect(
       stringify.mock.calls.every(

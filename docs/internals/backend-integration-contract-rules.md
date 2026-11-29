@@ -288,9 +288,11 @@ Application inventory catch-up is implemented for all compiled backends
 through the shared scoped publication boundary. Backend adapters continue to
 publish normalized changes; they must not create private inventory projections
 or replay policies. The boundary folds validated deltas before fanout and uses
-current checkpoints for large reconnect gaps. Any mutation that changes group
-counts, bounded fork selection, lineage, targets or other multi-entity facts
-must admit an authoritative replacement. Bulk structural hints must be admitted
+current checkpoints for large reconnect gaps. Ordinary group membership transactions
+publish changed assignments and absolute group counts together in commit order.
+This shared path covers all compiled backends. Changes to bounded fork selection,
+lineage, targets, or group counts outside that transaction require an authoritative
+replacement. Bulk structural hints must be admitted
 before per-thread runtime waits. Capture-equivalence tests must cover these
 facts; matching the client reducer alone cannot prove producer completeness.
 

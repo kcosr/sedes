@@ -270,19 +270,70 @@ describe("persistent thread groups", () => {
         now: 400,
       };
       const created = groups.createAndAssign(fixture.scope, fixture.threadId, input);
+      expect(created.change).toEqual({
+        createdGroupId: created.groupId,
+        memberships: expect.arrayContaining(input.members.map(({ threadId }) => ({
+          threadId, previousGroupId: null, groupId: created.groupId, groupAssignmentRevision: 1, archived: false,
+        }))),
+        groups: [{ id: created.groupId, name: "Together", revision: 0, memberCount: 2, activeMemberCount: 2 }],
+      });
+      expect(created.change?.memberships).toHaveLength(2);
       expect(groups.list(fixture.scope)).toMatchObject([{ id: created.groupId, memberCount: 2 }]);
       for (const member of input.members) {
         expect(groups.getAssignment(fixture.scope, member.threadId)).toMatchObject({ groupId: created.groupId, revision: 1 });
       }
       expect(groups.createAndAssign(fixture.scope, fixture.threadId, {
         ...input, members: [...input.members].reverse(), now: 999,
-      })).toEqual({ ...created, replayed: true });
+      })).toEqual({ groupId: created.groupId, threadId: fixture.threadId, replayed: true });
       expect(groups.list(fixture.scope)).toHaveLength(1);
       expect(() => groups.createAndAssign(fixture.scope, fixture.threadId, {
         ...input, members: [input.members[0]!],
       })).toThrowError(expect.objectContaining({ code: "conflict" }));
     } finally {
       fixture.database.close();
+    }
+  });
+
+  it("captures the absolute counts and membership revisions when moving an archived member between groups", () => {
+    const { database, scope, threadId, secondThreadId } = createFixture();
+    try {
+      const groups = new ThreadGroupRepository(database);
+      database.prepare(`UPDATE thread_principal_state SET inventory_state = 'archived'
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?`).run(scope.tenantId, scope.principalId, threadId);
+      const { groupId: originalId } = groups.createAndAssign(scope, threadId, {
+        name: "Original", members: [{ threadId, expectedRevision: 0 }], mutationId: "original", now: 400,
+      });
+      const { groupId: newId, change } = groups.createAndAssign(scope, threadId, {
+        name: "New", members: [{ threadId, expectedRevision: 1 }, { threadId: secondThreadId, expectedRevision: 0 }],
+        mutationId: "new", now: 401,
+      });
+      expect(change?.memberships).toEqual(expect.arrayContaining([
+        { threadId, previousGroupId: originalId, groupId: newId, groupAssignmentRevision: 2, archived: true },
+        { threadId: secondThreadId, previousGroupId: null, groupId: newId, groupAssignmentRevision: 1, archived: false },
+      ]));
+      expect(change?.groups).toEqual([
+        { id: newId, name: "New", revision: 0, memberCount: 2, activeMemberCount: 1 },
+        { id: originalId, name: "Original", revision: 0, memberCount: 0, activeMemberCount: 0 },
+      ]);
+      const input = { groupId: originalId, expectedRevision: 2, mutationId: "return", now: 402 };
+      expect(groups.assign(scope, threadId, input).change).toEqual({
+        createdGroupId: null,
+        memberships: [{ threadId, previousGroupId: newId, groupId: originalId, groupAssignmentRevision: 3, archived: true }],
+        groups: [
+          { id: newId, name: "New", revision: 0, memberCount: 1, activeMemberCount: 1 },
+          { id: originalId, name: "Original", revision: 0, memberCount: 1, activeMemberCount: 0 },
+        ],
+      });
+      expect(groups.assign(scope, threadId, input)).toEqual({ threadId, groupId: originalId, replayed: true });
+      expect(groups.assign(scope, threadId, { ...input, expectedRevision: 3, mutationId: "unchanged" })).toEqual({
+        threadId, groupId: originalId, replayed: false,
+      });
+      expect(() => groups.assign(scope, threadId, {
+        ...input, groupId: "missing", expectedRevision: 3, mutationId: "missing",
+      })).toThrowError(expect.objectContaining({ code: "not_found" }));
+      expect(groups.getAssignment(scope, threadId)).toEqual({ threadId, groupId: originalId, revision: 3 });
+    } finally {
+      database.close();
     }
   });
 
@@ -334,11 +385,18 @@ describe("persistent thread groups", () => {
         { id: created.groupId, name: "Design", memberCount: 1 },
       ]);
 
-      groups.assign(fixture.scope, fixture.threadId, {
+      const removed = groups.assign(fixture.scope, fixture.threadId, {
         groupId: null,
         expectedRevision: 1,
         mutationId: "group-remove",
         now: 410,
+      });
+      expect(removed.change).toEqual({
+        createdGroupId: null,
+        memberships: [{
+          threadId: fixture.threadId, previousGroupId: created.groupId, groupId: null, groupAssignmentRevision: 2, archived: false,
+        }],
+        groups: [{ id: created.groupId, name: "Design", revision: 0, memberCount: 0, activeMemberCount: 0 }],
       });
       expect(groups.list(fixture.scope)).toMatchObject([
         { id: created.groupId, memberCount: 0, activeMemberCount: 0 },
@@ -408,7 +466,7 @@ describe("persistent thread groups", () => {
       );
       expect(
         groups.createAndAssign(fixture.scope, fixture.threadId, createInput),
-      ).toEqual({ ...created, replayed: true });
+      ).toEqual({ groupId: created.groupId, threadId: fixture.threadId, replayed: true });
       expect(
         groups.getAssignment(fixture.scope, fixture.threadId).revision,
       ).toBe(1);

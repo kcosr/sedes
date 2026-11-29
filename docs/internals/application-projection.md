@@ -65,9 +65,16 @@ before the commit changes nothing; a failure inside it closes the aggregate.
 
 Environment, workspace, thread and Task upserts and removals fold
 incrementally; a Workpad invalidation advances the position without
-changing snapshot values. Projects, execution targets, advisories, Groups,
-fork origins and lineage have no incremental event and change only through a
-full replacement, as do cross-collection changes one delta cannot carry, such
+changing snapshot values. An ordinary Group creation, assignment, or removal of a
+membership publishes the changed thread assignments and affected Group totals
+in one `thread_groups_changed` event. The server captures these facts in the
+membership transaction and publishes them in commit order. When the base
+assignment, Group totals, or fork selection prevent applying that exact change,
+the server publishes a full replacement. Group renames and deletions also use
+replacements.
+
+Projects, execution targets, advisories, fork origins and lineage change through
+a full replacement, as do cross-collection changes one delta cannot carry, such
 as a grouped thread crossing the archived boundary, a thread moving workspaces,
 a location moving projects, or a fork whose bounded selection membership can
 change. A Task's `associatedProjectId` (null for a global Task) must name a

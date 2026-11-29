@@ -17,6 +17,7 @@ import {
 import { projectNameSchema } from "./domain.js";
 import { associatedTaskSchema } from "./tasks.js";
 import {
+  MAXIMUM_NEW_THREAD_GROUP_MEMBERS,
   normalizedThreadGroupSchema,
   threadGroupIdSchema,
 } from "./thread-groups.js";
@@ -717,6 +718,28 @@ export const workpadChangedEventSchema = z.strictObject({
 });
 export type WorkpadChangedEvent = z.infer<typeof workpadChangedEventSchema>;
 
+/** Atomic changes to the principal's group directory and admitted thread memberships. */
+export const threadGroupsChangedEventSchema = z.strictObject({
+  type: z.literal("thread_groups_changed"),
+  generation: applicationGenerationSchema,
+  groups: z.array(normalizedThreadGroupSchema.refine(
+    (group) => group.activeMemberCount <= group.memberCount,
+    { message: "Active members cannot exceed total members." },
+  )).min(1).max(MAXIMUM_NEW_THREAD_GROUP_MEMBERS + 1).refine(
+    (groups) => new Set(groups.map(({ id }) => id)).size === groups.length,
+    { message: "Each affected group must appear only once." },
+  ),
+  memberships: z.array(z.strictObject({
+    threadId: applicationEntityIdSchema,
+    groupId: threadGroupIdSchema.nullable(),
+    groupAssignmentRevision: safeInventoryCountSchema,
+  })).min(1).max(MAXIMUM_NEW_THREAD_GROUP_MEMBERS).refine(
+    (memberships) => new Set(memberships.map(({ threadId }) => threadId)).size === memberships.length,
+    { message: "Each affected thread must appear only once." },
+  ),
+});
+export type ThreadGroupsChangedEvent = z.infer<typeof threadGroupsChangedEventSchema>;
+
 export const normalizedApplicationEventSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("account_usages_changed"),
@@ -733,6 +756,7 @@ export const normalizedApplicationEventSchema = z.discriminatedUnion("type", [
     deleted: z.boolean(),
   }),
   workpadChangedEventSchema,
+  threadGroupsChangedEventSchema,
   z.strictObject({
     type: z.literal("snapshot"),
     generation: applicationGenerationSchema,
@@ -813,7 +837,7 @@ export type ApplicationEventEnvelope = z.infer<
   typeof applicationEventEnvelopeSchema
 >;
 
-export const SEDES_CLIENT_PROTOCOL_VERSION = 193 as const;
+export const SEDES_CLIENT_PROTOCOL_VERSION = 194 as const;
 
 export const normalizedApplicationSessionSchema = z.strictObject({
   clientProtocolVersion: z.literal(SEDES_CLIENT_PROTOCOL_VERSION),
