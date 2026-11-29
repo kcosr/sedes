@@ -412,6 +412,23 @@ describe("turn summary presentation", () => {
     expect(summary.querySelector("[data-assistant-question-note]")).toHaveAccessibleName("Add note to question “Retry?”");
   });
 
+  it("shows an icon on notification failure and confirms a successful retry in place", async () => {
+    const { row, store } = await display("full");
+    const notify = await row.findByRole("button", { name: "Notify Summarizer" });
+    store.notifyTurn.mockRejectedValueOnce(new Error("Recipient unavailable"));
+    fireEvent.click(notify);
+    const alert = await row.findByRole("alert");
+    expect(alert).toHaveTextContent("Recipient unavailable");
+    expect(alert).toHaveClass("sr-only");
+    expect(notify).toHaveAttribute("title", "Recipient unavailable");
+    expect(notify.querySelector(".lucide-x")).not.toBeNull();
+    fireEvent.click(notify);
+    expect(await row.findByText("Notification queued")).toHaveClass("sr-only");
+    expect(row.queryByRole("alert")).toBeNull();
+    expect(notify).toHaveAttribute("title", "Notify Summarizer");
+    expect(notify.querySelector(".lucide-check")).not.toBeNull();
+  });
+
   it("keeps manual results quiet, preserves an explicit Full view, and sends the exact footer turn with automatic delivery off", async () => {
     const { row, store, publish } = await display("summary");
     const notify = await row.findByRole("button", { name: "Notify Summarizer" });

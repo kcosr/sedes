@@ -25,7 +25,7 @@ async function openNotifications(page: Page) {
 }
 
 test("notification settings persist and passive server scripts follow selected lifecycle events", async ({
-  page,
+  page, browser,
 }, testInfo) => {
   const workspace = path.join(
     loadE2ERunContext().workspacesDirectory,
@@ -386,19 +386,29 @@ test("notification settings persist and passive server scripts follow selected l
   await settings.getByRole("switch", { name: "Enable notifications", exact: true }).uncheck();
   await settings.getByRole("button", { name: "Save notifications", exact: true }).click();
   await expect(settings.getByRole("button", { name: "Save notifications", exact: true })).toBeDisabled();
-  await page.goto(threadPath);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const sourceTurn = page.locator(`.conversation-turn[data-turn-id="${completion.turn!.id}"]`);
-  await sourceTurn.hover();
-  const footer = sourceTurn.locator(".turn-fork-controls").last();
-  const copy = footer.getByRole("button", { name: "Copy response", exact: true });
-  await copy.scrollIntoViewIfNeeded();
-  const copyPosition = await copy.boundingBox();
-  expect(copyPosition).not.toBeNull();
-  await footer.getByRole("button", { name: "Notify Partial notification", exact: true }).click();
-  await expect(footer.getByRole("status").filter({ hasText: /^Notification (admitted|queued)$/ })).toHaveClass("sr-only");
-  expect(await copy.boundingBox()).toEqual(copyPosition);
-  await capture(page, testInfo, "notify-footer-mobile.png");
+  const mobile = await browser.newPage({
+    baseURL: testInfo.project.use.baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+  });
+  try {
+    await mobile.goto(threadPath);
+    const footer = mobile.locator(`.conversation-turn[data-turn-id="${completion.turn!.id}"] .turn-fork-controls`).last();
+    const notify = footer.getByRole("button", { name: "Notify Partial notification", exact: true });
+    await notify.scrollIntoViewIfNeeded();
+    const copy = footer.getByRole("button", { name: "Copy response", exact: true });
+    const buttonSpacing = async () => {
+      const [sendBox, copyBox] = await Promise.all([notify.boundingBox(), copy.boundingBox()]);
+      if (!sendBox || !copyBox) throw new Error("Expected visible Notify and Copy controls");
+      return { x: copyBox.x - sendBox.x, y: copyBox.y - sendBox.y };
+    };
+    const spacing = await buttonSpacing();
+    await notify.tap();
+    await expect(notify.locator(".lucide-check")).toBeVisible();
+    await expect(footer.getByRole("status").filter({ hasText: /^Notification (admitted|queued)$/ })).toHaveClass("sr-only");
+    expect(await buttonSpacing()).toEqual(spacing);
+    await capture(mobile, testInfo, "notify-footer-mobile.png");
+  } finally {
+    await mobile.close();
+  }
   await page.goto(`/threads/${codexThreadId}`);
   const incoming = page.locator('details[data-message-origin="thread_notification"]').last();
   await expect(incoming.locator("summary")).toContainText("Thread notification");

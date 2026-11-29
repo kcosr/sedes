@@ -130,11 +130,11 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
-- The **Notify** footer action keeps its feedback icon-only. **Quick settings** replaces the navigation bell. Open the sliders to pause notifications, route completed turns to a thread, or show summaries by default. Android and Electron also offer a voice switch that restores the device’s last Input or Speak mode.
+- **Quick settings** replaces the navigation bell. Open the sliders to pause notifications, route completed turns to a thread, or show summaries by default. Android and Electron also offer a voice switch that restores the device’s last Input or Speak mode.
   ([#180](https://github.com/kcosr/sedes/pull/180))
 
-- Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with an option to hear direct replies from the notification recipient. See [Notifications](docs/user/settings.md#notifications).
-  ([#179](https://github.com/kcosr/sedes/pull/179))
+- Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Tapping **Notify** briefly shows a checkmark after delivery is accepted. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with an option to hear direct replies from the notification recipient. See [Notifications](docs/user/settings.md#notifications).
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#180](https://github.com/kcosr/sedes/pull/180))
 
 - Claude threads show remaining subscription quota under the composer. Fable
   threads show their matching weekly allowance. Open the bar for all reported
