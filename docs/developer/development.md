@@ -87,8 +87,9 @@ env -u NODE_ENV npm run test:e2e
   Use `npm test -- <file>` for focused runs so the worker prerequisites run too.
   Keep builds and tests sequential within one checkout: worker builders replace
   manifests that a running production fixture may need to read.
-  Vitest defaults to at most eight workers to keep host load bounded. Use
-  `npm test -- --maxWorkers=N` to explicitly choose a different limit.
+  Vitest uses half the logical processors, from four workers up to sixteen,
+  to keep host load bounded. Use `npm test -- --maxWorkers=N` to explicitly
+  choose a different limit.
   Most provider boundaries are fake-backed; the Codex lifecycle/TUI fixtures
   also execute the pinned Linux-x64 Codex artifact against local fixture
   providers and require `/usr/bin/tmux` for TUI coverage. They do not use an

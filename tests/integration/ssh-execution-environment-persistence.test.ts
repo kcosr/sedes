@@ -4,6 +4,10 @@ import { describe, expect, it } from "vitest";
 import { configurationDocumentSchema, type ConfigurationDocument, type ConfigurationEnvironment } from "../../src/shared/protocol/configuration-admin.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { initializeDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
+import { compiledBackendModuleCatalog } from "../../src/server/backends/compiled-module-catalog.js";
+import { ConfigurationProjection } from "../../src/server/configuration-admin/configuration-projection.js";
+import { ConfigurationRepository } from "../../src/server/configuration-admin/configuration-repository.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import { applyBackendNormalizationMigration, applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/server/db/migrate.js";
 import { BackendConfigurationRepository } from "../../src/server/db/repositories/backend-configuration-repository.js";
@@ -73,12 +77,22 @@ function remoteDocument(overrides: Partial<Omit<SshEnvironment, "id" | "kind">> 
   });
 }
 
-function migratedFixture(initialize = true) {
+const migratedDatabase = databaseSnapshotFixture((initialize: boolean) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   applyBackendNormalizationMigration(database, { configuration: localCutoverConfiguration(), quiescentCutoverConfirmed: true, appliedAt: 100 });
   applyDatabaseMigrations(database, backendNormalizedMigrations);
-  const administration = initialize ? initializeDatabaseConfigurationFixture(database, localDocument(), { sourceLabel: "ssh-persistence", now: 100 }) : null;
+  if (initialize) initializeDatabaseConfigurationFixture(database, localDocument(), { sourceLabel: "ssh-persistence", now: 100 });
+  return { database, data: { scope } };
+});
+
+function migratedFixture(initialize = true) {
+  const { database, data: { scope } } = migratedDatabase(initialize);
+  const now = () => 100;
+  const administration = initialize ? {
+    repository: new ConfigurationRepository(database, now),
+    projection: new ConfigurationProjection(database, compiledBackendModuleCatalog.protocolReleases(), now),
+  } : null;
   const save = (configuration: ConfigurationDocument) => {
     if (!administration) throw new Error("fixture_not_initialized");
     return administration.repository.save(scope, {

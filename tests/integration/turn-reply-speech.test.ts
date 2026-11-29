@@ -24,6 +24,7 @@ import {
 import { classifiedAssistantResultSchema, type ClassifiedAssistantResult } from "../../src/shared/protocol/completion-result.js";
 import type { NotificationAssistantResultPhase } from "../../src/shared/protocol/notification.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { OverlayRepository } from "../support/schema9/overlay-repository.js";
 import { ThreadInventoryService } from "../support/schema9/thread-inventory-service.js";
@@ -60,7 +61,7 @@ const configuration = parseResolvedBackendConfiguration({
 });
 
 /** Two owned threads and a second principal in the same tenant, migrated through `latestMigration`. */
-function fixture(latestMigration = Number.POSITIVE_INFINITY) {
+const migratedThreads = databaseSnapshotFixture((latestMigration: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -96,6 +97,11 @@ function fixture(latestMigration = Number.POSITIVE_INFINITY) {
   database
     .prepare("INSERT INTO principals(tenant_id, id, kind, created_at) VALUES (?, ?, 'local_human', ?)")
     .run(foreign.tenantId, foreign.principalId, 400);
+  return { database, data: { scope, foreign, threadId, otherThreadId } };
+});
+
+function fixture(latestMigration = Number.POSITIVE_INFINITY) {
+  const { database, data: { scope, foreign, threadId, otherThreadId } } = migratedThreads(latestMigration);
   const completions = new SubmissionCompletionRepository(database);
   const notifications = new NotificationService({ repository: new NotificationRepository(database) });
   return {

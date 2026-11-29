@@ -48,6 +48,7 @@ import {
   threadAgentToolPolicyRepository,
 } from "./thread-agent-tool-policy.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
+import { databaseSnapshotFixture } from "./database-snapshot.js";
 import {
   applyBackendNormalizationMigration,
   applyDatabaseMigrations,
@@ -212,6 +213,53 @@ const presentationProvider: ThreadBackendPresentationProvider = {
   },
 };
 
+const harnessDatabase = databaseSnapshotFixture(() => {
+  const database = openOverlayDatabase(":memory:");
+  const scope = new SingleUserIdentityProvider(database).getScope();
+  const legacyInventory = new ThreadInventoryService(
+    new OverlayRepository(database),
+  );
+  const environmentId = legacyInventory.getLocalEnvironment(scope).id;
+  const workspaceRecord = legacyInventory.rememberWorkspace(
+    scope,
+    {
+      environmentId,
+      canonicalPath: "/tmp/send-lifecycle",
+      displayName: "Send lifecycle",
+      availability: "available",
+      trustState: "trusted",
+    },
+    10,
+  );
+  applyBackendNormalizationMigration(database, {
+    configuration,
+    quiescentCutoverConfirmed: true,
+    appliedAt: 20,
+  });
+  applyDatabaseMigrations(database, backendNormalizedMigrations);
+
+  const {projection} = importLegacyDatabaseConfigurationFixture(database, { configuration, localWorkspaceRoots: ["/tmp"], sourceLabel: "in-memory-canonical-stream" }, 30);
+  const workspaceInventory = new InventoryRepository(database);
+  workspaceInventory.updateEnvironmentAvailability(scope, environmentId, {available: true, now: 30});
+  const {id: rootId, generation} = projection.hostPolicy(scope, environmentId)!.snapshot.roots[0]!;
+  workspaceInventory.upsertWorkspace(scope, {
+    id: workspaceRecord.id,
+    environmentId,
+    canonicalPath: workspaceRecord.canonicalPath,
+    displayName: workspaceRecord.displayName,
+    available: true,
+    trustState: "trusted",
+    rebindAuthority: true,
+    authorityRootId: rootId,
+    environmentConfigurationRevision: generation,
+    now: 30,
+  });
+  return {
+    database,
+    data: { scope, environmentId, workspaceRecord, root: { id: rootId, generation } },
+  };
+});
+
 /**
  * A real in-memory application stack: SQLite overlay state, the conformance
  * driver, actors, the runtime coordinator, thread publication, the durable
@@ -237,47 +285,11 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     correlations?: readonly string[],
   ) => void;
 } = {}) {
-  const database = openOverlayDatabase(":memory:");
-  const scope = new SingleUserIdentityProvider(database).getScope();
-  const legacyInventory = new ThreadInventoryService(
-    new OverlayRepository(database),
-  );
-  const environmentRecord = legacyInventory.getLocalEnvironment(scope);
-  const workspaceRecord = legacyInventory.rememberWorkspace(
-    scope,
-    {
-      environmentId: environmentRecord.id,
-      canonicalPath: "/tmp/send-lifecycle",
-      displayName: "Send lifecycle",
-      availability: "available",
-      trustState: "trusted",
-    },
-    10,
-  );
-  applyBackendNormalizationMigration(database, {
-    configuration,
-    quiescentCutoverConfirmed: true,
-    appliedAt: 20,
-  });
-  applyDatabaseMigrations(database, backendNormalizedMigrations);
-
+  const {
+    database,
+    data: { scope, environmentId, workspaceRecord, root },
+  } = harnessDatabase();
   const backendConfiguration = new BackendConfigurationRepository(database);
-  const {projection} = importLegacyDatabaseConfigurationFixture(database, { configuration, localWorkspaceRoots: ["/tmp"], sourceLabel: "in-memory-canonical-stream" }, 30);
-  const workspaceInventory = new InventoryRepository(database);
-  workspaceInventory.updateEnvironmentAvailability(scope, environmentRecord.id, {available: true, now: 30});
-  const root = projection.hostPolicy(scope, environmentRecord.id)!.snapshot.roots[0]!;
-  workspaceInventory.upsertWorkspace(scope, {
-    id: workspaceRecord.id,
-    environmentId: environmentRecord.id,
-    canonicalPath: workspaceRecord.canonicalPath,
-    displayName: workspaceRecord.displayName,
-    available: true,
-    trustState: "trusted",
-    rebindAuthority: true,
-    authorityRootId: root.id,
-    environmentConfigurationRevision: root.generation,
-    now: 30,
-  });
   const backend = backendConfiguration.getBackend(scope, "memory-backend");
   const profile = backendConfiguration.listProfiles(scope)[0]!;
   const instance: AgentBackendInstance = {
@@ -315,7 +327,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     authorityRootId: root.id, authorityRevision: root.generation,
     summary: {
       id: workspaceRecord.id,
-      environmentId: environmentRecord.id,
+      environmentId,
       displayName: "Send lifecycle",
       displayPath: "/tmp/send-lifecycle",
       availability: "available" as const,
@@ -334,7 +346,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     acquireLease: async () => ({
       scope,
       environment: {
-        id: environmentRecord.id,
+        id: environmentId,
         label: "Local",
         availability: "available",
         diagnosticCode: null,

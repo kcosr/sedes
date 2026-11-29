@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -41,7 +42,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture() {
+const migratedDatabase = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   applyBackendNormalizationMigration(database, {
@@ -50,6 +51,11 @@ function fixture() {
     appliedAt: 300,
   });
   applyDatabaseMigrations(database, backendNormalizedMigrations);
+  return { database, data: { scope } };
+});
+
+function fixture() {
+  const { database, data: { scope } } = migratedDatabase();
   return { database, scope, repository: new WorkpadRepository(database) };
 }
 

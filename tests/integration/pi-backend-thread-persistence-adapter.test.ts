@@ -11,6 +11,7 @@ import {
 } from "../../src/server/backends/pi/pi-session-store.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -90,9 +91,8 @@ afterEach(() => {
   for (const database of openDatabases.splice(0)) database.close();
 });
 
-function fixture(): Fixture {
+const configuredWorkspace = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
-  openDatabases.push(database);
   const scope = new SingleUserIdentityProvider(database).getScope();
   const inventory = new ThreadInventoryService(new OverlayRepository(database));
   const environment = inventory.getLocalEnvironment(scope);
@@ -132,12 +132,21 @@ function fixture(): Fixture {
     enabled: profile.enabled === 1,
     configurationRevision: profile.configurationRevision,
   };
+  return { database, data: { scope, workspaceId: workspace.id, connection } };
+});
+
+function fixture(): Fixture {
+  const {
+    database,
+    data: { scope, workspaceId, connection },
+  } = configuredWorkspace();
+  openDatabases.push(database);
   const pi = new PiConversationRepository(database);
   const preferences = new ConnectionSettingPreferenceRepository(database);
   return {
     database,
     scope,
-    workspaceId: workspace.id,
+    workspaceId,
     connection,
     bindings: new ConversationBindingRepository(database),
     creation: new ConversationCreationRepository(database),

@@ -11,6 +11,7 @@ import { SingleUserIdentityProvider, type RequestScope } from "../../src/server/
 import { convertLegacyConfiguration } from "../../src/server/config/legacy-configuration-import.js";
 import { importLegacyDatabaseConfigurationFixture } from "./database-configuration-fixture.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
+import { databaseSnapshotFixture } from "./database-snapshot.js";
 
 const latestBackendNormalizedVersion =
   backendNormalizedMigrations[backendNormalizedMigrations.length - 1]!.version;
@@ -50,6 +51,14 @@ export function savedAgentDatabase(
   latestVersion = latestBackendNormalizedVersion,
   localWorkspaceRoots = ["/tmp"],
 ) {
+  const { database, data: scope } = savedAgentDatabaseSnapshot(latestVersion, localWorkspaceRoots);
+  return { database, scope };
+}
+
+const savedAgentDatabaseSnapshot = databaseSnapshotFixture((
+  latestVersion: number,
+  localWorkspaceRoots: readonly string[],
+) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   applyBackendNormalizationMigration(database, {
@@ -65,12 +74,12 @@ export function savedAgentDatabase(
   );
   if (latestVersion === latestBackendNormalizedVersion) {
     importLegacyDatabaseConfigurationFixture(database, {
-      configuration, localWorkspaceRoots, sourceLabel: "saved-agent-fixture",
+      configuration, localWorkspaceRoots: [...localWorkspaceRoots], sourceLabel: "saved-agent-fixture",
     }, 100);
   } else if (latestVersion >= 93) {
     // This fixture contains a single local Pi backend. Its historical desired document already existed
     // alongside the normalized rows, before the live-policy and workspace-grant projections were introduced.
-    const {document} = convertLegacyConfiguration({configuration, localWorkspaceRoots, sourceLabel:"saved-agent-fixture"});
+    const {document} = convertLegacyConfiguration({configuration, localWorkspaceRoots: [...localWorkspaceRoots], sourceLabel:"saved-agent-fixture"});
     database.prepare("INSERT INTO principal_execution_configuration (tenant_id,owner_principal_id,revision,configuration_json,updated_at) VALUES (?,?,0,?,100)")
       .run(scope.tenantId,scope.principalId,JSON.stringify(document));
     database.prepare("UPDATE agent_backend_instances SET owner_principal_id = ? WHERE tenant_id = ? AND owner_principal_id IS NULL")
@@ -79,8 +88,8 @@ export function savedAgentDatabase(
   if (latestVersion >= 93) {
     new InventoryRepository(database).updateEnvironmentAvailability(scope, configuration.executionEnvironments[0]!.id, { available: true, now: 100 });
   }
-  return { database, scope };
-}
+  return { database, data: scope };
+});
 
 type HistoricalWorkspace = {
   readonly id?: string;

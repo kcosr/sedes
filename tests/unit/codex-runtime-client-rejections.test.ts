@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
+import { freshNormalizedDatabase } from "../support/database-snapshot.js";
 import { CodexRuntimeClient } from "../../src/server/backends/codex/runtime/codex-runtime-client.js";
 import { CodexRuntimeReceiptStore } from "../../src/server/backends/codex/runtime/codex-runtime-receipt-store.js";
 import { CODEX_RUNTIME_PROTOCOL_VERSION, codexRuntimeMethod, type CodexRuntimeAuthority, type CodexRuntimeConnection, type CodexRuntimeEvent, type CodexRuntimeOutcome } from "../../src/server/backends/codex/runtime/codex-runtime-protocol.js";
@@ -14,8 +13,7 @@ const options = { timeoutMilliseconds: 1000, runtimeCorrelation: { kind: "steer"
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 function fixture(message = "no active turn to steer", code = -32600) {
-  const database = new Database(":memory:");
-  initializeEmptyBackendNormalizedDatabase(database);
+  const database = freshNormalizedDatabase();
   cleanup.push(() => { database.close(); });
   const receipts = new CodexRuntimeReceiptStore(database);
   let listener!: (event: CodexRuntimeEvent) => void;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import { applyBackendNormalizationMigration, applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/server/db/migrate.js";
 import { WorkpadRepository } from "../../src/server/db/repositories/workpad-repository.js";
@@ -39,7 +40,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
+const migratedWorkpads = databaseSnapshotFixture((latestVersion: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -95,15 +96,25 @@ function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
     ).projectId;
   return {
     database,
-    scope,
-    environmentId: environment.id,
-    firstWorkspaceId: firstWorkspace.id,
-    secondWorkspaceId: secondWorkspace.id,
-    // Differently named locations became separate projects in migration 126.
-    firstProjectId: projectOf(firstWorkspace.id),
-    secondProjectId: projectOf(secondWorkspace.id),
-    firstThreadId: firstThread.thread.id,
-    secondThreadId: secondThread.thread.id,
+    data: {
+      scope,
+      environmentId: environment.id,
+      firstWorkspaceId: firstWorkspace.id,
+      secondWorkspaceId: secondWorkspace.id,
+      // Differently named locations became separate projects in migration 126.
+      firstProjectId: projectOf(firstWorkspace.id),
+      secondProjectId: projectOf(secondWorkspace.id),
+      firstThreadId: firstThread.thread.id,
+      secondThreadId: secondThread.thread.id,
+    },
+  };
+});
+
+function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
+  const { database, data } = migratedWorkpads(latestVersion);
+  return {
+    database,
+    ...data,
     workpads: new WorkpadRepository(database),
     inventory: new InventoryRepository(database),
   };

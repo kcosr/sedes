@@ -8,6 +8,7 @@ import { UnavailableThreadWorkspaceIsolationResolver } from "../../src/server/pi
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
 import { describe, expect, it } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -41,7 +42,9 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(canonicalPath = "/tmp/pi-sandbox-source") {
+const defaultSourcePath = "/tmp/pi-sandbox-source";
+
+function buildDatabase(canonicalPath: string) {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -60,13 +63,16 @@ function fixture(canonicalPath = "/tmp/pi-sandbox-source") {
     appliedAt: 300,
   });
   applyDatabaseMigrations(database, backendNormalizedMigrations);
-  return {
-    database,
-    scope,
-    workspaceId: workspace.id,
-    threadId: thread.thread.id,
-    repository: new PiSandboxAllocationRepository(database),
-  };
+  return { database, data: { scope, workspaceId: workspace.id, threadId: thread.thread.id } };
+}
+
+const defaultSourceDatabase = databaseSnapshotFixture(() => buildDatabase(defaultSourcePath));
+
+function fixture(canonicalPath = defaultSourcePath) {
+  const { database, data } = canonicalPath === defaultSourcePath
+    ? defaultSourceDatabase()
+    : buildDatabase(canonicalPath);
+  return { database, ...data, repository: new PiSandboxAllocationRepository(database) };
 }
 
 const allocationId = "00000000-0000-4000-8000-000000000001";

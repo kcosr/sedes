@@ -57,6 +57,7 @@ import { configurationSnapshotSchema, configurationLifecycleImpactSchema, config
 import { acceptHostRegistrationResultSchema, hostPairingListSchema } from "../../src/shared/protocol/host-pairing.js";
 import { workspaceFileContentResultSchema, workspaceFileListResultSchema, workspaceFileWriteResultSchema } from "../../src/shared/protocol/workspace-files.js";
 import { terminateProcessesReferencing } from "../support/process-cleanup.js";
+import { writeFreshStateDatabase } from "../support/database-snapshot.js";
 
 const execFile = promisify(execFileCallback);
 const cleanups: (() => Promise<void>)[] = [];
@@ -897,6 +898,7 @@ class OutboundFixture {
       })() : await buildProductionSidecarArtifact(artifactDirectory);
       const connectorPath = path.join(directory, "connector.mjs");
       await buildProductionOutboundConnector(connectorPath);
+      writeFreshStateDatabase(path.join(directory, "main"));
       return new OutboundFixture(directory, hostHome, workspace, configurationPath, path.join(directory, "main"), connectorPath, artifact);
     } catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
   }

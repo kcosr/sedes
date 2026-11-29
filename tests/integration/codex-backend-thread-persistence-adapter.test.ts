@@ -1,6 +1,7 @@
 import { expectBackendSessionSummary } from "../support/backend-session-summary.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentConnectionProfile } from "../../src/server/backends/contracts.js";
@@ -115,11 +116,8 @@ afterEach(() => {
   for (const database of openDatabases.splice(0)) database.close();
 });
 
-function fixture(
-  defaults: CodexExecutionPolicySelection = readOnlyDefaults,
-): Fixture {
+const migratedWorkspace = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
-  openDatabases.push(database);
   const scope = new SingleUserIdentityProvider(database).getScope();
   const inventory = new ThreadInventoryService(new OverlayRepository(database));
   const environment = inventory.getLocalEnvironment(scope);
@@ -159,11 +157,19 @@ function fixture(
     enabled: profile.enabled === 1,
     configurationRevision: profile.configurationRevision,
   };
+  return { database, data: { scope, workspaceId: workspace.id, connection } };
+});
+
+function fixture(
+  defaults: CodexExecutionPolicySelection = readOnlyDefaults,
+): Fixture {
+  const { database, data: { scope, workspaceId, connection } } = migratedWorkspace();
+  openDatabases.push(database);
   const settings = new CodexThreadExecutionSettingsRepository(database);
   return {
     database,
     scope,
-    workspaceId: workspace.id,
+    workspaceId,
     connection,
     bindings: new ConversationBindingRepository(database),
     settings,

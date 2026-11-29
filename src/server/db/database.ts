@@ -7,6 +7,15 @@ export type OpenOverlayDatabaseOptions = {
   migrate?: boolean;
 };
 
+/** Applies the functions and pragmas every overlay connection needs, whatever opened it. */
+export function configureOverlayDatabaseConnection(database: Database.Database): void {
+  // SQLite's built-in lower() only folds ASCII. Match JavaScript search text for human names.
+  database.function("sedes_lower", { deterministic: true }, (text) => String(text).toLowerCase());
+  database.pragma("foreign_keys = ON");
+  database.pragma("journal_mode = WAL");
+  database.pragma("busy_timeout = 5000");
+}
+
 export function openOverlayDatabaseConnection(filename: string): Database.Database {
   const directory = path.dirname(filename);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -17,11 +26,7 @@ export function openOverlayDatabaseConnection(filename: string): Database.Databa
   }
 
   const database = new Database(filename);
-  // SQLite's built-in lower() only folds ASCII. Match JavaScript search text for human names.
-  database.function("sedes_lower", { deterministic: true }, (text) => String(text).toLowerCase());
-  database.pragma("foreign_keys = ON");
-  database.pragma("journal_mode = WAL");
-  database.pragma("busy_timeout = 5000");
+  configureOverlayDatabaseConnection(database);
 
   try {
     chmodSync(filename, 0o600);

@@ -13,6 +13,7 @@ import { ConversationBindingRepository } from "../../src/server/db/repositories/
 import { QuestionRequestRepository } from "../../src/server/db/repositories/question-request-repository.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { OverlayRepository } from "../support/schema9/overlay-repository.js";
 import { ThreadInventoryService } from "../support/schema9/thread-inventory-service.js";
 
@@ -49,9 +50,8 @@ const configuration = parseResolvedBackendConfiguration({
 
 const databases: Database.Database[] = [];
 afterEach(() => databases.splice(0).forEach((database) => database.close()));
-function fixture(version = Number.POSITIVE_INFINITY) {
+const migratedThread = databaseSnapshotFixture((version: number) => {
   const database = openOverlayDatabase(":memory:");
-  databases.push(database);
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
   const environment = legacy.getLocalEnvironment(scope);
@@ -82,6 +82,11 @@ function fixture(version = Number.POSITIVE_INFINITY) {
       (migration) => migration.version <= version,
     ),
   );
+  return { database, data: { scope, threadId } };
+});
+function fixture(version = Number.POSITIVE_INFINITY) {
+  const { database, data: { scope, threadId } } = migratedThread(version);
+  databases.push(database);
   const inventory = new InventoryRepository(database);
   return {
     database,

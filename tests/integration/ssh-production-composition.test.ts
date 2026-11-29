@@ -64,6 +64,7 @@ import {
   type RawWebSocketConnection,
 } from "../support/raw-uds-websocket-server.js";
 import { terminateProcessesReferencing } from "../support/process-cleanup.js";
+import { writeFreshStateDatabase } from "../support/database-snapshot.js";
 
 const SSH = "/usr/bin/ssh";
 const SSHD = "/usr/sbin/sshd";
@@ -808,6 +809,7 @@ class ProductionSshFixture {
       await mkdir(item, { recursive: true, mode: 0o700 });
       await chmod(item, 0o700);
     }
+    writeFreshStateDatabase(stateDirectory);
 
     const httpPort = await unusedLoopbackPort();
     const { child: sshd, invocationLog: sshInvocationLog } = await startProductionSshServer({ directory, binDirectory, remoteHome });

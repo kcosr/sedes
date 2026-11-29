@@ -5,6 +5,7 @@ import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { unavailableAgentToolRouterDependencies } from "../support/agent-tool-http.js";
 import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import type { AppConfig } from "../../src/server/config/config.js";
 import {
   DatabaseThreadApplicationInventoryReader,
@@ -100,7 +101,7 @@ function precheckExecution(
   };
 }
 
-function createFixture() {
+const boundThread = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -127,13 +128,20 @@ function createFixture() {
     appliedAt: 300,
   });
   applyDatabaseMigrations(database, backendNormalizedMigrations);
-
-  const inventory = new InventoryRepository(database);
-  const bindings = new ConversationBindingRepository(database);
-  bindings.bindDiscoveredConversation(scope, threadId, {
+  new ConversationBindingRepository(database).bindDiscoveredConversation(scope, threadId, {
     backendConversationId: "native-bound-thread",
     now: 400,
   });
+  return { database, data: { scope, environmentId: environment.id, threadId } };
+});
+
+function createFixture() {
+  const {
+    database,
+    data: { scope, environmentId, threadId },
+  } = boundThread();
+  const inventory = new InventoryRepository(database);
+  const bindings = new ConversationBindingRepository(database);
   const repository = new AutomationRepository(database);
   const queue = new QueuedInputRepository(database);
   const completions = new SubmissionCompletionRepository(database);
@@ -197,7 +205,7 @@ function createFixture() {
   return {
     database,
     scope,
-    environmentId: environment.id,
+    environmentId,
     threadId,
     inventory,
     bindings,

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CodexExecutionSettingsRepositoryAdapter } from "../../src/server/backends/codex/codex-backend-module.js";
 import { CodexThreadExecutionSettingsRepository } from "../../src/server/backends/codex/codex-thread-execution-settings-repository.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { ABSENT_MODULE_CONFIGURATION_FINGERPRINT } from "../../src/server/config/configuration-fingerprint.js";
 import { deriveConnectionProfileId } from "../../src/server/db/connection-profile-id.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
@@ -134,31 +135,48 @@ afterEach(() => {
   }
 });
 
-function fixture(
-  schemaVersion:
-    | 16
-    | 17
-    | 18
-    | 19
-    | 36
-    | 37
-    | 38
-    | 39
-    | 40
-    | 41
-    | 42
-    | 43
-    | 128
-    | 154 = 154,
-  filename = ":memory:",
-): {
+type FixtureSchemaVersion =
+  | 16
+  | 17
+  | 18
+  | 19
+  | 36
+  | 37
+  | 38
+  | 39
+  | 40
+  | 41
+  | 42
+  | 43
+  | 128
+  | 154;
+
+type Fixture = {
   readonly database: Database.Database;
   readonly scope: RequestScope;
   readonly threadId: string;
   readonly connectionProfileId: string;
-} {
+};
+
+const memoryFixture = databaseSnapshotFixture((schemaVersion: FixtureSchemaVersion) => {
+  const { database, ...data } = buildFixture(schemaVersion, ":memory:");
+  return { database, data };
+});
+
+function fixture(schemaVersion: FixtureSchemaVersion = 154, filename = ":memory:"): Fixture {
+  let current: Fixture;
+  if (filename === ":memory:") {
+    const { database, data } = memoryFixture(schemaVersion);
+    current = { database, ...data };
+  } else {
+    current = buildFixture(schemaVersion, filename);
+  }
+  databases.push(current.database);
+  return current;
+}
+
+function buildFixture(schemaVersion: FixtureSchemaVersion, filename: string): Fixture {
   const database = openOverlayDatabase(filename);
-  databases.push(database);
   const scope = new SingleUserIdentityProvider(database).getScope();
   const inventory = new ThreadInventoryService(new OverlayRepository(database));
   const environment = inventory.getLocalEnvironment(scope);

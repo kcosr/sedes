@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -15,7 +16,9 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    maxWorkers: 8,
+    // Half the logical processors, from four workers up to sixteen, keeps a
+    // shared host responsive.
+    maxWorkers: Math.min(16, Math.max(4, Math.floor(os.availableParallelism() / 2))),
     include: ["src/**/*.test.{ts,tsx}", "tests/**/*.test.{ts,tsx,mjs}"],
     exclude: [
       "tests/e2e/**",

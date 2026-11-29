@@ -21,6 +21,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { CodexThreadExecutionSettingsRepository } from "../../src/server/backends/codex/codex-thread-execution-settings-repository.js";
 
 const databases: Database.Database[] = [];
@@ -37,8 +38,8 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture(migrateLatest = true, filename = ":memory:") {
-  const database = openOverlayDatabase(filename); databases.push(database);
+function buildDatabase(migrateLatest: boolean, filename: string) {
+  const database = openOverlayDatabase(filename);
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
   const environment = legacy.getLocalEnvironment(scope);
@@ -77,6 +78,17 @@ function fixture(migrateLatest = true, filename = ":memory:") {
      desired_approval_reviewer, effective_confirmation_state, revision, created_at, updated_at)
     VALUES (?, ?, ?, 'test-model', 'low', 'standard', 'read-only', 'enabled', 'never', 'user', 'unconfirmed', 0, 30, 30)`)
     .run(scope.tenantId, scope.principalId, threadId);
+  return { database, data: { scope, threadId } };
+}
+
+const memoryDatabase = databaseSnapshotFixture((migrateLatest: boolean) => buildDatabase(migrateLatest, ":memory:"));
+
+function fixture(migrateLatest = true, filename = ":memory:") {
+  const { database, data: { scope, threadId } } = filename === ":memory:"
+    ? memoryDatabase(migrateLatest)
+    : buildDatabase(migrateLatest, filename);
+  databases.push(database);
+  const bindings = new ConversationBindingRepository(database);
   const creation = new ConversationCreationRepository(database);
   const nativeId = "01a128fe-18dd-7692-9de2-eaba461aa90c";
   const detail = serializeCodexBindingDetail({ threadId: nativeId, sessionId: "native-session-proof", correlationAncestorThreadIds: [], nativeAncestry: null });

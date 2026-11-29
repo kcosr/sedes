@@ -7,6 +7,7 @@ import type { ConfigurationDocument } from "../../src/shared/protocol/configurat
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { serializePiBindingDetail } from "../../src/server/backends/pi/pi-session-store.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
@@ -1294,7 +1295,17 @@ type Fixture = {
   readonly secondWorkspaceId: string;
 };
 
+const fixtureSnapshot = databaseSnapshotFixture((maximumMigrationVersion: number) => {
+  const { database, ...data } = buildFixture(maximumMigrationVersion);
+  return { database, data };
+});
+
 function createFixture(maximumMigrationVersion = Number.POSITIVE_INFINITY): Fixture {
+  const { database, data } = fixtureSnapshot(maximumMigrationVersion);
+  return { database, ...data };
+}
+
+function buildFixture(maximumMigrationVersion: number): Fixture {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const inventory = new ThreadInventoryService(new OverlayRepository(database));

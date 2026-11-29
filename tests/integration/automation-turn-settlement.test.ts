@@ -28,6 +28,7 @@ import {
 } from "../../src/shared/protocol/automation-presentation.js";
 import { normalizedThreadSummarySchema } from "../../src/shared/protocol/conversation.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { OverlayRepository } from "../support/schema9/overlay-repository.js";
 import { ThreadInventoryService } from "../support/schema9/thread-inventory-service.js";
@@ -68,7 +69,7 @@ const configuration = parseResolvedBackendConfiguration({
  * thread for first input, migrated through `latestMigration`. The anchor
  * carries one automation definition.
  */
-function fixture(latestMigration = Number.POSITIVE_INFINITY) {
+const migratedAnchor = databaseSnapshotFixture((latestMigration: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -144,17 +145,24 @@ function fixture(latestMigration = Number.POSITIVE_INFINITY) {
       `,
     )
     .run(scope.tenantId, scope.principalId, automationId, anchorThreadId);
-  const automations = new AutomationRepository(database);
   return {
     database,
-    scope,
-    bindings,
-    automations,
+    data: { scope, automationId, anchorThreadId, childThreadId, unboundThreadId },
+  };
+});
+
+function fixture(latestMigration = Number.POSITIVE_INFINITY) {
+  const { database, data } = migratedAnchor(latestMigration);
+  return {
+    database,
+    scope: data.scope,
+    bindings: new ConversationBindingRepository(database),
+    automations: new AutomationRepository(database),
     completions: new SubmissionCompletionRepository(database),
-    automationId,
-    anchorThreadId,
-    childThreadId,
-    unboundThreadId,
+    automationId: data.automationId,
+    anchorThreadId: data.anchorThreadId,
+    childThreadId: data.childThreadId,
+    unboundThreadId: data.unboundThreadId,
     hasDeferredRuns: latestMigration >= 146,
   };
 }

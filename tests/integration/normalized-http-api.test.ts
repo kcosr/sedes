@@ -74,6 +74,7 @@ import {
   HttpRequestOperationGate,
 } from "../../src/server/runtime/application-shutdown.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import {
   CAPACITOR_ANDROID_ORIGIN,
   CAPACITOR_ELECTRON_ORIGIN,
@@ -652,6 +653,21 @@ async function readSseFramesUntil(
   return frames;
 }
 
+const migratedDatabase = databaseSnapshotFixture(() => {
+  const database = openOverlayDatabase(":memory:");
+  const seededIdentity = new SingleUserIdentityProvider(database);
+  const owner = seededIdentity.getScope();
+  const legacy = new ThreadInventoryService(new OverlayRepository(database));
+  const legacyEnvironment = legacy.getLocalEnvironment(owner);
+  applyBackendNormalizationMigration(database, {
+    configuration,
+    quiescentCutoverConfirmed: true,
+    appliedAt: Date.now(),
+  });
+  applyDatabaseMigrations(database, backendNormalizedMigrations);
+  return { database, data: { owner, legacyEnvironment: { id: legacyEnvironment.id } } };
+});
+
 async function fixture(
   options: {
     readonly packagedClientOrigins?: readonly PackagedClientOrigin[];
@@ -682,19 +698,10 @@ async function fixture(
   const secondWorkspacePath = path.join(workspacePath, "second");
   await mkdir(secondWorkspacePath);
   const stateDirectory = path.join(root, "state");
-  const database = openOverlayDatabase(
-    path.join(stateDirectory, "overlay.sqlite"),
-  );
-  const seededIdentity = new SingleUserIdentityProvider(database);
-  const owner = seededIdentity.getScope();
-  const legacy = new ThreadInventoryService(new OverlayRepository(database));
-  const legacyEnvironment = legacy.getLocalEnvironment(owner);
-  applyBackendNormalizationMigration(database, {
-    configuration,
-    quiescentCutoverConfirmed: true,
-    appliedAt: Date.now(),
-  });
-  applyDatabaseMigrations(database, backendNormalizedMigrations);
+  const {
+    database,
+    data: { owner, legacyEnvironment },
+  } = migratedDatabase();
   const {document} = convertLegacyConfiguration({configuration, localWorkspaceRoots: [root], sourceLabel: "http-fixture"});
   database.transaction(() => writeExecutionPolicy(database, owner, legacyEnvironment.id, document))();
   const foreignPrincipalId = randomUUID();
