@@ -527,6 +527,7 @@ User-facing changes are collected here before release. See the
 - You can rename a thread while it is running, even when its activity changes
   during the save. Rename errors and unconfirmed saves appear in a dialog.
   See [Rename a thread](docs/user/conversations.md#rename-a-thread).
+  ([#190](https://github.com/kcosr/sedes/pull/190))
 
 - On Android, the sidebar stays open while you choose a voice target, record, or
   send speech. Tap the voice bar’s title, status, or empty space to open its thread.
