@@ -47,6 +47,7 @@ import {
   ThreadApplicationService,
 } from "../../src/server/conversations/thread-application-service.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -322,9 +323,149 @@ function connectionProfile(
   return { ...record, enabled: record.enabled === 1 };
 }
 
+function claudeConfiguration(environmentId: string) {
+  return parseResolvedBackendConfiguration({
+    schemaVersion: 10,
+    executionEnvironments: [
+      { id: environmentId, kind: "local", label: "Local" },
+    ],
+    backends: [
+      {
+        id: "pi-cutover",
+        kind: "pi",
+        label: "Pi",
+        enabled: true,
+        modelPolicy: { type: "catalog" },
+      },
+      {
+        id: "claude-primary",
+        kind: "claude_agent_sdk",
+        label: "Claude",
+        enabled: true,
+        modelPolicy: { type: "catalog" },
+        moduleConfiguration: {
+          executablePath: process.execPath,
+          configDirectory: CLAUDE_CONFIG_DIRECTORY,
+          permissionPolicy: {
+            allowedModes: [
+              "default",
+              "acceptEdits",
+              "dontAsk",
+              "auto",
+              "bypassPermissions",
+            ],
+          },
+        },
+      },
+    ],
+    targets: [
+      {
+        id: "pi-local",
+        kind: "pi_sdk",
+        label: "Local Pi",
+        backendInstanceId: "pi-cutover",
+        executionEnvironmentId: environmentId,
+        enabled: true,
+      },
+      {
+        id: "claude-local",
+        kind: "claude_agent_sdk",
+        label: "Local Claude",
+        backendInstanceId: "claude-primary",
+        executionEnvironmentId: environmentId,
+        enabled: true,
+        moduleConfiguration: {
+          defaults: { permissionMode: "default" },
+        },
+      },
+    ],
+    defaultTargetId: "pi-local",
+  });
+}
+
+function configurationProjection(database: ReturnType<typeof openOverlayDatabase>) {
+  const catalog = compiledBackendModuleCatalog;
+  return new ConfigurationProjection(database, {
+    pi: catalog.protocolReleaseForBackendKind("pi"),
+    codex_app_server: catalog.protocolReleaseForBackendKind("codex_app_server"),
+    claude_agent_sdk: catalog.protocolReleaseForBackendKind("claude_agent_sdk"),
+    grok_build: catalog.protocolReleaseForBackendKind("grok_build"),
+  }, () => 300);
+}
+
+const configuredWorkspace = databaseSnapshotFixture(() => {
+  const database = openOverlayDatabase(":memory:");
+  const scope = new SingleUserIdentityProvider(database).getScope();
+  const legacyInventory = new ThreadInventoryService(
+    new OverlayRepository(database),
+  );
+  const environment = legacyInventory.getLocalEnvironment(scope);
+  const workspace = legacyInventory.rememberWorkspace(
+    scope,
+    {
+      environmentId: environment.id,
+      canonicalPath: process.cwd(),
+      displayName: "Claude integration workspace",
+      availability: "available",
+      trustState: "trusted",
+    },
+    100,
+  );
+  const configuration = claudeConfiguration(environment.id);
+  applyBackendNormalizationMigration(database, {
+    configuration,
+    quiescentCutoverConfirmed: true,
+    appliedAt: 200,
+  });
+  applyDatabaseMigrations(database, backendNormalizedMigrations);
+
+  const converted = convertLegacyConfiguration({
+    configuration,
+    localWorkspaceRoots: [process.cwd()],
+    sourceLabel: "Claude integration fixture",
+  });
+  const projection = configurationProjection(database);
+  new ConfigurationRepository(database, () => 300).initialize(scope,
+    converted.document,
+    { sourceFingerprint: converted.sourceFingerprint, sourceLabel: "Claude integration fixture" },
+    () => {
+      projection.adoptLegacyOwnership(scope);
+      projection.project(scope, converted.document);
+    },
+  );
+  const inventory = new InventoryRepository(database);
+  const currentEnvironment = inventory.updateEnvironmentAvailability(scope,
+    environment.id, { available: true, now: 300 });
+  const root = projection.hostPolicy(scope, environment.id)!.snapshot.roots.find(candidate => candidate.path === process.cwd())!;
+  inventory.upsertWorkspace(scope, {
+    rebindAuthority: true,
+    id: workspace.id,
+    environmentId: environment.id,
+    canonicalPath: process.cwd(),
+    displayName: "Claude integration workspace",
+    available: true,
+    trustState: "trusted",
+    authorityRootId: root.id,
+    environmentConfigurationRevision: root.generation,
+    now: 301,
+  });
+  return {
+    database,
+    data: {
+      scope,
+      environment,
+      workspace,
+      configurationRevision: currentEnvironment.configurationRevision,
+    },
+  };
+});
+
 describe("Claude production application integration", () => {
   async function createApplication(sdk: FakeClaudeSdk) {
-    const database = openOverlayDatabase(":memory:");
+    const {
+      database,
+      data: { scope, environment, workspace, configurationRevision },
+    } = configuredWorkspace();
     const resources = new StartupResourceStack();
     let actors: ConversationActorManager | undefined;
     let execution: LocalExecutionEnvironment | undefined;
@@ -335,125 +476,12 @@ describe("Claude production application integration", () => {
       database.close();
     };
     try {
-      const scope = new SingleUserIdentityProvider(database).getScope();
-      const legacyInventory = new ThreadInventoryService(
-        new OverlayRepository(database),
-      );
-      const environment = legacyInventory.getLocalEnvironment(scope);
-      const workspace = legacyInventory.rememberWorkspace(
-        scope,
-        {
-          environmentId: environment.id,
-          canonicalPath: process.cwd(),
-          displayName: "Claude integration workspace",
-          availability: "available",
-          trustState: "trusted",
-        },
-        100,
-      );
-      const configuration = parseResolvedBackendConfiguration({
-        schemaVersion: 10,
-        executionEnvironments: [
-          { id: environment.id, kind: "local", label: "Local" },
-        ],
-        backends: [
-          {
-            id: "pi-cutover",
-            kind: "pi",
-            label: "Pi",
-            enabled: true,
-            modelPolicy: { type: "catalog" },
-          },
-          {
-            id: "claude-primary",
-            kind: "claude_agent_sdk",
-            label: "Claude",
-            enabled: true,
-            modelPolicy: { type: "catalog" },
-            moduleConfiguration: {
-              executablePath: process.execPath,
-              configDirectory: CLAUDE_CONFIG_DIRECTORY,
-              permissionPolicy: {
-                allowedModes: [
-                  "default",
-                  "acceptEdits",
-                  "dontAsk",
-                  "auto",
-                  "bypassPermissions",
-                ],
-              },
-            },
-          },
-        ],
-        targets: [
-          {
-            id: "pi-local",
-            kind: "pi_sdk",
-            label: "Local Pi",
-            backendInstanceId: "pi-cutover",
-            executionEnvironmentId: environment.id,
-            enabled: true,
-          },
-          {
-            id: "claude-local",
-            kind: "claude_agent_sdk",
-            label: "Local Claude",
-            backendInstanceId: "claude-primary",
-            executionEnvironmentId: environment.id,
-            enabled: true,
-            moduleConfiguration: {
-              defaults: { permissionMode: "default" },
-            },
-          },
-        ],
-        defaultTargetId: "pi-local",
-      });
-      applyBackendNormalizationMigration(database, {
-        configuration,
-        quiescentCutoverConfirmed: true,
-        appliedAt: 200,
-      });
-      applyDatabaseMigrations(database, backendNormalizedMigrations);
-
+      const configuration = claudeConfiguration(environment.id);
       const configurationRepository = new BackendConfigurationRepository(
         database,
       );
-      const converted = convertLegacyConfiguration({
-        configuration,
-        localWorkspaceRoots: [process.cwd()],
-        sourceLabel: "Claude integration fixture",
-      });
-      const catalog = compiledBackendModuleCatalog;
-      const projection = new ConfigurationProjection(database, {
-        pi: catalog.protocolReleaseForBackendKind("pi"),
-        codex_app_server: catalog.protocolReleaseForBackendKind("codex_app_server"),
-        claude_agent_sdk: catalog.protocolReleaseForBackendKind("claude_agent_sdk"),
-        grok_build: catalog.protocolReleaseForBackendKind("grok_build"),
-      }, () => 300);
-      new ConfigurationRepository(database, () => 300).initialize(scope,
-        converted.document,
-        { sourceFingerprint: converted.sourceFingerprint, sourceLabel: "Claude integration fixture" },
-        () => {
-          projection.adoptLegacyOwnership(scope);
-          projection.project(scope, converted.document);
-        },
-      );
+      const projection = configurationProjection(database);
       const inventory = new InventoryRepository(database);
-      const currentEnvironment = inventory.updateEnvironmentAvailability(scope,
-        environment.id, { available: true, now: 300 });
-      const root = projection.hostPolicy(scope, environment.id)!.snapshot.roots.find(candidate => candidate.path === process.cwd())!;
-      inventory.upsertWorkspace(scope, {
-        rebindAuthority: true,
-        id: workspace.id,
-        environmentId: environment.id,
-        canonicalPath: process.cwd(),
-        displayName: "Claude integration workspace",
-        available: true,
-        trustState: "trusted",
-        authorityRootId: root.id,
-        environmentConfigurationRevision: root.generation,
-        now: 301,
-      });
       const instance = backendInstance(
         configurationRepository.getBackend(scope, "claude-primary"),
       );
@@ -483,9 +511,8 @@ describe("Claude production application integration", () => {
         allowedRoots: [process.cwd()],
         workspaceTrusted: () => true,
         readWorkspaceRoots: () => projection.hostPolicy(scope, environment.id)!.snapshot.roots,
-        configurationRevision: currentEnvironment.configurationRevision,
-        activeConfigurationRevision: () =>
-          currentEnvironment.configurationRevision,
+        configurationRevision,
+        activeConfigurationRevision: () => configurationRevision,
       });
       const registry = new AgentBackendRegistry();
       const usage = new UsageService(database, {enabled: true});

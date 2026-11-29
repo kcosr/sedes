@@ -5,6 +5,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -100,6 +101,50 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
+const migratedAnchor = databaseSnapshotFixture(() => {
+  const database = openOverlayDatabase(":memory:");
+  const scope = new SingleUserIdentityProvider(database).getScope();
+  const legacyInventory = new ThreadInventoryService(
+    new OverlayRepository(database),
+  );
+  const environment = legacyInventory.getLocalEnvironment(scope);
+  const workspaceId = legacyInventory.rememberWorkspace(
+    scope,
+    {
+      environmentId: environment.id,
+      canonicalPath: path.join(tmpdir(), "sedes-automation-workspace"),
+      displayName: "Automation workspace",
+      availability: "available",
+      trustState: "trusted",
+    },
+    1_000,
+  ).id;
+  const anchorThreadId = legacyInventory.createThread(
+    scope,
+    { workspaceId, title: "Automation anchor" },
+    1_100,
+  ).thread.id;
+  applyBackendNormalizationMigration(database, {
+    configuration,
+    quiescentCutoverConfirmed: true,
+    appliedAt: 1_200,
+  });
+  applyDatabaseMigrations(database, backendNormalizedMigrations);
+  const connectionProfileId = (
+    database
+      .prepare(
+        `
+          SELECT id
+          FROM agent_connection_profiles
+          WHERE tenant_id = ? AND owner_principal_id = ?
+            AND template_id = 'local-primary'
+        `,
+      )
+      .get(scope.tenantId, scope.principalId) as { id: string }
+  ).id;
+  return { database, data: { scope, workspaceId, anchorThreadId, connectionProfileId } };
+});
+
 describe("automation persistence", () => {
   let directory: string;
   let database: Database.Database;
@@ -113,48 +158,9 @@ describe("automation persistence", () => {
 
   beforeEach(() => {
     directory = mkdtempSync(path.join(tmpdir(), "sedes-automation-"));
-    database = openOverlayDatabase(path.join(directory, "overlay.sqlite"));
-    scope = new SingleUserIdentityProvider(database).getScope();
-    const legacyInventory = new ThreadInventoryService(
-      new OverlayRepository(database),
-    );
-    const environment = legacyInventory.getLocalEnvironment(scope);
-    workspaceId = legacyInventory.rememberWorkspace(
-      scope,
-      {
-        environmentId: environment.id,
-        canonicalPath: path.join(directory, "workspace"),
-        displayName: "Automation workspace",
-        availability: "available",
-        trustState: "trusted",
-      },
-      1_000,
-    ).id;
-    anchorThreadId = legacyInventory.createThread(
-      scope,
-      { workspaceId, title: "Automation anchor" },
-      1_100,
-    ).thread.id;
-    applyBackendNormalizationMigration(database, {
-      configuration,
-      quiescentCutoverConfirmed: true,
-      appliedAt: 1_200,
-    });
-    applyDatabaseMigrations(database, backendNormalizedMigrations);
+    ({ database, data: { scope, workspaceId, anchorThreadId, connectionProfileId } } = migratedAnchor());
     inventory = new InventoryRepository(database);
     bindings = new ConversationBindingRepository(database);
-    connectionProfileId = (
-      database
-        .prepare(
-          `
-            SELECT id
-            FROM agent_connection_profiles
-            WHERE tenant_id = ? AND owner_principal_id = ?
-              AND template_id = 'local-primary'
-          `,
-        )
-        .get(scope.tenantId, scope.principalId) as { id: string }
-    ).id;
     automations = new AutomationRepository(database);
   });
 

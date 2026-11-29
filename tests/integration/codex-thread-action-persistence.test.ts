@@ -2,6 +2,7 @@ import { CODEX_SPEED_REF, speedArgumentsValue, speedResultWireSchema, type Speed
 import type { CodexSpeedSession } from "../../src/server/backends/codex/codex-speed-session.js";
 import { CodexSpeedPublicationRepository } from "../../src/server/backends/codex/codex-speed-publication-repository.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type Database from "better-sqlite3";
@@ -134,8 +135,48 @@ function fixture(
     };
   } = {},
 ) {
-  const database = openOverlayDatabase(":memory:");
+  const { database, data: { scope, automation, codexProfile, workspace, codexThreadId, piThreadId } } = migratedFixture(
+    input.imported === true, input.unbound === true, input.enabledAutomation === true);
   databases.push(database);
+  const configurations = new BackendConfigurationRepository(database);
+  const settings = new CodexThreadExecutionSettingsRepository(database);
+  const featureMutations = new ProviderFeatureMutationRepository(database);
+  return {
+    database,
+    scope,
+    automations: new AutomationRepository(database),
+    automation,
+    codexProfile,
+    configurations,
+    workspace,
+    inventory: new InventoryRepository(database),
+    operations: new ConversationOperationRepository(database),
+    codexThreadId,
+    piThreadId,
+    persistence: new CodexThreadActionPersistence({
+      desiredSettingsChanged: input.desiredSettingsChanged ?? (() => undefined),
+      database,
+      scope,
+      backendInstanceId: "codex-primary",
+      settings,
+      featureMutations,
+      executionPolicy,
+      modelPolicy: catalogModelPolicy,
+      defaultExecutionPolicyByConnectionId: new Map([
+        [codexProfile.id, readOnlyPolicy],
+      ]),
+      ...(input.managedTui ? { managedTui: input.managedTui } : {}),
+      ...(input.fastModeRuntime
+        ? { fastModeRuntime: input.fastModeRuntime }
+        : {}),
+    }),
+    settings,
+    featureMutations,
+  };
+}
+
+const migratedFixture = databaseSnapshotFixture((imported: boolean, unbound: boolean, enabledAutomation: boolean) => {
+  const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
   const environment = legacy.getLocalEnvironment(scope);
@@ -169,7 +210,6 @@ function fixture(
   )!;
   const bindings = new ConversationBindingRepository(database);
   const settings = new CodexThreadExecutionSettingsRepository(database);
-  const featureMutations = new ProviderFeatureMutationRepository(database);
   const createUnbound = (id: string, connectionProfileId: string) =>
     bindings.createUnboundThread(scope, {
       id,
@@ -190,12 +230,12 @@ function fixture(
     });
     return created.id;
   };
-  const codexThreadId = input.unbound
+  const codexThreadId = unbound
     ? createUnbound("codex-thread", codexProfile.id).id
     : createBound("codex-thread", codexProfile.id, "native-codex-thread");
   settings.initialize(scope, {
     applicationThreadId: codexThreadId,
-    desired: input.imported
+    desired: imported
       ? null
       : {
           model: "gpt-5.6-codex",
@@ -205,9 +245,8 @@ function fixture(
         },
     now: 320,
   });
-  const automations = new AutomationRepository(database);
-  const automation = input.enabledAutomation
-    ? automations.createDefinition(scope, {
+  const automation = enabledAutomation
+    ? new AutomationRepository(database).createDefinition(scope, {
         anchorThreadId: codexThreadId,
         name: "Recurring thread wake-up",
         prompt: "Check for updates",
@@ -220,39 +259,9 @@ function fixture(
         now: 330,
       })
     : undefined;
-  return {
-    database,
-    scope,
-    automations,
-    automation,
-    codexProfile,
-    configurations,
-    workspace,
-    inventory: new InventoryRepository(database),
-    operations: new ConversationOperationRepository(database),
-    codexThreadId,
-    piThreadId: createBound("pi-thread", piProfile.id, "native-pi-thread"),
-    persistence: new CodexThreadActionPersistence({
-      desiredSettingsChanged: input.desiredSettingsChanged ?? (() => undefined),
-      database,
-      scope,
-      backendInstanceId: "codex-primary",
-      settings,
-      featureMutations,
-      executionPolicy,
-      modelPolicy: catalogModelPolicy,
-      defaultExecutionPolicyByConnectionId: new Map([
-        [codexProfile.id, readOnlyPolicy],
-      ]),
-      ...(input.managedTui ? { managedTui: input.managedTui } : {}),
-      ...(input.fastModeRuntime
-        ? { fastModeRuntime: input.fastModeRuntime }
-        : {}),
-    }),
-    settings,
-    featureMutations,
-  };
-}
+  const piThreadId = createBound("pi-thread", piProfile.id, "native-pi-thread");
+  return { database, data: { scope, automation, codexProfile, workspace, codexThreadId, piThreadId } };
+});
 
 describe("Codex interactive action persistence", () => {
   it.each([false, true])("offers model, reasoning, speed, and permissions with enabled automation (unbound=%s)", async (unbound) => {

@@ -1,6 +1,7 @@
 import { DomainError } from "../../src/server/domain/errors.js";
 import { describe, expect, it, vi } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -52,9 +53,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(nativeArchive?: {
-  archive(scope: { tenantId: string; principalId: string }, threadIds: readonly string[]): Promise<void>;
-}) {
+const migratedThreads = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -108,6 +107,20 @@ function fixture(nativeArchive?: {
       now: 400 + index,
     });
   }
+  return {
+    database,
+    data: {
+      scope,
+      ids: threads.map(({ thread }) => thread.id),
+      workspaceIds: [workspace.id, otherWorkspace.id] as const,
+    },
+  };
+});
+
+function fixture(nativeArchive?: {
+  archive(scope: { tenantId: string; principalId: string }, threadIds: readonly string[]): Promise<void>;
+}) {
+  const { database, data: { scope, ids, workspaceIds } } = migratedThreads();
   const inventory = new InventoryRepository(database);
   const questions = new QuestionRequestRepository(database, inventory);
   const tasks = new TaskRepository(database);
@@ -192,7 +205,7 @@ function fixture(nativeArchive?: {
   return {
     database,
     scope,
-    ids: threads.map(({ thread }) => thread.id),
+    ids,
     inventory,
     tasks,
     runtimeStates,
@@ -203,8 +216,8 @@ function fixture(nativeArchive?: {
     listSummariesByIds,
     questions,
     service,
-    workspaceIds: [workspace.id, otherWorkspace.id] as const,
-    projectIds: [workspace.id, otherWorkspace.id].map(
+    workspaceIds,
+    projectIds: workspaceIds.map(
       (id) => inventory.getWorkspace(scope, id).projectId,
     ),
   };

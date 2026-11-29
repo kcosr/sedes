@@ -8,6 +8,7 @@ import {
 } from "../../src/server/backends/contracts.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import {
   applyBackendNormalizationMigration,
   applyDatabaseMigrations,
@@ -125,7 +126,7 @@ function branching(
   };
 }
 
-function fixture(withEnvironmentVariables = false) {
+const fixtureDatabase = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -173,13 +174,7 @@ function fixture(withEnvironmentVariables = false) {
     credentialVerifier: new Uint8Array(32).fill(9),
     now: 250,
   });
-
   const bindings = new ConversationBindingRepository(database);
-  const creation = new ConversationCreationRepository(database);
-  const checkpoints = new BackendCheckpointRepository(database);
-  const lineage = new ThreadLineageRepository(database);
-  const inventory = new InventoryRepository(database);
-  const projectId = inventory.getWorkspace(scope, workspace.id).projectId;
   bindings.bindDiscoveredConversation(scope, source.id, {
     backendConversationId: "native-source",
     now: 300,
@@ -188,6 +183,31 @@ function fixture(withEnvironmentVariables = false) {
     backendConversationId: "native-second-source",
     now: 301,
   });
+  threadAgentToolPolicyRepository(database).update(scope, secondSource.id, {
+    expectedRevision: 0,
+    enabled: true,
+    enabledToolIds: ["thread.fork", "thread.send"],
+    presentation: { surface: "native", mode: "progressive" },
+    resourceScope: { allowOtherEnvironments: true, allowOtherProjects: true },
+    now: 350,
+  });
+  return {
+    database,
+    data: { scope, environment, workspace, source, secondSource, principalClientId },
+  };
+});
+
+function fixture(withEnvironmentVariables = false) {
+  const {
+    database,
+    data: { scope, environment, workspace, source, secondSource, principalClientId },
+  } = fixtureDatabase();
+  const bindings = new ConversationBindingRepository(database);
+  const creation = new ConversationCreationRepository(database);
+  const checkpoints = new BackendCheckpointRepository(database);
+  const lineage = new ThreadLineageRepository(database);
+  const inventory = new InventoryRepository(database);
+  const projectId = inventory.getWorkspace(scope, workspace.id).projectId;
   const sourceBackendTurnId = codexBackendTurnId(
     "native-source",
     "native-source-turn",
@@ -326,14 +346,6 @@ function fixture(withEnvironmentVariables = false) {
   const collectOutputArtifactGarbage = vi.fn();
   const environmentVariables = withEnvironmentVariables ? new EnvironmentVariablesService(database, new ConfigurationRepository(database)) : undefined;
   const toolPolicies = threadAgentToolPolicyRepository(database);
-  toolPolicies.update(scope, secondSource.id, {
-    expectedRevision: 0,
-    enabled: true,
-    enabledToolIds: ["thread.fork", "thread.send"],
-    presentation: { surface: "native", mode: "progressive" },
-    resourceScope: { allowOtherEnvironments: true, allowOtherProjects: true },
-    now: 350,
-  });
   const onThreadPlaybackRemoved = vi.fn();
   const service = new ThreadForkService({
     onThreadPlaybackRemoved,

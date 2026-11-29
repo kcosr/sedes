@@ -11,6 +11,7 @@ import { SingleUserIdentityProvider, type RequestScope } from "../../src/server/
 import { convertLegacyConfiguration } from "../../src/server/config/legacy-configuration-import.js";
 import { importLegacyDatabaseConfigurationFixture } from "./database-configuration-fixture.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
+import { databaseSnapshotFixture } from "./database-snapshot.js";
 
 const latestBackendNormalizedVersion =
   backendNormalizedMigrations[backendNormalizedMigrations.length - 1]!.version;
@@ -50,19 +51,7 @@ export function savedAgentDatabase(
   latestVersion = latestBackendNormalizedVersion,
   localWorkspaceRoots = ["/tmp"],
 ) {
-  const database = openOverlayDatabase(":memory:");
-  const scope = new SingleUserIdentityProvider(database).getScope();
-  applyBackendNormalizationMigration(database, {
-    configuration,
-    quiescentCutoverConfirmed: true,
-    appliedAt: 100,
-  });
-  applyDatabaseMigrations(
-    database,
-    backendNormalizedMigrations.filter(
-      (migration) => migration.version <= latestVersion,
-    ),
-  );
+  const { database, data: scope } = migratedSavedAgentDatabase(latestVersion);
   if (latestVersion === latestBackendNormalizedVersion) {
     importLegacyDatabaseConfigurationFixture(database, {
       configuration, localWorkspaceRoots, sourceLabel: "saved-agent-fixture",
@@ -81,6 +70,24 @@ export function savedAgentDatabase(
   }
   return { database, scope };
 }
+
+/** The migrated schema at one version; each copy then receives its own workspace roots. */
+const migratedSavedAgentDatabase = databaseSnapshotFixture((latestVersion: number) => {
+  const database = openOverlayDatabase(":memory:");
+  const scope = new SingleUserIdentityProvider(database).getScope();
+  applyBackendNormalizationMigration(database, {
+    configuration,
+    quiescentCutoverConfirmed: true,
+    appliedAt: 100,
+  });
+  applyDatabaseMigrations(
+    database,
+    backendNormalizedMigrations.filter(
+      (migration) => migration.version <= latestVersion,
+    ),
+  );
+  return { database, data: scope };
+});
 
 type HistoricalWorkspace = {
   readonly id?: string;

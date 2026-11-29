@@ -5,6 +5,7 @@ import { AutomationDispatcher } from "../../src/server/runtime/automation-dispat
 import { AutomationService } from "../../src/server/domain/automation-service.js";
 import type Database from "better-sqlite3";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -72,7 +73,7 @@ type Fixture = {
   readonly workspaceId: string;
 };
 
-function fixture(): Fixture {
+const migratedFamily = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -108,12 +109,19 @@ function fixture(): Fixture {
   applyDatabaseMigrations(database, backendNormalizedMigrations);
   return {
     database,
-    scope,
-    rootId,
-    childId,
-    grandchildId,
-    workspaceId: workspace.id,
+    data: {
+      scope,
+      rootId,
+      childId,
+      grandchildId,
+      workspaceId: workspace.id,
+    },
   };
+});
+
+function fixture(): Fixture {
+  const { database, data } = migratedFamily();
+  return { database, ...data };
 }
 
 function revision(current: Fixture, threadId: string): number {

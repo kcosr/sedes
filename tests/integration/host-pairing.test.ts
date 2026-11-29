@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type Database from "better-sqlite3";
-import { openOverlayDatabase } from "../../src/server/db/database.js";
-import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
+import { freshNormalizedDatabase } from "../support/database-snapshot.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
 import { ConfigurationRepository } from "../../src/server/configuration-admin/configuration-repository.js";
 import { ConfigurationProjection } from "../../src/server/configuration-admin/configuration-projection.js";
@@ -14,9 +13,8 @@ const databases: Database.Database[] = [];
 afterEach(() => databases.splice(0).forEach(database => database.close()));
 const metadata: HostMetadata = { hostname: "my-mac", platform: "darwin", architecture: "arm64", account: "operator", connectorVersion: "test", nodeVersion: "24.18.0" };
 function fixture(options: { maxRegistrations?: number; failProjection?: boolean } = {}) {
-  const database = openOverlayDatabase(":memory:", { migrate: false });
+  const database = freshNormalizedDatabase();
   databases.push(database);
-  initializeEmptyBackendNormalizedDatabase(database);
   const scope = new SingleUserIdentityProvider(database).getScope();
   let now = 1_800_000_000_000;
   const configuration = new ConfigurationRepository(database, () => now);

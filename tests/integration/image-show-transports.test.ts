@@ -22,8 +22,7 @@ import { ImageShowAgentToolService } from "../../src/server/agent-tools/tools/im
 import { createPiAgentToolSet } from "../../src/server/backends/pi/pi-agent-tool-adapter.js";
 import { PiToolAccessController } from "../../src/server/backends/pi/pi-tool-access.js";
 import { createThreadAgentToolPolicyDependencies } from "../../src/server/conversations/thread-agent-tool-policy-dependencies.js";
-import { openOverlayDatabaseConnection } from "../../src/server/db/database.js";
-import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
+import { freshNormalizedDatabase } from "../support/database-snapshot.js";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { ImageShowRepository } from "../../src/server/db/repositories/image-show-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
@@ -53,7 +52,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 async function fixture(kind: "pi" | "codex_app_server") {
   const root = await mkdtemp(path.join(os.tmpdir(), "sedes-image-transport-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
-  const database = openOverlayDatabaseConnection(":memory:");
+  const database = freshNormalizedDatabase();
   cleanups.push(async () => database.close());
   const environmentId = "019196f7-a0a8-7bc4-a89b-8cf013978405";
   const configuration = parseResolvedBackendConfiguration({ schemaVersion: 10,
@@ -70,7 +69,6 @@ async function fixture(kind: "pi" | "codex_app_server") {
       } } } : {}),
     }],
     defaultTargetId: "local" });
-  initializeEmptyBackendNormalizedDatabase(database);
   importLegacyDatabaseConfigurationFixture(database, { configuration, localWorkspaceRoots: [root], sourceLabel: "image-show-transports" }, 100);
   const identity = new SingleUserIdentityProvider<Request>(database);
   const scope = identity.getScope();

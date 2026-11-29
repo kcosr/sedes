@@ -2,6 +2,7 @@ import { ToolPolicyRepository } from "../../src/server/db/repositories/tool-poli
 import { ThreadAppliedToolPolicySetRepository } from "../../src/server/db/repositories/thread-applied-tool-policy-set-repository.js";
 import { describe, expect, it } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import {
   DatabaseThreadApplicationInventoryReader,
   directThreadExecutionWorkspaceReader,
@@ -99,13 +100,7 @@ const eligibility: ThreadAgentToolEligibilityPolicy = {
         ],
 };
 
-function fixture(): {
-  readonly database: ReturnType<typeof openOverlayDatabaseConnection>;
-  readonly scope: RequestScope;
-  readonly piThreadId: string;
-  readonly codexThreadId: string;
-  readonly workspaceId: string;
-} {
+const migratedThreads = databaseSnapshotFixture(() => {
   const database = openOverlayDatabaseConnection(":memory:");
   applyDatabaseMigrations(database, deployedMigrations);
   const scope = new SingleUserIdentityProvider(database).getScope();
@@ -169,11 +164,24 @@ function fixture(): {
   applyDatabaseMigrations(database, backendNormalizedMigrations);
   return {
     database,
-    scope,
-    piThreadId: piThread.thread.id,
-    codexThreadId: codexThread.id,
-    workspaceId: workspace.id,
+    data: {
+      scope,
+      piThreadId: piThread.thread.id,
+      codexThreadId: codexThread.id,
+      workspaceId: workspace.id,
+    },
   };
+});
+
+function fixture(): {
+  readonly database: ReturnType<typeof openOverlayDatabaseConnection>;
+  readonly scope: RequestScope;
+  readonly piThreadId: string;
+  readonly codexThreadId: string;
+  readonly workspaceId: string;
+} {
+  const { database, data } = migratedThreads();
+  return { database, ...data };
 }
 
 describe("thread agent tool policy persistence", () => {

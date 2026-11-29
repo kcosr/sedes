@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createNormalizedApp } from "../../src/server/normalized-app.js";
 import { unavailableTurnBookmarks, unavailableTurnSummaries } from "../support/unavailable-turn-bookmarks.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import type { AppConfig } from "../../src/server/config/config.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
@@ -76,7 +77,7 @@ const unusedRoute = () => {
   throw new Error("route_not_under_test");
 };
 
-function fixture() {
+const migratedThread = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const owner = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -103,7 +104,26 @@ function fixture() {
     appliedAt: 300,
   });
   applyDatabaseMigrations(database, backendNormalizedMigrations);
+  return {
+    database,
+    data: {
+      owner,
+      workspaceId: workspace.id,
+      projectId: (
+        database
+          .prepare("SELECT project_id AS projectId FROM workspaces WHERE id = ?")
+          .get(workspace.id) as { readonly projectId: string }
+      ).projectId,
+      threadId: thread.thread.id,
+    },
+  };
+});
 
+function fixture() {
+  const {
+    database,
+    data: { owner, workspaceId, projectId, threadId },
+  } = migratedThread();
   const publishTaskChange = vi.fn<
     (scope: RequestScope, taskId: string) => Promise<void>
   >(async () => undefined);
@@ -206,13 +226,9 @@ function fixture() {
   return {
     app,
     owner,
-    workspaceId: workspace.id,
-    projectId: (
-      database
-        .prepare("SELECT project_id AS projectId FROM workspaces WHERE id = ?")
-        .get(workspace.id) as { readonly projectId: string }
-    ).projectId,
-    threadId: thread.thread.id,
+    workspaceId,
+    projectId,
+    threadId,
     database,
     publishTaskChange,
     withHost,

@@ -45,6 +45,7 @@ import {
 } from "../../src/server/conversations/database-thread-application-readers.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { AutomationRepository } from "../../src/server/db/repositories/automation-repository.js";
 import { AutomationService } from "../../src/server/domain/automation-service.js";
 import { AutomationTurnSettlementObserver } from "../../src/server/runtime/automation-conversation-gateway.js";
@@ -128,15 +129,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(latestMigration = Number.POSITIVE_INFINITY): {
-  readonly database: Database.Database;
-  readonly scope: RequestScope;
-  readonly threadId: string;
-  readonly workspaceId: string;
-  readonly environmentId: string;
-  readonly connectionProfileId: string;
-  readonly backendConfigurationRevision: number;
-} {
+const migratedFixture = databaseSnapshotFixture((latestMigration: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacyInventory = new ThreadInventoryService(
@@ -186,13 +179,28 @@ function fixture(latestMigration = Number.POSITIVE_INFINITY): {
     .get(scope.tenantId, scope.principalId) as { readonly id: string };
   return {
     database,
-    scope,
-    threadId: thread.thread.id,
-    workspaceId: workspace.id,
-    environmentId: environment.id,
-    connectionProfileId: profile.id,
-    backendConfigurationRevision: backend.configurationRevision,
+    data: {
+      scope,
+      threadId: thread.thread.id,
+      workspaceId: workspace.id,
+      environmentId: environment.id,
+      connectionProfileId: profile.id,
+      backendConfigurationRevision: backend.configurationRevision,
+    },
   };
+});
+
+function fixture(latestMigration = Number.POSITIVE_INFINITY): {
+  readonly database: Database.Database;
+  readonly scope: RequestScope;
+  readonly threadId: string;
+  readonly workspaceId: string;
+  readonly environmentId: string;
+  readonly connectionProfileId: string;
+  readonly backendConfigurationRevision: number;
+} {
+  const { database, data } = migratedFixture(latestMigration);
+  return { database, ...data };
 }
 
 function captureFixture(current: ReturnType<typeof fixture>) {

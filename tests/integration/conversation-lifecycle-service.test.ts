@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import {
   applyBackendNormalizationMigration,
   applyDatabaseMigrations,
@@ -429,12 +430,7 @@ type Fixture = {
   readonly resolved: ResolvedLifecycleTarget;
 };
 
-function fixture(input?: {
-  readonly maximumMigrationVersion?: number;
-  readonly creationIdentity?:
-    | typeof APPLICATION_ASSIGNED_CREATION_IDENTITY
-    | typeof PROVIDER_ASSIGNED_CREATION_IDENTITY;
-}): Fixture {
+const fixtureDatabase = databaseSnapshotFixture((maximumMigrationVersion: number | undefined) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const oldInventory = new ThreadInventoryService(
@@ -469,7 +465,20 @@ function fixture(input?: {
     appliedAt: 20,
   });
   applyDatabaseMigrations(database, backendNormalizedMigrations.filter(migration =>
-    migration.version <= (input?.maximumMigrationVersion ?? Infinity)));
+    migration.version <= (maximumMigrationVersion ?? Infinity)));
+  return { database, data: { scope, environment, workspace, secondWorkspace } };
+});
+
+function fixture(input?: {
+  readonly maximumMigrationVersion?: number;
+  readonly creationIdentity?:
+    | typeof APPLICATION_ASSIGNED_CREATION_IDENTITY
+    | typeof PROVIDER_ASSIGNED_CREATION_IDENTITY;
+}): Fixture {
+  const {
+    database,
+    data: { scope, environment, workspace, secondWorkspace },
+  } = fixtureDatabase(input?.maximumMigrationVersion);
   const profile = new BackendConfigurationRepository(database).listProfiles(
     scope,
   )[0]!;

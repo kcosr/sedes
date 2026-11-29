@@ -1,12 +1,10 @@
 import { readThreadAutomationContexts } from "../../src/server/application/thread-automation-context.js";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import {
   applyBackendNormalizationMigration,
   applyDatabaseMigrations,
@@ -73,8 +71,39 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
+const fixtureDatabase = databaseSnapshotFixture(() => {
+  const database = openOverlayDatabase(":memory:");
+  const scope = new SingleUserIdentityProvider(database).getScope();
+  const legacyInventory = new ThreadInventoryService(
+    new OverlayRepository(database),
+  );
+  const environment = legacyInventory.getLocalEnvironment(scope);
+  const workspace = legacyInventory.rememberWorkspace(
+    scope,
+    {
+      environmentId: environment.id,
+      canonicalPath: "/tmp/automation-lifecycle/workspace",
+      displayName: "Workspace",
+      availability: "available",
+      trustState: "trusted",
+    },
+    100,
+  );
+  const threadId = legacyInventory.createThread(
+    scope,
+    { workspaceId: workspace.id, title: "Scheduled work" },
+    200,
+  ).thread.id;
+  applyBackendNormalizationMigration(database, {
+    configuration,
+    quiescentCutoverConfirmed: true,
+    appliedAt: 300,
+  });
+  applyDatabaseMigrations(database, backendNormalizedMigrations);
+  return { database, data: { scope, threadId } };
+});
+
 describe("thread automation lifecycle", () => {
-  let directory: string;
   let database: Database.Database;
   let scope: RequestScope;
   let inventory: InventoryRepository;
@@ -102,43 +131,13 @@ describe("thread automation lifecycle", () => {
   >;
 
   beforeEach(() => {
-    directory = mkdtempSync(path.join(tmpdir(), "pi-automation-lifecycle-"));
-    const workspacePath = path.join(directory, "workspace");
-    mkdirSync(workspacePath);
-    database = openOverlayDatabase(path.join(directory, "overlay.sqlite"));
-    scope = new SingleUserIdentityProvider(database).getScope();
-    const legacyInventory = new ThreadInventoryService(
-      new OverlayRepository(database),
-    );
+    ({ database, data: { scope, threadId } } = fixtureDatabase());
     repository = new AutomationRepository(database);
     assertCanAutomate =
       vi.fn<(scope: RequestScope, applicationThreadId: string) => void>();
     publishedThreads = [];
     reconcileErrors = [];
     onRunLifecycle = vi.fn<AutomationRunLifecycleObserver>();
-    const environment = legacyInventory.getLocalEnvironment(scope);
-    const workspace = legacyInventory.rememberWorkspace(
-      scope,
-      {
-        environmentId: environment.id,
-        canonicalPath: workspacePath,
-        displayName: "Workspace",
-        availability: "available",
-        trustState: "trusted",
-      },
-      100,
-    );
-    threadId = legacyInventory.createThread(
-      scope,
-      { workspaceId: workspace.id, title: "Scheduled work" },
-      200,
-    ).thread.id;
-    applyBackendNormalizationMigration(database, {
-      configuration,
-      quiescentCutoverConfirmed: true,
-      appliedAt: 300,
-    });
-    applyDatabaseMigrations(database, backendNormalizedMigrations);
     inventory = new InventoryRepository(database);
     bindings = new ConversationBindingRepository(database);
     checkpoints = new BackendCheckpointRepository(database);
@@ -302,7 +301,6 @@ describe("thread automation lifecycle", () => {
 
   afterEach(() => {
     database.close();
-    rmSync(directory, { recursive: true, force: true });
   });
 
   function contexts(id = threadId) {

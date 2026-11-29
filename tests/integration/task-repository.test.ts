@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -53,7 +54,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
+const migratedTasks = databaseSnapshotFixture((latestVersion: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -111,15 +112,25 @@ function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
       : "";
   return {
     database,
-    scope,
-    environmentId: environment.id,
-    firstWorkspaceId: firstWorkspace.id,
-    secondWorkspaceId: secondWorkspace.id,
-    // Differently named locations became separate projects in migration 126.
-    firstProjectId: projectOf(firstWorkspace.id),
-    secondProjectId: projectOf(secondWorkspace.id),
-    firstThreadId: firstThread.thread.id,
-    secondThreadId: secondThread.thread.id,
+    data: {
+      scope,
+      environmentId: environment.id,
+      firstWorkspaceId: firstWorkspace.id,
+      secondWorkspaceId: secondWorkspace.id,
+      // Differently named locations became separate projects in migration 126.
+      firstProjectId: projectOf(firstWorkspace.id),
+      secondProjectId: projectOf(secondWorkspace.id),
+      firstThreadId: firstThread.thread.id,
+      secondThreadId: secondThread.thread.id,
+    },
+  };
+});
+
+function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
+  const { database, data } = migratedTasks(latestVersion);
+  return {
+    database,
+    ...data,
     tasks: new TaskRepository(database),
     bindings: new ConversationBindingRepository(database),
     inventory: new InventoryRepository(database),

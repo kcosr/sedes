@@ -2,6 +2,7 @@ import { attachFixturePolicy } from "../helpers/execution-policy-fixture.js";
 import { runtimeLaunchDigest } from "../../src/server/backends/provider-launch-digest.js";
 import { createSidecarFramedCarrier } from "../helpers/persistent-sidecar-framed-fixture.js";
 import { authenticatedProductionFetch } from "../helpers/authenticated-production-client.js";
+import { writeFreshStateDatabase } from "../support/database-snapshot.js";
 import { randomUUID } from "node:crypto";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
@@ -90,6 +91,7 @@ async function openApplication(piSessionDirectory?: string) {
 async function fixture() {
   directory = await mkdtemp(path.join(tmpdir(), "sedes-config-reconcile-"));
   await writeFile(path.join(directory, "server.json"), JSON.stringify({ schemaVersion: 11, packagedClients: [] }));
+  writeFreshStateDatabase(directory);
   const { service, scope } = await openApplication();
   const environmentId = randomUUID();
   const document = configurationDocumentSchema.parse({
@@ -818,6 +820,7 @@ describe("production configuration reconciliation", () => {
   it("keeps the environment owner and backend when only the next connection's compression changes", async () => {
     directory = await mkdtemp(path.join(tmpdir(), "sedes-compression-reconcile-"));
     await writeFile(path.join(directory, "server.json"), JSON.stringify({ schemaVersion: 11, packagedClients: [] }));
+    writeFreshStateDatabase(directory);
     const { service, scope } = await openApplication();
     const snapshot = await service.get(scope);
     const environmentId = randomUUID();

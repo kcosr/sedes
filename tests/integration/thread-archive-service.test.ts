@@ -12,6 +12,7 @@ import {
 } from "../../src/server/agent-tools/environment/environment-authority.js";
 import { CANONICAL_AGENT_TOOL_MANIFEST } from "../../src/server/agent-tools/registry/canonical-agent-tool-manifest.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import {
   applyBackendNormalizationMigration,
@@ -73,9 +74,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(nativeArchive?: {
-  archive(scope: { tenantId: string; principalId: string }, threadIds: readonly string[]): Promise<void>;
-}) {
+const migratedFamily = databaseSnapshotFixture(() => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -140,6 +139,26 @@ function fixture(nativeArchive?: {
     branchMethod: "provider_native",
     now: 440,
   });
+  return {
+    database,
+    data: {
+      scope,
+      rootId: root.thread.id,
+      childId: child.thread.id,
+      grandchildId: grandchild.thread.id,
+    },
+  };
+});
+
+function fixture(nativeArchive?: {
+  archive(scope: { tenantId: string; principalId: string }, threadIds: readonly string[]): Promise<void>;
+}) {
+  const {
+    database,
+    data: { scope, rootId, childId, grandchildId },
+  } = migratedFamily();
+  const bindings = new ConversationBindingRepository(database);
+  const lineage = new ThreadLineageRepository(database);
   const runtimeStates = new Map<string, ThreadRunState>();
   const inventory = new InventoryRepository(database, (_scope, threadId) =>
     runtimeStates.get(threadId) === "running" ? "running-turn" : undefined);
@@ -261,9 +280,9 @@ function fixture(nativeArchive?: {
     database,
     scope,
     bindings,
-    rootId: root.thread.id,
-    childId: child.thread.id,
-    grandchildId: grandchild.thread.id,
+    rootId,
+    childId,
+    grandchildId,
     inventory,
     lineage,
     runtimeStates,

@@ -10,6 +10,7 @@ import { createAgentToolInvocationRequestSchema, agentToolInvocationResultSchema
 
 import { describe, expect, it } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
 import { applyBackendNormalizationMigration, applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/server/db/migrate.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
@@ -49,7 +50,7 @@ const configuration = parseResolvedBackendConfiguration({
   defaultTargetId: "local-primary",
 });
 
-function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
+const migratedThreads = databaseSnapshotFixture((latestVersion: number) => {
   const database = openOverlayDatabase(":memory:");
   const scope = new SingleUserIdentityProvider(database).getScope();
   const legacy = new ThreadInventoryService(new OverlayRepository(database));
@@ -105,16 +106,22 @@ function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
     ).projectId;
   return {
     database,
-    scope,
-    environmentId: environment.id,
-    firstWorkspaceId: firstWorkspace.id,
-    secondWorkspaceId: secondWorkspace.id,
-    firstProjectId: projectOf(firstWorkspace.id),
-    secondProjectId: projectOf(secondWorkspace.id),
-    firstThreadId: firstThread.thread.id,
-    secondThreadId: secondThread.thread.id,
-    workpads: new WorkpadRepository(database),
+    data: {
+      scope,
+      environmentId: environment.id,
+      firstWorkspaceId: firstWorkspace.id,
+      secondWorkspaceId: secondWorkspace.id,
+      firstProjectId: projectOf(firstWorkspace.id),
+      secondProjectId: projectOf(secondWorkspace.id),
+      firstThreadId: firstThread.thread.id,
+      secondThreadId: secondThread.thread.id,
+    },
   };
+});
+
+function fixture(latestVersion = backendNormalizedMigrations.at(-1)!.version) {
+  const { database, data } = migratedThreads(latestVersion);
+  return { database, ...data, workpads: new WorkpadRepository(database) };
 }
 
 

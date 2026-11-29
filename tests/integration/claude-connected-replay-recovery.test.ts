@@ -1,9 +1,8 @@
 import { attachFixturePolicy } from "../helpers/execution-policy-fixture.js";
 import { runtimeLaunchDigest } from "../../src/server/backends/provider-launch-digest.js";
 import { createSidecarFramedCarrier } from "../helpers/persistent-sidecar-framed-fixture.js";
-import Database from "better-sqlite3";
 import { createInMemoryOutputArtifactPublisher } from "../helpers/output-artifact-publisher.js";
-import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
+import { freshNormalizedDatabase } from "../support/database-snapshot.js";
 import { ClaudeConversationHandle } from "../../src/server/backends/claude/claude-conversation-handle.js";
 import { ClaudeThreadRepository } from "../../src/server/backends/claude/claude-thread-repository.js";
 import { compileBackendModelPolicy } from "../../src/server/backends/model-policy.js";
@@ -264,8 +263,7 @@ describe("connected Claude replay reclamation recovery", () => {
     expect(attachment.events.filter(event => event.payload.kind === "message" && event.payload.message.uuid === history[1]!.uuid)).toEqual([]);
     expect(attachment.events.some(event => event.payload.kind === "message" && event.payload.message.type === "stream_event")).toBe(true);
 
-    const database = new Database(":memory:");
-    initializeEmptyBackendNormalizedDatabase(database);
+    const database = freshNormalizedDatabase();
     // Only provider settings are under test; application inventory is not used.
     database.pragma("foreign_keys = OFF");
     cleanups.push(async () => { database.close(); });
@@ -343,8 +341,7 @@ describe("Stop after main replacement", () => {
     await firstCarrier.close();
 
     await f.attach();
-    const database = new Database(":memory:");
-    initializeEmptyBackendNormalizedDatabase(database);
+    const database = freshNormalizedDatabase();
     // Only provider settings are under test; application inventory is not used.
     database.pragma("foreign_keys = OFF");
     cleanups.push(async () => { database.close(); });
@@ -382,8 +379,7 @@ describe("Stop after main replacement", () => {
 
 describe("steer placement over the persistent owner", () => {
   function threadSettings(sessionId: string) {
-    const database = new Database(":memory:");
-    initializeEmptyBackendNormalizedDatabase(database);
+    const database = freshNormalizedDatabase();
     // Only provider settings are under test; application inventory is not used.
     database.pragma("foreign_keys = OFF");
     cleanups.push(async () => { database.close(); });
