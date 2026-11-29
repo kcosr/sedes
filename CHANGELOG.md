@@ -532,6 +532,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Restored the gap between highlighted questions and their dotted underline
+  in completed replies and turn summaries.
+  ([#188](https://github.com/kcosr/sedes/pull/188))
+
 - You can rename a thread while it is running, even when its activity changes
   during the save. Rename errors and unconfirmed saves appear in a dialog.
   See [Rename a thread](docs/user/conversations.md#rename-a-thread).

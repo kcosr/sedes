@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { notificationSettingsSchema } from "../../src/shared/protocol/notification.js";
 import type { PublishTurnSummaryRequest, TurnSummaryChange } from "../../src/shared/protocol/turn-summaries.js";
 import { normalizedThreadSnapshotSchema, type ThreadEventEnvelope } from "../../src/shared/protocol/conversation.js";
@@ -16,6 +16,15 @@ import {
 } from "./helpers";
 
 const codeSource = 'function render(): string {\n  const html = "<tag>&amp;</tag>";\n\treturn html + "\\n";\n}\n';
+
+async function expectDottedQuestion(question: Locator) {
+  await expect(question).toHaveCSS("text-decoration-style", "dotted");
+  const offsetEm = await question.evaluate(element => {
+    const style = getComputedStyle(element);
+    return parseFloat(style.textUnderlineOffset) / parseFloat(style.fontSize);
+  });
+  expect(offsetEm).toBeCloseTo(0.2);
+}
 
 test("streaming code fades literally before a closed fence gains syntax colors", async ({
   page,
@@ -327,10 +336,13 @@ test.describe("turn summary text", () => {
     if (!await showSummary.isVisible()) await turn.getByRole("button", { name: "Show full reply", exact: true }).click();
     const outgoing = turn.locator("[data-assistant-question-text]").filter({ hasText: fullQuestion });
     await expect(outgoing).toHaveText(fullQuestion);
+    await expectDottedQuestion(outgoing);
+    await capture(page, testInfo, "full-reply-highlighted-question.png");
     const outgoingBounds = (await outgoing.boundingBox())!;
     await showSummary.click();
     await expect(highlighted).toHaveText(questions);
     await expect(highlighted.first()).toHaveCSS("text-decoration-line", "underline");
+    await expectDottedQuestion(highlighted.first());
     await expect(highlighted.first()).toHaveCSS("color", "rgb(163, 47, 72)");
     await expect.poll(() => body.textContent()).toBe(text);
     await expect(body.locator("strong, fallback")).toHaveCount(0);
