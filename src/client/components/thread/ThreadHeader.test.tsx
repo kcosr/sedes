@@ -1649,19 +1649,24 @@ describe("ThreadHeader automation chip", () => {
   });
 
   it("omits voice playback from the header when native voice is unavailable", async () => {
-    renderHeader();
+    const { applicationStore } = renderHeader();
+    const readOverrides = vi.spyOn(applicationStore.threadPlayback.api, "readThreadPlaybackOverrides");
     const menu = await openThreadActions();
     expect(within(menu).queryByRole("menuitem", { name: "Voice playback…" })).toBeNull();
+    expect(readOverrides).not.toHaveBeenCalled();
   });
 
   it("updates the header playback action as native voice turns on and off", async () => {
     const setMode = await testThreadPlaybackVoice("off");
-    renderHeader();
+    const { applicationStore } = renderHeader();
+    const readOverrides = vi.spyOn(applicationStore.threadPlayback.api, "readThreadPlaybackOverrides");
     const menu = await openThreadActions();
     const action = () => within(menu).queryByRole("menuitem", { name: "Voice playback…" });
     expect(action()).toBeNull();
+    expect(readOverrides).not.toHaveBeenCalled();
     act(() => setMode("input"));
     await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(readOverrides).toHaveBeenCalled();
     act(() => setMode("speak"));
     expect(action()).toBeInTheDocument();
     act(() => setMode("off"));
