@@ -1,3 +1,4 @@
+import { canEnableVoice, lastEnabledVoiceMode, rememberEnabledVoiceMode } from "./voice-session.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { initialThreadDeliveryPreference } from "../../shared/protocol/conversation.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
@@ -498,6 +499,14 @@ export class NativeVoiceStore {
       return next ? this.plugin.updateSettings({ ...this.commandContext(), expectedRevision: state.settingsRevision, patch: next }) : state;
     });
   }
+  setVoiceEnabled(enabled: boolean): Promise<void> {
+    return this.update(current => {
+      if ((current.settings.audioMode !== "off") === enabled) return null;
+      if (enabled && !canEnableVoice(current.settings, current.speech.credentialConfigured))
+        throw new Error("Set up speech in Voice settings.");
+      return { audioMode: enabled ? lastEnabledVoiceMode() : "off" };
+    });
+  }
   async setEarlyReplyPlayback(earlyReplyPlayback: NativeVoiceState["speech"]["earlyReplyPlayback"]): Promise<void> {
     await this.run(async () => {
       await this.refresh();
@@ -594,6 +603,8 @@ export class NativeVoiceStore {
       return;
     }
     const previous = this.#state.native;
+    const mode = state.settings.audioMode;
+    if (mode !== "off" && mode !== previous?.settings.audioMode) rememberEnabledVoiceMode(mode);
     const progressed = !previous || previous.connectionGeneration !== state.connectionGeneration || (!previous.ready && state.ready) ||
       (previous.phase !== state.phase && PROGRESS_PHASES.has(state.phase));
     const uncertain = state.errors.filter(error => error.code === UNCERTAIN_INPUT_CODE);

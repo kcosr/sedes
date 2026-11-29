@@ -143,8 +143,8 @@ or an empty transcript, queued speech continues, or voice returns to idle if the
 queue is empty. **Off** clears
 the voice queue and hides the card unless **Show voice bar when off** is on in
 **Settings → Voice**; then a dimmed card stays, and its status icon opens the Voice
-sheet to turn voice back on. The notification silence bell suppresses
-automatic voice and script delivery, while explicit recording remains
+sheet to turn voice back on. Turning off **Quick settings → Notifications → Enabled** pauses
+automatic voice, scripts and recipient-thread delivery, while explicit recording remains
 available. The card shows the latest voice error until your next voice action
 or the next interaction.
 

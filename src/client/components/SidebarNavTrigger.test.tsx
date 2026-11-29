@@ -89,7 +89,7 @@ describe("SidebarNavTrigger", () => {
     };
     const view = renderTrigger("connected", controls);
     const sidebar = screen.getByRole("button", { name: "Hide sidebar" });
-    const notifications = screen.getByRole("button", { name: "Silence notifications" });
+    const notifications = screen.getByRole("button", { name: "Quick settings" });
     const home = screen.getByRole("button", { name: "Home" });
     const slot = view.container.querySelector(".sidebar-connection-status-slot");
     expect(slot).toBeEmptyDOMElement();

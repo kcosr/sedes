@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures.js";
-import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace } from "./helpers.js";
+import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace, overlaySettled } from "./helpers.js";
 import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
 
 test.use({ hasTouch: true });
@@ -149,4 +149,44 @@ test("Early reply playback keeps one device preference when its voice settings a
   await early.scrollIntoViewIfNeeded();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-early-reply-settings-360.png");
+});
+
+test("mobile Quick settings controls voice alongside notification and reply preferences", async ({ page }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openSedesWorkspace(page);
+  const threadPath = await createDraftThread(page, "Deployment review");
+  await page.goto("/settings/notifications");
+  const settings = page.getByTestId("settings-view");
+  const recipient = settings.locator('[data-slot="settings-action-row"]').filter({ has: page.getByText("Recipient thread", { exact: true }) });
+  await recipient.getByRole("button").first().click();
+  await page.getByRole("dialog", { name: "Recipient thread" }).getByRole("button", { name: /^Deployment review/ }).click();
+  await settings.getByRole("switch", { name: "Enable notifications", exact: true }).check();
+  await settings.getByRole("switch", { name: "Send to thread: Turn completed", exact: true }).uncheck();
+  const defaultView = settings.getByRole("combobox", { name: "Default reply view" });
+  await defaultView.click();
+  await page.getByRole("option", { name: "Full", exact: true }).click();
+  await settings.getByRole("button", { name: "Save notifications", exact: true }).click();
+  await expect(settings.locator('[data-slot="save-bar-status"]')).toHaveText("Saved");
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(threadPath);
+  await page.getByRole("button", { name: "Quick settings", exact: true }).click();
+  const quick = page.getByRole("dialog", { name: "Quick settings" });
+  await expect(quick.getByRole("switch", { name: "Notifications enabled" })).toBeChecked();
+  for (const name of ["Send completed turns to thread", "Show summaries by default"]) {
+    const toggle = quick.getByRole("switch", { name });
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+  }
+  const voice = quick.getByRole("switch", { name: "Voice enabled" });
+  await expect(voice).toBeChecked();
+  await overlaySettled(quick);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "quick-settings-mobile-voice.png");
+  await voice.click();
+  await expect(voice).not.toBeChecked();
+  await voice.click();
+  await expect(voice).toBeChecked();
 });

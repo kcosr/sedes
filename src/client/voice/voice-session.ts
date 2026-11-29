@@ -1,6 +1,26 @@
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeVoiceSettings } from "./native-voice-plugin.js";
 
+// Audio mode is device-wide. Only the shortcut's choice on resume lives here.
+const lastModeKey = "sedes-device-last-enabled-voice-mode";
+type EnabledVoiceMode = Exclude<NativeVoiceSettings["audioMode"], "off">;
+let unsavedMode: EnabledVoiceMode | undefined;
+
+export function rememberEnabledVoiceMode(mode: EnabledVoiceMode): void {
+  try {
+    localStorage.setItem(lastModeKey, mode);
+    unsavedMode = undefined;
+  } catch {
+    unsavedMode = mode;
+  }
+}
+
+export function lastEnabledVoiceMode(): EnabledVoiceMode {
+  if (unsavedMode) return unsavedMode;
+  try { if (localStorage.getItem(lastModeKey) === "input") return "input"; } catch { /* Storage is optional. */ }
+  return "speak";
+}
+
 /** A complete speech destination and native credential are required before enabling. */
 export function canEnableVoice(settings: NativeVoiceSettings, credentialConfigured: boolean): boolean {
   return credentialConfigured && settings.speechEndpoint !== "" && settings.sttModel !== "" && settings.ttsModel !== "" && settings.ttsVoice !== "";

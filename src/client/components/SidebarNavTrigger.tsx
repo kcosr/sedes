@@ -1,4 +1,4 @@
-import { NotificationSilenceButton } from "./NotificationSilenceButton.js";
+import { QuickSettings } from "./QuickSettings.js";
 import { useCallback, useContext, useRef } from "react";
 import { House, Menu, X } from "lucide-react";
 import { Button } from "@client/components/ui/button";
@@ -104,7 +104,7 @@ export function SidebarNavTrigger(): React.JSX.Element | null {
         )}
       </Button>
       {controls.notifications ? (
-        <NotificationSilenceButton store={controls.notifications} />
+        <QuickSettings store={controls.notifications} />
       ) : null}
       {controls.openDefaultThread ? (
         <Button
