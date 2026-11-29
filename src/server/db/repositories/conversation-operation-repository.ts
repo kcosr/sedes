@@ -1,13 +1,17 @@
 import { steerTargetSchema, type SteerTarget } from "../../../shared/protocol/conversation.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import { z } from "zod";
 import { prepareCached } from "../prepared-statements.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import {
   threadApplicationOperationSchema,
+  threadPerformOperationSchema,
+  threadTitleInputSchema,
   type ThreadApplicationOperation,
 } from "../../../shared/protocol/api.js";
+import type { ThreadPerformAction } from "../../conversations/thread-mutation-gateway.js";
 import type { InteractionResponseInput } from "../../backends/contracts.js";
 import {
   contextExcerptArraySchema,
@@ -22,7 +26,7 @@ import { interactionResponseInputSchema } from "../../../shared/protocol/backend
 import type { ComposerAttachmentDescriptor } from "../../../shared/protocol/composer-attachments.js";
 import type { ComposerTaskReference } from "../../../shared/protocol/tasks.js";
 import type { MaterializedTaskContext } from "../../domain/materialized-task-contexts.js";
-import { draftRenameFingerprint } from "./inventory-repository.js";
+import { threadRenameFingerprint } from "./inventory-repository.js";
 import { ComposerAttachmentRepository } from "./composer-attachment-repository.js";
 import { activateParkedThread } from "./parked-thread-activation.js";
 import {
@@ -35,10 +39,6 @@ import {
   serializeTaskReferences,
 } from "../composer-tasks-json.js";
 
-type PerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->;
 type RespondOperation = Extract<
   ThreadApplicationOperation,
   { readonly kind: "respond" }
@@ -102,7 +102,7 @@ export type BackendActionOperationRecord = {
   readonly action: "rename" | "compact" | "set_setting";
   readonly expectedThreadRevision: number;
   readonly expectedSettingsRevision?: number;
-  readonly operation: PerformOperation["operation"];
+  readonly operation: ThreadPerformAction;
   readonly state: "prepared" | "uncertain" | "accepted";
   readonly createdAt: number;
 };
@@ -197,7 +197,7 @@ type BackendActionResult = {
   readonly action: "rename" | "compact" | "set_setting";
   readonly expectedThreadRevision: number;
   readonly expectedSettingsRevision?: number;
-  readonly operation: PerformOperation["operation"];
+  readonly operation: ThreadPerformAction;
 };
 
 type InteractionResponseResult = {
@@ -455,8 +455,9 @@ function parseInterrupt(row: ControlReceiptRow): InterruptOperationRecord {
 function backendActionFingerprint(threadId: string, input: {
   readonly expectedThreadRevision: number;
   readonly expectedSettingsRevision?: number;
-  readonly operation: PerformOperation["operation"];
+  readonly operation: ThreadPerformAction;
 }): string {
+  if (input.operation.action === "rename") return threadRenameFingerprint(threadId, input.operation.title);
   return fingerprint([
     "conversation_backend_action", threadId, input.expectedThreadRevision,
     input.expectedSettingsRevision ?? null, input.operation,
@@ -470,6 +471,11 @@ function backendActionOperationKind(
   if (action === "compact") return "conversation_compact";
   return "conversation_settings";
 }
+
+const storedBackendActionSchema = z.union([
+  z.strictObject({ action: z.literal("rename"), title: threadTitleInputSchema }),
+  threadPerformOperationSchema,
+]);
 
 function parseBackendAction(row: ControlReceiptRow): BackendActionOperationRecord {
   assertOperationNotAbandoned(
@@ -488,39 +494,21 @@ function parseBackendAction(row: ControlReceiptRow): BackendActionOperationRecor
     throw new Error("conversation_backend_action_receipt_invalid");
   }
   const result = JSON.parse(row.resultJson) as Partial<BackendActionResult>;
+  const { expectedThreadRevision, expectedSettingsRevision } = result;
   if (
     result.version !== 1 ||
     typeof result.applicationOperationId !== "string" ||
-    (result.action !== "rename" &&
-      result.action !== "compact" &&
-      result.action !== "set_setting") ||
-    !Number.isSafeInteger(result.expectedThreadRevision) ||
-    (result.expectedSettingsRevision !== undefined &&
-      !Number.isSafeInteger(result.expectedSettingsRevision)) ||
-    backendActionOperationKind(result.action) !== row.operationKind ||
-    typeof result.operation !== "object" ||
-    result.operation === null
+    (result.action !== "rename" && result.action !== "compact" && result.action !== "set_setting") ||
+    typeof expectedThreadRevision !== "number" || !Number.isSafeInteger(expectedThreadRevision) || expectedThreadRevision < 0 ||
+    (result.action === "set_setting") !== (expectedSettingsRevision !== undefined) ||
+    (expectedSettingsRevision !== undefined && (!Number.isSafeInteger(expectedSettingsRevision) || expectedSettingsRevision < 0)) ||
+    backendActionOperationKind(result.action) !== row.operationKind
   ) {
     throw new Error("conversation_backend_action_receipt_payload_invalid");
   }
-  const parsedOperation = threadApplicationOperationSchema.safeParse({
-    kind: "perform",
-    mutationId: "00000000-0000-0000-0000-000000000000",
-    expectedThreadRevision: result.expectedThreadRevision,
-    ...(result.expectedSettingsRevision === undefined
-      ? {}
-      : {
-          expectedSettingsRevision: result.expectedSettingsRevision,
-        }),
-    operation: result.operation,
-  });
-  if (
-    !parsedOperation.success ||
-    parsedOperation.data.kind !== "perform" ||
-    parsedOperation.data.operation.action !== result.action ||
-    JSON.stringify(parsedOperation.data.operation) !==
-      JSON.stringify(result.operation)
-  ) {
+  const operation = storedBackendActionSchema.safeParse(result.operation);
+  if (!operation.success || operation.data.action !== result.action ||
+      JSON.stringify(operation.data) !== JSON.stringify(result.operation)) {
     throw new Error("conversation_backend_action_operation_invalid");
   }
   return {
@@ -531,11 +519,9 @@ function parseBackendAction(row: ControlReceiptRow): BackendActionOperationRecor
     applicationOperationId: result.applicationOperationId,
     operationKind: row.operationKind,
     action: result.action,
-    expectedThreadRevision: result.expectedThreadRevision!,
-    ...(result.expectedSettingsRevision === undefined
-      ? {}
-      : { expectedSettingsRevision: result.expectedSettingsRevision }),
-    operation: parsedOperation.data.operation,
+    expectedThreadRevision,
+    ...(expectedSettingsRevision === undefined ? {} : { expectedSettingsRevision }),
+    operation: operation.data,
     state: row.resultCode,
     createdAt: row.createdAt,
   };
@@ -1164,15 +1150,16 @@ export class ConversationOperationRepository {
   /** A completed draft rename stays authoritative after first-send creates a native binding. */
   isAcceptedRename(scope: RequestScope, threadId: string, input: {
     readonly mutationId: string;
-    readonly expectedThreadRevision: number;
-    readonly operation: Extract<PerformOperation["operation"], { action: "rename" }>;
+    readonly title: string;
   }): boolean {
     const receipt = this.#findReceipt(scope, input.mutationId);
     if (!receipt) return false;
+    // Force reset erases the title. Its reserved ID still rejects retries after an upgrade.
+    if (receipt.threadId === threadId && receipt.operationKind === "conversation_rename" && receipt.resultCode === "abandoned") {
+      throw new DomainError("conflict", "The rename operation was explicitly abandoned.");
+    }
     const draft = receipt.operationKind === "rename_thread";
-    const expected = draft
-      ? draftRenameFingerprint(threadId, input.operation.title, input.expectedThreadRevision)
-      : backendActionFingerprint(threadId, input);
+    const expected = threadRenameFingerprint(threadId, input.title);
     if (
       receipt.threadId !== threadId || receipt.requestFingerprint !== expected ||
       (!draft && receipt.operationKind !== "conversation_rename")
@@ -1189,7 +1176,7 @@ export class ConversationOperationRepository {
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly expectedSettingsRevision?: number;
-      readonly operation: PerformOperation["operation"];
+      readonly operation: ThreadPerformAction;
       readonly now: number;
     },
   ): BackendActionOperationRecord {

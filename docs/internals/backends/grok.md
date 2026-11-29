@@ -200,9 +200,9 @@ Sedes retains its normalized application title (up to 240 UTF-16 code
 units). Grok's native title is a deterministic presentation projection: unsafe
 format controls are replaced, whitespace is collapsed, and the result is
 bounded to Grok's 100-Unicode-scalar limit. Reconciliation compares that exact
-projection while application persistence retains and revision-fences the full
-Sedes title. Native rename uses an independent correlated ACP request lane,
-so it remains available while a prompt request is running.
+projection. On acceptance, Sedes saves the full requested title. Native rename
+uses an independent correlated ACP request lane, so it remains available while a
+prompt request is running.
 
 Sedes can expose its CLI agent tools in Progressive or Individual mode only to
 an exact attached thread after runtime verification. Grok has no Native

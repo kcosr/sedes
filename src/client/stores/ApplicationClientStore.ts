@@ -568,15 +568,8 @@ export class ApplicationClientStore {
     await this.api.deleteTask(taskId);
   }
 
-  /**
-   * The shared title editor captures the revision when editing starts and
-   * reuses the submitted title, revision and mutation ID to check its outcome.
-   */
-  renameThread(threadId: string, title: string, expectedThreadRevision: number, mutationId: string) {
-    return this.api.operateThread(threadId, {
-      kind: "perform", mutationId, expectedThreadRevision,
-      operation: { action: "rename", title },
-    });
+  renameThread(threadId: string, title: string, mutationId: string) {
+    return this.api.operateThread(threadId, { kind: "rename", mutationId, title });
   }
 
   createThreadGroup(

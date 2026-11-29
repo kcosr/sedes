@@ -365,7 +365,7 @@ function renderSidebar(
     setSearch: vi.fn(),
     mutateInventory: vi.fn().mockResolvedValue(undefined),
     setThreadPinned: vi.fn().mockResolvedValue(undefined),
-    renameThread: vi.fn(async (_id, _title, _revision, operationId) => ({ status: "accepted", operationId })),
+    renameThread: vi.fn(async (_id, _title, operationId) => ({ status: "accepted", operationId })),
     renameThreadGroup: vi.fn().mockResolvedValue(undefined),
     deleteThreadGroup: vi.fn().mockResolvedValue(undefined),
     archiveThreads: vi.fn(async (id) => [id]),
@@ -4454,7 +4454,7 @@ describe("InventorySidebar view modes", () => {
     expect(screen.queryByTestId("thread-context-menu")).toBeNull();
     await user.clear(input);
     await user.type(input, "Sharper title{Enter}");
-    expect(store.renameThread).toHaveBeenCalledWith(thread.id, "Sharper title", thread.threadRevision, expect.any(String));
+    expect(store.renameThread).toHaveBeenCalledWith(thread.id, "Sharper title", expect.any(String));
     await waitFor(() =>
       expect(screen.queryByTestId("thread-row-rename")).toBeNull(),
     );

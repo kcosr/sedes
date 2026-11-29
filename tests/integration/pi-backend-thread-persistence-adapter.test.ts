@@ -200,11 +200,33 @@ function createPrepared(
 }
 
 describe("Pi backend thread persistence adapter", () => {
+  it("applies an accepted rename to its exact bound thread after newer activity", () => {
+    const target = fixture();
+    const thread = target.bindings.createUnboundThread(target.scope, {
+      workspaceId: target.workspaceId, connectionProfileId: target.connection.id, title: "Original title", now: 300,
+    });
+    const actions = new PiThreadActionPersistence(target.pi, target.preferences, target.connection.backendInstanceId);
+    const inventory = new InventoryRepository(target.database);
+    target.bindings.bindDiscoveredConversation(target.scope, thread.id, { backendConversationId: "pi-native-session", now: 310 });
+    const input = {
+      mutationId: "rename", expectedThreadRevision: inventory.getThread(target.scope, thread.id).thread.revision,
+      operation: { action: "rename", title: "My Pi work" }, settingsGuard: { kind: "proven_applied" }, now: 330,
+    } as const;
+    inventory.markDiscoveredAvailable(target.scope, thread.id, { updatedAt: 320, now: 320 });
+    const otherBackend = new PiThreadActionPersistence(target.pi, target.preferences, "another-instance");
+    expect(() => otherBackend.persistAccepted(target.scope, thread.id, input)).toThrow();
+    actions.persistAccepted(target.scope, thread.id, input);
+    expect(inventory.getThread(target.scope, thread.id).thread).toMatchObject({
+      title: "My Pi work", revision: input.expectedThreadRevision + 2, lastActivityAt: 320,
+    });
+  });
+
   it("declares provider-feature mutations quiet-thread even though Pi advertises none", () => {
     const target = fixture();
     const persistence = new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     );
 
     expect(
@@ -749,6 +771,7 @@ describe("Pi backend thread persistence adapter", () => {
     new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     ).persistAccepted(target.scope, threadId, {
       mutationId: "save-model",
       expectedThreadRevision: 0,
@@ -796,6 +819,7 @@ describe("Pi backend thread persistence adapter", () => {
     new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     ).persistAccepted(target.scope, threadId, {
       mutationId: "change-model-clears-thinking",
       expectedThreadRevision: 0,
@@ -837,6 +861,7 @@ describe("Pi backend thread persistence adapter", () => {
     const persistence = new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     );
 
     // Staged model change clears the thinking axis (settings rev 0 → 1).
@@ -1034,6 +1059,7 @@ describe("Pi backend thread persistence adapter", () => {
     new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     ).persistAccepted(target.scope, threadId, {
       mutationId: "save-thinking",
       expectedThreadRevision: 0,
@@ -1073,6 +1099,7 @@ describe("Pi backend thread persistence adapter", () => {
     const persistence = new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     );
     const operation = {
       action: "set_setting" as const,
@@ -1191,6 +1218,7 @@ describe("Pi backend thread persistence adapter", () => {
     new PiThreadActionPersistence(
       target.pi,
       target.preferences,
+      target.connection.backendInstanceId,
     ).persistAccepted(target.scope, threadId, {
       mutationId: "select-clamped-model",
       expectedThreadRevision: 0,

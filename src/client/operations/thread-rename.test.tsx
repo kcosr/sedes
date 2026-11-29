@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NormalizedApplicationThreadSummary } from "../../shared/index.js";
 import { ApiError } from "../api/ApiClient.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
-import { ThreadRenameEditor, useThreadRename } from "./thread-rename.js";
+import { ThreadRenameEditor, ThreadRenameLocationContext, useThreadRename } from "./thread-rename.js";
 
 afterEach(cleanup);
 
@@ -27,7 +29,7 @@ const latest = {
 function fixture() {
   const renameThread = vi
     .fn<ApplicationClientStore["renameThread"]>()
-    .mockImplementation(async (_id, _title, _revision, mutationId) => ({
+    .mockImplementation(async (_id, _title, mutationId) => ({
       status: "accepted",
       operationId: mutationId,
     }));
@@ -67,6 +69,56 @@ function submit() {
 }
 
 describe("thread rename outcomes", () => {
+  it("opens the editor and its modal only in the initiating copy of a sidebar row", async () => {
+    const { store, renameThread } = fixture();
+    renameThread.mockRejectedValueOnce(new TypeError("Connection lost"));
+    render(<>
+      <ThreadRenameLocationContext.Provider value="desktop-sidebar"><Editor store={store} /></ThreadRenameLocationContext.Provider>
+      <ThreadRenameLocationContext.Provider value="drawer"><Editor store={store} /></ThreadRenameLocationContext.Provider>
+    </>);
+    fireEvent.click(screen.getAllByText("Rename sidebar")[1]!);
+    fireEvent.change(input(), { target: { value: "From the drawer" } });
+    submit();
+    const dialog = await screen.findByRole("dialog", { name: "Rename not confirmed" });
+    expect(screen.getAllByRole("dialog", { hidden: true })).toEqual([dialog]);
+    expect(dialog).toHaveAccessibleDescription("From the drawer");
+  });
+
+  it.each(["drawer", "workbench"] as const)(
+    "shows late feedback when the originating %s remounts and keeps explicit dismissal across another remount",
+    async (location) => {
+      const { store, renameThread } = fixture();
+      let loseReply!: (error: Error) => void;
+      renameThread.mockImplementationOnce(() => new Promise((_resolve, reject) => { loseReply = reject; }));
+      const editor = (thread: typeof initial) => (
+        <ThreadRenameLocationContext.Provider value={location}>
+          <Editor store={store} thread={thread} surface={location === "drawer" ? "row" : "header"} />
+        </ThreadRenameLocationContext.Provider>
+      );
+      const view = render(editor(initial));
+      fireEvent.click(screen.getByRole("button", { name: /Rename/ }));
+      fireEvent.change(input(), { target: { value: "Pending title" } });
+      fireEvent.blur(input());
+      view.unmount();
+      const otherThread = render(editor({ ...initial, id: "different" }));
+      await act(async () => loseReply(new TypeError("Connection lost")));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      otherThread.unmount();
+      const returned = render(editor(latest));
+      const dialog = await screen.findByRole("dialog", { name: "Rename not confirmed" });
+      expect(dialog).toHaveAccessibleDescription("Pending title");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+      returned.unmount();
+      render(editor(latest));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Rename/ }));
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Check rename status" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(renameThread.mock.calls).toHaveLength(2);
+      expect(renameThread.mock.calls[1]).toEqual(renameThread.mock.calls[0]);
+    },
+  );
+
   it.each(["recovery", "different operation", "lost reply"])(
     "submits quietly, coalesces Enter/blur and checks the same request after %s and remount",
     async (failure) => {
@@ -99,19 +151,16 @@ describe("thread rename outcomes", () => {
       expect(renameThread).toHaveBeenCalledExactlyOnceWith(
         initial.id,
         "Proposal",
-        2,
         expect.any(String),
       );
       view.unmount();
       settle();
       render(<Editor store={store} thread={latest} />);
       fireEvent.click(screen.getByText("Rename sidebar"));
-      const check = await screen.findByRole("button", {
-        name: "Check rename status",
-      });
-      expect(input()).toHaveValue("Proposal");
-      fireEvent.click(check);
-      await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+      const dialog = await screen.findByRole("dialog", { name: "Rename not confirmed" });
+      expect(dialog).toHaveAccessibleDescription("Proposal");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Check rename status" }));
+      await waitFor(() => expect(screen.getByText("Rename sidebar")).toBeVisible());
       expect(renameThread.mock.calls).toHaveLength(2);
       expect(renameThread.mock.calls[1]).toEqual(renameThread.mock.calls[0]);
     },
@@ -137,33 +186,31 @@ describe("thread rename outcomes", () => {
     fireEvent.click(screen.getByText("Rename sidebar"));
     fireEvent.change(input(), { target: { value: "My title" } });
     submit();
-    await screen.findByRole("alert");
-    fireEvent.keyDown(input(), { key: "Escape" });
+    const dialog = await screen.findByRole("dialog", { name: "Rename not confirmed" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.getByText("Rename sidebar")).toBeEnabled();
     expect(screen.queryByRole("textbox")).toBeNull();
     view.rerender(<Editor store={store} thread={latest} />);
     fireEvent.click(screen.getByText("Rename sidebar"));
-    expect(input()).toHaveValue("My title");
-    expect(input()).toHaveAttribute("readonly");
+    expect(screen.getByRole("dialog")).toHaveAccessibleDescription("My title");
     const check = screen.getByRole("button", { name: "Check rename status" });
     fireEvent.click(check);
     expect(check).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("Not confirmed");
     expect(screen.queryByRole("status")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     finishCheck();
     view.rerender(<Editor store={store} thread={latest} surface="header" />);
     fireEvent.click(screen.getByText("Rename header"));
     fireEvent.click(
       await screen.findByRole("button", { name: "Check rename status" }),
     );
-    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+    await waitFor(() => expect(screen.getByText("Rename header")).toBeVisible());
     const first = renameThread.mock.calls[0];
     expect(first).toEqual([
       initial.id,
       "My title",
-      initial.threadRevision,
       expect.any(String),
     ]);
     expect(renameThread.mock.calls).toEqual([first, first, first]);
@@ -172,32 +219,29 @@ describe("thread rename outcomes", () => {
     expect(input()).toHaveValue(latest.title.text);
   });
 
-  it("requires an explicit new edit after a rejection and submits against the displayed current revision", async () => {
+  it("opens the rejected proposal for editing and sends the new attempt with a fresh ID", async () => {
     const { store, renameThread } = fixture();
     renameThread.mockRejectedValueOnce(
-      new ApiError(409, "conflict", "Title changed.", false),
+      new ApiError(400, "invalid_request", "Title rejected.", false),
     );
     const view = render(<Editor store={store} />);
     fireEvent.click(screen.getByText("Rename sidebar"));
     fireEvent.change(input(), { target: { value: "Proposal" } });
     view.rerender(<Editor store={store} thread={latest} />);
     submit();
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Current title: Concurrent title",
-    );
+    const dialog = await screen.findByRole("dialog", { name: "Could not rename thread" });
+    expect(dialog).toHaveAccessibleDescription("Proposal");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Title rejected.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Edit again" }));
     expect(input()).toHaveValue("Proposal");
-    expect(input()).toHaveAttribute("readonly");
-    fireEvent.click(screen.getByRole("button", { name: "Edit again" }));
     expect(input()).not.toHaveAttribute("readonly");
     submit();
     await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
-    expect(renameThread.mock.calls.map((call) => call.slice(0, 3))).toEqual([
-      [initial.id, "Proposal", 2],
-      [initial.id, "Proposal", 9],
+    expect(renameThread.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      [initial.id, "Proposal"],
+      [initial.id, "Proposal"],
     ]);
-    expect(renameThread.mock.calls[1]![3]).not.toBe(
-      renameThread.mock.calls[0]![3],
-    );
+    expect(renameThread.mock.calls[1]![2]).not.toBe(renameThread.mock.calls[0]![2]);
   });
 
   it("isolates an unresolved title from a second connection with the same thread id", async () => {

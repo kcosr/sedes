@@ -113,9 +113,9 @@ describe("Antigravity persistence", () => {
       agentToolPolicies: threadAgentToolPolicyRepository(database), actionPersistence: new Map([["ag", action]]),
       publishThreadSnapshot: vi.fn(async () => {}), now: () => 250,
     });
-    const request = { kind: "perform" as const, mutationId: randomUUID(), expectedThreadRevision: settings.target(scope, thread.id).revision,
-      operation: { action: "rename" as const, title: "Local name" } };
-    return { database, scope, thread, workspace, settings, inventory, gateway, operations, action, persist, persistImplementation, prepare, acquire, request };
+    const revision = settings.target(scope, thread.id).revision;
+    const request = { kind: "rename" as const, mutationId: randomUUID(), title: "Local name" };
+    return { database, scope, thread, workspace, settings, inventory, gateway, operations, action, persist, persistImplementation, prepare, acquire, revision, request };
   }
 
   it.each(["archive retry", "ordinary open and restart", "busy then ordinary open"] as const)("settles a detached native host prompt in SQLite before its ACK and recovers a lost ACK reply through %s", async recovery => {
@@ -400,10 +400,10 @@ describe("Antigravity persistence", () => {
       await expect(f.gateway.mutate(f.scope, f.thread.id, f.request)).resolves.toEqual(result);
       await expect(f.gateway.mutate(f.scope, f.thread.id, f.request)).resolves.toEqual(result);
       await expect(f.gateway.mutate(f.scope, f.thread.id, { ...f.request,
-        operation: { action: "rename", title: "Changed replay" } })).rejects.toMatchObject({ code: "conflict" });
+        title: "Changed replay" })).rejects.toMatchObject({ code: "conflict" });
       expect(f.persist).toHaveBeenCalledOnce();
       expect(f.acquire).not.toHaveBeenCalled();
-      expect(f.inventory.getThread(f.scope, f.thread.id).thread).toMatchObject({ title: "Local name", revision: f.request.expectedThreadRevision + 1 });
+      expect(f.inventory.getThread(f.scope, f.thread.id).thread).toMatchObject({ title: "Local name", revision: f.revision + 1 });
       expect(f.settings.hasLocalTitleOverride(f.scope, f.thread.id)).toBe(true);
       expect(f.operations.findBackendAction(f.scope, f.request.mutationId)?.state).toBe("accepted");
     } finally { f.database.close(); }
@@ -414,14 +414,14 @@ describe("Antigravity persistence", () => {
     try {
       f.persist.mockImplementationOnce((...args) => { f.persistImplementation(...args); throw new Error("Failure after title writes"); });
       await expect(f.gateway.mutate(f.scope, f.thread.id, f.request)).rejects.toThrow("Failure after title writes");
-      expect(f.inventory.getThread(f.scope, f.thread.id).thread).toMatchObject({ title: "Original", revision: f.request.expectedThreadRevision });
+      expect(f.inventory.getThread(f.scope, f.thread.id).thread).toMatchObject({ title: "Original", revision: f.revision });
       expect(f.settings.hasLocalTitleOverride(f.scope, f.thread.id)).toBe(false);
       expect(f.operations.findBackendAction(f.scope, f.request.mutationId)).toBeUndefined();
       expect(f.acquire).not.toHaveBeenCalled();
     } finally { f.database.close(); }
   });
 
-  it.each([false, true])("owns a revision-fenced local title for an unbound or bound thread (bound=%s)", (bound) => {
+  it.each([false, true])("preserves a local title after unrelated activity (bound=%s)", (bound) => {
     const { database, scope } = savedAgentDatabase();
     try {
       const connection = antigravityConnection({ database, scope });
@@ -443,7 +443,7 @@ describe("Antigravity persistence", () => {
       const action = new AntigravityActionPersistence(settings, scope, "ag", policy);
       const originalSettings = settings.get(scope, thread.id);
       const revision = settings.target(scope, thread.id).revision;
-      const input = { expectedThreadRevision: revision, title: "My local title", now: 250 };
+      const input = { title: "My local title", now: 250 };
       expect(persistence.preservesLocalTitle(scope, thread.id)).toBe(false);
       expect(() => action.persistLocalRename({ ...scope, principalId: randomUUID() }, thread.id, input)).toThrow();
       expect(() => action.persistLocalRename({ ...scope, tenantId: randomUUID() }, thread.id, input)).toThrow();
@@ -452,17 +452,16 @@ describe("Antigravity persistence", () => {
       expect(persistence.preservesLocalTitle(scope, thread.id)).toBe(false);
       const generation = database.prepare("SELECT inventory_generation AS generation FROM principal_generations WHERE tenant_id = ? AND principal_id = ?");
       const before = generation.get(scope.tenantId, scope.principalId) as { generation: number };
+      database.prepare("UPDATE application_threads SET revision = revision + 1 WHERE id = ?").run(thread.id);
       action.persistLocalRename(scope, thread.id, input);
-      expect(inventory.getThread(scope, thread.id).thread).toMatchObject({ title: "My local title", revision: revision + 1 });
+      expect(inventory.getThread(scope, thread.id).thread).toMatchObject({ title: "My local title", revision: revision + 2 });
       expect(generation.get(scope.tenantId, scope.principalId)).toEqual({ generation: before.generation + 1 });
       expect(settings.get(scope, thread.id)).toEqual(originalSettings);
       expect(persistence.preservesLocalTitle(scope, thread.id)).toBe(true);
-      expect(() => action.persistLocalRename(scope, thread.id, input)).toThrow(/changed/);
       expect(() => persistence.preservesLocalTitle({ ...scope, principalId: randomUUID() }, thread.id)).toThrow();
       database.prepare("DELETE FROM antigravity_thread_settings WHERE application_thread_id = ?").run(thread.id);
-      expect(() => action.persistLocalRename(scope, thread.id, { ...input, expectedThreadRevision: revision + 1,
-        title: "Must roll back" })).toThrow(/not found/);
-      expect(inventory.getThread(scope, thread.id).thread).toMatchObject({ title: "My local title", revision: revision + 1 });
+      expect(() => action.persistLocalRename(scope, thread.id, { ...input, title: "Must roll back" })).toThrow(/not found/);
+      expect(inventory.getThread(scope, thread.id).thread).toMatchObject({ title: "My local title", revision: revision + 2 });
       expect(generation.get(scope.tenantId, scope.principalId)).toEqual({ generation: before.generation + 1 });
       expect(database.pragma("foreign_key_check")).toEqual([]);
     } finally { database.close(); }

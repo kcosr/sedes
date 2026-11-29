@@ -604,8 +604,8 @@ function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-export function draftRenameFingerprint(threadId: string, title: string, expectedRevision: number): string {
-  return fingerprint(["rename_thread", threadId, title, expectedRevision]);
+export function threadRenameFingerprint(threadId: string, title: string): string {
+  return fingerprint(["rename_thread", threadId, title]);
 }
 
 // Stable hash inputs preserve receipts committed before the inventory rename.
@@ -2984,13 +2984,12 @@ export class InventoryRepository {
     threadId: string,
     input: {
       readonly title: string;
-      readonly expectedRevision: number;
       readonly mutationId: string;
       readonly now: number;
     },
-  ): InventoryThreadAggregate {
-    const requestFingerprint = draftRenameFingerprint(threadId, input.title, input.expectedRevision);
-    return this.database.transaction(() => {
+  ): void {
+    const requestFingerprint = threadRenameFingerprint(threadId, input.title);
+    this.database.transaction(() => {
       const receipt = this.#receipt(scope, input.mutationId);
       if (receipt) {
         this.#assertReceipt(
@@ -2999,14 +2998,14 @@ export class InventoryRepository {
           "rename_thread",
           requestFingerprint,
         );
-        return this.getThread(scope, threadId);
+        return;
       }
       const changed = prepareCached(this.database,
           `
             UPDATE application_threads
             SET title = ?, revision = revision + 1, updated_at = ?
             WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
-              AND revision = ?
+              AND backing_state = 'unbound'
           `,
         )
         .run(
@@ -3015,12 +3014,11 @@ export class InventoryRepository {
           scope.tenantId,
           scope.principalId,
           threadId,
-          input.expectedRevision,
         );
       if (changed.changes !== 1) {
         throw new DomainError(
-          "conflict",
-          "The thread changed in another client.",
+          "invalid_transition",
+          "The thread can no longer be renamed as a draft.",
         );
       }
       this.#insertReceipt(
@@ -3033,7 +3031,6 @@ export class InventoryRepository {
         input.now,
       );
       this.#bumpGeneration(scope);
-      return this.getThread(scope, threadId);
     })();
   }
 

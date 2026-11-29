@@ -336,11 +336,18 @@ The regular chat and command tools continue to use the snapshot.
 
 ### Rename a thread
 
-Choose **Rename** from the thread menu, or use the editable title in the header.
-Enter a non-empty title and save. Before first send, this changes only the
-unbound Sedes draft title. After binding, rename is available only when the
-backend supports its native rename operation; Sedes updates the provider and
-the Sedes title together. Renaming never creates a thread or changes history.
+You can rename a thread while a turn is running. Select its title in the header,
+or choose **Rename** from its sidebar menu. Enter the new title, then press
+Enter or tap away to save.
+
+If the save fails, choose **Edit again** in the dialog to return to your
+proposed title. If Sedes cannot confirm the save, choose **Check rename
+status**. You can also **Dismiss** the dialog and reopen **Rename** to check
+the same request later.
+
+Before the first send, the name is saved on the Sedes draft. For a bound
+thread with native rename support, Sedes saves the title after the backend
+accepts it. Antigravity keeps the name in Sedes.
 
 Claude threads use Claude’s suggested title until you rename them in Sedes.
 Sedes then keeps that name through restarts and workspace refreshes, even

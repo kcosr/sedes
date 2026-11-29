@@ -209,7 +209,7 @@ function makeStore(): ApplicationClientStore & {
       resetBlockers: [{ kind: "queued_input", count: 1 }],
       affectedThreadIds: ["11111111-1111-4111-8111-111111111111"],
     }),
-    renameThread: vi.fn(async (_id, _title, _revision, operationId) => ({ status: "accepted", operationId })),
+    renameThread: vi.fn(async (_id, _title, operationId) => ({ status: "accepted", operationId })),
     updateLineagePlacement: vi.fn().mockResolvedValue(undefined),
   } as unknown as ApplicationClientStore & {
     getSnapshot: ReturnType<typeof vi.fn>;
@@ -2511,7 +2511,7 @@ describe("sidebar row rename (context menu)", () => {
     const { store, input, thread } = await startRename();
     await userEvent.clear(input);
     await userEvent.type(input, "Sharper title{Enter}");
-    expect(store.renameThread).toHaveBeenCalledWith(thread.id, "Sharper title", thread.threadRevision, expect.any(String));
+    expect(store.renameThread).toHaveBeenCalledWith(thread.id, "Sharper title", expect.any(String));
     await waitFor(() =>
       expect(screen.queryByTestId("thread-row-rename")).toBeNull(),
     );
@@ -2560,18 +2560,19 @@ describe("sidebar row rename (context menu)", () => {
     elsewhere.remove();
   });
 
-  it("retains the proposal and shows the current title when the rename fails", async () => {
+  it("shows a rejected rename in a modal and returns focus to the proposal for editing", async () => {
     const { store, input } = await startRename();
     store.renameThread.mockRejectedValueOnce(
-      new ApiError(409, "conflict", "The thread could not be renamed.", false),
+      new ApiError(400, "invalid_request", "The thread could not be renamed.", false),
     );
     await userEvent.clear(input);
     await userEvent.type(input, "Rejected title{Enter}");
-    await waitFor(() => expect(input).toHaveAttribute("readonly"));
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "The thread could not be renamed.",
-    );
-    expect(screen.getByRole("alert")).toHaveTextContent("Current title: Review backend contract");
+    const dialog = await screen.findByRole("dialog", { name: "Could not rename thread" });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("The thread could not be renamed.");
+    expect(dialog).toHaveAccessibleDescription("Rejected title");
+    expect(input.closest('[data-testid="thread-row"]')).not.toContainElement(dialog);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Edit again" }));
+    await waitFor(() => expect(input).toHaveFocus());
     expect(input).toHaveValue("Rejected title");
   });
 });

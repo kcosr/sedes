@@ -1,3 +1,4 @@
+import { threadRenameFingerprintMigration } from "./migrations/186-thread-rename-fingerprint.js";
 import { codexReceiptApplicationOperationIndexMigration } from "./migrations/185-codex-receipt-application-operation-index.js";
 import { threadPlaybackMigration } from "./migrations/184-thread-playback.js";
 import { notificationThreadRoutingMigration } from "./migrations/182-notification-thread-routing.js";
@@ -384,6 +385,7 @@ export const backendNormalizedMigrations = [
   notificationInputOriginMigration,
   threadPlaybackMigration,
   codexReceiptApplicationOperationIndexMigration,
+  threadRenameFingerprintMigration,
 ] as const;
 
 export type DatabaseMigration = {

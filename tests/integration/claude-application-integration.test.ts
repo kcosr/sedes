@@ -585,7 +585,7 @@ describe("Claude production application integration", () => {
 
   it.each(["draft", "bound", "lost_reply"] as const)("preserves the original %s rename through receipt checks and rediscovery", async (whenRenamed) => {
     const sdk = new FakeClaudeSdk();
-    sdk.deferResult = whenRenamed === "lost_reply";
+    sdk.deferResult = whenRenamed !== "draft";
     const app = await createApplication(sdk);
     const { scope, database, workspace, connection, inventory, bindings, lifecycle } = app;
     const actorTargets = new DatabaseActorTargetResolver(app.targets);
@@ -610,10 +610,8 @@ describe("Claude production application integration", () => {
       const readThread = () => inventory.getThread(scope, draft.applicationThreadId).thread;
       const manualTitle = "My Sedes title";
       const draftRenameId = crypto.randomUUID();
-      const draftRevision = readThread().revision;
-      const rename = (expectedThreadRevision: number, mutationId = crypto.randomUUID(), title = manualTitle) => gateway.mutate(scope, draft.applicationThreadId, {
-        kind: "perform", mutationId, expectedThreadRevision,
-        operation: { action: "rename", title },
+      const rename = (mutationId = crypto.randomUUID(), title = manualTitle) => gateway.mutate(scope, draft.applicationThreadId, {
+        kind: "rename", mutationId, title,
       });
       // The pinned SDK can return the generated name in customTitle when the
       // explicit rename is outside its transcript metadata read windows.
@@ -635,7 +633,7 @@ describe("Claude production application integration", () => {
         discovery.discoverWorkspace(scope, workspace.id, policy, new AbortController().signal);
 
       if (whenRenamed === "draft") {
-        await expect(rename(draftRevision, draftRenameId)).resolves.toMatchObject({ status: "accepted" });
+        await expect(rename(draftRenameId)).resolves.toMatchObject({ status: "accepted" });
         expect(readThread()).toMatchObject({ title: manualTitle, backingState: "unbound" });
         expect(sdk.renameSession).not.toHaveBeenCalled();
       }
@@ -646,14 +644,12 @@ describe("Claude production application integration", () => {
 
       if (whenRenamed === "draft") {
         const before = readThread();
-        await expect(rename(draftRevision, draftRenameId)).resolves.toEqual({ status: "accepted", operationId: draftRenameId });
-        await expect(rename(draftRevision, draftRenameId, "Collision")).rejects.toMatchObject({ code: "conflict" });
-        await expect(rename(before.revision, draftRenameId)).rejects.toMatchObject({ code: "conflict" });
+        await expect(rename(draftRenameId)).resolves.toEqual({ status: "accepted", operationId: draftRenameId });
+        await expect(rename(draftRenameId, "Collision")).rejects.toMatchObject({ code: "conflict" });
         expect(readThread()).toEqual(before);
         expect(sdk.renameSession).not.toHaveBeenCalled();
       }
       if (whenRenamed === "lost_reply") {
-        const revision = readThread().revision;
         const mutationId = crypto.randomUUID();
         await vi.waitFor(() => expect(sdk.finishTurn).toBeDefined());
         let nativeTitle = "Original Claude title";
@@ -664,10 +660,11 @@ describe("Claude production application integration", () => {
           nativeTitle = manualTitle;
           throw new Error("Claude rename response lost");
         });
-        const check = () => rename(revision, mutationId);
+        const check = () => rename(mutationId);
         const uncertain = { status: "recovery_required", retryable: true };
         await expect(check()).resolves.toEqual(uncertain);
         expect(nativeTitle).toBe(manualTitle);
+        await expect(rename(crypto.randomUUID(), "Another rename")).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
         nativeTitle = "Edited in Claude";
         await expect(check()).resolves.toEqual(uncertain);
         await expect(check()).resolves.toEqual(uncertain);
@@ -679,12 +676,25 @@ describe("Claude production application integration", () => {
         sdk.finishTurn!();
       }
       if (whenRenamed === "bound") {
-        await expect(rename(readThread().revision - 1)).rejects.toMatchObject({ code: "conflict" });
-        await expect(scan(startupScan)).resolves.toMatchObject({ completion: "complete", conversationsSeen: 1 });
-        expect(readThread().title).toBe(generatedTitle);
-        await expect(rename(readThread().revision)).resolves.toMatchObject({ status: "accepted" });
-        expect(sdk.renameSession).toHaveBeenCalledExactlyOnceWith(SESSION_ID, manualTitle,
+        await vi.waitFor(() => expect(sdk.finishTurn).toBeDefined());
+        const before = readThread();
+        // Discovery can advance the database revision while the SDK rename is in flight.
+        sdk.renameSession.mockImplementationOnce(async () => {
+          inventory.markDiscoveredAvailable(scope, draft.applicationThreadId, { updatedAt: lastModified, now: lastModified });
+          expect(readThread().revision).toBeGreaterThan(before.revision);
+          expect(readThread().title).toBe(before.title);
+        });
+        const firstId = crypto.randomUUID();
+        const firstTitle = "First Sedes title";
+        await expect(rename(firstId, firstTitle)).resolves.toEqual({ status: "accepted", operationId: firstId });
+        expect(readThread().title).toBe(firstTitle);
+        await expect(rename()).resolves.toMatchObject({ status: "accepted" });
+        await expect(rename(firstId, firstTitle)).resolves.toEqual({ status: "accepted", operationId: firstId });
+        expect(readThread().title).toBe(manualTitle);
+        expect(sdk.renameSession).toHaveBeenCalledTimes(2);
+        expect(sdk.renameSession).toHaveBeenLastCalledWith(SESSION_ID, manualTitle,
           { dir: workspace.canonicalPath }, expect.any(Object));
+        sdk.finishTurn!();
       }
 
       for (const policy of [startupScan, EXHAUSTIVE_DISCOVERY_SCAN]) {

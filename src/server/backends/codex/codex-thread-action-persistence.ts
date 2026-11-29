@@ -5,11 +5,11 @@ import type { ProviderFeatureMutationResult } from "../../conversations/thread-m
 import { boundValue } from "../../conversations/payload-policy.js";
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { ThreadApplicationOperation } from "../../../shared/protocol/api.js";
 import type {
   BackendActionSettingsGuard,
   ProviderFeatureMutationActor,
   ThreadActionPersistenceProvider,
+  ThreadPerformAction,
 } from "../../conversations/thread-mutation-gateway.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
@@ -52,11 +52,6 @@ import {
   type ProviderFeatureConcurrency,
 } from "../../provider-features/contracts.js";
 import type { CompiledBackendModelPolicy } from "../model-policy.js";
-
-type PerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->["operation"];
 
 type FeatureInput = Parameters<NonNullable<ThreadActionPersistenceProvider["performProviderFeature"]>>[2];
 
@@ -148,7 +143,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
   async afterPersistAccepted(
     scope: RequestScope,
     applicationThreadId: string,
-    operation: PerformOperation,
+    operation: ThreadPerformAction,
   ): Promise<void> {
     if (operation.action !== "set_setting") return;
     const desired = this.#settings.find(scope, applicationThreadId)?.desired;
@@ -191,12 +186,12 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
       (operation.feature.featureId === CODEX_TUI_FEATURE_REF.featureId && operation.feature.schemaVersion === CODEX_TUI_FEATURE_REF.schemaVersion);
   }
 
-  isLocalOperation(operation: PerformOperation): boolean {
+  isLocalOperation(operation: ThreadPerformAction): boolean {
     return operation.action === "set_setting";
   }
 
   driverAction(
-    operation: PerformOperation,
+    operation: ThreadPerformAction,
     applicationOperationId: string,
   ): RegisteredBackendActionInput {
     if (operation.action === "rename" || operation.action === "compact") {
@@ -212,7 +207,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: PerformOperation;
+      readonly operation: ThreadPerformAction;
       readonly now: number;
     },
   ): void {
@@ -252,10 +247,9 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
         .prepare(
           `
             UPDATE application_threads
-            SET title = ?, revision = revision + 1, updated_at = ?
+            SET title = ?, revision = revision + 1, updated_at = max(updated_at, ?)
             WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
               AND backend_instance_id = ? AND backing_state = 'bound'
-              AND revision = ?
           `,
         )
         .run(
@@ -265,7 +259,6 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
           scope.principalId,
           applicationThreadId,
           this.#backendInstanceId,
-          input.expectedThreadRevision,
         );
       if (changed.changes !== 1) {
         throw new DomainError(
@@ -529,7 +522,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
       readonly now: number;
@@ -651,7 +644,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
       readonly now: number;
@@ -805,7 +798,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
     },
@@ -854,7 +847,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "set_setting" }
       >;
       readonly now: number;

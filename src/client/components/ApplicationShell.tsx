@@ -28,6 +28,7 @@ import {
   sidebarWidthMin,
 } from "../app/sidebar-width";
 import { InventorySidebar } from "./InventorySidebar";
+import { ThreadRenameLocationContext } from "../operations/thread-rename.js";
 import { installAndroidBackButton } from "../app/android-back.js";
 import { installSidebarSearchShortcut } from "../app/sidebar-search-shortcut.js";
 import { isAndroidClient } from "../app/client-platform.js";
@@ -459,7 +460,9 @@ function ApplicationShellContent({
           inert={settingsActive}
           aria-hidden={settingsActive || undefined}
         >
-          {sidebar(true)}
+          <ThreadRenameLocationContext.Provider value={mobileLayout || sidebarCollapsed || settingsActive ? null : "desktop-sidebar"}>
+            {sidebar(true)}
+          </ThreadRenameLocationContext.Provider>
         </div>
         {settingsNavVisible ? (
           <SettingsNav
@@ -522,7 +525,9 @@ function ApplicationShellContent({
               <DialogPrimitive.Title className="sr-only">
                 Thread navigation
               </DialogPrimitive.Title>
-              {sidebar(false)}
+              <ThreadRenameLocationContext.Provider value={drawerOpen ? "drawer" : null}>
+                {sidebar(false)}
+              </ThreadRenameLocationContext.Provider>
             </DialogPrimitive.Content>
           </DialogPrimitive.Portal>
         </DialogPrimitive.Root>

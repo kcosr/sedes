@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { ThreadApplicationOperation } from "../../../shared/protocol/api.js";
 import type { ProviderFeatureRef } from "../../../shared/protocol/provider-feature.js";
 import type {
   BackendActionSettingsGuard,
   ProviderFeatureMutationActor,
   ThreadActionPersistenceProvider,
+  ThreadPerformAction,
 } from "../../conversations/thread-mutation-gateway.js";
 import { DomainError } from "../../domain/errors.js";
 import { ProviderFeatureMutationRepository } from "../../db/repositories/provider-feature-mutation-repository.js";
@@ -27,11 +27,6 @@ import {
 } from "./claude-permissions-feature.js";
 import type { ClaudeThreadRepository } from "./claude-thread-repository.js";
 import type { CompiledBackendModelPolicy } from "../model-policy.js";
-
-type PerformOperation = Extract<
-  ThreadApplicationOperation,
-  { readonly kind: "perform" }
->["operation"];
 
 export class ClaudeThreadActionPersistence implements ThreadActionPersistenceProvider {
   async afterInterruptAccepted(
@@ -62,7 +57,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
     this.#featureMutations = new ProviderFeatureMutationRepository(database);
   }
 
-  isLocalOperation(operation: PerformOperation): boolean {
+  isLocalOperation(operation: ThreadPerformAction): boolean {
     return (
       operation.action === "set_setting" &&
       (operation.settingId === "model" ||
@@ -71,7 +66,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
   }
 
   driverAction(
-    operation: PerformOperation,
+    operation: ThreadPerformAction,
     applicationOperationId: string,
   ): RegisteredBackendActionInput {
     if (operation.action === "rename" || operation.action === "compact") {
@@ -87,7 +82,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: PerformOperation;
+      readonly operation: ThreadPerformAction;
       readonly now: number;
     },
   ): void {
@@ -109,10 +104,9 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
         .prepare(
           `
             UPDATE application_threads
-            SET title = ?, revision = revision + 1, updated_at = ?
+            SET title = ?, revision = revision + 1, updated_at = max(updated_at, ?)
             WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
               AND backend_instance_id = ? AND backing_state = 'bound'
-              AND revision = ?
           `,
         )
         .run(
@@ -122,7 +116,6 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
           scope.principalId,
           applicationThreadId,
           this.backendInstanceId,
-          input.expectedThreadRevision,
         );
       if (changed.changes !== 1) throw threadChanged();
       const settings = this.database.prepare(`
@@ -167,7 +160,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
       readonly now: number;
@@ -303,7 +296,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
       readonly mutationId: string;
       readonly expectedThreadRevision: number;
       readonly operation: Extract<
-        PerformOperation,
+        ThreadPerformAction,
         { readonly action: "perform_provider_feature" }
       >;
     },
@@ -343,7 +336,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
     input: {
       readonly expectedThreadRevision: number;
       readonly settingsGuard: BackendActionSettingsGuard;
-      readonly operation: Extract<PerformOperation, { action: "set_setting" }>;
+      readonly operation: Extract<ThreadPerformAction, { action: "set_setting" }>;
       readonly now: number;
     },
   ): void {

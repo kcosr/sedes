@@ -2577,14 +2577,17 @@ the exact native identity is durably associated with the creating thread and
 before first input. A response proves acceptance; a proved-unsent request may
 be attempted later; a sent request with a lost response remains unresolved and
 must be reconciled from authoritative native title metadata before any retry.
-When the reply to Rename is lost, retain the original mutation ID, title and
-revision. A different current native title is ambiguous after an external edit.
+Client protocol 195 submits Rename with the thread ID in the route and the
+mutation ID and new title in the request. The thread mailbox orders fresh
+renames. When a reply is lost, check the original mutation ID and title.
+A different current native title is ambiguous after an external edit.
 Only definitive evidence that the original write never applied permits another
-native dispatch. Check a completed receipt before validating current revision or
-binding, including a local draft that became bound after the rename.
-Persist the application title only after provider acceptance is proved and
-fence that write by the expected application-thread revision. Native titles,
-operation caches, and reconciliation reads remain bound to the exact tenant,
+native dispatch. Check a completed receipt before validating the current binding,
+including a local draft that became bound after the rename. Persist the title
+and advance the thread revision once provider acceptance is proved. Unrelated
+revision changes during editing, dispatch or recovery must allow the rename
+to finish. Native titles, operation caches, and reconciliation reads remain bound
+to the exact tenant,
 principal, backend, target, environment, workspace, and conversation. Do not
 project provider rename payloads or native identifiers into browser contracts.
 When the provider title bound is narrower than the normalized application
@@ -2595,7 +2598,7 @@ accepts fewer characters.
 
 Application-owned rename is an explicit action-persistence capability, separate
 from a native backend rename action. Validate the normalized title and exact
-scope, target and thread revision; atomically persist the title, its discovery
+scope, target and backing state. Atomically persist the title, its discovery
 override marker and accepted operation receipt. Replay the same receipt without
 provider calls, and reject mutation-ID collisions. Rediscovery must preserve a
 local override while continuing to update availability and activity. Antigravity

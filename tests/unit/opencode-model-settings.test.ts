@@ -226,6 +226,16 @@ describe("OpenCode desired settings authority", () => {
     expect(settings.get(scope, "thread").desired?.variant).toBe("high");
     expect(() => database.transaction(() => saved.assertThreadConfigurationCapture({ transaction: ConversationCreationTransaction.fromActiveDatabase(database), scope, applicationThreadId: "thread", connection, capture }))()).toThrow();
   });
+  it("persists a bound rename after activity while compaction still checks the thread revision", () => {
+    const { database, actions } = fixture();
+    database.prepare("UPDATE application_threads SET backing_state='bound', revision=1 WHERE id='thread'").run();
+    const input = { mutationId: "rename", expectedThreadRevision: 0, settingsGuard: { kind: "proven_applied" }, now: 4 } as const;
+    expect(() => actions.persistAccepted(scope, "thread", { ...input, operation: { action: "compact" } })).toThrow();
+    actions.persistAccepted(scope, "thread", { ...input, operation: { action: "rename", title: "New title" } });
+    expect(database.prepare("SELECT title, revision FROM application_threads WHERE id='thread'").get())
+      .toEqual({ title: "New title", revision: 2 });
+    expect(database.prepare("SELECT inventory_generation FROM principal_generations").get()).toEqual({ inventory_generation: 1 });
+  });
   it("rejects wrong connection tokens and resets variant when selecting a model", () => {
     const { settings, actions } = fixture();
     settings.updateDesired(scope, "thread", { expectedRevision: 0, desired: { ...selection, variant: "low" }, now: 1 });

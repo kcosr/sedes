@@ -1,6 +1,6 @@
-import { threadTitleInputSchema, type ThreadApplicationOperation } from "../../../shared/protocol/api.js";
+import { threadTitleInputSchema } from "../../../shared/protocol/api.js";
 import { createHash } from "node:crypto";
-import type { ThreadActionPersistenceProvider } from "../../conversations/thread-mutation-gateway.js";
+import type { ThreadActionPersistenceProvider, ThreadPerformAction } from "../../conversations/thread-mutation-gateway.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY } from "../../provider-features/contracts.js";
@@ -12,11 +12,10 @@ import { compiledProviderFeatureRegistry } from "../../provider-features/compile
 import { ANTIGRAVITY_MODE_FEATURE_REF, antigravityModeForAction } from "./mode-feature.js";
 import { AntigravityModeCatalog } from "./mode-catalog.js";
 
-type Operation = Extract<ThreadApplicationOperation, { kind: "perform" }>["operation"];
 type ModeMutation = {
   readonly mutationId: string;
   readonly expectedThreadRevision: number;
-  readonly operation: Extract<Operation, { action: "perform_provider_feature" }>;
+  readonly operation: Extract<ThreadPerformAction, { action: "perform_provider_feature" }>;
 };
 
 export class AntigravityActionPersistence implements ThreadActionPersistenceProvider {
@@ -32,7 +31,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
   async afterPersistAccepted(): Promise<void> {}
   providerFeatureConcurrency() { return QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY; }
 
-  isLocalOperation(operation: Operation): boolean {
+  isLocalOperation(operation: ThreadPerformAction): boolean {
     return operation.action === "set_setting" && (operation.settingId === "model" || operation.settingId === "thinking_level");
   }
 
@@ -95,18 +94,18 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
   persistLocalRename(scope: RequestScope, applicationThreadId: string,
     input: Parameters<NonNullable<ThreadActionPersistenceProvider["persistLocalRename"]>>[2]): void {
     this.#assertScope(scope);
-    const { expectedThreadRevision, now } = input;
+    const { now } = input;
     const parsedTitle = threadTitleInputSchema.safeParse(input.title);
     if (!parsedTitle.success) throw unsupportedAction();
     const title = parsedTitle.data;
     this.settings.database.transaction(() => {
       const target = this.settings.target(scope, applicationThreadId);
-      if (target.backendInstanceId !== this.backendInstanceId || target.revision !== expectedThreadRevision ||
+      if (target.backendInstanceId !== this.backendInstanceId ||
           (target.backingState !== "unbound" && target.backingState !== "bound")) throw changed();
       const updated = this.settings.database.prepare(`
         UPDATE application_threads SET title = ?, revision = revision + 1, updated_at = max(updated_at, ?)
-        WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND backend_instance_id = ? AND revision = ?
-      `).run(title, now, scope.tenantId, scope.principalId, applicationThreadId, this.backendInstanceId, expectedThreadRevision);
+        WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND backend_instance_id = ?
+      `).run(title, now, scope.tenantId, scope.principalId, applicationThreadId, this.backendInstanceId);
       if (updated.changes !== 1) throw changed();
       this.settings.markLocalTitleOverride(scope, applicationThreadId, now);
       const generation = this.settings.database.prepare(`

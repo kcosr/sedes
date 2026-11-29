@@ -1519,10 +1519,9 @@ describe("ThreadMutationGateway Stop receipts", () => {
 
     await expect(
       subject.gateway.mutate(scope, "thread-1", {
-        kind: "perform",
+        kind: "rename",
         mutationId: "rename-after-stop",
-        expectedThreadRevision: 1,
-        operation: { action: "rename", title: "New title" },
+        title: "New title",
       }),
     ).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
   });
@@ -3683,8 +3682,7 @@ describe("ThreadMutationGateway interaction-response recovery", () => {
     expect(subject.respond).toHaveBeenCalledOnce();
     expect(subject.state()).toBe("accepted");
     expect(subject.operations.findUncertainThreadOperation()).toEqual(steer);
-    await expect(subject.gateway.mutate(scope, "thread-1", { kind: "perform", mutationId: "rename",
-      expectedThreadRevision: 1, operation: { action: "rename", title: "New title" } })).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+    await expect(subject.gateway.mutate(scope, "thread-1", { kind: "rename", mutationId: "rename", title: "New title" })).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
     expect(subject.respond).toHaveBeenCalledOnce();
   });
 
@@ -4160,6 +4158,7 @@ function backendActionFixture(input?: {
     outcome: "accepted" | "not_applied" | "unknown";
   }>;
 }) {
+  type Action = { action: "compact"; instructions?: string } | { action: "rename"; title: string };
   const database = {
     transaction<T>(operation: () => T) {
       return () => operation();
@@ -4171,10 +4170,10 @@ function backendActionFixture(input?: {
         threadId: string;
         mutationId: string;
         applicationOperationId: string;
-        operationKind: "conversation_compact";
-        action: "compact";
+        operationKind: "conversation_compact" | "conversation_rename";
+        action: Action["action"];
         expectedThreadRevision: number;
-        operation: { action: "compact"; instructions?: string };
+        operation: Action;
         state: "prepared" | "uncertain" | "accepted";
         createdAt: number;
       }
@@ -4183,7 +4182,7 @@ function backendActionFixture(input?: {
   const actor = {
     timeline: { runState: "idle" as const },
     backendCapabilities: vi.fn(async () => ({
-      actions: ["compact"],
+      actions: ["compact", "rename"],
     })),
     perform: vi.fn(
       input?.perform ??
@@ -4200,6 +4199,12 @@ function backendActionFixture(input?: {
   const operations = {
     database,
     expireInterrupts: vi.fn(() => []),
+    listPreparedDraftSteers: () => [],
+    listUncertainSteers: () => [],
+    listPendingMaterializationSteers: () => [],
+    listUncertainInterrupts: () => [],
+    listUncertainBackendActions: () => record?.state === "uncertain" ? [record] : [],
+    listUncertainInteractionResponses: () => [],
     isAcceptedRename: vi.fn(() => false),
     findUncertainThreadOperation: vi.fn(() =>
       record?.state === "uncertain"
@@ -4222,6 +4227,7 @@ function backendActionFixture(input?: {
         operation: {
           mutationId: string;
           expectedThreadRevision: number;
+          operation: Action;
           now: number;
         },
       ) => {
@@ -4229,13 +4235,10 @@ function backendActionFixture(input?: {
           threadId,
           mutationId: operation.mutationId,
           applicationOperationId: operation.mutationId,
-          operationKind: "conversation_compact",
-          action: "compact",
+          operationKind: operation.operation.action === "rename" ? "conversation_rename" : "conversation_compact",
+          action: operation.operation.action,
           expectedThreadRevision: operation.expectedThreadRevision,
-          operation: {
-            action: "compact",
-            instructions: "Keep the decisions.",
-          },
+          operation: operation.operation,
           state: "prepared",
           createdAt: operation.now,
         };
@@ -4296,7 +4299,7 @@ function backendActionFixture(input?: {
         "backend-1",
         {
           driverAction: (
-            operation: { action: "compact"; instructions?: string },
+            operation: Action,
             applicationOperationId: string,
           ) => ({ ...operation, applicationOperationId }),
           persistAccepted,
@@ -4959,10 +4962,9 @@ describe("ThreadMutationGateway backend-action receipts", () => {
 
     await expect(
       subject.gateway.mutate(scope, "thread-1", {
-        kind: "perform",
+        kind: "rename",
         mutationId: "unrelated-rename",
-        expectedThreadRevision: 4,
-        operation: { action: "rename", title: "Other" },
+        title: "Other",
       }),
     ).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
     await expect(
@@ -4974,6 +4976,37 @@ describe("ThreadMutationGateway backend-action receipts", () => {
     expect(perform).toHaveBeenCalledTimes(2);
     expect(subject.getRecord()?.state).toBe("accepted");
   });
+
+  it.each(["client retry", "startup recovery", "explicit recovery"] as const)(
+    "retries a proven-unapplied rename after unrelated activity through %s", async (entryPoint) => {
+      const perform = vi.fn<() => Promise<{ accepted: true }>>()
+        .mockRejectedValueOnce(new Error("response lost"))
+        .mockResolvedValue({ accepted: true });
+      const subject = backendActionFixture({ perform });
+      const rename = { kind: "rename" as const, mutationId: "rename-retry", title: "New title" };
+
+      await expect(subject.gateway.mutate(scope, "thread-1", rename)).resolves.toEqual({
+        status: "recovery_required", retryable: true,
+      });
+      subject.setAggregateRevision(5);
+      await expect(subject.gateway.mutate(scope, "thread-1", {
+        ...rename, mutationId: "later-rename", title: "Later",
+      })).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
+
+      if (entryPoint === "startup recovery") {
+        await subject.gateway.recoverUncertain(scope);
+      } else {
+        const result = entryPoint === "client retry"
+          ? await subject.gateway.mutate(scope, "thread-1", rename)
+          : await subject.gateway.recoverThread(scope, "thread-1");
+        expect(result).toEqual({ status: "accepted", operationId: rename.mutationId });
+      }
+      expect(subject.getRecord()?.state).toEqual("accepted");
+      expect(subject.actor.reconcileAction).toHaveBeenCalledOnce();
+      expect(perform).toHaveBeenCalledTimes(2);
+      expect(subject.persistAccepted).toHaveBeenCalledOnce();
+    },
+  );
 
   it("persists an uncertain action against the current aggregate revision after completion races ahead", async () => {
     const perform = vi

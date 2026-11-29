@@ -1,18 +1,18 @@
-import { useCallback, useId, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useId, useRef, useSyncExternalStore } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/index.js";
 import { ApiError } from "../api/ApiClient.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { Button } from "@client/components/ui/button";
+import {
+  Dialog, DialogAlert, DialogBody, DialogContent, DialogDescription,
+  DialogFooter, DialogHeader, DialogTitle,
+} from "@client/components/ui/dialog";
 
-type Thread = Pick<
-  NormalizedApplicationThreadSummary,
-  "id" | "title" | "threadRevision"
->;
+type Thread = Pick<NormalizedApplicationThreadSummary, "id" | "title">;
 type Phase = "editing" | "submitting" | "uncertain" | "rejected";
 interface Edit {
   readonly surface: string | null;
   readonly original: string;
-  readonly revision: number;
   readonly text: string;
   readonly phase: Phase;
   readonly mutationId?: string;
@@ -50,7 +50,6 @@ class ThreadRenames {
         : {
             surface,
             original: thread.title.text,
-            revision: thread.threadRevision,
             text: thread.title.text,
             phase: "editing",
           },
@@ -78,7 +77,6 @@ class ThreadRenames {
       this.set(thread.id, {
         surface: edit.surface,
         original: thread.title.text,
-        revision: thread.threadRevision,
         text: edit.text,
         phase: "editing",
       });
@@ -100,12 +98,7 @@ class ThreadRenames {
     const attempt: Edit = { ...edit, text, mutationId, phase: "submitting" };
     this.set(id, attempt);
     try {
-      const result = await this.store.renameThread(
-        id,
-        text,
-        edit.revision,
-        mutationId,
-      );
+      const result = await this.store.renameThread(id, text, mutationId);
       if (result.status === "accepted" && result.operationId === mutationId) {
         this.set(id);
         return;
@@ -139,11 +132,17 @@ class ThreadRenames {
 }
 
 const connections = new WeakMap<ApplicationClientStore, ThreadRenames>();
+// Only the visible sidebar can present its result, including after the drawer
+// or row remounts. The workbench has a single chat header per thread.
+export const ThreadRenameLocationContext = createContext<"workbench" | "desktop-sidebar" | "drawer" | null>("workbench");
+
 export function useThreadRename(
   store: ApplicationClientStore,
   thread: Thread,
-  surface: string,
+  position: string,
 ) {
+  const location = useContext(ThreadRenameLocationContext);
+  const surface = `${location}:${position}`;
   let operations = connections.get(store);
   if (!operations) {
     operations = new ThreadRenames(store);
@@ -157,8 +156,10 @@ export function useThreadRename(
   );
   const edit = useSyncExternalStore(subscribe, get);
   return {
-    edit: edit?.surface === surface ? edit : undefined,
-    begin: () => renames.begin(thread, surface),
+    edit: location !== null && edit?.surface === surface ? edit : undefined,
+    begin: () => {
+      if (location !== null) renames.begin(thread, surface);
+    },
     update: (text: string) => renames.update(thread.id, surface, text),
     submit: () => {
       void renames.submit(thread.id, surface);
@@ -168,7 +169,6 @@ export function useThreadRename(
     },
     dismiss: () => renames.dismiss(thread.id, surface),
     restart: () => renames.restart(thread, surface),
-    currentTitle: thread.title.text,
   };
 }
 
@@ -186,6 +186,7 @@ export function ThreadRenameEditor({
   readonly sidebar?: boolean;
 }) {
   const inputId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const edit = rename.edit!;
   // Keep existing feedback visible while checking an uncertain rename.
   const hasFeedback = edit.message !== undefined;
@@ -194,17 +195,15 @@ export function ThreadRenameEditor({
     rename.dismiss();
   };
   return (
-    <div
-      className={hasFeedback ? "grid w-full min-w-0 gap-1" : "contents"}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          dismiss();
-        }
-      }}
-    >
+    <>
       <form
         className={className}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            dismiss();
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (edit.phase !== "editing") return;
@@ -218,6 +217,7 @@ export function ThreadRenameEditor({
         </label>
         <input
           id={inputId}
+          ref={inputRef}
           data-testid={sidebar ? "thread-row-rename" : undefined}
           autoFocus={edit.phase === "editing"}
           maxLength={240}
@@ -229,34 +229,36 @@ export function ThreadRenameEditor({
         />
       </form>
       {hasFeedback && (
-        <div className="thread-row-error" role="alert">
-          <p>{edit.message}</p>
-          {edit.phase === "rejected" ? (
-            <>
-              <p>Current title: {rename.currentTitle || "Untitled thread"}</p>
-              <Button size="sm" onClick={rename.restart}>
-                Edit again
+        <Dialog open onOpenChange={(open) => { if (!open) dismiss(); }}>
+          <DialogContent layer="over-dialog" showClose={false} returnFocusRef={inputRef}>
+            <DialogHeader>
+              <DialogTitle>
+                {edit.phase === "rejected" ? "Could not rename thread" : "Rename not confirmed"}
+              </DialogTitle>
+              <DialogDescription className="wrap-anywhere">{edit.text}</DialogDescription>
+            </DialogHeader>
+            <DialogBody><DialogAlert tone="danger">{edit.message}</DialogAlert></DialogBody>
+            <DialogFooter>
+              <Button variant="outline" onClick={dismiss}>
+                {edit.phase === "rejected" ? "Cancel" : "Dismiss"}
               </Button>
-              <Button size="sm" variant="ghost" onClick={dismiss}>
-                Cancel
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                onClick={rename.check}
-                disabled={edit.phase === "submitting"}
-              >
-                Check rename status
-              </Button>
-              <Button size="sm" variant="ghost" onClick={dismiss}>
-                Dismiss
-              </Button>
-            </>
-          )}
-        </div>
+              {edit.phase === "rejected" ? (
+                <Button onClick={rename.restart}>Edit again</Button>
+              ) : (
+                <Button
+                  disabled={edit.phase === "submitting"}
+                  onClick={() => {
+                    onKeyboardFinish();
+                    rename.check();
+                  }}
+                >
+                  Check rename status
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
-    </div>
+    </>
   );
 }

@@ -1100,11 +1100,7 @@ export const seekThreadHistoryRequestSchema = z.strictObject({
   turnId: applicationTurnIdSchema,
 });
 
-const threadPerformOperationSchema = z.discriminatedUnion("action", [
-  z.strictObject({
-    action: z.literal("rename"),
-    title: threadTitleInputSchema,
-  }),
+export const threadPerformOperationSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("compact"),
     instructions: z.string().max(65_536).optional(),
@@ -1205,6 +1201,11 @@ const threadPerformRequestSchema = z
   });
 
 export const threadApplicationOperationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("rename"),
+    mutationId: mutationIdSchema,
+    title: threadTitleInputSchema,
+  }),
   z.strictObject({
     kind: z.literal("move_draft"),
     workspaceId: workspaceIdSchema,

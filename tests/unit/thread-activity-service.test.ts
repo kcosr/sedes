@@ -146,10 +146,12 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
         authority: state === "unbound" ? "unbound" : state === "current" ? "current" : "unavailable",
         manualListenEligible: state !== "refused" });
       for (const title of ["Renamed source 🐙", " \t\u2003 "]) {
-        h.inventoryRepository.renameThread(h.scope, id, {
-          title, expectedRevision: h.inventoryRepository.getThread(h.scope, id).thread.revision,
-          mutationId: randomUUID(), now: Date.now(),
-        });
+        const now = Date.now();
+        if (state === "unbound") {
+          h.inventoryRepository.renameThread(h.scope, id, { title, mutationId: randomUUID(), now });
+        } else {
+          h.inventoryRepository.markDiscoveredAvailable(h.scope, id, { title, updatedAt: now, now });
+        }
         // No title-only change may invalidate an otherwise identical recording preflight.
         expect(await activity.capture(h.scope, id)).toEqual({ ...before, threadTitle: title });
       }
@@ -176,9 +178,9 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     try {
       const pending = activity.capture(h.scope, threadId);
       expect(cached).toHaveBeenCalledOnce();
-      h.inventoryRepository.renameThread(h.scope, threadId, {
-        title: "Renamed while reading policy", expectedRevision: h.inventoryRepository.getThread(h.scope, threadId).thread.revision,
-        mutationId: randomUUID(), now: Date.now(),
+      const now = Date.now();
+      h.inventoryRepository.markDiscoveredAvailable(h.scope, threadId, {
+        title: "Renamed while reading policy", updatedAt: now, now,
       });
       release();
       expect(await pending).toEqual({ ...before, threadTitle: "Renamed while reading policy" });
