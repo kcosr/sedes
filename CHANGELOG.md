@@ -527,9 +527,10 @@ User-facing changes are collected here before release. See the
 - Archive can now recover an accepted Codex turn start after its remote runtime
   has been replaced. Unknown delivery or conflicting proof keeps the thread visible.
   See [Codex archive behavior](docs/operator/backends/codex.md#archiving-conversations).
+  ([#185](https://github.com/kcosr/sedes/pull/185))
 
 - Quick settings gives the “Send completed turns to thread” label more room
-  on phones.
+  on phones. ([#185](https://github.com/kcosr/sedes/pull/185))
 
 - Saving a thread title no longer flashes a waiting message in the header or sidebar.
   ([#183](https://github.com/kcosr/sedes/pull/183))
