@@ -5,6 +5,8 @@ import type { PrepareConversationArchiveInput } from "../../src/server/backends/
 import type { ClaudePersistentConfiguration } from "../../src/server/backends/claude/runtime/claude-persistent-runtime-wire.js";
 import { attachFixturePolicy, installFixturePolicy } from "../helpers/execution-policy-fixture.js";
 import { runtimeLaunchDigest } from "../../src/server/backends/provider-launch-digest.js";
+import { SidecarProtocolDeliveryError } from "../../src/internal/sidecar-protocol/contracts.js";
+import * as socketStreams from "../../src/server/sidecar/sidecar-socket-byte-stream.js";
 import { createSidecarFramedCarrier } from "../helpers/persistent-sidecar-framed-fixture.js";
 import { ClaudeConversationBackendDriver } from "../../src/server/backends/claude/claude-conversation-driver.js";
 import { ThreadMutationGateway } from "../../src/server/conversations/thread-mutation-gateway.js";
@@ -2181,6 +2183,108 @@ describe("archive of an unattended Claude query", () => {
     expect(request.apply).not.toHaveBeenCalled();
   });
 
+  it.each(["retained output", "running query"] as const)("rechecks %s on the next controller when a cancelled write closes the archive transport", async state => {
+    const streams = vi.spyOn(socketStreams, "sidecarSocketByteStream");
+    const f = await archiveFixture();
+    await f.addNotices();
+    if (state === "running query") {
+      await f.sessions[0]!.emit({ type: "system", subtype: "session_state_changed", state: "running",
+        uuid: randomUUID(), session_id: f.sessionId } as SDKMessage);
+    }
+
+    // Hold the competing session read in the socket write so cancellation
+    // closes this real framed carrier with the archive lookup still queued.
+    const stream = streams.mock.results[0]!.value as ReturnType<typeof socketStreams.sidecarSocketByteStream>;
+    const write = vi.spyOn(stream, "write").mockImplementationOnce((_bytes, options) =>
+      new Promise<void>(resolve => options!.signal!.addEventListener("abort", () => resolve(), { once: true })));
+    const load = new AbortController();
+    const read = expect(f.carrier.connection.execute({ runtimeId: f.host.runtimeId, controllerEpoch: f.carrier.lease.controllerEpoch,
+      action: "info", request: { sessionId: f.sessionId } }, { signal: load.signal })).rejects.toThrow("sidecar_request_cancelled");
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+
+    const existing = vi.mocked(f.sidecarRuntime.acquireExisting).mockResolvedValueOnce(f.carrier.lease)
+      .mockImplementationOnce(async () => (await f.attach()).lease);
+    const archive = f.driver.prepareArchive(f.input).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(f.carrier.mainTransport.diagnosticSnapshot().queuedWriteFrames).toBe(1));
+    load.abort();
+    await read;
+    await expect(f.carrier.mainTransport.closed).resolves.toMatchObject({ reason: "sidecar_active_write_aborted" });
+    expect(existing).toHaveBeenCalledTimes(1);
+    await f.carrier.close(); // Deliver lease loss after the failed provider request.
+
+    expect(await archive).toEqual({ outcome: state === "running query" ? "busy" : "released" });
+    expect(existing).toHaveBeenCalledTimes(2);
+    expect(f.createRuntime).toHaveBeenCalledOnce();
+    if (state === "running query") {
+      expect(f.input.settle).not.toHaveBeenCalled();
+      expect(f.host.abandonmentEvidence().sessions[0]).toMatchObject({ liveWork: true, retainedEventCount: 3 });
+    } else {
+      expect(f.input.markSettled).toHaveBeenCalledWith(vi.mocked(f.input.markRetained).mock.calls[0]![0]);
+      expect(f.host.abandonmentEvidence().sessionCount).toBe(0);
+    }
+  });
+
+  it.each(["service absent", "service replaced", "runtime absent", "runtime replaced", "carrier closes again"] as const)(
+    "refuses archive when the initial prepare loses its reply and the recheck finds %s", async failure => {
+      const f = await archiveFixture();
+      const closed = new SidecarProtocolDeliveryError("sidecar_transport_closed", "sent_outcome_unknown");
+      const prepare = vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "execute").mockImplementationOnce(async () => {
+        await f.carrier.close();
+        throw closed;
+      });
+      const existing = vi.mocked(f.sidecarRuntime.acquireExisting).mockResolvedValueOnce(f.carrier.lease).mockImplementationOnce(async () => {
+        if (failure === "service absent") throw new Error("sidecar_service_absent");
+        const fresh = await f.attach();
+        if (failure === "service replaced") return { ...fresh.lease, serviceIncarnation: randomUUID() };
+        if (failure === "runtime absent" || failure === "runtime replaced") {
+          vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "lookup").mockResolvedValueOnce(failure === "runtime absent" ? undefined : randomUUID());
+        }
+        if (failure === "carrier closes again") prepare.mockRejectedValueOnce(closed);
+        return fresh.lease;
+      });
+      const reason = failure === "service absent" ? "sidecar_service_absent" :
+        failure === "carrier closes again" ? "sidecar_transport_closed" : "claude_archive_owner_changed";
+      await expect(f.driver.prepareArchive(f.input)).rejects.toThrow(reason);
+      expect(existing).toHaveBeenCalledTimes(2);
+      expect(prepare).toHaveBeenCalledTimes(failure === "carrier closes again" ? 2 : 1);
+      expect(f.input.markSettled).not.toHaveBeenCalled();
+      expect(f.sidecarRuntime.acquire).not.toHaveBeenCalled();
+    });
+
+  it("keeps the known runtime pinned when another attachment adopts its successor during archive recovery", async () => {
+    const f = await archiveFixture();
+    const { runtimeId } = await f.client.attachment();
+    vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "lookup").mockImplementationOnce(async () => {
+      await f.carrier.close();
+      throw new SidecarProtocolDeliveryError("sidecar_transport_closed", "sent_outcome_unknown");
+    });
+    vi.mocked(f.sidecarRuntime.acquireExisting).mockResolvedValueOnce(f.carrier.lease).mockImplementationOnce(async () => {
+      const fresh = await f.attach();
+      await fresh.connection.stop({ configuration, runtimeId, controllerEpoch: fresh.lease.controllerEpoch,
+        expectedRevision: f.hosts.inspect(runtimeId).revision, force: false });
+      const successor = await fresh.connection.ensure(configuration);
+      expect(successor).not.toBe(runtimeId);
+      expect((await f.client.attachment()).runtimeId).toBe(successor);
+      return fresh.lease;
+    });
+
+    await expect(f.driver.prepareArchive(f.input)).rejects.toThrow("claude_archive_owner_changed");
+    expect(f.input.markSettled).not.toHaveBeenCalled();
+  });
+
+  it("aborts archive while waiting for a closing carrier to detach", async () => {
+    const f = await archiveFixture();
+    await f.carrier.mainTransport.close("sidecar_active_write_aborted");
+    const controller = new AbortController();
+    const reason = new Error("archive_cancelled");
+    const outcome = expect(f.driver.prepareArchive({ ...f.input, signal: controller.signal })).rejects.toBe(reason);
+    await vi.waitFor(() => expect(f.carrier.lease.release).toHaveBeenCalledOnce());
+    controller.abort(reason);
+    await outcome;
+    expect(f.sidecarRuntime.acquireExisting).toHaveBeenCalledOnce();
+    expect(f.input.markObserved).not.toHaveBeenCalled();
+  });
+
   it("leaves a cut retained when new work starts during application", async () => {
     const f = await archiveFixture();
     await f.addNotices();
@@ -2200,11 +2304,12 @@ describe("archive of an unattended Claude query", () => {
     vi.spyOn(ClaudeSidecarRuntimeConnection.prototype, "execute").mockImplementation(function(this: ClaudeSidecarRuntimeConnection, command, options) {
       if (command.action === "archive_prepare" && command.request.expectedGeneration) {
         expect(f.input.markRetained).toHaveBeenCalledOnce();
-        throw new Error("owner_lost_after_observation");
+        throw new SidecarProtocolDeliveryError("sidecar_transport_closed", "not_sent");
       }
       return run.call(this, command, options);
     });
-    await expect(f.driver.prepareArchive(f.input)).rejects.toThrow("owner_lost_after_observation");
+    await expect(f.driver.prepareArchive(f.input)).rejects.toThrow("sidecar_transport_closed");
+    expect(f.sidecarRuntime.acquireExisting).toHaveBeenCalledOnce();
     expect(f.input.markSettled).not.toHaveBeenCalled();
     expect(f.host.abandonmentEvidence().sessions[0]?.retainedEventCount).toBe(2);
   });

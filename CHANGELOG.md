@@ -524,6 +524,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Claude Archive can reconnect to the existing sidecar if the connection closes
+  during its initial check. An idle thread can then be archived from the sidebar
+  without opening it first. Running work and unverified output still block Archive.
+  See [Claude session ownership](docs/operator/backends/claude.md#topology-and-ownership).
+
 - Archive can now recover an accepted Codex turn start after its remote runtime
   has been replaced. Unknown delivery or conflicting proof keeps the thread visible.
   See [Codex archive behavior](docs/operator/backends/codex.md#archiving-conversations).

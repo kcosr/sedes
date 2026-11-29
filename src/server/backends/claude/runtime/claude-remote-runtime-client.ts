@@ -1,5 +1,6 @@
 import { runtimeLaunchDigest } from "../../provider-launch-digest.js";
 import { withRecoveryRequest } from "../../../../internal/sidecar-protocol/recovery-context.js";
+import { SidecarProtocolDeliveryError } from "../../../../internal/sidecar-protocol/contracts.js";
 import type { EnvironmentVariableOverrides } from "../../../../shared/protocol/environment-variables.js";
 import { createHash } from "node:crypto";
 import { readClaudeSessionHistory, type ClaudeHistoryPage, type ClaudeHistoryPageOptions } from "../claude-session-history.js";
@@ -10,6 +11,7 @@ import type { BackgroundActivity } from "../../../../shared/protocol/background-
 import { z } from "zod";
 import type { CanUseTool, SDKMessage, SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { EnvironmentChannelScope } from "../../../execution/environment-channel.js";
+import { withAbort } from "../../../runtime/with-abort.js";
 import { existingSidecarIsOffline, isSidecarRevisionChanged, type SidecarRuntimeLease, type SidecarRuntimeProvider } from "../../../sidecar/runtime-channel.js";
 import type { ClaudeRuntimeClient, ClaudeRuntimeForkOptions, ClaudeRuntimeForkResult, ClaudeRuntimeProbeInput, ClaudeRuntimeProbeResult, ClaudeRuntimeSession, ClaudeRuntimeSessionOptions, ClaudeSubmissionDisposition } from "../claude-runtime-client.js";
 import { claudeForkLaunchFailure } from "../claude-fork-launch.js";
@@ -34,6 +36,14 @@ interface CachedCompaction {
 
 /** Main owns subscriptions; the authenticated sidecar owns persistent SDK queries. */
 const archiveOwnerSchema = z.tuple([z.string(), z.string().uuid(), z.string().uuid(), z.number().int().nonnegative()]);
+
+function archiveCarrierClosed(error: unknown): boolean {
+  if (error instanceof SidecarProtocolDeliveryError) {
+    return error.message === "sidecar_protocol_peer_closed" || error.message === "sidecar_transport_closed" ||
+      error.message === "sidecar_transport_closed_during_write" || error.message.startsWith("sidecar_transport_closed:");
+  }
+  return error instanceof Error && error.constructor === Error && error.message === "sidecar_protocol_peer_closed";
+}
 
 export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
   readonly #sessions = new Map<string, PersistentSession>();
@@ -151,30 +161,40 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
     return this.#prepareArchive(input, false);
   }
 
-  async #prepareArchive(input: Parameters<NonNullable<ClaudeRuntimeClient["prepareArchive"]>>[0], recoveryOnly: boolean): Promise<"released" | "busy" | "offline"> {
+  async #prepareArchive(
+    input: Parameters<NonNullable<ClaudeRuntimeClient["prepareArchive"]>>[0], recoveryOnly: boolean,
+    reconnect?: { serviceIncarnation: string; runtimeId?: string; configuration: ClaudePersistentConfiguration },
+  ): Promise<"released" | "busy" | "offline"> {
     this.#assertOpen();
     if (this.#sessions.has(input.sessionId)) return "busy";
     const signal = AbortSignal.any([input.signal, this.#controller.signal]);
+    const retainedAtStart = this.#retainedIdentity;
     let lease: SidecarRuntimeLease;
     try { lease = await this.input.sidecarRuntime.acquireExisting(signal); }
     catch (error) {
       signal.throwIfAborted();
+      if (reconnect) throw error;
       // No per-query evidence has been observed here. A previously recorded
       // obligation makes even this offline result inconclusive to the caller.
       if (error instanceof Error && error.message === "sidecar_service_absent" && !input.retainedOwner) return "released";
       if (existingSidecarIsOffline(error)) return "offline";
       throw error;
     }
+    const configuration = reconnect?.configuration ?? this.#lastConfiguration ?? this.#capturedConfiguration();
+    let runtimeId: string | undefined;
+    let receivedObservation = false;
     try {
       signal.throwIfAborted();
+      if (reconnect && reconnect.serviceIncarnation !== lease.serviceIncarnation) throw new Error("claude_archive_owner_changed");
       lease.channel.assertReady();
       if (!claudePersistentRuntimeOperations.every(operation => lease.channel.supportsOperation(operation))) throw new Error("claude_remote_runtime_unsupported");
       const connection = new ClaudeSidecarRuntimeConnection(lease.channel, this.input.scope.backendInstanceId);
-      const runtimeId = await connection.lookup(this.#lastConfiguration ?? this.#capturedConfiguration(), lease.controllerEpoch, signal);
+      runtimeId = await connection.lookup(configuration, lease.controllerEpoch, signal);
       if (!runtimeId) {
-        if (input.retainedOwner) throw new Error("claude_archive_owner_changed");
+        if (input.retainedOwner || reconnect) throw new Error("claude_archive_owner_changed");
         return "released";
       }
+      if (reconnect?.runtimeId && reconnect.runtimeId !== runtimeId) throw new Error("claude_archive_owner_changed");
       if (this.#retainedIdentity && (this.#retainedIdentity.runtimeId !== runtimeId ||
           this.#retainedIdentity.serviceIncarnation !== lease.serviceIncarnation)) throw new Error("claude_archive_owner_changed");
       const authority = { runtimeId, controllerEpoch: lease.controllerEpoch };
@@ -190,6 +210,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
           request: { ...binding, expectedStartupProbeUuid, expectedGeneration, ...(applied ? { applied } : {}) } }, { signal }));
       };
       let observation = await prepare();
+      receivedObservation = true;
       while (observation.outcome !== "released" && observation.outcome !== "busy" && observation.outcome !== "absent") {
         if (observation.outcome === "settled") {
           if (!observedOwner || !expectedGeneration) throw new Error("claude_archive_settlement_unproven");
@@ -240,7 +261,18 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
       if (observation.outcome === "busy") input.markObserved();
       if (observedOwner && observation.outcome !== "busy") throw new Error("claude_archive_owner_changed");
       return observation.outcome === "absent" ? "released" : observation.outcome;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (recoveryOnly || reconnect || receivedObservation || !archiveCarrierClosed(error)) throw error;
+      if (retainedAtStart && (retainedAtStart.serviceIncarnation !== lease.serviceIncarnation ||
+          (runtimeId && retainedAtStart.runtimeId !== runtimeId))) throw new Error("claude_archive_owner_changed");
     } finally { lease.release(); }
+    // acquireExisting can lend the dying carrier until its teardown completes.
+    // Only the initial inspection can be repeated without replaying settlement.
+    await withAbort(lease.closed, signal);
+    return this.#prepareArchive(input, recoveryOnly, {
+      serviceIncarnation: lease.serviceIncarnation, runtimeId: runtimeId ?? retainedAtStart?.runtimeId, configuration,
+    });
   }
   async listSessions(options: Parameters<ClaudeRuntimeClient["listSessions"]>[0], environment: Readonly<Record<string, string | undefined>>) {
     assertEmptyEnvironment(environment);
