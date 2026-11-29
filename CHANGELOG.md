@@ -374,16 +374,19 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
-- **Voice playback** opens as a submenu in both thread menus and shows its current choice beneath the label. See [voice settings](docs/user/settings.md#voice).
+- The **Reply view** and **Voice playback** submenus appear at the end of each
+  thread menu’s settings group, with the current choices beneath their labels.
+  **Park until done** leads with when the thread returns to Active and shows
+  speech guidance on voice-capable clients. See [voice settings](docs/user/settings.md#voice).
   ([#195](https://github.com/kcosr/sedes/pull/195))
 
-- The Android voice picker uses the composer’s compact thread rows. It lists
-  the saved default first, the viewed thread next if distinct, and other
-  available threads by most recent activity. The Android voice bar is blue
-  when you’re viewing the chat you’re recording into or hearing from and red
-  elsewhere. The color follows playback as the queue advances.
+- The Android and Electron voice target pickers use the composer’s compact
+  thread rows. They list the saved default first, the viewed thread next if
+  distinct, and other available threads by most recent activity. The Android
+  voice bar is blue when you’re viewing the chat you’re recording into or
+  hearing from and red elsewhere. The color follows playback as the queue advances.
   See [voice controls](docs/operator/clients/voice.md#targeting-and-controls).
-  ([#188](https://github.com/kcosr/sedes/pull/188))
+  ([#188](https://github.com/kcosr/sedes/pull/188), [#195](https://github.com/kcosr/sedes/pull/195))
 
 - Published turn summaries arrive with the open thread and recover on reconnect. Earlier summaries load together and can be reused when returning to a thread. Opening a thread in Summary view displays a confirmed cached summary immediately or reserves its place while it loads. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary). ([#184](https://github.com/kcosr/sedes/pull/184))
 

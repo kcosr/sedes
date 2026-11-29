@@ -1129,6 +1129,9 @@ describe("ThreadHeader project context row", () => {
     const draftLocation = screen.getByRole("menuitem", { name: "Draft location" });
     expect(draftLocation).toHaveTextContent(/^Draft location$/u);
     expect(draftLocation.querySelector('[data-slot$="item-value"]')).toBeNull();
+    const replyView = screen.getByRole("menuitem", { name: "Reply view" });
+    expect(draftLocation.nextElementSibling).toBe(replyView);
+    expect(replyView.nextElementSibling).toHaveAttribute("role", "separator");
     await user.click(draftLocation);
 
     const localChoices = await screen.findAllByRole("menuitemradio");
@@ -1416,15 +1419,16 @@ describe("ThreadHeader action menu", () => {
   });
 
   it.each([
-    ["running", "Park"],
-    ["running", "Park until done"],
-    ["reconciling", "Park until done"],
-  ] as const)("uses the server's park action while %s (%s)", async (runState, label) => {
+    ["running", "Park", false, ""],
+    ["running", "Park until done", false, "Returns to Active when this turn ends."],
+    ["reconciling", "Park until done", true, "Returns to Active when this turn ends. Mutes progress speech."],
+  ] as const)("uses the server's park action while %s (%s, voice supported: %s)", async (runState, label, speechCapable, description) => {
+    if (speechCapable) await testThreadPlaybackVoice("off");
     const { applicationStore } = renderHeader({ runState, park: { label, available: true } });
     const menu = await openThreadActions();
     const park = within(menu).getByRole("menuitem", { name: label });
     expect(park).not.toHaveAttribute("data-disabled");
-    expect(park).toHaveAccessibleDescription(label === "Park" ? "" : "Mutes progress speech. Returns to Active when this turn ends.");
+    expect(park).toHaveAccessibleDescription(description);
     await userEvent.click(park);
     await waitFor(() => expect(applicationStore.mutateInventory).toHaveBeenCalledWith(
       expect.objectContaining({ id: "thread-1" }), "park", { expectedStashedPromptCount: 0 },
@@ -1638,6 +1642,8 @@ describe("ThreadHeader automation chip", () => {
     act(() => setMode("input"));
     await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
     expect(action()).toHaveAttribute("aria-haspopup", "menu");
+    expect(action()!.previousElementSibling).toBe(within(menu).getByRole("menuitem", { name: "Reply view" }));
+    expect(action()!.nextElementSibling).toHaveAttribute("role", "separator");
     expect(within(action()!).getByText("Use default")).toHaveAttribute("data-slot", "dropdown-menu-item-description");
     expect(readOverrides).toHaveBeenCalled();
     act(() => setMode("speak"));

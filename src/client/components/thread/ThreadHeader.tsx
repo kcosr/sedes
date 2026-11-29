@@ -21,6 +21,7 @@ import type {
   ThreadArchiveImpact,
 } from "../../../shared/index.js";
 import { parkUntilDone } from "../../../shared/thread-parking.js";
+import { useThreadParkDescription } from "./inventory-action-labels.js";
 import { DEFAULT_THREAD_TITLE } from "../../../shared/index.js";
 import {
   automationsPath,
@@ -303,7 +304,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   const park = snapshot.capabilities.operations.find(({ id }) => id === "park");
   const parkLabel = park?.label.text ?? "Park";
   const parkUntilTurnEnd = parkLabel === parkUntilDone.label;
-  const parkDescription = parkUntilTurnEnd ? parkUntilDone.description : undefined;
+  const parkDescription = useThreadParkDescription(parkUntilTurnEnd);
   const parkDisabled = applicationActionsDisabled || park?.available !== true;
   const snooze = snapshot.capabilities.operations.find(
     ({ id }) => id === "snooze",
@@ -772,12 +773,6 @@ export const ThreadHeader = memo(function ThreadHeader({
                       <DropdownMenuSeparator />
                     </>
                   )}
-                  {actionsOpen && <>
-                    <ThreadPlaybackMenu key={`playback:${snapshot.thread.id}`} menu={dropdownMenuParts}
-                      store={applicationStore.threadPlayback} threadId={snapshot.thread.id} />
-                    <ThreadReplyViewMenu key={`reply-view:${snapshot.thread.id}`} menu={dropdownMenuParts}
-                      store={applicationStore} threadId={snapshot.thread.id} preference={snapshot.thread.replyViewPreference} />
-                  </>}
                   <DropdownMenuItem
                     aria-label={`Agent tools… ${agentToolPolicySummary(snapshot.agentTools)}`}
                     onSelect={() =>
@@ -851,6 +846,12 @@ export const ThreadHeader = memo(function ThreadHeader({
                         </DropdownMenuSubContent>
                       </DropdownMenuSub>
                     )}
+                  {actionsOpen && <>
+                    <ThreadReplyViewMenu key={`reply-view:${snapshot.thread.id}`} menu={dropdownMenuParts}
+                      store={applicationStore} threadId={snapshot.thread.id} preference={snapshot.thread.replyViewPreference} />
+                    <ThreadPlaybackMenu key={`playback:${snapshot.thread.id}`} menu={dropdownMenuParts}
+                      store={applicationStore.threadPlayback} threadId={snapshot.thread.id} />
+                  </>}
                   <DropdownMenuSeparator />
                   {snapshot.thread.inventoryState === "archived" && (
                     <DropdownMenuItem

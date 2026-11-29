@@ -1164,6 +1164,8 @@ describe("ThreadContextMenu content per thread state", () => {
     expect(readOverrides).not.toHaveBeenCalled();
     act(() => setMode("input"));
     await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(action()!.previousElementSibling).toBe(within(sheet).getByRole("menuitem", { name: "Reply view" }));
+    expect(action()!.nextElementSibling).toHaveAttribute("role", "separator");
     expect(readOverrides).toHaveBeenCalled();
     await drillIn(sheet, "Voice playback");
     const readsWhileEnabled = readOverrides.mock.calls.length;
@@ -1216,8 +1218,8 @@ describe("ThreadContextMenu content per thread state", () => {
     const menu = await openMenu(trigger);
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((item) => item.getAttribute("aria-label") ?? item.textContent)).toEqual([
-      "Reply view",
       "Move to group",
+      "Reply view",
       "Restore to Active",
       "Automations…",
       "New with same settings",
@@ -1279,8 +1281,8 @@ describe("ThreadContextMenu content per thread state", () => {
     const rows = [
       "Rename",
       "Pin",
-      "Reply view",
       "Move to group",
+      "Reply view",
       "|",
       "Park",
       "Snooze…",
@@ -1859,7 +1861,11 @@ describe("ThreadContextMenu actions", () => {
     });
   });
 
-  it("explains parking a reconciling turn in the sidebar menu and stash confirmation", async () => {
+  it.each([
+    [false, "Returns to Active when this turn ends."],
+    [true, "Returns to Active when this turn ends. Mutes progress speech."],
+  ] as const)("explains parking a reconciling turn with voice supported: %s", async (speechCapable, description) => {
+    if (speechCapable) await testThreadPlaybackVoice("off");
     const store = makeStore();
     const thread = makeThread({ runState: "reconciling", parkUntilTurnEnd: true });
     store.getThreadArchiveImpact.mockResolvedValueOnce({
@@ -1867,9 +1873,10 @@ describe("ThreadContextMenu actions", () => {
     });
     const menu = await openMenu(renderMenu(thread, store));
     const park = within(menu).getByRole("menuitem", { name: "Park until done" });
-    expect(park).toHaveAccessibleDescription("Mutes progress speech. Returns to Active when this turn ends.");
+    expect(park).toHaveAccessibleDescription(description);
     await userEvent.click(park);
     const dialog = await screen.findByRole("dialog", { name: "Park this thread until done" });
+    expect(dialog).toHaveAccessibleDescription(`${description} Review stashed prompts before parking this thread.`);
     await userEvent.click(within(dialog).getByRole("button", { name: "Park until done" }));
     await waitFor(() => expect(store.mutateInventory).toHaveBeenCalledWith(thread, "park", {
       expectedStashedPromptCount: 1,

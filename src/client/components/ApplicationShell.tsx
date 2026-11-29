@@ -73,6 +73,7 @@ import type { ToolClientSettingsResources } from "./tool-clients/ToolClientsSett
 import { describeProjectLocations } from "../app/project-locations.js";
 import { useThreadPickerLocations } from "../app/thread-picker-locations.js";
 import { VoiceControls, VOICE_TARGET_PICKER_ID } from "../voice/VoiceControls.js";
+import { useNativeVoice } from "../voice/VoiceProvider.js";
 import { shownAutomationUp } from "./automation/automation-navigation.js";
 import { useAutomationThreadId } from "./automation/automation-route-thread.js";
 
@@ -135,7 +136,8 @@ function ApplicationShellContent({
     };
   }, [applicationStore, state.status]);
   const defaultThread = useDefaultThread();
-  const voiceLocations = useThreadPickerLocations(isAndroidClient() ? state.snapshot : undefined);
+  const voice = useNativeVoice();
+  const voiceLocations = useThreadPickerLocations(voice ? state.snapshot : undefined);
   const route = useRoute();
   // An automation's route names only the automation; its page says the thread.
   const automationThreadId = useAutomationThreadId(
