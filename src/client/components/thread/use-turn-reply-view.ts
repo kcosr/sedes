@@ -31,6 +31,8 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
   const presenting = open && !streaming;
   const [presentation, setPresentation] = useState<ReplyPresentation | undefined>(() =>
     presenting && ready && !settingsPending ? { store, summary: descriptor, keepFull: false, animate: false } : undefined);
+  const summary = presentation?.summary;
+  const shouldShow = Boolean(summary?.available && (choice === "summary" || (!choice && preferSummary && !presentation?.keepFull)));
   if (presentation && (!presenting || presentation.store !== store)) {
     setPresentation(undefined);
     setChoice(undefined);
@@ -38,17 +40,15 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     setLoadingError(undefined);
   } else if (presenting && ready && !settingsPending &&
     (!presentation || presentation.summary?.revision !== descriptor?.revision)) {
-    // Record the first known state (including absence). Later manual results
-    // preserve what this open row is displaying, including across a reconnect.
+    // A manual replacement preserves the selected view even when its previous
+    // summary was waiting for a body or for the row to enter the viewport.
     setPresentation({ store, summary: descriptor,
-      keepFull: Boolean(presentation && descriptor?.origin === "manual" && !shown),
+      keepFull: Boolean(presentation && descriptor?.origin === "manual" && !shouldShow),
       animate: Boolean(presentation && visible && live && descriptor?.origin === "automatic"),
     });
     if (!descriptor?.available && choice === "summary") setChoice(undefined);
     setLoadingError(undefined);
   }
-  const summary = presentation?.summary;
-  const shouldShow = Boolean(summary?.available && (choice === "summary" || (!choice && preferSummary && !presentation?.keepFull)));
   const cached = ready && summary?.available ? store.summaries.getBody(turnId, summary.revision) : undefined;
   // A ready replacement can crossfade directly from the old row. An absent
   // replacement releases obsolete text while the new revision is requested.

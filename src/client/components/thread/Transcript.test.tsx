@@ -434,6 +434,29 @@ describe("turn summary presentation", () => {
     expect(store.fetchBodies).toHaveBeenCalledOnce();
   });
 
+  it("keeps the selected Summary view when a manual replacement arrives during opening hydration", async () => {
+    let finishRead!: (result: ReadTurnSummaryBodiesResult) => void;
+    const { row, store, publish } = await display("summary", { revision: 1, origin: "automatic", available: true },
+      undefined, () => new Promise(resolve => { finishRead = resolve; }));
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
+    expect(row.queryByLabelText("Turn summary")).toBeNull();
+    publish(2, "manual");
+    expect(await row.findByText("Summary revision 2")).toBeVisible();
+    await act(async () => finishRead({ results: [{ turnId: "turn-2", revision: 1, status: "found", text: "Obsolete summary" }] }));
+    expect(row.getByText("Summary revision 2")).toBeVisible();
+    expect(store.fetchBodies).toHaveBeenCalledOnce();
+  });
+
+  it("reads the current manual replacement when an offscreen Summary row first enters the viewport", async () => {
+    const { row, store, setVisible, publish } = await display("summary", { revision: 1, origin: "manual", available: true },
+      undefined, undefined, []);
+    publish(2, "manual");
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+    setVisible(true);
+    expect(await row.findByText("Summary revision 2")).toBeVisible();
+    expect(store.fetchBodies.mock.calls.map(([turns]) => turns)).toEqual([[{ turnId: "turn-2", revision: 2 }]]);
+  });
+
   it("retains the displayed version until replay is authoritative and preserves Full on a replayed manual publication", async () => {
     const {row, store, publish} = await display("summary");
     act(() => store.replaceConnection("reconnecting", false));

@@ -70,7 +70,7 @@ describe("thread summary body delivery", () => {
     const id = "t0";
     cache.retainVisible(id);
     read.mockResolvedValueOnce({results:[{status:"stale",turnId:id,revision:1,current:available(4)}]});
-    const changed = expect(cache.readBody(id, 1, new AbortController().signal)).rejects.toThrow("changed");
+    const changed = expect(cache.readBody(id, 1, new AbortController().signal)).rejects.toHaveProperty("name", "AbortError");
     await vi.runAllTimersAsync();
     await changed;
     summariesByTurnId[id] = available(3);
@@ -82,6 +82,28 @@ describe("thread summary body delivery", () => {
     expect(cache.getBody(id,4)).toBe("current");
     expect(cache.isLive(id,4)).toBe(false);
     expect(cache.continuityEpoch).toBe(0);
+  });
+
+  it("cancels superseded reads and publishes the complete batch of newer descriptors once", async () => {
+    const { cache, read } = setup(2);
+    const first = available(2);
+    const second = cleared(3);
+    read.mockResolvedValueOnce({ results: [
+      { turnId: "t0", revision: 1, status: "stale", current: first },
+      { turnId: "t1", revision: 1, status: "stale", current: second },
+    ] });
+    const observe = vi.fn(() => [cache.getDescriptor("t0"), cache.getDescriptor("t1")]);
+    cache.subscribe(observe);
+    const signal = new AbortController().signal;
+    const pending = ["t0", "t1"].map(id => expect(cache.readBody(id, 1, signal)).rejects.toHaveProperty("name", "AbortError"));
+    await vi.runAllTimersAsync();
+    await Promise.all(pending);
+    expect(observe).toHaveBeenCalledOnce();
+    expect(observe.mock.results[0]!.value).toEqual([first, second]);
+    const replacement = cache.readBody("t0", 2, signal);
+    await vi.runAllTimersAsync();
+    await expect(replacement).resolves.toBe("t0");
+    expect(read.mock.calls[1]![0]).toEqual([{ turnId: "t0", revision: 2 }]);
   });
 
   it("drops a delayed body after clear and refuses reads while authority is lost", async () => {
@@ -120,6 +142,21 @@ describe("thread summary body delivery", () => {
     expect(cache.retainedBytes).toBeLessThanOrEqual(65);
     expect(cache.getBody("t0",1)).toBe("t0");
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves warm bodies when pinning a newly displayed body directly", async () => {
+    const { cache } = setup(2, 65);
+    const first = cache.readBody("t0", 1, new AbortController().signal);
+    await vi.runAllTimersAsync();
+    await first;
+    const release = cache.retainBody("t1", 1, "displayed");
+    expect(cache.getBody("t0", 1)).toBe("t0");
+    expect(cache.getBody("t1", 1)).toBe("displayed");
+    expect(cache.retainedBytes).toBeGreaterThan(65);
+    release();
+    expect(cache.getBody("t0", 1)).toBeUndefined();
+    expect(cache.getBody("t1", 1)).toBe("displayed");
+    expect(cache.retainedBytes).toBeLessThanOrEqual(65);
   });
 
   it("folds intervening private seek revisions and freezes reads until its recovery seek succeeds", async () => {

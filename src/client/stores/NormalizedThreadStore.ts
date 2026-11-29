@@ -502,6 +502,7 @@ export class NormalizedThreadStore {
           event.page.itemsById,
           snapshot.forkSource,
         );
+        const addedSummaryCount = Object.keys(event.page.summariesByTurnId).length;
         const merged: NormalizedThreadSnapshot = {
           ...snapshot,
           orderedTurnIds: [
@@ -514,7 +515,9 @@ export class NormalizedThreadStore {
             ...snapshot.forksByTurnId,
           },
           itemsById: { ...event.page.itemsById, ...snapshot.itemsById },
-          summariesByTurnId: { ...event.page.summariesByTurnId, ...snapshot.summariesByTurnId },
+          summariesByTurnId: addedSummaryCount
+            ? { ...event.page.summariesByTurnId, ...snapshot.summariesByTurnId }
+            : snapshot.summariesByTurnId,
           history: event.page.previousCursor
             ? {
                 hasOlder: true,
@@ -523,7 +526,7 @@ export class NormalizedThreadStore {
             : { hasOlder: false },
         };
         const result = this.#setSnapshot(merged, "history_window_limit_exceeded");
-        if (result.kind === "applied") this.#summaryCount += Object.keys(event.page.summariesByTurnId).length;
+        if (result.kind === "applied") this.#summaryCount += addedSummaryCount;
         return result;
       }
       case "turn_upsert":
@@ -1135,7 +1138,7 @@ function snapshotFieldByteDelta(
   ]) as Set<keyof NormalizedThreadSnapshot>;
   for (const key of keys) {
     if (previous[key] === next[key]) continue;
-    if (key === "itemsById" || key === "turnsById" || key === "forksByTurnId") {
+    if (key === "itemsById" || key === "turnsById" || key === "forksByTurnId" || key === "summariesByTurnId") {
       delta += recordMapByteDelta(previous[key], next[key]);
       continue;
     }

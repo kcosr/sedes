@@ -161,7 +161,7 @@ export class ThreadTurnSummaries {
     else this.#live.delete(id);
     const demand = this.#demand.get(id);
     if (change.available && (this.#visible.has(id) || demand || wasDisplayed)) {
-      this.#putBody(id, change.revision, change.text);
+      this.#storeBody(id, change.revision, change.text, "cached");
       if (demand?.revision === change.revision) this.#finish(demand, { text: change.text });
     }
     this.#notify();
@@ -206,7 +206,7 @@ export class ThreadTurnSummaries {
     }
   }
 
-  #putBody(id: string, revision: number, text: string) {
+  #storeBody(id: string, revision: number, text: string, retention: "cached" | "pinned") {
     let body = this.#bodies.get(id);
     if (body?.revision !== revision) {
       this.#removeBody(id);
@@ -214,20 +214,19 @@ export class ThreadTurnSummaries {
       this.#storedBytes += body.bytes;
       this.#bodies.set(id, body);
     }
-    this.#touch(id, body);
+    if (retention === "pinned") {
+      if (this.#lru.delete(id)) this.#unreferencedBytes -= body.bytes;
+      body.pins++;
+    } else {
+      this.#touch(id, body);
+    }
     return body;
   }
 
   retainBody(id: string, revision: number, text: string): () => void {
     const descriptor = this.getDescriptor(id);
     if (!descriptor?.available || descriptor.revision !== revision || this.#disposed) return () => {};
-    const body = this.#putBody(id, revision, text);
-    if (this.#lru.delete(id)) this.#unreferencedBytes -= body.bytes;
-    if (!this.#bodies.has(id)) {
-      this.#storedBytes += body.bytes;
-      this.#bodies.set(id, body);
-    }
-    body.pins++;
+    const body = this.#storeBody(id, revision, text, "pinned");
     return () => {
       body.pins--;
       if (this.#bodies.get(id) === body && !body.pins) this.#touch(id, body);
@@ -289,23 +288,24 @@ export class ThreadTurnSummaries {
     try {
       const { results } = await this.fetchBodies(batch.map(({ turnId, revision }) => ({turnId, revision})), controller.signal);
       if (controller.signal.aborted) return;
+      let descriptorsChanged = false;
       for (const [index, result] of results.entries()) {
         const { turnId, revision } = batch[index]!;
         const demand = this.#demand.get(turnId);
         if (demand?.revision !== revision) continue;
         if (!this.#canRead(turnId, revision)) { this.#finish(demand, { error: cancelled() }); continue; }
         if (result.status === "found") {
-          this.#putBody(turnId, revision, result.text);
+          this.#storeBody(turnId, revision, result.text, "cached");
           this.#finish(demand, { text: result.text });
+        } else if (result.current.revision > revision) {
+          this.#acceptSide(turnId, result.current);
+          this.#reconcile(turnId);
+          descriptorsChanged = true;
         } else {
           this.#finish(demand, { error: new Error("The summary changed while loading.") });
-          if (result.current.revision > revision) {
-            this.#acceptSide(turnId, result.current);
-            this.#reconcile(turnId);
-            this.#notify();
-          }
         }
       }
+      if (descriptorsChanged) this.#notify();
     } catch (error) {
       for (const demand of batch) this.#finish(demand, { error });
     } finally {
