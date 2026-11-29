@@ -221,6 +221,9 @@ and reopening the thread starts a fresh one instead of requiring a backend
 restart. A query detached for 30 minutes with nothing outstanding is retired,
 and it resumes when the thread is next used. Archive can recover retained output
 from the existing remote query and retire it directly from the thread list.
+If the connection closes during the initial archive check, Sedes waits for it
+to close and reconnects once to inspect the same sidecar. If Sedes cannot
+verify the provider's state, the thread stays in the list.
 While the query has running work, its archive waits for a later attempt. The sidecar holds at most 32 Claude sessions, fork launches included.
 Beyond that, opening a thread or forking fails with a message naming the limit
 and asking you to archive or close idle Claude threads in that environment.
