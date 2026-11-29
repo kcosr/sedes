@@ -293,6 +293,59 @@ test("two viewers converge on a replayed summary and clear without extra body re
 test.describe("turn summary text", () => {
   test.use({ hasTouch: true });
 
+  test("saves Reply view from Thread actions and restores the account default from the sidebar", async ({ page }, testInfo) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await openSedesWorkspace(page);
+    const { recipientId, headers } = await configureSummaryRecipient(page);
+    const threadPath = await createDraftThread(page, "Reply view preference");
+    const threadId = threadPath.split("/").at(-1)!;
+    await fillAndPersistDraft(page, "Measure turn throughput");
+    await sendCurrentDraft(page);
+    const turn = page.locator('.conversation-turn[data-turn-status="completed"]');
+    await expect(turn).toHaveCount(1, { timeout: 15_000 });
+    const turnId = (await turn.getAttribute("data-turn-id"))!;
+    const summaryText = "The response is ready for review.";
+    await publishForTurn(page, threadPath, turnId, recipientId, headers, { kind: "summary", text: summaryText });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const full = turn.getByText("The measured response is complete.", { exact: true });
+    const summary = turn.getByLabel("Turn summary", { exact: true });
+    await expect(full).toBeVisible();
+    await expect(turn.getByRole("button", { name: "Show summary", exact: true })).toBeEnabled();
+
+    const header = page.getByTestId("thread-settings-sheet");
+    await page.getByRole("button", { name: "Thread actions", exact: true }).tap();
+    await header.getByRole("menuitem", { name: "Reply view", exact: true }).tap();
+    const inherited = header.getByRole("menuitemradio", { name: /^Use default\b/u });
+    await expect(inherited).toBeChecked();
+    await expect(inherited).toContainText("Currently Full");
+    const summaryOption = header.getByRole("menuitemradio", { name: "Summary when available", exact: true });
+    await summaryOption.tap();
+    await expect(summaryOption).toBeChecked();
+    await capture(page, testInfo, "reply-view-preference-mobile.png");
+    await header.getByRole("button", { name: "Close", exact: true }).tap();
+    await expect(header).toBeHidden();
+    await expect(summary).toHaveText(summaryText);
+
+    await page.reload();
+    await expect(summary).toHaveText(summaryText);
+    await page.getByRole("button", { name: "Open thread navigation", exact: true }).tap();
+    const drawer = page.getByRole("dialog", { name: "Thread navigation", exact: true });
+    const row = drawer.locator(`[data-thread-id="${threadId}"]`).getByTestId("thread-row-link");
+    await row.dispatchEvent("pointerdown", { pointerType: "touch", button: 0, clientX: 8, clientY: 8 });
+    const sidebar = page.getByTestId("thread-actions-sheet");
+    await sidebar.getByRole("menuitem", { name: "Reply view", exact: true }).tap();
+    await expect(sidebar.getByRole("menuitemradio", { name: "Summary when available", exact: true })).toBeChecked();
+    const reset = sidebar.getByRole("menuitemradio", { name: /^Use default\b/u });
+    await reset.tap();
+    await expect(reset).toBeChecked();
+    await sidebar.getByRole("button", { name: "Close", exact: true }).tap();
+    await expect(sidebar).toBeHidden();
+    await page.getByRole("button", { name: "Close thread navigation", exact: true }).tap();
+    await expect(full).toBeVisible();
+    await expect(turn.getByRole("button", { name: "Show summary", exact: true })).toBeEnabled();
+  });
+
   test("highlights and quotes the displayed questions and copies selected summary text into the composer", async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await openSedesWorkspace(page);

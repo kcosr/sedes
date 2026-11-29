@@ -1,5 +1,6 @@
 import { restoreStashedComposerText } from "./stored-composer-text.js";
 import type { RequestScope } from "../identity/identity-provider.js";
+import type { UpdateThreadReplyViewPreferenceRequest } from "../../shared/protocol/api.js";
 import type { InteractionBroker } from "../conversations/interaction-broker.js";
 import type { ContextExcerpt } from "../../shared/protocol/context-excerpts.js";
 import { composerAttachmentReferenceArraySchema } from "../../shared/protocol/composer-attachments.js";
@@ -272,11 +273,20 @@ export class InventoryService {
 
   async setDeliveryPreference(scope: RequestScope, threadId: string, input: {mode: "steer" | "queue"; expectedRevision: number}) {
     const preference = this.repository.setDeliveryPreference(scope, threadId, input);
-    // Both the open thread and the inventory picker expose this setting.
-    // Reuse their joint publication without treating a preference write as a park event.
+    await this.#publishPreference(scope, threadId);
+    return preference;
+  }
+
+  async setReplyViewPreference(scope: RequestScope, threadId: string, input: UpdateThreadReplyViewPreferenceRequest) {
+    const preference = this.repository.setReplyViewPreference(scope, threadId, input);
+    await this.#publishPreference(scope, threadId);
+    return preference;
+  }
+
+  async #publishPreference(scope: RequestScope, threadId: string): Promise<void> {
+    // Refresh the open thread and inventory menus without treating the write as a park event.
     const entry = this.#queuePublication(scope, this.repository.getInventory(scope, threadId), Date.now());
     await this.#flushPublications([entry]).catch(() => undefined);
-    return preference;
   }
 
   async setPinned(

@@ -3,6 +3,7 @@ import type {
   NormalizedApplicationThreadSummary,
   NormalizedSidebarAttention,
 } from "../../shared/protocol/application.js";
+import type { ThreadReplyViewPreference } from "../../shared/protocol/conversation.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { workspaceFileLinkedWorktreeRootIdSchema } from "../../shared/protocol/workspace-files.js";
 import { boundDisplayText } from "../conversations/payload-policy.js";
@@ -39,6 +40,8 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly inventoryRevision: number;
   readonly deliveryMode: "steer" | "queue";
   readonly deliveryModeRevision: number;
+  readonly replyView: ThreadReplyViewPreference["view"];
+  readonly replyViewRevision: number;
   readonly pinned: 0 | 1;
   readonly pinRevision: number;
   readonly bookmarkRevision: number;
@@ -456,6 +459,8 @@ export class DatabaseApplicationThreadSummaryReader
             principal.inventory_revision AS inventoryRevision,
             principal.delivery_mode AS deliveryMode,
             principal.delivery_mode_revision AS deliveryModeRevision,
+            principal.reply_view AS replyView,
+            principal.reply_view_revision AS replyViewRevision,
             principal.pinned,
             principal.pin_revision AS pinRevision,
             principal.bookmark_revision AS bookmarkRevision,
@@ -582,6 +587,7 @@ export class DatabaseApplicationThreadSummaryReader
       inventoryState: row.inventoryState,
       inventoryRevision: row.inventoryRevision,
       ...(row.deliveryModeRevision > 0 ? { deliveryPreference: { mode: row.deliveryMode, revision: row.deliveryModeRevision } } : {}),
+      ...(row.replyViewRevision > 0 ? { replyViewPreference: { view: row.replyView, revision: row.replyViewRevision } } : {}),
       pinned: row.pinned === 1,
       pinRevision: row.pinRevision,
       bookmarkRevision: row.bookmarkRevision,

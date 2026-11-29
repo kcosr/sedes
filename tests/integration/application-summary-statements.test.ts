@@ -44,6 +44,21 @@ function observeStatements(database: Database.Database) {
 }
 
 describe("application summary prepared statements", () => {
+  it("projects the revisioned reply view for its owner and preserves a reset to inheritance", () => {
+    const f = fixture(2);
+    const [first, second] = f.ids as [string, string];
+    const reader = f.createReader();
+    expect(reader.listByIds(f.scope, [first])[0]?.replyViewPreference).toBeUndefined();
+
+    f.inventory.setReplyViewPreference(f.scope, first, { view: "summary", expectedRevision: 0 });
+    expect(reader.listByIds(f.scope, [first])[0]?.replyViewPreference).toEqual({ view: "summary", revision: 1 });
+    expect(reader.listByIds(f.scope, [second])[0]?.replyViewPreference).toBeUndefined();
+    expect(reader.listByIds({ ...f.scope, principalId: "other-principal" }, [first])).toEqual([]);
+
+    f.inventory.setReplyViewPreference(f.scope, first, { view: "default", expectedRevision: 1 });
+    expect(f.createReader().listByIds(f.scope, [first])[0]?.replyViewPreference).toEqual({ view: "default", revision: 2 });
+  });
+
   it("rebinds scope, IDs and environment across readers without changing deduplication or order", () => {
     const f = fixture();
     const observed = observeStatements(f.database);

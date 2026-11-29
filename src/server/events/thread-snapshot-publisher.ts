@@ -227,7 +227,7 @@ export class ThreadSnapshotPublisher {
               // A native policy edit retires the runtime before committing,
               // and a project move or merge leaves a dormant runtime dormant.
               // Keep open clients current without attaching a provider just
-              // to read application-owned policy and location (also safe
+              // to read application-owned overlays (also safe
               // after Stop or archive). Other projection fields stay exactly
               // as observed.
               await quiet.hub.serializeApplicationPublication(async () => {
@@ -248,10 +248,15 @@ export class ThreadSnapshotPublisher {
                       sameAgentToolPolicyRevision(overlay.agentTools, current.agentTools))
                       ? overlay.agentTools
                       : current.agentTools;
+                  const preference = overlay.replyViewPreference;
+                  const thread = preference &&
+                    preference.revision > (current.thread.replyViewPreference?.revision ?? 0)
+                    ? { ...current.thread, replyViewPreference: preference }
+                    : current.thread;
                   for (const event of ThreadSnapshotPublisher.applicationChangeIncrementals(
                     generation,
                     current,
-                    { ...current, agentTools, workspace: overlay.workspace },
+                    { ...current, thread, agentTools, workspace: overlay.workspace },
                   )) {
                     quiet.hub.publish(event);
                   }

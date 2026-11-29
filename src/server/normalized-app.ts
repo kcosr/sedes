@@ -121,6 +121,7 @@ import {
   updateAutomationRequestSchema,
   updateThreadLineagePlacementRequestSchema,
   updateThreadDeliveryPreferenceRequestSchema,
+  updateThreadReplyViewPreferenceRequestSchema,
   updateThreadPinRequestSchema,
 } from "../shared/protocol/api.js";
 import {
@@ -194,6 +195,7 @@ import {
   normalizedStashSchema,
   threadHistorySeekResultSchema,
   threadEventEnvelopeSchema,
+  threadReplyViewPreferenceSchema,
 } from "../shared/protocol/conversation.js";
 import {
   createTaskRequestSchema,
@@ -2931,6 +2933,14 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     const { threadId } = threadRouteParametersSchema.parse(request.params);
     const update = updateThreadDeliveryPreferenceRequestSchema.parse(request.body);
     response.json(await dependencies.inventory.setDeliveryPreference(requestScope, threadId, update));
+  });
+
+  routes.patch("/api/threads/:threadId/reply-view-preference", async (request, response) => {
+    const requestScope = await scope(request);
+    const { threadId } = threadRouteParametersSchema.parse(request.params);
+    const update = updateThreadReplyViewPreferenceRequestSchema.parse(request.body);
+    const preference = await dependencies.inventory.setReplyViewPreference(requestScope, threadId, update);
+    response.json(threadReplyViewPreferenceSchema.parse(preference));
   });
 
   routes.patch("/api/threads/:threadId/pin", async (request, response) => {

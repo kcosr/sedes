@@ -531,6 +531,44 @@ describe("turn summary presentation", () => {
     expect(commits.some(text => text.includes("Message for turn-2"))).toBe(false);
   });
 
+  it.each([
+    { threadView: "full", accountView: "summary", expected: "Message for turn-2" },
+    { threadView: "summary", accountView: "full", expected: "Summary revision 1" },
+  ] as const)("uses the thread's $threadView override before account settings load", async ({ threadView, accountView, expected }) => {
+    let finishSettings!: () => void;
+    const waitForSettings = new Promise<void>(resolve => { finishSettings = resolve; });
+    const { row, store, settingsLoaded } = await display(accountView, { revision: 1, available: true, origin: "automatic" },
+      undefined, undefined, ["turn-2"], {
+        waitForSettings,
+        prepareStore: store => {
+          const snapshot = store.getSnapshot().snapshot!;
+          store.replaceSnapshot({ ...snapshot, thread: { ...snapshot.thread, replyViewPreference: { view: threadView, revision: 1 } } });
+        },
+      });
+    expect(await row.findByText(expected)).toBeVisible();
+    if (threadView === "full") expect(store.fetchBodies).not.toHaveBeenCalled();
+    await act(async () => { finishSettings(); await settingsLoaded; });
+    expect(row.getByText(expected)).toBeVisible();
+  });
+
+  it("applies thread preference updates while keeping a turn's explicit choice", async () => {
+    const { row, store, publish } = await display("full");
+    publish(1, "manual");
+    await row.findByRole("button", { name: "Show summary" });
+    const updateView = (view: "default" | "summary", revision: number) => act(() => {
+      const snapshot = store.getSnapshot().snapshot!;
+      store.replaceSnapshot({ ...snapshot, thread: { ...snapshot.thread, replyViewPreference: { view, revision } } });
+    });
+    updateView("summary", 1);
+    expect(await row.findByText("Summary revision 1")).toBeVisible();
+    fireEvent.click(row.getByRole("button", { name: "Show full reply" }));
+    await row.findByText("Message for turn-2");
+    updateView("default", 2);
+    updateView("summary", 3);
+    expect(row.getByText("Message for turn-2")).toBeVisible();
+    expect(row.getByRole("button", { name: "Show summary" })).toBeVisible();
+  });
+
   it.each(["full", "summary"] as const)("requests historical text only for visible Summary rows with %s selected", async defaultReplyView => {
     const ids = Array.from({length: 10}, (_, index) => `turn-${index + 2}`);
     const {row, store, setOpen} = await display(defaultReplyView, {revision: 1, origin: "manual", available: true},

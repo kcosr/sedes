@@ -771,15 +771,14 @@ test.describe.serial("normalized Codex thread state", () => {
     expect(sheetBounds!.y).toBeGreaterThanOrEqual(16);
     expect(sheetBounds!.y + sheetBounds!.height).toBeCloseTo(844, 0);
     const actions = sheet.getByRole("menu", { name: "Thread actions" });
-    // Model opens its picker; Reasoning and Codex execution drill in.
-    await expect(actions.locator("[aria-haspopup]")).toHaveCount(3);
+    // Model opens its picker while the settings with their own rows drill in.
     await expect(actions.getByRole("menuitem", { name: "Model" })).toHaveAttribute(
       "aria-haspopup",
       "dialog",
     );
-    await expect(
-      actions.getByRole("menuitem", { name: "Reasoning" }),
-    ).toHaveAttribute("aria-haspopup", "menu");
+    for (const name of ["Reasoning", "Reply view", "Codex execution"]) {
+      await expect(actions.getByRole("menuitem", { name, exact: true })).toHaveAttribute("aria-haspopup", "menu");
+    }
     await actions.getByRole("menuitem", { name: "Codex execution" }).click();
     const execution = actions.getByRole("group", {
       name: "Codex execution",

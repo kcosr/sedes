@@ -1623,7 +1623,7 @@ describe("ThreadHeader automation chip", () => {
     const { applicationStore } = renderHeader();
     const readOverrides = vi.spyOn(applicationStore.threadPlayback.api, "readThreadPlaybackOverrides");
     const menu = await openThreadActions();
-    expect(within(menu).queryByRole("menuitem", { name: "Voice playback…" })).toBeNull();
+    expect(within(menu).queryByRole("menuitem", { name: "Voice playback" })).toBeNull();
     expect(readOverrides).not.toHaveBeenCalled();
   });
 
@@ -1632,11 +1632,13 @@ describe("ThreadHeader automation chip", () => {
     const { applicationStore } = renderHeader();
     const readOverrides = vi.spyOn(applicationStore.threadPlayback.api, "readThreadPlaybackOverrides");
     const menu = await openThreadActions();
-    const action = () => within(menu).queryByRole("menuitem", { name: "Voice playback…" });
+    const action = () => within(menu).queryByRole("menuitem", { name: "Voice playback" });
     expect(action()).toBeNull();
     expect(readOverrides).not.toHaveBeenCalled();
     act(() => setMode("input"));
     await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(action()).toHaveAttribute("aria-haspopup", "menu");
+    expect(within(action()!).getByText("Use default")).toHaveAttribute("data-slot", "dropdown-menu-item-description");
     expect(readOverrides).toHaveBeenCalled();
     act(() => setMode("speak"));
     expect(action()).toBeInTheDocument();

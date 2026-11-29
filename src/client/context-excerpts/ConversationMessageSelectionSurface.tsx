@@ -15,6 +15,7 @@ import {
   MAXIMUM_CONTEXT_HEADING_ENTRIES,
   type ContextExcerpt,
 } from "../../shared/index.js";
+import { isAndroidClient } from "../app/client-platform.js";
 import { captureMarkdownContextSelection } from "../workspace-files/markdown-context-selection.js";
 import {
   ASSISTANT_QUESTION_NOTE_SELECTOR,
@@ -30,6 +31,7 @@ import { PierreSelectionAction } from "./PierreSelectionAction.js";
 import { observeSettledSelection } from "./settled-selection-capture.js";
 
 const DEFAULT_SELECTION_DEBOUNCE_MILLISECONDS = 350;
+const TOUCH_SELECTION_DEBOUNCE_MILLISECONDS = 1_000;
 const encoder = new TextEncoder();
 const SELECTABLE_TEXT_ATTRIBUTE = "data-conversation-message-text";
 const SELECTABLE_TEXT_SELECTOR = `[${SELECTABLE_TEXT_ATTRIBUTE}]`;
@@ -64,7 +66,7 @@ export function ConversationMessageSelectionSurface({
   children,
   questionNotes = false,
   stagingTarget,
-  selectionDebounceMilliseconds = DEFAULT_SELECTION_DEBOUNCE_MILLISECONDS,
+  selectionDebounceMilliseconds,
 }: {
   readonly source: SelectionSource;
   readonly selectionKind: "plain_text" | "markdown";
@@ -168,6 +170,10 @@ export function ConversationMessageSelectionSurface({
 
   useEffect(() => {
     if (!root || !enabled) return;
+    const touch = isAndroidClient() || window.matchMedia?.("(pointer: coarse)").matches;
+    const debounceMilliseconds = selectionDebounceMilliseconds ?? (touch
+      ? TOUCH_SELECTION_DEBOUNCE_MILLISECONDS
+      : DEFAULT_SELECTION_DEBOUNCE_MILLISECONDS);
     let copiedSelection: { range: Range; boundaries: Range } | undefined;
     const onCopy = (event: ClipboardEvent) => {
       if (quoteInteraction.current?.hasNote) return;
@@ -190,7 +196,7 @@ export function ConversationMessageSelectionSurface({
     document.addEventListener("copy", onCopy, true);
     const stopObserving = observeSettledSelection({
       root,
-      debounceMilliseconds: selectionDebounceMilliseconds,
+      debounceMilliseconds,
       capture: () => {
         const interaction = quoteInteraction.current;
         if (interaction?.hasNote) return;

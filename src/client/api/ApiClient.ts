@@ -4,7 +4,7 @@ import {
 } from "../../shared/protocol/thread-playback.js";
 import { readTurnSummaryBodiesRequestSchema, readTurnSummaryBodiesResultSchema, type ReadTurnSummaryBodiesRequest } from "../../shared/protocol/turn-summaries.js";
 import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../../shared/protocol/thread-notifications.js";
-import { threadDeliveryPreferenceSchema } from "../../shared/protocol/conversation.js";
+import { threadDeliveryPreferenceSchema, threadReplyViewPreferenceSchema } from "../../shared/protocol/conversation.js";
 import {
   toolPolicySetListSchema, toolPolicySetSchema, toolPolicySetMutationResultSchema, toolPolicyOptionsSchema,
   deleteToolPolicySetResultSchema, toolPolicySelectionListSchema,
@@ -234,6 +234,7 @@ import {
   type SetTurnBookmarkResult,
   type LoadThreadHistoryRequest,
   type UpdateThreadDeliveryPreferenceRequest,
+  type UpdateThreadReplyViewPreferenceRequest,
   type UpdateThreadPinRequest,
   type UpdateThreadGroupAssignmentRequest,
   type UpdateThreadGroupRequest,
@@ -2514,6 +2515,14 @@ export class ApiClient {
     return this.#mutation(
       `/api/threads/${encodeURIComponent(threadId)}/delivery-preference`,
       threadDeliveryPreferenceSchema, { method: "PATCH", body: JSON.stringify(update) },
+    );
+  }
+
+  setThreadReplyViewPreference(threadId: string, update: UpdateThreadReplyViewPreferenceRequest) {
+    return this.#mutation(
+      `/api/threads/${encodeURIComponent(threadId)}/reply-view-preference`,
+      threadReplyViewPreferenceSchema,
+      { method: "PATCH", body: JSON.stringify(update) },
     );
   }
 

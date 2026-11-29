@@ -5,7 +5,7 @@ import {
   environmentVariableOverridesSchema,
   environmentVariablesRevisionSchema,
 } from "./environment-variables.js";
-import { steerTargetSchema, threadRunStateSchema } from "./conversation.js";
+import { steerTargetSchema, threadReplyViewPreferenceSchema, threadRunStateSchema } from "./conversation.js";
 import { backgroundActivitySchema } from "./background-activity.js";
 import { z } from "zod";
 import { questionRequestsResultSchema } from "./questions.js";
@@ -523,6 +523,12 @@ export const updateThreadDeliveryPreferenceRequestSchema = z.strictObject({
   expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 });
 export type UpdateThreadDeliveryPreferenceRequest = z.infer<typeof updateThreadDeliveryPreferenceRequestSchema>;
+
+export const updateThreadReplyViewPreferenceRequestSchema = z.strictObject({
+  view: threadReplyViewPreferenceSchema.shape.view,
+  expectedRevision: threadReplyViewPreferenceSchema.shape.revision,
+});
+export type UpdateThreadReplyViewPreferenceRequest = z.infer<typeof updateThreadReplyViewPreferenceRequestSchema>;
 
 export const updateThreadPinRequestSchema = z.strictObject({
   pinned: z.boolean(),

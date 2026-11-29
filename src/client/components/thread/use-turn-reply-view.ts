@@ -45,11 +45,14 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     // A manual replacement preserves the selected view even when its previous
     // summary was waiting for a body or for the row to enter the viewport.
     setPresentation({ store, summary: descriptor,
-      keepFull: Boolean(presentation && descriptor?.origin === "manual" && !shouldShow),
+      keepFull: Boolean(presentation && preferSummary && descriptor?.origin === "manual" && !shouldShow),
       animate: Boolean(presentation && visible && live && descriptor?.origin === "automatic"),
     });
     if (!descriptor?.available && choice === "summary") setChoice(undefined);
     setLoadingError(undefined);
+  } else if (presentation?.keepFull && !preferSummary) {
+    // A later switch back to the Summary default should apply to this row.
+    setPresentation({ ...presentation, keepFull: false });
   } else if (presenting && opening.current !== "presented" && !settingsPending && shouldShow && summary &&
     cached !== undefined && shown?.revision !== summary.revision) {
     // Commit a confirmed cache hit together with the row and footer, before effects.

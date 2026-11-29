@@ -531,13 +531,17 @@ export const Transcript = memo(function Transcript({
   smoothStreamingRef.current = smoothStreaming;
   const chatViewVisible = useContext(ChatViewVisibilityContext);
   const presentationSettings = useTurnPresentationSettings();
+  const threadReplyView = snapshot?.thread.replyViewPreference?.view ?? "default";
+  const replyView = threadReplyView === "default" ? presentationSettings?.defaultReplyView : threadReplyView;
+  const preferSummary = replyView === "summary";
+  const presentationPending = threadReplyView === "default" && Boolean(presentationSettings?.pending);
   const visibleTurns = useVisibleTurns(store, viewport, turnIds, Boolean(chatViewVisible && presentationSettings));
   const summaryReady = focusPageCurrent && connection === "connected" && authoritative;
   const seekFailed = !focusPageCurrent && (focusStatus === "error" || focusStatus === "unavailable" || focusStatus === "not_found");
   const summaryUnavailable = Boolean(state.terminalLoadError || state.loadFailure || seekFailed ||
     (connection === "disconnected" && !navigator.onLine));
   const waitingForSummaryStream = Boolean(snapshot && chatViewVisible && !summaryReady && !summaryUnavailable &&
-    (presentationSettings?.pending || presentationSettings?.defaultReplyView === "summary"));
+    (presentationPending || preferSummary));
   const [stalledSummaryStore, setStalledSummaryStore] = useState<ThreadClientStore>();
   useEffect(() => {
     if (!waitingForSummaryStream) {
@@ -2186,8 +2190,8 @@ export const Transcript = memo(function Transcript({
                   summaryUnavailable={summaryUnavailable || stalledSummaryStore === store}
                   summaryVisible={visibleTurns.has(turn.id)}
                   chatOpen={Boolean(chatViewVisible && presentationSettings)}
-                  preferSummary={presentationSettings?.defaultReplyView === "summary"}
-                  presentationPending={presentationSettings?.pending ?? false}
+                  preferSummary={preferSummary}
+                  presentationPending={presentationPending}
                   notifyRecipientId={presentationSettings?.recipientThreadId !== store.threadId ? presentationSettings?.recipientThreadId ?? undefined : undefined}
                   notifyRecipientTitle={presentationSettings?.recipient?.title.text}
                   bookmarkPreview={bookmarkPreviews.get(turn.id)}

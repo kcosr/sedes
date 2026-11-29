@@ -12,10 +12,12 @@ import type { RequestScope } from "../../identity/identity-provider.js";
 import { MAXIMUM_THREAD_STASH_BYTES, type ContextExcerpt } from "../../../shared/protocol/context-excerpts.js";
 import { serializedUtf8Bytes } from "../../../shared/protocol/payload.js";
 import type { ComposerAttachmentDescriptor } from "../../../shared/protocol/composer-attachments.js";
+import type { ThreadReplyViewPreference } from "../../../shared/protocol/conversation.js";
 import {
   MAXIMUM_BULK_INVENTORY_TARGETS,
   type BulkInventoryAction,
   type BulkInventoryTarget,
+  type UpdateThreadReplyViewPreferenceRequest,
 } from "../../../shared/protocol/api.js";
 import {
   parseStoredContextExcerpts,
@@ -2015,6 +2017,35 @@ export class InventoryRepository {
       this.#bumpGeneration(scope);
       return { mode: input.mode, revision: current.revision + 1 };
     })();
+  }
+
+  getReplyViewPreference(scope: RequestScope, threadId: string): ThreadReplyViewPreference {
+    const row = prepareCached(this.database, `
+      SELECT reply_view AS view, reply_view_revision AS revision FROM thread_principal_state
+      WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+    `).get(scope.tenantId, scope.principalId, threadId) as ThreadReplyViewPreference | undefined;
+    if (!row) throw new DomainError("not_found", "The thread was not found.");
+    return row;
+  }
+
+  setReplyViewPreference(
+    scope: RequestScope,
+    threadId: string,
+    input: UpdateThreadReplyViewPreferenceRequest,
+  ): ThreadReplyViewPreference {
+    return this.database.transaction(() => {
+      const current = this.getReplyViewPreference(scope, threadId);
+      if (current.view === input.view) return current;
+      if (current.revision !== input.expectedRevision) {
+        throw new DomainError("conflict", "The thread reply view changed in another client.");
+      }
+      prepareCached(this.database, `
+        UPDATE thread_principal_state SET reply_view = ?, reply_view_revision = reply_view_revision + 1
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+      `).run(input.view, scope.tenantId, scope.principalId, threadId);
+      this.#bumpGeneration(scope);
+      return { view: input.view, revision: current.revision + 1 };
+    }).immediate();
   }
 
   setThreadPinned(

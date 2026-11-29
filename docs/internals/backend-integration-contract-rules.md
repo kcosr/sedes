@@ -859,6 +859,12 @@ server-derived tenant/principal scope. This is shared application composition
 for all compiled backends; it adds no backend method, capability, native
 identifier, or provider-specific fallback.
 
+Client protocol 196 projects the revisioned per-thread reply view into
+application inventory and conversation snapshots. Threads without an override
+inherit the principal's default reply view. The preference affects transcript
+presentation and is shared by every compiled backend. Provider history,
+summary generation, notifications, and voice policy keep their own contracts.
+
 Thread catch-up uses the runtime hub's incrementally maintained normalized
 projection, including already expanded older pages. Full snapshot composition
 and durable application-state capture must share the retained hub's publication
