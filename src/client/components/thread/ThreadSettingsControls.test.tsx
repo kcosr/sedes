@@ -783,7 +783,7 @@ describe("ThreadSettingsControls", () => {
     expect(screen.getByRole("menuitemradio", { name: "High" })).toBeVisible();
   });
 
-  it("keeps the effective value visible while a desired change is pending", () => {
+  it("shows a pending setting's desired value as the selection", () => {
     render(
       <ThreadSettingsControls
         store={{ perform: vi.fn() } as unknown as ThreadClientStore}

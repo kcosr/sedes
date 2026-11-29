@@ -55,11 +55,13 @@ describe("turn usage popover", () => {
     for (const [key, value] of Object.entries({input: "20178", output: "249", cacheRead: "18496", cacheWrite: "0", reasoning: "0", total: "20427"})) {
       report.summary.metrics[key as keyof typeof report.summary.metrics] = { value, quality: "partial", basis: ["sdk_normalized"], providerPresence: "unknown" };
     }
-    render(<UsageDetails report={report} />);
+    report.summary.models = [{model: null, provider: null}];
+    const { container } = render(<UsageDetails report={report} />);
     expect(screen.getByText("20,178")).toBeVisible();
     expect(screen.getByText("18,496")).toBeVisible();
     expect(screen.queryByText("Cache write")).toBeNull();
     expect(screen.queryByText("Total tokens")).toBeNull();
+    expect(container.querySelector(".recorded-usage-model")).toBeNull();
   });
   it("previews on hover without stealing focus and stays open across trigger/content", async () => {
     const { cache } = fixture();

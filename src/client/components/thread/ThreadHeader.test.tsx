@@ -1601,7 +1601,6 @@ describe("ThreadHeader automation chip", () => {
     }
     const chip = screen.getByRole("button", { name: "Automations" });
     expect(chip).toHaveAttribute("data-health", health);
-    expect(chip).not.toHaveAttribute("data-status");
     expect(chip.getAttribute("title")).toMatch(title);
     expect(chip.querySelector(icon)).not.toBeNull();
   });

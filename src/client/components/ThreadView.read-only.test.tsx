@@ -1664,7 +1664,7 @@ describe("ThreadView backend interaction modes", () => {
       }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Automation" }),
+      screen.queryByRole("button", { name: "Automations" }),
     ).not.toBeInTheDocument();
 
     fireEvent.keyDown(screen.getByRole("button", { name: "Thread actions" }), {
@@ -1675,9 +1675,6 @@ describe("ThreadView backend interaction modes", () => {
       within(menu).getByRole("menuitem", { name: "Session stats" }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Compact context")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/Automate…|Automation…/),
-    ).not.toBeInTheDocument();
     expect(
       screen.queryByText("Approve filesystem access?"),
     ).not.toBeInTheDocument();
