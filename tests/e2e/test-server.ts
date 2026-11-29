@@ -4817,6 +4817,7 @@ async function main(): Promise<void> {
   const agentToolPolicyDependencies = threadAgentToolPolicyReaderDependencies(database);
   const policySets = new ToolPolicyService(new ToolPolicyRepository(database), configurationFixture.repository, agentToolPolicyDependencies.agentToolCatalog, backendId => savedAgentAdapters.findByBackendInstanceId(backendId)?.typeId);
   const forks = new ThreadForkService({
+    onThreadPlaybackRemoved: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
     toolPolicies: agentToolPolicyDependencies.agentTools,
     principalToolClients: new PrincipalAgentToolClientRepository(database, createPrincipalAgentToolClientEligibility()),
     environmentVariables,

@@ -32,7 +32,7 @@ export function useSettingsPages(sources: SettingsSources): SettingsPageEntry[] 
   const pairedClients = Boolean(useAuthenticationControls());
   const prompts = Boolean(sources.cannedPrompts);
   const notifications = Boolean(sources.notifications);
-  const voice = Boolean(useNativeVoice());
+  const voice = Boolean(useNativeVoice()) || Boolean(sources.applicationStore?.threadPlayback);
   const execution = Boolean(sources.configuration);
   const projects = Boolean(sources.applicationStore);
   const agents = Boolean(sources.applicationStore);

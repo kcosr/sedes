@@ -67,7 +67,8 @@ describe("native voice bridge helpers", () => {
       expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, audioMode } }).success).toBe(false);
     }
     expect(nativeVoiceStateSchema.safeParse({ ...state, version: 18 }).success).toBe(false);
-    expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, readRecipientDirectReplies: undefined } }).success).toBe(false);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 19 }).success).toBe(false);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, readRecipientDirectReplies: true } }).success).toBe(false);
     const { readAloud: _content, ...missingContent } = state.settings;
     expect(nativeVoiceStateSchema.safeParse({ ...state, settings: missingContent }).success).toBe(false);
     expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, readNotificationContext: true } }).success).toBe(false);

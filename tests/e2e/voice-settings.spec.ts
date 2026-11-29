@@ -1,24 +1,59 @@
 import { expect, test } from "./fixtures.js";
-import { capture, expectNoPageOverflow } from "./helpers.js";
+import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace } from "./helpers.js";
 import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
 
 test.use({ hasTouch: true });
 
-test("summary playback offers direct recipient replies on the mobile Voice settings page", async ({ page }, testInfo) => {
+test("thread playback from the header and sidebar shares its override and reset across clients", async ({ page, context }, testInfo) => {
   await installVoiceFixture(page);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await openSedesWorkspace(page);
+  await createDraftThread(page, "Summarizer");
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.goto("/settings/voice");
-  const readAloud = page.getByRole("combobox", { name: "Read aloud" });
-  const directReplies = page.getByRole("switch", { name: "Read recipient’s direct replies" });
-  await expect(readAloud).toContainText("Messages");
-  await expect(directReplies).toHaveCount(0);
-  await readAloud.click();
-  await page.getByRole("option", { name: "Summaries" }).click();
-  await expect(directReplies).not.toBeChecked();
-  await directReplies.click();
-  await expect(directReplies).toBeChecked();
+  const other = await context.newPage();
+  await other.goto("/settings/voice");
+  await expect(other.getByText("All threads use device defaults.")).toBeVisible();
+  const reset = other.getByRole("button", { name: "Reset thread overrides…" });
+
+  await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+  const playbackAction = page.getByRole("menuitem", { name: "Voice playback…", exact: true });
+  await expect(playbackAction).toContainText("Use default");
+  await playbackAction.click();
+  const editor = page.getByRole("dialog", { name: "Voice playback", exact: true });
+  const content = editor.getByRole("combobox", { name: "Read aloud" });
+  const announce = editor.getByRole("switch", { name: "Announce events" });
+  await expect(content).toBeDisabled();
+  await expect(announce).toBeChecked();
+  await editor.getByText("Override for thread", { exact: true }).click();
+  await expect(content).toBeEnabled();
+  await expect(content).toHaveValue("messages");
+  await expect(announce).not.toBeChecked();
   await expectNoPageOverflow(page);
-  await capture(page, testInfo, "voice-settings-direct-recipient-replies.png");
+  await capture(page, testInfo, "thread-voice-playback-mobile.png");
+  await editor.getByRole("button", { name: "Close" }).click();
+  await expect(editor).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
+  const row = page.getByTestId("thread-row-link").filter({ hasText: "Summarizer" }).filter({ visible: true });
+  await row.dispatchEvent("pointerdown", { pointerType: "touch", button: 0, clientX: 8, clientY: 8 });
+  const sidebarAction = page.getByTestId("thread-actions-sheet").getByRole("menuitem", { name: "Voice playback…", exact: true });
+  await expect(sidebarAction).toContainText("Full replies");
+  await sidebarAction.tap();
+  await expect(content).toBeEnabled();
+  await content.selectOption("summaries");
+  await expect(content).toHaveValue("summaries");
+
+  await reset.click();
+  const confirmation = other.getByRole("dialog", { name: "Reset playback overrides for 1 thread?" });
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(content).toBeEnabled();
+  await reset.click();
+  await confirmation.getByRole("button", { name: "Reset overrides", exact: true }).click();
+  await expect(reset).toHaveCount(0);
+  await expect(content).toBeDisabled();
+  await expect(content).toHaveValue("messages");
+  await expect(announce).toBeChecked();
+  await other.close();
 });
 
 test("Android upload quality follows optional model capabilities and preserves an unsupported selection until changed", async ({ page }, testInfo) => {

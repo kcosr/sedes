@@ -18,7 +18,7 @@ describe("desktop voice preferences", () => {
       speech: { credentialConfigured: false },
       settings: { audioMode: "off", speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1",
         sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral", headsetControls: false,
-        readRecipientDirectReplies: false, announceRecordingThread: false, startupPreRollMs: 0, inputDevice: null } });
+        announceRecordingThread: false, startupPreRollMs: 0, inputDevice: null } });
     expect(Object.values(state.actions).filter(value => value === true)).toEqual([]);
     const modified = electronVoiceDefaults(); modified.audioMode = "speak";
     expect(electronVoiceDefaults().audioMode).toBe("off");
@@ -47,36 +47,31 @@ describe("desktop voice preferences", () => {
     saved.save(binding, { ...saved.get(binding), voiceThreadId: "thread-1", ttsSpeed: 2 });
     const [key, raw] = [...entries][0]!;
     const current = JSON.parse(raw);
-    const { readAloud: _body, announceEvents: _announcements, readRecipientDirectReplies: _direct, ...settings } = current.settings;
+    const { readAloud: _body, announceEvents: _announcements, ...settings } = current.settings;
     storage.setItem(key, JSON.stringify({ ...current, version: 1, settings: { ...settings, speechContent } }));
     const upgraded = new ElectronVoicePreferences(storage);
     expect(upgraded.reset).toBe(false);
-    expect(upgraded.get(binding)).toMatchObject({ announceEvents, readAloud, readRecipientDirectReplies: false, voiceThreadId: "thread-1", ttsSpeed: 2 });
+    expect(upgraded.get(binding)).toMatchObject({ announceEvents, readAloud, voiceThreadId: "thread-1", ttsSpeed: 2 });
     const upgradedRecord = JSON.parse(entries.get(key)!);
-    expect(upgradedRecord).toMatchObject({ version: 3, revision: current.revision, selections: current.selections });
+    expect(upgradedRecord).toMatchObject({ version: 4, revision: current.revision, selections: current.selections });
     expect(upgradedRecord.settings).not.toHaveProperty("speechContent");
     expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(upgraded.get(binding));
   });
 
-  it("adds an Off direct-reply preference to v2 and retains explicit choices and scoped threads across restarts", () => {
+  it.each([2, 3])("migrates v%i and preserves the device default and scoped thread", version => {
     const { storage, entries } = storageFixture();
     const saved = new ElectronVoicePreferences(storage);
     saved.save(binding, { ...saved.get(binding), readAloud: "summaries", announceEvents: false, voiceThreadId: "chosen" });
     const [key, raw] = [...entries][0]!;
     const current = JSON.parse(raw);
-    const { readRecipientDirectReplies: _direct, ...settings } = current.settings;
-    storage.setItem(key, JSON.stringify({ ...current, version: 2, settings }));
-    let loaded = new ElectronVoicePreferences(storage);
+    const settings = version === 3 ? { ...current.settings, readRecipientDirectReplies: true } : current.settings;
+    storage.setItem(key, JSON.stringify({ ...current, version, settings }));
+    const loaded = new ElectronVoicePreferences(storage);
     expect(loaded.reset).toBe(false);
-    expect(loaded.get(binding)).toMatchObject({ readAloud: "summaries", announceEvents: false, readRecipientDirectReplies: false, voiceThreadId: "chosen" });
-    expect(JSON.parse(entries.get(key)!)).toMatchObject({ version: 3, revision: current.revision, selections: current.selections });
-    for (const enabled of [true, false]) {
-      const expectedRevision = loaded.revision + 1;
-      loaded.save(binding, { ...loaded.get(binding), readRecipientDirectReplies: enabled });
-      loaded = new ElectronVoicePreferences(storage);
-      expect(loaded.revision).toBe(expectedRevision);
-      expect(loaded.get(binding)).toMatchObject({ readRecipientDirectReplies: enabled, voiceThreadId: "chosen" });
-    }
+    expect(loaded.get(binding)).toMatchObject({ readAloud: "summaries", announceEvents: false, voiceThreadId: "chosen" });
+    expect(loaded.get(binding)).not.toHaveProperty("readRecipientDirectReplies");
+    expect(JSON.parse(entries.get(key)!)).toEqual(current);
+    expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(loaded.get(binding));
   });
 
   it("persists device preferences while isolating default threads by profile, server and authenticated identity", () => {

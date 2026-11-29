@@ -251,6 +251,7 @@ export class ThreadForkService {
     readonly input: {
       readonly environmentVariables?: EnvironmentVariablesService;
       readonly database: Database.Database;
+      readonly onThreadPlaybackRemoved?: (scope: RequestScope, threadId: string, revision: number) => void;
       readonly targets: Pick<DatabaseConversationTargetStore, "actor">;
       readonly actors: ConversationActorManager;
       readonly backendPersistence: ReadonlyMap<
@@ -732,6 +733,9 @@ export class ThreadForkService {
       origin.boundaryKind === "provider_snapshot_at_acceptance"
         ? this.input.lineage.abortPreparedProviderSnapshotFork(scope, childThreadId, abortInput)
         : this.input.lineage.abortPreparedFork(scope, childThreadId, abortInput);
+    if (aborted.removedPlaybackRevision !== undefined) {
+      this.input.onThreadPlaybackRemoved?.(scope, aborted.reservedChildThreadId, aborted.removedPlaybackRevision);
+    }
     await this.#publishPromoted(scope, promoted);
     await this.#collectOutputArtifactGarbage();
     await this.#publications().publishAuthoritativeReplacement(scope);
@@ -1830,6 +1834,9 @@ export class ThreadForkService {
                 attempt.applicationThreadId,
                 abortInput,
               );
+        if (aborted.removedPlaybackRevision !== undefined) {
+          this.input.onThreadPlaybackRemoved?.(input.scope, aborted.reservedChildThreadId, aborted.removedPlaybackRevision);
+        }
         // The bound publishers queue a scheduler-driven retry on failure
         // instead of throwing, so the successful abort result is preserved
         // without abandoning the publication.

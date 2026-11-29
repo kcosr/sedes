@@ -1,3 +1,4 @@
+import { setThreadPlaybackOverrideSchema, resetThreadPlaybackOverridesSchema } from "../shared/protocol/thread-playback.js";
 import type { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
 import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../shared/protocol/thread-notifications.js";
 import { listTurnSummariesRequestSchema, listTurnSummariesResultSchema, turnSummaryTextSchema } from "../shared/protocol/turn-summaries.js";
@@ -1228,6 +1229,27 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
         await dependencies.applicationSnapshots.capture(requestScope),
       ),
     );
+  });
+
+  routes.get("/api/application/thread-playback", async (request, response) => {
+    const requestScope = await scope(request);
+    response.setHeader("Cache-Control", "no-store");
+    await sendJson(request, response, dependencies.notifications.readThreadPlaybackOverrides(requestScope));
+  });
+
+  routes.put("/api/application/thread-playback/:threadId", async (request, response) => {
+    const requestScope = await scope(request);
+    const { threadId } = threadRouteParametersSchema.parse(request.params);
+    const { override, expectedRevision } = setThreadPlaybackOverrideSchema.parse(request.body);
+    response.setHeader("Cache-Control", "no-store");
+    await sendJson(request, response, dependencies.notifications.mutateThreadPlayback(requestScope, expectedRevision, { threadId, override }));
+  });
+
+  routes.delete("/api/application/thread-playback", async (request, response) => {
+    const requestScope = await scope(request);
+    const { expectedRevision } = resetThreadPlaybackOverridesSchema.parse(request.body);
+    response.setHeader("Cache-Control", "no-store");
+    await sendJson(request, response, dependencies.notifications.mutateThreadPlayback(requestScope, expectedRevision, null));
   });
 
   routes.get("/api/application/notifications", async (request, response) => {

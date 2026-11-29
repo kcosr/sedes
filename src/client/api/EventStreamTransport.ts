@@ -57,6 +57,7 @@ export interface ThreadLoadStreamDiagnostics {
 
 export interface EventStreamTransport {
   subscribeApplication(input: {
+    onThreadPlaybackChanged?: () => void;
     onEnvelope: (envelope: ApplicationEventEnvelope) => void;
     onConnection: (state: ConnectionState) => void;
     onProtocolError?: (error: Error) => void;
@@ -107,6 +108,7 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
   }
 
   subscribeApplication(input: {
+    onThreadPlaybackChanged?: () => void;
     onEnvelope: (envelope: ApplicationEventEnvelope) => void;
     onConnection: (state: ConnectionState) => void;
     onProtocolError?: (error: Error) => void;
@@ -200,6 +202,7 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
     liveEventName: "application-live" | "thread-live" | "workspace-files-live",
     input: {
       onEnvelope: (envelope: T) => void;
+      onThreadPlaybackChanged?: () => void;
       onCheckpoint?: (checkpoint: ThreadCheckpoint) => void;
       onConnection: (state: ConnectionState) => void;
       onLive?: () => boolean | void;
@@ -401,6 +404,11 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
         }
         if (accepted !== false) input.onConnection("connected");
       });
+      if (eventName === "application" && input.onThreadPlaybackChanged) {
+        attachedSource.addEventListener("thread_playback_changed", () => {
+          if (!closed && attachedSource === source) input.onThreadPlaybackChanged?.();
+        });
+      }
       if (eventName === "thread") {
         attachedSource.addEventListener("thread-checkpoint", ((
           message: MessageEvent<string>,

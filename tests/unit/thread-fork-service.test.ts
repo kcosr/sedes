@@ -1,3 +1,4 @@
+import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { ConfigurationRepository } from "../../src/server/configuration-admin/configuration-repository.js";
 import { EnvironmentVariablesService } from "../../src/server/environment-variables/environment-variables-service.js";
 import { describe, expect, it, vi } from "vitest";
@@ -333,7 +334,9 @@ function fixture(withEnvironmentVariables = false) {
     resourceScope: { allowOtherEnvironments: true, allowOtherProjects: true },
     now: 350,
   });
+  const onThreadPlaybackRemoved = vi.fn();
   const service = new ThreadForkService({
+    onThreadPlaybackRemoved,
     environmentVariables,
     database,
     targets: targets as never,
@@ -1914,6 +1917,7 @@ describe("ThreadForkService", () => {
         reservedChildThreadId: result.childThreadId,
         sourceTurnRevision: request.expectedTurnRevision,
       });
+      expect(current.service.input.onThreadPlaybackRemoved).not.toHaveBeenCalled();
       expect(current.collectOutputArtifactGarbage).toHaveBeenCalledOnce();
       current.collectOutputArtifactGarbage.mockRejectedValueOnce(
         new Error("temporary artifact cleanup failure"),
@@ -2085,9 +2089,15 @@ describe("ThreadForkService", () => {
       const stuck = await current.service.forkManual(request);
       expect(stuck).toMatchObject({ status: "recovery_required" });
       const reserved = current.branchConversation.mock.calls[0]![0].requestedBackendConversationId!;
+      const playback = new NotificationRepository(current.database);
+      playback.mutateThreadPlayback(current.scope, 0, {
+        threadId: stuck.childThreadId, override: { readAloud: "messages", announceEvents: false },
+      });
       const discarded = await current.service.discardActive(current.scope, stuck.childThreadId);
       expect(discarded).toEqual({ status: "aborted", childThreadId: stuck.childThreadId,
         diagnostic: "The fork was discarded.", restartable: true });
+      expect(current.service.input.onThreadPlaybackRemoved).toHaveBeenCalledExactlyOnceWith(current.scope, stuck.childThreadId, 2);
+      expect(playback.readThreadPlaybackOverrides(current.scope)).toEqual({ revision: 2, overrides: {} });
       expect(current.branchConversation).toHaveBeenCalledOnce();
       expect(current.bindings.findThreadDefinition(current.scope, stuck.childThreadId)).toBeUndefined();
       expect(current.lineage.isReservedForkChild(current.scope, {
@@ -2095,6 +2105,7 @@ describe("ThreadForkService", () => {
       // Replaying the original fork request reports the discard.
       await expect(current.service.forkManual(request)).resolves.toEqual(discarded);
       await expect(current.service.discardActive(current.scope, stuck.childThreadId)).rejects.toMatchObject({ code: "not_found" });
+      expect(current.service.input.onThreadPlaybackRemoved).toHaveBeenCalledOnce();
     } finally {
       stderr.mockRestore();
       current.database.close();

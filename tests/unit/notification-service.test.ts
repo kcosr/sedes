@@ -30,6 +30,7 @@ import {
   type NotificationTestResult,
   type VoiceRecognitionTarget,
 } from "../../src/shared/protocol/notification.js";
+import { threadPlaybackMigration } from "../../src/server/db/migrations/184-thread-playback.js";
 import { notificationSettingsMigration } from "../../src/server/db/migrations/087-notification-settings.js";
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { NotificationService } from "../../src/server/domain/notification-service.js";
@@ -73,12 +74,17 @@ function fixture(
   const database = new Database(":memory:");
   database.pragma("foreign_keys = ON");
   database.exec(`CREATE TABLE principals(tenant_id TEXT, id TEXT, PRIMARY KEY (tenant_id, id));
-    INSERT INTO principals VALUES ('tenant','owner'), ('other','owner');`);
+    INSERT INTO principals (tenant_id, id) VALUES ('tenant','owner'), ('other','owner');`);
   database.exec(notificationSettingsMigration.sql);
+  database.exec(`CREATE TABLE application_threads(
+    tenant_id TEXT, owner_principal_id TEXT, id TEXT, PRIMARY KEY (tenant_id, owner_principal_id, id)
+  )`);
+  database.exec(threadPlaybackMigration.sql);
   database.exec(`CREATE TABLE thread_principal_state(
     tenant_id TEXT, principal_id TEXT, thread_id TEXT, inventory_state TEXT, progress_park_revision INTEGER
   )`);
   for (const id of ["thread", earlyThreadId]) {
+    database.prepare("INSERT INTO application_threads VALUES (?, ?, ?)").run(scope.tenantId, scope.principalId, id);
     database.prepare("INSERT INTO thread_principal_state VALUES (?, ?, ?, 'active', 0)").run(scope.tenantId, scope.principalId, id);
   }
   const repository = new NotificationRepository(database);
@@ -167,9 +173,7 @@ describe("notification settings and passive hooks", () => {
   });
 
   it("requires an owned recipient for per-event routing and keeps derived summaries out of the route", () => {
-    const { database, service } = fixture();
-    database.exec("CREATE TABLE application_threads(tenant_id TEXT, owner_principal_id TEXT, id TEXT)");
-    database.prepare("INSERT INTO application_threads VALUES (?, ?, ?)").run(scope.tenantId, scope.principalId, earlyThreadId);
+    const { service } = fixture();
     const delivery = scriptDelivery([]);
     delivery["turn.failed"].sendToThread = true;
     expect(updateNotificationSettingsRequestSchema.safeParse({ ...config, delivery }).success).toBe(false);
@@ -223,7 +227,7 @@ describe("notification settings and passive hooks", () => {
   it("bounds native stream admission per principal without truncating delivery receipts", async () => {
     const { service, database } = fixture(); enable(service);
     const foreign = { ...scope, principalId: "foreign" };
-    database.prepare("INSERT INTO principals VALUES (?, ?)").run(foreign.tenantId, foreign.principalId);
+    database.prepare("INSERT INTO principals (tenant_id, id) VALUES (?, ?)").run(foreign.tenantId, foreign.principalId);
     service.subscribe(scope, () => {});
     const streams = Array.from({ length: 128 }, () => service.reserveVoiceStream(scope, randomUUID()));
     expect(() => service.reserveVoiceStream(scope, randomUUID())).toThrow("capacity");
@@ -340,15 +344,87 @@ describe("notification settings and passive hooks", () => {
     expect(voiceNotificationSchema.safeParse({ ...turn, recognitionTarget: { ...recognitionTarget, threadId: "foreign-thread" } }).success).toBe(false);
   });
 
-  it("allows the direct recipient marker only on a completed turn's voice envelope", () => {
+  it("accepts a playback override only on a source thread's voice envelope", () => {
     const payload = { ...event(), schemaVersion: 6, notificationId: "notification" };
-    const envelope = { payload, sourceEventId: "source", generation: 1, voice: "speak", userInputRevision: 0 };
-    expect(voiceNotificationSchema.safeParse({ ...envelope, directRecipientReply: true }).success).toBe(true);
-    expect(voiceNotificationSchema.safeParse({ ...envelope, directRecipientReply: false }).success).toBe(false);
-    for (const invalid of [{ ...payload, event: "turn.failed" }, { ...payload, turn: undefined }]) {
-      expect(voiceNotificationSchema.safeParse({ ...envelope, payload: invalid, directRecipientReply: true }).success).toBe(false);
+    const playbackOverride = { readAloud: "messages", announceEvents: false };
+    const envelope = { payload, playbackOverride, sourceEventId: "source", generation: 1, voice: "speak", userInputRevision: 0 };
+    expect(voiceNotificationSchema.safeParse(envelope).success).toBe(true);
+    for (const invalid of [null, {}, { readAloud: "full", announceEvents: true }, { ...playbackOverride, announceEvents: 1 }]) {
+      expect(voiceNotificationSchema.safeParse({ ...envelope, playbackOverride: invalid }).success).toBe(false);
     }
-    expect(notificationPayloadSchema.safeParse({ ...payload, directRecipientReply: true }).success).toBe(false);
+    expect(voiceNotificationSchema.safeParse({ ...envelope, userInputRevision: undefined,
+      payload: { ...payload, event: "question.requested", thread: undefined, turn: undefined } }).success).toBe(false);
+    expect(notificationPayloadSchema.safeParse({ ...payload, playbackOverride }).success).toBe(false);
+  });
+
+  it("honors a full reply override independently of the script's response text selection", async () => {
+    const { service, executor } = fixture();
+    const frames: string[] = [];
+    service.subscribe(scope, frame => frames.push(frame));
+    const delivery = scriptDelivery(["turn.completed"]);
+    delivery["turn.completed"].voice = "none";
+    service.update(scope, { ...config, assistantResultPhases: ["partial"], delivery });
+    const override = { readAloud: "messages" as const, announceEvents: false };
+    service.mutateThreadPlayback(scope, 0, { threadId: earlyThreadId, override });
+    const result = { final: { text: "Full answer" }, unclassified: { text: "Unclassified answer" },
+      partial: { text: "Only for the script" }, provisional: null };
+    await emitFresh(service, scope, { ...event(), thread: { id: earlyThreadId, title: "Summarizer" } }, "overridden", "live", result);
+    await emitFresh(service, scope, event(), "inherits", "live", result);
+    expect(voiceFrames(frames)).toHaveLength(1);
+    expect(voiceFrames(frames)[0]).toMatchObject({ voice: "speak", playbackOverride: override });
+    expect(voiceFrames(frames)[0]!.payload.assistantResult).toEqual({ final: result.final, unclassified: result.unclassified });
+    expect(executor).toHaveBeenCalledTimes(2);
+    for (const [call] of executor.mock.calls) {
+      expect(call.payload.assistantResult).toEqual({ partial: result.partial });
+      expect(call.payload).not.toHaveProperty("playbackOverride");
+    }
+  });
+
+  it("sends a thread's summary or completion announcement with its event voice off, subject to the account master controls", async () => {
+    const { service } = fixture();
+    const delivery = scriptDelivery([]);
+    delivery["turn.completed"].voice = "none";
+    delivery["turn.summary_published"].voice = "none";
+    service.update(scope, { ...config, delivery });
+    const frames: string[] = [];
+    service.subscribe(scope, frame => frames.push(frame));
+    const completion = { ...event(), thread: { id: earlyThreadId, title: "Source" } };
+    const summary = { ...completion, event: "turn.summary_published" as const, summaryText: "Short answer" };
+    const summaries = { readAloud: "summaries" as const, announceEvents: false };
+    service.mutateThreadPlayback(scope, 0, { threadId: earlyThreadId, override: summaries });
+    await emitFresh(service, scope, completion, "completion-before-summary", "live");
+    await emitFresh(service, scope, summary, "summary", "live");
+    expect(voiceFrames(frames)).toMatchObject([{ voice: "speak", playbackOverride: summaries, payload: { summaryText: "Short answer" } }]);
+    const announcements = { readAloud: "none" as const, announceEvents: true };
+    service.mutateThreadPlayback(scope, 1, { threadId: earlyThreadId, override: announcements });
+    await emitFresh(service, scope, completion, "announce-only", "live");
+    expect(voiceFrames(frames).at(-1)).toMatchObject({ voice: "speak", playbackOverride: announcements, payload: { event: "turn.completed" } });
+    service.setSilenced(scope, true);
+    await emitFresh(service, scope, completion, "paused", "live");
+    service.setSilenced(scope, false);
+    service.update(scope, { ...config, delivery, enabled: false, expectedRevision: 1 });
+    await emitFresh(service, scope, completion, "disabled", "live");
+    expect(voiceFrames(frames)).toHaveLength(2);
+  });
+
+  it.each(["use default", "reset all"] as const)("discards only affected deferred playback after %s and keeps scripts", async action => {
+    const { service, executor } = fixture();
+    enable(service);
+    const frames: string[] = [];
+    service.subscribe(scope, frame => frames.push(frame));
+    const playback = { readAloud: "messages" as const, announceEvents: false };
+    service.mutateThreadPlayback(scope, 0, { threadId: earlyThreadId, override: playback });
+    let release!: (target: undefined) => void;
+    const settlement = new Promise<undefined>(resolve => { release = resolve; });
+    const target = { ...event(), thread: { id: earlyThreadId, title: "Custom" } };
+    const first = emitFresh(service, scope, target, "changing", "live", undefined, () => ({ settlement }));
+    const second = emitFresh(service, scope, event(), "unchanged", "live", undefined, () => ({ settlement }));
+    service.mutateThreadPlayback(scope, 1, action === "reset all" ? null : { threadId: earlyThreadId, override: null });
+    release(undefined);
+    await expect(first).resolves.toBeUndefined();
+    await second;
+    expect(voiceFrames(frames)).toMatchObject([{ payload: { thread: { id: "thread" } } }]);
+    expect(executor).toHaveBeenCalledTimes(2);
   });
 
   it("migrates script selections without changing existing phases, silence or event consumption", () => {
@@ -375,7 +451,7 @@ describe("notification settings and passive hooks", () => {
     const { service, database, repository } = fixture();
     const relative = { tenantId: "tenant", principalId: "relative" };
     const enabledRow = { tenantId: "tenant", principalId: "enabled" };
-    database.exec("INSERT INTO principals VALUES ('tenant','relative'), ('tenant','enabled');");
+    database.exec("INSERT INTO principals (tenant_id, id) VALUES ('tenant','relative'), ('tenant','enabled');");
     const { delivery: _delivery, expectedRevision: _revision, ...old } = config;
     const rows = [
       { target: scope, values: { enabled: false, scriptPath: "" } },
@@ -1229,7 +1305,7 @@ describe("notification settings and passive hooks", () => {
     const filename = join(directory, "state.db");
     let database = new Database(filename);
     database.exec(
-      `CREATE TABLE principals(tenant_id TEXT, id TEXT, PRIMARY KEY(tenant_id,id)); INSERT INTO principals VALUES ('tenant','owner');`,
+      `CREATE TABLE principals(tenant_id TEXT, id TEXT, PRIMARY KEY(tenant_id,id)); INSERT INTO principals (tenant_id, id) VALUES ('tenant','owner');`,
     );
     database.exec(notificationSettingsMigration.sql);
     let repository = new NotificationRepository(database);
@@ -1476,6 +1552,17 @@ describe("early reply publication", () => {
   function enableEarly(service: NotificationService) {
     service.update(scope, {...config, assistantResultPhases: ["final", "unclassified"]});
   }
+  it("prevents early playback in overridden threads while inherited threads can open immediately", () => {
+    const { service } = fixture();
+    enableEarly(service);
+    native(service);
+    service.mutateThreadPlayback(scope, 0, { threadId, override: { readAloud: "messages", announceEvents: false } });
+    const capture = vi.fn(() => authority);
+    expect(service.captureEarlyReply(scope, threadId, source, capture)).toBeUndefined();
+    expect(capture).not.toHaveBeenCalled();
+    expect(service.captureEarlyReply(scope, "thread", source, capture)).toBeDefined();
+  });
+
   it("keeps queued deliveries and early speech alive when only the default reply view changes", async () => {
     const { service, repository, executor, setNow } = fixture();
     enableEarly(service);

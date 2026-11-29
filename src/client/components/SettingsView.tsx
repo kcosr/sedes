@@ -37,6 +37,7 @@ import { MobileSettingsPage } from "./settings/pages/MobileSettingsPage.js";
 import { ServerSettingsPage } from "./settings/pages/ServerSettingsPage.js";
 import { TerminalSettingsPage } from "./settings/pages/TerminalSettingsPage.js";
 import { useNativeVoice } from "../voice/VoiceProvider.js";
+import { ResetThreadPlayback } from "../voice/ResetThreadPlayback.js";
 import { VoiceSettingsPage } from "../voice/VoiceSettingsPage.js";
 
 /**
@@ -153,6 +154,10 @@ export function SettingsView({
             <NotificationSettingsPage store={notifications} applicationStore={applicationStore} />
           ) : page === "voice" && voice && applicationStore ? (
             <VoiceSettingsPage store={voice} applicationStore={applicationStore} />
+          ) : page === "voice" && applicationStore ? (
+            <SettingsPageLayout title="Voice"><SettingsSection title="Thread playback" card>
+              <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={content} showEmpty />
+            </SettingsSection></SettingsPageLayout>
           ) : page === "mobile" ? (
             <MobileSettingsPage />
           ) : page === "terminal" ? (

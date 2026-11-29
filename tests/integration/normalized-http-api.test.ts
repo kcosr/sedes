@@ -3535,6 +3535,59 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
+  it("shares thread playback overrides within the owner scope and resets only the confirmed revision", async () => {
+    const current = await fixture();
+    const api = request(current.app);
+    const base = "/api/application/thread-playback";
+    const read = () => current.withHost(api.get(base));
+    const reset = (expectedRevision: number) => current.mutate(api.delete(base)).send({ expectedRevision });
+    const override = { readAloud: "messages", announceEvents: false };
+    const sent: string[] = [];
+    const unsubscribe = current.notifications.subscribe(current.owner, frame => sent.push(frame));
+    try {
+      await read().expect("Cache-Control", "no-store").expect(200, { revision: 0, overrides: {} });
+      const workspace = await current.mutate(api.post("/api/workspaces/open"))
+        .send({ environmentId: current.environmentId, path: current.workspacePath, project: { kind: "new", name: "workspace" } })
+        .expect(201);
+      const thread = async (title: string) => (await current.mutate(api.post("/api/threads")).send({
+        workspaceId: workspace.body.id, configuration: { kind: "custom", targetId: current.profile.id },
+        executionWorkspace: { kind: "direct" }, title,
+      }).expect(201)).body.threadId as string;
+      const first = await thread("Summarizer");
+      const second = await thread("Project");
+      const put = (id: string, expectedRevision: number, value: typeof override | null = override) =>
+        current.mutate(api.put(`${base}/${id}`)).send({ expectedRevision, override: value });
+      await current.withHost(api.put(`${base}/${first}`)).send({ expectedRevision: 0, override }).expect(403);
+      await current.withHost(api.delete(base)).send({ expectedRevision: 0 }).expect(403);
+      await put(randomUUID(), 0).expect(404);
+      await put("invalid", 0).expect(400);
+      await put(first, 0, { readAloud: "typo", announceEvents: false }).expect(400);
+      const firstSnapshot = { revision: 1, overrides: { [first]: override } };
+      await put(first, 0).expect(200, firstSnapshot);
+      await put(first, 1).expect(200, firstSnapshot);
+      await read().expect(200, firstSnapshot);
+      await read().set("X-Test-Foreign-Principal", "yes").expect(200, { revision: 0, overrides: {} });
+      await put(first, 0).set("X-Test-Foreign-Principal", "yes").expect(404);
+      await reset(0).set("X-Test-Foreign-Principal", "yes").expect(200, { revision: 0, overrides: {} });
+
+      await put(second, 1).expect(200);
+      await reset(1).expect(409);
+      await put(first, 1, null).expect(409);
+      await put(first, 2, null).expect(200, { revision: 3, overrides: { [second]: override } });
+      await put(first, 3).expect(200);
+      await reset(4).expect(200, { revision: 5, overrides: {} });
+      await reset(5).expect(200, { revision: 5, overrides: {} });
+
+      const changes = sent.filter(frame => frame.startsWith("event: thread_playback_changed\n"))
+        .map(frame => JSON.parse(frame.split("\n")[1]!.slice("data: ".length)));
+      expect(changes).toEqual([
+        { revision: 1, threadId: first }, { revision: 2, threadId: second }, { revision: 3, threadId: first },
+        { revision: 4, threadId: first }, { revision: 5, threadId: null },
+      ]);
+      expect(sent.filter(frame => frame.startsWith("event: notification_policy\n"))).toHaveLength(1);
+    } finally { unsubscribe(); current.close(); }
+  });
+
   it("scopes notification configuration and silence, rejects stale edits and requires CSRF", async () => {
     const current = await fixture();
     const route = "/api/application/notifications";

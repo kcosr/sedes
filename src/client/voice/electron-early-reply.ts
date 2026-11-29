@@ -2,7 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { earlyReplyAnnouncement, MAX_EARLY_REPLY_BYTES, type EarlyReplyFrame } from "../../shared/protocol/early-reply.js";
 import type { VoiceNotification } from "../../shared/protocol/notification.js";
-import { directReplyBody, electronSpeechText, notificationMessageParts, readsDirectRecipientReply, prepareSpeechParts, resultParts, voiceChunkRanges } from "./electron-voice-policy.js";
+import { electronSpeechText, notificationMessageParts, prepareSpeechParts, resultParts, voiceChunkRanges } from "./electron-voice-policy.js";
 import type { NativeEarlyReplyPlaybackMode, NativeVoiceSettings } from "./native-voice-plugin.js";
 
 type Begin = Extract<EarlyReplyFrame, { kind: "begin" }>;
@@ -210,17 +210,6 @@ export class ElectronEarlyReply {
     if (settings.audioMode !== "speak" || !this.frontier && !this.preambleEnd) return null;
     const remainingPreamble = this.#preamble.slice(this.preambleEnd).trimStart();
     const sameSpeaker = lastAudibleOwner === this.identity.replyId;
-    if (readsDirectRecipientReply(notice, settings)) {
-      const body = directReplyBody(notice, settings.cleanSpeechText);
-      if (body) {
-        const remaining = this.frontier && body.final && this.matches(body.raw, settings.cleanSpeechText)
-          ? body.speech.slice(this.frontier.preparedEnd).trimStart() : body.speech;
-        const parts = [remaining];
-        if (body.truncated) parts.push("The remaining response was truncated.");
-        if (settings.announceEvents) parts.unshift(sameSpeaker ? remainingPreamble : prepareSpeechParts([notice.payload.title, notice.payload.message], settings));
-        return parts;
-      }
-    }
     if (settings.readAloud !== "messages") {
       if (!settings.announceEvents || !this.preambleEnd) return null;
       if (!remainingPreamble) return [];

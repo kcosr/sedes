@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../../tests/support/thread-playback-store.js";
 
 import {
   act,
@@ -183,6 +184,7 @@ function fixture(descendantCount: number): {
   } as unknown as ApplicationClientState;
   const listeners = new Set<() => void>();
   const applicationStore = {
+    threadPlayback: testThreadPlaybackStore(),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

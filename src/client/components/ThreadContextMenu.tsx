@@ -1,7 +1,8 @@
+import { ThreadPlaybackDialog, ThreadPlaybackMenuValue } from "../voice/ThreadPlaybackDialog.js";
 import { leaveArchivedThread } from "../operations/thread-archive.js";
 import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
 import { runThreadCreation, runThreadFork } from "../operations/thread-creation.js";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type {
   NormalizedApplicationSnapshot,
   NormalizedApplicationThreadSummary,
@@ -49,6 +50,7 @@ import {
   Repeat,
   RotateCcw,
   Server,
+  Volume2,
   Split,
 } from "lucide-react";
 import { SnoozeDialog } from "./thread/SnoozeDialog.js";
@@ -265,6 +267,8 @@ export function ThreadContextMenu({
   const projectLabel = catalogProjectLocations(
     application?.snapshot,
   )?.projectFolderLabel(thread.workspaceId);
+  const playbackValueId = useId();
+  const [playbackOpen, setPlaybackOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [forceResetOpen, setForceResetOpen] = useState(false);
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
@@ -304,6 +308,7 @@ export function ThreadContextMenu({
   const newGroupDialogRef = useRef<HTMLDivElement>(null);
   const interactionOpen =
     menuOpen ||
+    playbackOpen ||
     newGroupName !== undefined ||
     snoozeOpen ||
     archiveChoicesOpen ||
@@ -622,6 +627,10 @@ export function ThreadContextMenu({
           {defaultThread.threadId === thread.id ? "Clear default thread" : "Make default thread"}
         </ContextMenuItem>
       )}
+      <ContextMenuItem aria-label="Voice playback…" aria-describedby={playbackValueId} onSelect={() => afterSheet(() => setPlaybackOpen(true))}>
+        <Volume2 aria-hidden="true" />Voice playback…
+        {menuOpen && <ThreadPlaybackMenuValue id={playbackValueId} store={store.threadPlayback} threadId={thread.id} />}
+      </ContextMenuItem>
       <MoveToGroupSubmenu
         groups={groupCatalog}
         currentGroupId={thread.groupId}
@@ -919,6 +928,8 @@ export function ThreadContextMenu({
           )}
         </ContextMenuContent>
       </ContextMenu>
+      {playbackOpen && <ThreadPlaybackDialog key={thread.id} store={store.threadPlayback}
+        threadId={thread.id} title={title} returnFocusRef={returnFocusRef} onClose={() => setPlaybackOpen(false)} />}
       {newGroupDialogMounted && (
         <NewGroupDialog
           open={newGroupName !== undefined}

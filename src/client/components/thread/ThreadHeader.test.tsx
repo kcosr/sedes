@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../../tests/support/thread-playback-store.js";
 
 import { OperationOverlayHost } from "../../operations/OperationOverlay.js";
 vi.mock("../../operations/thread-readiness.js", () => ({ waitForOperationThreadReady: vi.fn(async () => undefined), setOperationThreadRegistry: vi.fn() }));
@@ -291,6 +292,7 @@ function fixture(
     for (const listener of applicationListeners) listener();
   };
   const applicationStore = {
+    threadPlayback: testThreadPlaybackStore(),
     api: {
       listWorkspaceFileRoots: vi.fn(async () => ({
         roots: [
@@ -1644,6 +1646,13 @@ describe("ThreadHeader automation chip", () => {
     renderHeader({ automations: true });
     await userEvent.click(screen.getByRole("button", { name: "Automations" }));
     expect(window.location.pathname).toBe("/threads/thread-1/automations");
+  });
+
+  it("exposes the current playback setting on the header menu action", async () => {
+    renderHeader();
+    const menu = await openThreadActions();
+    const playback = within(menu).getByRole("menuitem", { name: "Voice playback…" });
+    await waitFor(() => expect(playback).toHaveAccessibleDescription("Use default"));
   });
 
   it("opens the automation page from Thread actions, with Repeat", async () => {

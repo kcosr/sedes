@@ -139,8 +139,10 @@ for that destination. Removing a Sedes server profile preserves device voice
 preferences and speech credentials. Remove a speech credential explicitly in
 the native credential dialog.
 
-The current preference format (version 9) resets older voice preferences and
-default-thread selections. Configure voice again after upgrading; separately
+Android preference versions 9 through 11 upgrade to version 12 and preserve
+device playback defaults. To replace an enabled recipient direct-reply switch,
+set a **Full replies** override on the recipient thread. Installations upgrading
+from before version 9 must reconfigure voice and their default thread. Separately
 stored device speech keys remain available for their provider and endpoint.
 Current saved dictation (manifest version 2) also remains available. Restore the
 matching speech endpoint and model before retrying saved audio when needed.
@@ -174,7 +176,9 @@ The quick sheet and Voice settings both offer **Off**, **Input**, and **Speak**.
 
 For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it speaks only the summary. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
-To chat with the recipient by voice, enable **Read recipient’s direct replies** under **Read aloud** in Voice settings, and allow voice for **Turn completed**. Your device reads the selected final or unclassified answer to a turn your own message starts. If the recipient is handling a notification, **Queue** starts that conversation after the current turn. **Steer** adds input to the notification turn and follows its regular voice policy.
+To hear regular replies from your summarizer while using Summaries elsewhere, open **Voice playback…** from the summarizer’s thread header or sidebar menu. Choose **Override for thread → Full replies** and turn **Announce events** off. With notifications enabled and the device in Speak mode, completed answers play even when the global **Turn completed → Voice** action is Off. A full reply uses the final answer, falling back to unclassified text. **Summaries** can likewise speak published summaries for the source thread. An override that enables speech on an otherwise disabled event never starts the microphone. Other event types retain their configured Voice actions. The recipient’s own notification-triggered work still honors **Allow voice for the recipient’s reply**.
+
+Choose **Use default** to restore device preferences for one thread. **Settings → Voice → Reset thread overrides…** clears all your thread overrides across devices. Each device retains its Off, Input, or Speak mode. Manual playback still reads the reply variant you selected.
 
 ### Early reply playback
 

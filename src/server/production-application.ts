@@ -1360,6 +1360,7 @@ export async function startProductionApplication(
         runtimeModules.automationExecutionPolicy,
       );
     const forks = new ThreadForkService({
+      onThreadPlaybackRemoved: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
       toolPolicies: agentToolPolicies,
       principalToolClients: principalAgentToolClients,
       environmentVariables,

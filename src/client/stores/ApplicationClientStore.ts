@@ -1,3 +1,4 @@
+import { ThreadPlaybackStore } from "./ThreadPlaybackStore.js";
 import { NotificationSettingsStore } from "./NotificationSettingsStore.js";
 import { useSyncExternalStore } from "react";
 import type {
@@ -89,6 +90,7 @@ export class ApplicationClientStore {
   readonly transport: EventStreamTransport;
   readonly normalized = new NormalizedApplicationStore();
   readonly notifications: NotificationSettingsStore;
+  readonly threadPlayback: ThreadPlaybackStore;
   readonly cannedPrompts: CannedPromptClientStore;
   #state = initialState;
   readonly #listeners = new Set<() => void>();
@@ -117,6 +119,7 @@ export class ApplicationClientStore {
     this.api = api;
     this.transport = transport;
     this.notifications = new NotificationSettingsStore(api);
+    this.threadPlayback = new ThreadPlaybackStore(api);
     this.cannedPrompts = new CannedPromptClientStore(api);
     this.#normalizedUnsubscribe = this.normalized.subscribe(() => {
       this.#deriveNormalizedState();
@@ -737,6 +740,7 @@ export class ApplicationClientStore {
     this.#finishInventoryRefresh?.();
     this.cannedPrompts.dispose();
     this.notifications.dispose();
+    this.threadPlayback.dispose();
     this.#subscription?.close();
     this.#subscription = undefined;
     this.#normalizedUnsubscribe?.();
@@ -821,6 +825,7 @@ export class ApplicationClientStore {
         // read fails. A replay-only live handshake must retry that read too.
         if (resumed) {
           this.normalized.resyncWorkpads();
+          this.threadPlayback.invalidate();
           // A server restart can change installation-owned features without
           // a browser visibility/online transition. Refresh only the session;
           // resume() would reconnect the stream again.
@@ -855,6 +860,7 @@ export class ApplicationClientStore {
           error: error.message,
         });
       },
+      onThreadPlaybackChanged: () => this.threadPlayback.invalidate(),
       onEnvelope: (envelope) => {
         const result = this.normalized.apply(envelope);
         if (result.kind === "resnapshot_required") {

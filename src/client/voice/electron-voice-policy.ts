@@ -89,29 +89,26 @@ export function notificationMessageParts(payload: VoiceNotification["payload"]):
   return payload.event === "turn.completed" ? resultParts(payload.assistantResult) : [];
 }
 
-export function readsDirectRecipientReply(notice: VoiceNotification, settings: NativeVoiceSettings): boolean {
-  return notice.directRecipientReply === true && notice.payload.event === "turn.completed" && settings.audioMode === "speak" &&
-    settings.readAloud === "summaries" && settings.readRecipientDirectReplies;
+export function readsThreadFinal(notice: VoiceNotification, settings: NativeVoiceSettings): boolean {
+  return settings.audioMode === "speak" && notice.payload.event === "turn.completed" && notice.playbackOverride?.readAloud === "messages";
 }
 
-/** Only the server-marked direct recipient reply can supply a message body in Summaries. */
-interface DirectReplyBody { raw: string; speech: string; final: boolean; truncated: boolean }
-const directReplyBodies = new WeakMap<VoiceNotification, { clean: boolean; body?: DirectReplyBody }>();
-export function directReplyBody(notice: VoiceNotification, clean: boolean): DirectReplyBody | undefined {
-  if (!notice.directRecipientReply || notice.payload.event !== "turn.completed") return;
-  const cached = directReplyBodies.get(notice);
+interface FinalReplyBody { speech: string; truncated: boolean }
+const finalBodies = new WeakMap<VoiceNotification, { clean: boolean; body?: FinalReplyBody }>();
+export function finalReplyBody(notice: VoiceNotification, clean: boolean): FinalReplyBody | undefined {
+  const cached = finalBodies.get(notice);
   if (cached?.clean === clean) return cached.body;
   for (const phase of ["final", "unclassified"] as const) {
     const section = notice.payload.assistantResult?.[phase];
     if (!section?.text) continue;
     const speech = electronSpeechText(section.text, clean);
     if (speech) {
-      const body = { raw: section.text, speech, final: phase === "final", truncated: !!section.truncation };
-      directReplyBodies.set(notice, { clean, body });
+      const body = { speech, truncated: !!section.truncation };
+      finalBodies.set(notice, { clean, body });
       return body;
     }
   }
-  directReplyBodies.set(notice, { clean });
+  finalBodies.set(notice, { clean });
 }
 
 export interface ElectronVoiceQueueItem {
@@ -140,15 +137,16 @@ function renderVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSett
   const notice = item.notification;
   if (!notice || settings.audioMode !== "speak" || notice.voice === "none") return "";
   const payload = notice.payload;
-  const parts = settings.announceEvents ? [payload.title, payload.message] : [];
-  if (readsDirectRecipientReply(notice, settings)) {
-    const body = directReplyBody(notice, settings.cleanSpeechText);
+  const { announceEvents, readAloud } = notice.playbackOverride ?? settings;
+  const parts = announceEvents ? [payload.title, payload.message] : [];
+  if (readsThreadFinal(notice, settings)) {
+    const body = finalReplyBody(notice, settings.cleanSpeechText);
     return [prepareSpeechParts(parts, settings), body?.speech, body?.truncated && "The remaining response was truncated."]
       .filter(Boolean).join(settings.cleanSpeechText ? "\n\n" : "\n");
   }
   if (payload.event === "turn.summary_published") {
-    if (settings.readAloud === "summaries" && payload.summaryText) parts.push(payload.summaryText);
-  } else if (settings.readAloud === "messages") parts.push(...notificationMessageParts(payload));
+    if (readAloud === "summaries" && payload.summaryText) parts.push(payload.summaryText);
+  } else if (readAloud === "messages") parts.push(...notificationMessageParts(payload));
   return prepareSpeechParts(parts, settings);
 }
 interface PreparedVoiceItem { presentation: string; text: string; bytes: number }
@@ -159,7 +157,7 @@ const VOICE_QUEUE_BYTES = 256 * 1024;
 function preparedVoiceItem(item: ElectronVoiceQueueItem, settings: NativeVoiceSettings): PreparedVoiceItem {
   if (item.early && item.notification) settings = item.early.presentationSettings(settings);
   const presentation = item.replay ? `replay:${settings.cleanSpeechText}`
-    : `${settings.audioMode}:${settings.announceEvents}:${settings.readAloud}:${settings.readRecipientDirectReplies}:${settings.cleanSpeechText}`;
+    : `${settings.audioMode}:${settings.announceEvents}:${settings.readAloud}:${settings.cleanSpeechText}`;
   if (item.early && !item.notification) return { presentation, text: item.early.raw, bytes: item.early.rawBytes + encoder.encode(item.threadTitle ?? "").length };
   const cached = preparedItems.get(item);
   if (cached?.presentation === presentation) return cached;
@@ -208,10 +206,12 @@ export function notificationListens(notice: VoiceNotification, settings: NativeV
   if (!settings.autoListen || notice.voice !== "speakThenListen" || !notice.recognitionTarget) return false;
   const event = notice.payload.event;
   if (settings.audioMode !== "speak") return settings.audioMode === "input" && event === "turn.completed";
+  const { readAloud, announceEvents } = notice.playbackOverride ?? settings;
+  if (notice.playbackOverride && readAloud === "none" && !announceEvents) return false;
   if (event === "turn.summary_published")
-    return settings.readAloud === "summaries" && !!electronSpeechText(notice.payload.summaryText ?? "", settings.cleanSpeechText);
-  if (readsDirectRecipientReply(notice, settings)) return !!directReplyBody(notice, settings.cleanSpeechText);
-  return settings.readAloud !== "summaries" || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event);
+    return readAloud === "summaries" && !!electronSpeechText(notice.payload.summaryText ?? "", settings.cleanSpeechText);
+  if (readsThreadFinal(notice, settings)) return !!finalReplyBody(notice, settings.cleanSpeechText);
+  return readAloud !== "summaries" || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event);
 }
 export function summarySourceCurrent(notice: VoiceNotification, context: ThreadInputContext): boolean {
   return context.authority === "current" && (context.runState === "idle" || context.runState === "failed") &&

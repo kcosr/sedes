@@ -1,3 +1,4 @@
+import { threadPlaybackMigration } from "./migrations/184-thread-playback.js";
 import { notificationThreadRoutingMigration } from "./migrations/182-notification-thread-routing.js";
 import { turnSummariesMigration } from "./migrations/181-turn-summaries.js";
 import { threadDeliveryPreferenceMigration } from "./migrations/180-thread-delivery-preference.js";
@@ -380,6 +381,7 @@ export const backendNormalizedMigrations = [
   turnSummariesMigration,
   notificationThreadRoutingMigration,
   notificationInputOriginMigration,
+  threadPlaybackMigration,
 ] as const;
 
 export type DatabaseMigration = {

@@ -1,3 +1,4 @@
+import type { ThreadPlaybackOverride, ThreadPlaybackOverrides } from "../../../shared/protocol/thread-playback.js";
 import { isDeepStrictEqual } from "node:util";
 import { notificationSourceId } from "../../domain/notification-identity.js";
 import type Database from "better-sqlite3";
@@ -38,6 +39,10 @@ export type NotificationDispatchSettings = {
   readonly generation: number;
 };
 
+type PlaybackRow = { readAloud: ThreadPlaybackOverride["readAloud"]; announce: number };
+const playbackValue = (row: PlaybackRow): ThreadPlaybackOverride =>
+  ({ readAloud: row.readAloud, announceEvents: row.announce === 1 });
+
 export class NotificationRepository {
   constructor(readonly database: Database.Database) {
     // A previous process's policy must never authorize a new native interaction.
@@ -60,6 +65,65 @@ export class NotificationRepository {
   read(scope: RequestScope): NotificationSettings {
     this.assertScope(scope);
     return this.#settings(this.#row(scope));
+  }
+
+  readThreadPlayback(scope: RequestScope, threadId: string): ThreadPlaybackOverride | undefined {
+    const row = this.database.prepare(`SELECT read_aloud AS readAloud, announce_events AS announce
+      FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?`)
+      .get(scope.tenantId, scope.principalId, threadId) as PlaybackRow | undefined;
+    return row && playbackValue(row);
+  }
+
+  readThreadPlaybackOverrides(scope: RequestScope): ThreadPlaybackOverrides {
+    return this.database.transaction(() => this.#playbackSnapshot(scope, this.#playbackRevision(scope)))();
+  }
+
+  mutateThreadPlayback(scope: RequestScope, expectedRevision: number,
+    change: { threadId: string; override: ThreadPlaybackOverride | null } | null): ThreadPlaybackOverrides {
+    return this.database.transaction(() => {
+      const revision = this.#playbackRevision(scope);
+      if (revision !== expectedRevision) throw new DomainError("conflict", "Thread playback settings changed. Reload and try again.");
+      const owner = [scope.tenantId, scope.principalId] as const;
+      let changed: number;
+      if (change === null) {
+        changed = this.database.prepare("DELETE FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ?")
+          .run(...owner).changes;
+      } else {
+        if (!this.database.prepare("SELECT 1 FROM application_threads WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?")
+          .get(...owner, change.threadId)) throw new DomainError("not_found", "The thread was not found.");
+        const key = [...owner, change.threadId];
+        if (change.override === null) {
+          changed = this.database.prepare("DELETE FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?")
+            .run(...key).changes;
+        } else {
+          changed = this.database.prepare(`INSERT INTO thread_playback_overrides
+            (tenant_id, owner_principal_id, thread_id, read_aloud, announce_events) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (tenant_id, owner_principal_id, thread_id) DO UPDATE
+              SET read_aloud = excluded.read_aloud, announce_events = excluded.announce_events
+              WHERE read_aloud <> excluded.read_aloud OR announce_events <> excluded.announce_events`)
+            .run(...key, change.override.readAloud, Number(change.override.announceEvents)).changes;
+        }
+      }
+      if (changed) this.database.prepare("UPDATE principals SET thread_playback_revision = thread_playback_revision + 1 WHERE tenant_id = ? AND id = ?")
+        .run(...owner);
+      return this.#playbackSnapshot(scope, changed ? revision + 1 : revision);
+    }).immediate();
+  }
+
+  #playbackRevision(scope: RequestScope): number {
+    const row = this.database.prepare("SELECT thread_playback_revision AS revision FROM principals WHERE tenant_id = ? AND id = ?")
+      .get(scope.tenantId, scope.principalId) as { revision: number } | undefined;
+    if (!row) throw new DomainError("not_found", "Thread playback settings are unavailable.");
+    return row.revision;
+  }
+
+  #playbackSnapshot(scope: RequestScope, revision: number): ThreadPlaybackOverrides {
+    const rows = this.database.prepare(`SELECT thread_id AS id, read_aloud AS readAloud, announce_events AS announce
+      FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ?`)
+      .iterate(scope.tenantId, scope.principalId) as Iterable<PlaybackRow & { id: string }>;
+    const overrides: Record<string, ThreadPlaybackOverride> = {};
+    for (const row of rows) overrides[row.id] = playbackValue(row);
+    return { revision, overrides };
   }
 
   readDispatch(scope: RequestScope): NotificationDispatchSettings {

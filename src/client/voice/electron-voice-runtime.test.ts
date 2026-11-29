@@ -569,13 +569,30 @@ describe("Electron app-session voice", () => {
     expect(h.audio.startCapture).toHaveBeenCalledOnce();
   });
 
-  it.each(["direct", "summary"] as const)("opens the mic once for a direct reply and its summary when %s drains first", async first => {
-    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false, readRecipientDirectReplies: true });
+  it("speaks a full override with ordinary completion voice off and leaves the microphone closed", async () => {
+    const h = harness();
+    await h.enable({ audioMode: "speak", announceEvents: true, readAloud: "summaries" });
+    h.window(false);
+    const configured = policy();
+    configured.settings.delivery["turn.completed"].voice = "none";
+    const stream = h.current().voiceStreamId!;
+    h.current().callbacks.frame("notification_policy", configured, stream);
+    h.current().callbacks.notificationsChanged(true);
+    h.current().callbacks.frame("notification", { ...notification("thread-answer"), voice: "speak", recognitionTarget: undefined,
+      playbackOverride: { announceEvents: false, readAloud: "messages" } }, stream);
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["The reply."]);
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it.each(["direct", "summary"] as const)("opens the mic once for a full override and a summary of the same turn when %s drains first", async first => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: false });
     h.window(false); h.emitPolicy();
     h.request(async () => Response.json({ ...context(), runState: "idle" }));
     const stream = h.current().voiceStreamId!;
     const completion = notification("direct");
-    const marked = { ...completion, directRecipientReply: true, payload: { ...completion.payload,
+    const marked = { ...completion, playbackOverride: { announceEvents: false, readAloud: "messages" }, payload: { ...completion.payload,
       assistantResult: { partial: { text: "Draft." }, final: { text: "Direct **answer**." } } } };
     const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
     h.current().callbacks.frame("notification", notification("ordinary"), stream);
@@ -596,28 +613,37 @@ describe("Electron app-session voice", () => {
     expect(h.audio.startCapture).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])("requires both the drained body and the live recipient preference after switching from %s", async initial => {
-    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "summaries", announceEvents: true, readRecipientDirectReplies: initial });
+  it.each([THREAD, null])("discards stale automatic playback on thread policy change %s and preserves manual replays", async threadId => {
+    const h = harness(); await h.enable({ audioMode: "speak", readAloud: "none", announceEvents: false, autoListen: false });
     h.emitPolicy();
     const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
-    h.current().callbacks.frame("notification", { ...notification("marked"), directRecipientReply: true }, h.current().voiceStreamId!);
+    const stream = h.current().voiceStreamId!;
+    const full = { ...notification("first"), playbackOverride: { readAloud: "messages", announceEvents: false } };
+    h.current().callbacks.frame("notification", full, stream);
     await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
-    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual([initial ? "Done\n\nThe reply." : "Done"]);
-    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
-      patch: { readRecipientDirectReplies: !initial } });
-    drained.resolve(); await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    h.current().callbacks.frame("notification", { ...full, sourceEventId: "queued" }, stream);
+    await h.runtime.speakReply({ ...await h.command(), threadId: THREAD, threadTitle: "Thread", turnId: "turn-1",
+      variant: "full", text: "Manual playback" });
+    h.current().callbacks.frame("thread_playback_changed", { threadId: OTHER, revision: 2 }, stream);
+    expect((await h.runtime.getState()).queue.count).toBe(2);
+    h.current().callbacks.frame("thread_playback_changed", { threadId, revision: 3 }, stream);
+    drained.resolve();
+    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+    expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["The reply.", "Manual playback"]);
     expect(h.audio.startCapture).not.toHaveBeenCalled();
   });
 
-  it("does not arm for a recipient body enabled during the start cue after only an announcement drained", async () => {
+  it("invalidates an inherited reply when an override is set, including during the follow-up start cue", async () => {
     const h = harness(); await h.enable({ audioMode: "speak", readAloud: "none", announceEvents: true, recognitionCues: true });
     h.emitPolicy();
     const cue = deferred<void>(); h.audio.playCue.mockImplementationOnce(() => cue.promise);
-    h.current().callbacks.frame("notification", { ...notification("marked"), directRecipientReply: true }, h.current().voiceStreamId!);
+    const stream = h.current().voiceStreamId!;
+    h.current().callbacks.frame("notification", notification("inherited"), stream);
     await vi.waitFor(() => expect(h.audio.playCue).toHaveBeenCalledOnce());
     expect(h.speech.speak.mock.calls.map(([request]) => request.text)).toEqual(["Done"]);
-    await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
-      patch: { readAloud: "summaries", readRecipientDirectReplies: true } });
+    h.current().callbacks.frame("thread_playback_changed", { threadId: null, revision: 1 }, stream);
+    expect((await h.runtime.getState()).active).not.toBeNull();
+    h.current().callbacks.frame("thread_playback_changed", { threadId: THREAD, revision: 2 }, stream);
     cue.resolve(); await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
     expect(h.audio.startCapture).not.toHaveBeenCalled();
   });

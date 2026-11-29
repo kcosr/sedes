@@ -1,5 +1,6 @@
 import { DefaultThreadProvider, defaultThreadStorageKey } from "../app/default-thread.js";
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 import { ThreadArchiveOperationHost } from "../operations/ThreadArchiveOperationHost.js";
 import { OperationOverlayHost } from "../operations/OperationOverlay.js";
 import { getBlockingOperation } from "../operations/blocking-operation.js";
@@ -343,6 +344,7 @@ function renderSidebar(
 ) {
   const state = makeState(threads, options);
   const store = {
+    threadPlayback: testThreadPlaybackStore(),
     normalized: {
       replayCursor: "00000000-0000-4000-8000-000000000001.0",
     },

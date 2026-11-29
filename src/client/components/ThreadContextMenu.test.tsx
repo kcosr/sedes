@@ -1,6 +1,7 @@
 import { ApiError } from "../api/ApiClient.js";
 import { DefaultThreadProvider, defaultThreadStorageKey } from "../app/default-thread.js";
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 
 import { ThreadArchiveOperationHost } from "../operations/ThreadArchiveOperationHost.js";
 import { OperationOverlayHost } from "../operations/OperationOverlay.js";
@@ -166,6 +167,7 @@ function makeStore(): ApplicationClientStore & {
     },
   } as unknown as ApplicationClientState;
   const store = {
+    threadPlayback: testThreadPlaybackStore(),
     subscribe: vi.fn(() => () => undefined),
     getSnapshot: vi.fn(() => state),
     createThread: vi.fn(),
@@ -1144,6 +1146,19 @@ describe("ThreadContextMenu content per thread state", () => {
     ).not.toHaveAttribute("aria-disabled");
   });
 
+  it("restores an archived thread’s playback default from its own menu", async () => {
+    const store = makeStore();
+    const thread = makeThread({ inventoryState: "archived" });
+    await store.threadPlayback.set(thread.id, { readAloud: "messages", announceEvents: false }, 0);
+    const menu = await openMenu(renderMenu(thread, store));
+    const action = within(menu).getByRole("menuitem", { name: "Voice playback…" });
+    expect(action).toHaveAccessibleDescription("Full replies");
+    await userEvent.click(action);
+    const editor = await screen.findByRole("dialog", { name: "Voice playback" });
+    await userEvent.click(within(editor).getByText("Use default"));
+    await waitFor(() => expect(store.threadPlayback.getSnapshot().data?.overrides).toEqual({}));
+  });
+
   it("keeps settings copy available beside restore for an archived thread", async () => {
     const store = makeStore();
     const thread = makeThread({ inventoryState: "archived" });
@@ -1151,6 +1166,7 @@ describe("ThreadContextMenu content per thread state", () => {
     const menu = await openMenu(trigger);
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
+      "Voice playback…Use default",
       "Move to group",
       "Restore to Active",
       "Automations…",
@@ -1213,6 +1229,7 @@ describe("ThreadContextMenu content per thread state", () => {
     const rows = [
       "Rename",
       "Pin",
+      "Voice playback…Use default",
       "Move to group",
       "|",
       "Park",

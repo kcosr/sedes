@@ -97,7 +97,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     group: "preferences",
     available: always,
   },
-  { id: "voice", label: "Voice", description: "Android speech, microphone and follow-up.", icon: Mic,
+  { id: "voice", label: "Voice", description: "Thread playback and device voice settings.", icon: Mic,
     group: "preferences", available: ({ voice }) => voice },
   {
     id: "prompts",

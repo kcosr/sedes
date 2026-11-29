@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 vi.mock("./thread/TurnUsageAction.js", () => ({ TurnUsageAction: () => null }));
 import { UsageQueryCache } from "../stores/UsageQueryCache.js";
 import { OperationOverlayHost } from "../operations/OperationOverlay.js";
@@ -1967,6 +1968,7 @@ function fixture(
   };
   const applicationListeners = new Set<() => void>();
   const applicationStore = {
+    threadPlayback: testThreadPlaybackStore(),
     subscribe: (listener: () => void) => {
       applicationListeners.add(listener);
       return () => applicationListeners.delete(listener);

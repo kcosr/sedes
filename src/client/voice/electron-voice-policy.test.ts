@@ -87,42 +87,58 @@ describe("desktop voice notification policy", () => {
     expect(notificationListens(summary, { ...selected, audioMode: "input" })).toBe(false);
   });
 
-  it("reads a marked direct recipient's final reply in Summaries with the device preference enabled", () => {
-    const normal = item();
-    const marked = notice("marked", { directRecipientReply: true, payload: { ...normal.notification!.payload, turn: { id: "turn-1" },
+  it("reads a thread's full reply independently of the device's default and announcement preference", () => {
+    const normal = item(), completion = normal.notification!;
+    const override = { announceEvents: false, readAloud: "messages" as const };
+    const full = notice("full", { playbackOverride: override, payload: { ...completion.payload, turn: { id: "turn-1" },
       assistantResult: { provisional: { text: "Thinking" }, partial: { text: "Working" }, unclassified: { text: "Fallback" },
         final: { text: "**Done**", truncation: { truncated: true, retainedBytes: 8, reason: "byte_limit" } } } } });
-    const direct = { ...normal, notification: marked };
-    const configured = settings({ announceEvents: false, readAloud: "summaries", readRecipientDirectReplies: true });
-    expect(voiceItemText(direct, configured)).toBe("Done\n\nThe remaining response was truncated.");
-    expect(notificationListens(marked, configured)).toBe(true);
-    expect(notificationListens(marked, { ...configured, autoListen: false })).toBe(false);
-    expect(voiceItemText(direct, { ...configured, announceEvents: true })).toBe("Thread finished\n\nRelease review\n\nDone\n\nThe remaining response was truncated.");
-    expect(voiceItemText(direct, { ...configured, readAloud: "messages" })).toBe("Thinking\n\nWorking\n\nFallback\n\nDone\n\nThe remaining response was truncated.");
-    expect(voiceItemText(direct, { ...configured, readAloud: "none" })).toBe("");
-    expect(voiceItemText(direct, { ...configured, audioMode: "input" })).toBe("");
-    expect(voiceItemText(normal, configured)).toBe("");
-    expect(notificationListens(normal.notification!, configured)).toBe(false);
-
-    const queue = new ElectronVoiceQueue();
-    expect(queue.add(direct, configured)).toBe(true);
-    const disabled = { ...configured, readRecipientDirectReplies: false };
-    expect(queue.reconfigure(disabled)).toEqual([direct]);
-    expect(voiceItemText(direct, disabled)).toBe("");
-    expect(notificationListens(marked, disabled)).toBe(false);
+    const thread = { ...normal, notification: full };
+    for (const readAloud of ["none", "messages", "summaries"] as const) {
+      const selected = settings({ announceEvents: true, readAloud });
+      expect(voiceItemText(thread, selected)).toBe("Done\n\nThe remaining response was truncated.");
+      expect(voiceItemText(thread, { ...selected, audioMode: "input" })).toBe("");
+      expect(notificationListens(full, selected)).toBe(true);
+      expect(notificationListens({ ...full, voice: "speak" }, selected)).toBe(false);
+      expect(notificationListens(full, { ...selected, autoListen: false })).toBe(false);
+    }
+    const selected = settings({ readAloud: "summaries", announceEvents: false });
+    expect(voiceItemText(normal, selected)).toBe("");
+    const announced = { ...full, playbackOverride: { ...override, announceEvents: true } };
+    expect(voiceItemText({ ...normal, notification: announced }, selected)).toBe("Thread finished\n\nRelease review\n\nDone\n\nThe remaining response was truncated.");
   });
 
-  it("falls back to speakable unclassified recipient text and never reads only a partial result or truncation notice", () => {
-    const source = item(), configured = settings({ announceEvents: false, readAloud: "summaries", readRecipientDirectReplies: true });
+  it("uses a speakable unclassified answer as fallback and never reads a partial or a truncation notice alone", () => {
+    const source = item(), selected = settings({ announceEvents: false, readAloud: "summaries" });
     const base = { ...source.notification!.payload, turn: { id: "turn-1" } };
     for (const fallback of ["**Fallback**", "---"]) {
-      const marked = notice("direct", { directRecipientReply: true, payload: { ...base, assistantResult: {
+      const full = notice("full", { playbackOverride: { readAloud: "messages", announceEvents: false }, payload: { ...base, assistantResult: {
         provisional: { text: "Provisional" }, partial: { text: "Partial" }, unclassified: { text: fallback },
         final: { text: "[a]: https://example.test", truncation: { truncated: true, reason: "byte_limit", retainedBytes: 24 } },
       } } });
-      expect(voiceItemText({ ...source, notification: marked }, configured)).toBe(fallback === "---" ? "" : "Fallback");
-      expect(notificationListens(marked, configured)).toBe(fallback !== "---");
+      expect(voiceItemText({ ...source, notification: full }, selected)).toBe(fallback === "---" ? "" : "Fallback");
+      expect(notificationListens(full, selected)).toBe(fallback !== "---");
     }
+  });
+
+  it.each([
+    ["none", false, "", "", false, false],
+    ["none", true, "Thread finished\n\nRelease review", "Summary ready\n\nRelease review", true, false],
+    ["summaries", false, "", "Short reply", false, true],
+    ["messages", false, "Final answer", "", true, false],
+  ] as const)("overrides automatic presentation with %s and announcement %s", (readAloud, announceEvents, fullText, summaryText, fullListen, summaryListen) => {
+    const selected = settings({ readAloud: "messages", announceEvents: true });
+    const source = item(), playbackOverride = { readAloud, announceEvents };
+    const full = { ...source.notification!, playbackOverride };
+    const { assistantResult: _body, ...payload } = full.payload;
+    const summary = notice("summary", { playbackOverride, payload: { ...payload, event: "turn.summary_published",
+      turn: { id: "turn-1" }, title: "Summary ready", summaryText: "Short reply" } });
+    expect(voiceItemText({ ...source, notification: full }, selected)).toBe(fullText);
+    expect(voiceItemText({ ...source, notification: summary }, selected)).toBe(summaryText);
+    expect(notificationListens(full, selected)).toBe(fullListen);
+    expect(notificationListens(summary, selected)).toBe(summaryListen);
+    expect(notificationListens(full, { ...selected, audioMode: "input" })).toBe(true);
+    expect(notificationListens({ ...full, voice: "speak" }, { ...selected, audioMode: "input" })).toBe(false);
   });
 
   it("keeps Full and different summary revisions distinct in the manual queue", () => {
