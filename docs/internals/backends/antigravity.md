@@ -254,6 +254,11 @@ explicit native failure and cancellation responses remain terminal evidence.
 The same response rule governs consumption of child/timer wakes and retirement
 of retained ACP tool work, so a tool-call response cannot bypass those fences.
 
+A completed schedule task expects a notification unless its outcome is
+`cancelled`, or it records `cancelled_early` in `timer` mode with zero
+iterations. A notification from that task still counts as pending work from
+delivery until its handling settles.
+
 Typed system-message receipts can begin autonomous continuation turns without
 an application submission. They never consume a pending user operation merely
 because text or timing is similar. Native child linkage and terminal receipts

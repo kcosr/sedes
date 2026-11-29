@@ -105,6 +105,16 @@ Either parent execution can finish with a final reply that requests no tools.
 Stop and Send can then recover when all other work has settled. Pending work and undelivered
 outcomes block ordinary runtime retirement. A disconnected runtime is not evidence that work stopped.
 
+When Antigravity records that a timer was canceled before its first firing,
+Stop can finish without waiting for a notification from that timer. If the
+notification already arrived, Stop waits for the thread to finish handling it.
+Upgrade the server and its remote Antigravity sidecars together so the displayed
+task count and Stop use the same timer evidence.
+An older sidecar holding an affected thread can still report it as active work
+even after the server shows zero background tasks. When the environment row
+lists the thread as blocking the upgrade, review the impact and confirm
+**Upgrade and restart** to install the fix.
+
 Remote instances require an execution sidecar advertising
 `antigravity_runtime` capability 7. Upgrade main and the sidecar together before
 enabling this backend. There is no local fallback when a remote host is offline.

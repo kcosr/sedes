@@ -434,20 +434,36 @@ describe("Antigravity native background authority", () => {
       const payload = proto(field(1, "timer"), field(2, "cancelled"));
       f.step(parent, 0, 132, 3, generic("schedule", payload, "Schedule"));
       f.step(parent, 1, 132, 3, generic("schedule", payload, "Schedule", 3, 2));
+      const early = proto(field(1, "timer"), field(2, "cancelled_early"), field(4, "cancelling-task"));
+      f.step(parent, 2, 132, 3, proto(generic("schedule", early, "Schedule"), field(148, field(1, "timer-task"))));
       const history = await f.read(); expect(history.native.steps[0]?.schedule).toEqual({ mode: "timer", outcome: "cancelled", iterations: 0 });
       expect(history.native.steps[1]?.schedule).toBeUndefined();
+      expect(history.native.steps[2]).toMatchObject({ task: { id: "timer-task" }, schedule: { mode: "timer", outcome: "cancelled_early", iterations: 0 } });
+      expect(antigravityNativeActivity(history.native)).toMatchObject({ active: false, pendingContinuations: false, other: 0 });
+      const afterOneIteration = proto(early, field(3, 1));
+      f.step(parent, 3, 132, 3, proto(generic("schedule", afterOneIteration, "Schedule"), field(148, field(1, "second-timer"))));
+      const updated = await f.read();
+      expect(updated.native.steps[3]?.schedule).toEqual({ mode: "timer", outcome: "cancelled_early", iterations: 1 });
+      expect(antigravityNativeActivity(updated.native)).toMatchObject({ active: true, pendingContinuations: true, other: 1 });
     } finally { f.close(); }
   });
-  it("holds completed background work until the exact durable wake and its response are consumed", () => {
-    const task: AntigravityNativeStep = { index: 0, type: 132, status: 3, hasSubtrajectory: false, task: { id: "task", title: "Timer", description: "timer", daemon: false }, schedule: { mode: "timer", outcome: "fired", iterations: 0 } };
+  it.each([
+    { mode: "timer", outcome: "fired", iterations: 0, expectsWake: true },
+    { mode: "timer", outcome: "cancelled", iterations: 0, expectsWake: false },
+    { mode: "timer", outcome: "cancelled_early", iterations: 0, expectsWake: false },
+    { mode: "timer", outcome: "cancelled_early", iterations: 1, expectsWake: true },
+    { mode: "loop", outcome: "cancelled_early", iterations: 0, expectsWake: true },
+    { mode: "timer", outcome: "unknown", iterations: 0, expectsWake: true },
+  ])("tracks expected and delivered wakes for $mode/$outcome with $iterations iterations", ({ mode, outcome, iterations, expectsWake }) => {
+    const task: AntigravityNativeStep = { index: 0, type: 132, status: 3, hasSubtrajectory: false,
+      task: { id: "task", title: "Timer", description: "timer", daemon: false }, schedule: { mode, outcome, iterations } };
     const wake: AntigravityNativeStep = { index: 2, type: 101, status: 3, hasSubtrajectory: false, continuation: { id: "wake", recipient: parentId, sender: "task", kind: "task_notification", content: "wake" } };
     const final: AntigravityNativeStep = { index: 3, type: 15, status: 3, hasSubtrajectory: false, response: { text: "done", thinking: "", stopReason: 2, toolCalls: [] } };
     const history = { revision: "a".repeat(64), executions: [], steps: [task] };
-    expect(antigravityNativeActivity(history)).toMatchObject({ active: true, foregroundActive: false, pendingContinuations: true, other: 1 });
-    history.steps.push(wake); expect(antigravityNativeActivity(history)).toMatchObject({ active: true, foregroundActive: true });
+    expect(antigravityNativeActivity(history)).toMatchObject({ active: expectsWake, foregroundActive: false, pendingContinuations: expectsWake, other: expectsWake ? 1 : 0 });
+    history.steps.push(wake);
+    expect(antigravityNativeActivity(history)).toMatchObject({ active: true, foregroundActive: true, pendingContinuations: true, other: 1 });
     history.steps.push(final); expect(antigravityNativeActivity(history)).toMatchObject({ active: false, unknown: false, pendingContinuations: false, other: 0 });
-    const cancelled = { ...task, schedule: { mode: "timer", outcome: "cancelled", iterations: 0 } };
-    expect(antigravityNativeActivity({ ...history, steps: [cancelled] })).toMatchObject({ active: false, pendingContinuations: false });
   });
   it.each(["child", "timer"] as const)("keeps a %s wake outstanding through a response that still calls tools", kind => {
     const launch: AntigravityNativeStep = { index: 0, type: 132, status: 3, hasSubtrajectory: false,

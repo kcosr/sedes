@@ -902,6 +902,37 @@ describe("Antigravity execution host", () => {
     await f.host.request({ handleId: reattached.handleId, operationId: "next", command: { type: "prompt", prompt: [{ type: "text", text: "Continue" }] } });
     expect(await settled(f.host, reattached.handleId, "next")).toMatchObject({ status: "completed", result: { stopReason: "end_turn" } });
   });
+  it("completes Stop and accepts the next prompt with an early-cancelled timer in an older turn", async () => {
+    const f = await fixture(500);
+    const identity = { cwd: f.cwd, sessionId: "4c8ece79-6741-451f-8aa5-e01d576ed055" };
+    const priorSteps: AntigravityHistory["native"]["steps"] = [
+      { index: 0, type: 132, status: 3, hasSubtrajectory: false, executionId: "older-turn",
+        task: { id: "old-timer", title: "Timer", description: "", daemon: false },
+        schedule: { mode: "timer", outcome: "cancelled_early", iterations: 0 } },
+      { index: 1, type: 15, status: 3, hasSubtrajectory: false, executionId: "older-turn",
+        response: { text: "Done.", thinking: "", stopReason: 2, toolCalls: [] } },
+    ];
+    f.readHistory.mockResolvedValue({ ...identity, native: { revision: "a".repeat(64), steps: priorSteps, executions: [] } });
+    const { handleId } = await f.host.attach(identity);
+    await f.host.request({ handleId, operationId: "current", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
+    await f.host.request({ handleId, operationId: "stop", command: { type: "cancel" } });
+
+    const revision = "b".repeat(64);
+    f.readHistory.mockResolvedValue({ ...identity, native: { revision, steps: [
+      ...priorSteps,
+      { index: 2, type: 14, status: 3, hasSubtrajectory: false, executionId: "current-turn", user: { text: "wait" } },
+      { index: 3, type: 15, status: 6, hasSubtrajectory: false, executionId: "current-turn",
+        response: { text: "", thinking: "", stopReason: 16, toolCalls: [] } },
+    ], executions: [{ executionId: "current-turn", lastStepIndex: 3, terminationReason: 2, proceededWithAutoContinue: false }] } });
+    expect(await settled(f.host, handleId, "stop")).toMatchObject({
+      status: "completed", result: { settledOperationIds: ["current"], nativeRevision: revision },
+    });
+    expect(await f.host.outcome({ handleId, operationId: "current" })).toMatchObject({
+      status: "completed", result: { stopReason: "cancelled" }, cancelledAtNativeRevision: revision,
+    });
+    await f.host.request({ handleId, operationId: "next", command: { type: "prompt", prompt: [{ type: "text", text: "Continue" }] } });
+    expect(await settled(f.host, handleId, "next")).toMatchObject({ status: "completed", result: { stopReason: "end_turn" } });
+  });
   it("recovers an uncertain Stop from later native quiescence and retains the exact refreshed receipts", async () => {
     const f = await fixture(20), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" }); const { handleId } = await f.host.attach(identity);
     await f.host.request({ handleId, operationId: "primary", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
