@@ -285,7 +285,8 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await expectVoiceColor(card, "Listening", "info");
   await openDrawer.tap();
   await expectVoiceColor(card, "Listening", "destructive");
-  await drawer.getByTestId("thread-row-link").filter({ hasText: viewedTitle }).tap();
+  await drawer.getByRole("region", { name: "Default thread", exact: true })
+    .getByRole("button", { name: new RegExp(viewedTitle, "u") }).tap();
   await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
   await expectVoiceColor(card, "Listening", "destructive");
@@ -315,6 +316,7 @@ test("Android voice controls keep the thread drawer open until the card body is 
 
 test("Android voice color follows the notice being spoken and then the recording destination", async ({ page }, testInfo) => {
   await installVoiceFixture(page);
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1280, height: 840 });
   await openSedesWorkspace(page);
   const otherTitle = "Other queued thread";
@@ -325,6 +327,7 @@ test("Android voice color follows the notice being spoken and then the recording
   const viewedId = viewedPath.split("/").at(-1)!;
   await page.setViewportSize({ width: 390, height: 844 });
 
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   const base = voiceFixtureState();
   const card = page.getByRole("group", { name: "Voice controls", exact: true });
   const title = card.locator(".voice-card-title");
@@ -334,6 +337,7 @@ test("Android voice color follows the notice being spoken and then the recording
     actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true } });
   await expect(title).toHaveText(viewedTitle);
   await expectVoiceColor(card, "Speaking", "info");
+  await capture(page, testInfo, "android-voice-playback-in-visible-chat.png");
   await publishVoiceState(page, { queue: { ...base.queue, count: 2, bytes: 160 } });
   await expect(card.locator(".voice-card-sub")).toContainText("2 queued");
   await expectVoiceColor(card, "Speaking", "info");
