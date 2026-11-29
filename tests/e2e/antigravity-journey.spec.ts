@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures";
-import { capture, fillAndPersistDraft, sendCurrentDraft, selectDeliveryMode, selectRadixOption, expectNoPageOverflow } from "./helpers";
+import { capture, fillAndPersistDraft, sendCurrentDraft, selectDeliveryMode, selectRadixOption, expectNoPageOverflow, overlaySettled } from "./helpers";
 import { configurationLifecycleResultSchema, configurationSnapshotSchema } from "../../src/shared/protocol/configuration-admin.js";
 import { normalizedThreadSnapshotSchema } from "../../src/shared/protocol/conversation.js";
 
@@ -265,6 +265,8 @@ test("desktop and mobile sidebar actions preserve the running thread while updat
           await row.click({ button: "right" });
           return page.getByTestId("thread-context-menu");
         }
+        // CDP uses screen coordinates. Wait for the drawer to finish sliding in.
+        await overlaySettled(drawer);
         const bounds = await row.boundingBox();
         if (!bounds) throw new Error("Sidebar target is outside the drawer.");
         const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
