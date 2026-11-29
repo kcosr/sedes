@@ -21,6 +21,7 @@ import { PiThreadPresentationProvider } from "../../src/server/backends/pi/pi-th
 import { compileBackendModelPolicy } from "../../src/server/backends/model-policy.js";
 import { ApplicationSnapshotPublicationBoundary, ApplicationSnapshotService } from "../../src/server/application/application-snapshot-service.js";
 import { ScopedApplicationEventHubs } from "../../src/server/events/application-event-hub.js";
+import type { ApplicationEventEnvelope } from "../../src/shared/protocol/application.js";
 import {
   DatabaseApplicationThreadSummaryReader,
   MAXIMUM_APPLICATION_BOOTSTRAP_FORKS,
@@ -421,6 +422,227 @@ describe("backend-normalized application adapters", () => {
     }
   });
 
+  it("publishes group creation, moves and removal with their committed counts and no target reads", async () => {
+    const current = fixture();
+    const { scope, threadId } = current;
+    const { inventory, groups, application, boundary } = captureFixture(current);
+    try {
+      const bindings = new ConversationBindingRepository(current.database);
+      const addThread = (title: string) => bindings.createUnboundThread(scope, {
+        workspaceId: current.workspaceId, connectionProfileId: current.connectionProfileId, title, now: 500,
+      }).id;
+      const archived = addThread("Archived member");
+      const first = addThread("First move");
+      const second = addThread("Second move");
+      bindings.bindDiscoveredConversation(scope, archived, { backendConversationId: "archived-member", now: 600 });
+      inventory.transitionInventory(scope, archived, {
+        expectedRevision: 0, mutationId: "archive-member", change: { action: "archive" }, now: 700,
+      });
+      const previous = groups.createAndAssign(scope, archived, {
+        name: "Zebra", members: [{ threadId: archived, expectedRevision: 0 }], mutationId: "previous-group", now: 701,
+      });
+      const service = new ThreadGroupService(groups, boundary);
+      const hub = boundary.hub(scope);
+      const live: ApplicationEventEnvelope[] = [];
+      hub.subscribe(envelope => live.push(envelope));
+      const seed = await boundary.checkpoint(scope, hub);
+      const capture = vi.spyOn(application, "capture");
+      const targetReads = vi.spyOn(application.executionTargets, "read");
+
+      const created = await service.updateAssignment(scope, threadId, {
+        action: "create", name: "Alpha", mutationId: "create-stack",
+        members: [{ threadId, expectedRevision: 0 }, { threadId: archived, expectedRevision: 1 }],
+      });
+      const groupId = created.groupId!;
+      // Both commits precede the next publication turn. Each event must carry the
+      // count from its own transaction even though the repository already has both.
+      await Promise.all([first, second].map(id => service.updateAssignment(scope, id, {
+        action: "assign", groupId, expectedRevision: 0, mutationId: `assign-${id}`,
+      })));
+      await service.updateAssignment(scope, threadId, { action: "remove", expectedRevision: 1, mutationId: "remove-member" });
+      await boundary.flush();
+      expect(live.map(({ event }) => event.type)).toEqual(["snapshot", ...Array(4).fill("thread_groups_changed")]);
+      const changes = live.flatMap(({ event }) => event.type === "thread_groups_changed" ? [event] : []);
+      expect(changes[0]!.memberships).toHaveLength(2);
+      expect(changes[0]!.memberships).toEqual(expect.arrayContaining([
+        { threadId, groupId, groupAssignmentRevision: 1 },
+        { threadId: archived, groupId, groupAssignmentRevision: 2 },
+      ]));
+      expect(changes[0]!.groups).toHaveLength(2);
+      expect(changes[0]!.groups).toContainEqual(expect.objectContaining({
+        id: previous.groupId, memberCount: 0, activeMemberCount: 0,
+      }));
+      expect(changes.map(change => change.groups.find(group => group.id === groupId))).toMatchObject([
+        { name: "Alpha", memberCount: 2, activeMemberCount: 1 },
+        { memberCount: 3, activeMemberCount: 2 },
+        { memberCount: 4, activeMemberCount: 3 },
+        { memberCount: 3, activeMemberCount: 2 },
+      ]);
+      expect(changes.slice(1).map(change => change.memberships)).toEqual([
+        [{ threadId: first, groupId, groupAssignmentRevision: 1 }],
+        [{ threadId: second, groupId, groupAssignmentRevision: 1 }],
+        [{ threadId, groupId: null, groupAssignmentRevision: 2 }],
+      ]);
+      expect(hub.subscribe(() => {}, seed.envelope.eventId).replay).toEqual(live.slice(1));
+      const checkpoint = await boundary.checkpoint(scope, hub);
+      expect(capture).not.toHaveBeenCalled();
+      expect(targetReads).not.toHaveBeenCalled();
+      expect(checkpoint.snapshot).toEqual(await application.capture(scope));
+    } finally {
+      await boundary.close();
+      current.database.close();
+    }
+  });
+
+  it("keeps groups and memberships consistent when a stack is created during the initial target read", async () => {
+    const current = fixture();
+    const { scope, threadId } = current;
+    const { groups, application, boundary } = captureFixture(current);
+    let unblock!: () => void;
+    const blocked = new Promise<void>(resolve => { unblock = resolve; });
+    try {
+      const read = application.executionTargets.read.bind(application.executionTargets);
+      const targets = vi.spyOn(application.executionTargets, "read").mockImplementationOnce(async scope => {
+        await blocked;
+        return read(scope);
+      });
+      const hub = boundary.hub(scope);
+      const events: string[] = [];
+      hub.subscribe(({ event }) => events.push(event.type));
+      const seed = boundary.checkpoint(scope, hub);
+      await vi.waitFor(() => expect(targets).toHaveBeenCalledOnce());
+      const created = await new ThreadGroupService(groups, boundary).updateAssignment(scope, threadId, {
+        action: "create", name: "Created while seeding", mutationId: "commit-during-read",
+        members: [{ threadId, expectedRevision: 0 }],
+      });
+      unblock();
+      const initial = await seed;
+      expect(initial.snapshot.groups).toEqual([]);
+      expect(initial.snapshot.threads).toMatchObject([{ id: threadId, groupId: null }]);
+      await boundary.flush();
+      expect(events).toEqual(["snapshot", "snapshot"]);
+      const snapshot = hub.currentCheckpoint()!.event.snapshot;
+      expect(snapshot.threads).toMatchObject([{ id: threadId, groupId: created.groupId }]);
+      expect(snapshot).toEqual(await application.capture(scope));
+    } finally {
+      unblock();
+      await boundary.close();
+      current.database.close();
+    }
+  });
+
+  it("refreshes the counts of both groups when a moved thread's location is absent from inventory", async () => {
+    const current = fixture();
+    const { scope, threadId, workspaceId } = current;
+    const { inventory, groups, application, boundary } = captureFixture(current);
+    try {
+      const previous = groups.createAndAssign(scope, threadId, {
+        name: "Previous", members: [{ threadId, expectedRevision: 0 }], mutationId: "prior-group", now: 500,
+      });
+      inventory.removeWorkspace(scope, workspaceId, {
+        expectedRevision: inventory.getWorkspace(scope, workspaceId).revision, expectedThreadIds: [threadId], now: 600,
+      });
+      const hub = boundary.hub(scope);
+      const events: string[] = [];
+      hub.subscribe(({ event }) => events.push(event.type));
+      const seed = await boundary.checkpoint(scope, hub);
+      expect(seed.snapshot.threads).toEqual([]);
+      const created = await new ThreadGroupService(groups, boundary).updateAssignment(scope, threadId, {
+        action: "create", name: "Current", mutationId: "hidden-member", members: [{ threadId, expectedRevision: 1 }],
+      });
+      await boundary.flush();
+      expect(events).toEqual(["snapshot", "snapshot"]);
+      const snapshot = hub.currentCheckpoint()!.event.snapshot;
+      expect(snapshot.groups).toMatchObject([
+        { id: created.groupId, memberCount: 1 }, { id: previous.groupId, memberCount: 0 },
+      ]);
+      expect(snapshot).toEqual(await application.capture(scope));
+    } finally {
+      await boundary.close();
+      current.database.close();
+    }
+  });
+
+  it("refreshes a group move when an earlier archive has committed but has not been published", async () => {
+    const current = fixture();
+    const { scope, threadId } = current;
+    const { inventory, groups, application, boundary } = captureFixture(current);
+    try {
+      const bindings = new ConversationBindingRepository(current.database);
+      bindings.bindDiscoveredConversation(scope, threadId, { backendConversationId: "archive-race", now: 500 });
+      const joining = bindings.createUnboundThread(scope, {
+        workspaceId: current.workspaceId, connectionProfileId: current.connectionProfileId, title: "Joining", now: 500,
+      });
+      const existing = groups.createAndAssign(scope, threadId, {
+        name: "Destination", members: [{ threadId, expectedRevision: 0 }], mutationId: "destination-group", now: 600,
+      });
+      const hub = boundary.hub(scope);
+      const events: string[] = [];
+      hub.subscribe(({ event }) => events.push(event.type));
+      await boundary.checkpoint(scope, hub);
+      // InventoryService publishes after its transaction. Exercise the gap before
+      // that notification, so it cannot cause the replacement on the move's behalf.
+      inventory.transitionInventory(scope, threadId, {
+        expectedRevision: 0, mutationId: "concurrent-archive", change: { action: "archive" }, now: 700,
+      });
+      await new ThreadGroupService(groups, boundary).updateAssignment(scope, joining.id, {
+        action: "assign", groupId: existing.groupId!, expectedRevision: 0, mutationId: "join-after-archive",
+      });
+      await boundary.flush();
+      expect(events).toEqual(["snapshot", "snapshot"]);
+      const snapshot = hub.currentCheckpoint()!.event.snapshot;
+      expect(snapshot.groups).toMatchObject([{ memberCount: 2, activeMemberCount: 1 }]);
+      expect(snapshot).toEqual(await application.capture(scope));
+    } finally {
+      await boundary.close();
+      current.database.close();
+    }
+  });
+
+  it("refreshes a moved thread when an unpublished archive and restore cancel in the group counts", async () => {
+    const current = fixture();
+    const { scope, threadId } = current;
+    const { inventory, groups, application, boundary } = captureFixture(current);
+    try {
+      const bindings = new ConversationBindingRepository(current.database);
+      const other = bindings.createUnboundThread(scope, {
+        workspaceId: current.workspaceId, connectionProfileId: current.connectionProfileId, title: "Restored member", now: 500,
+      }).id;
+      const createGroup = (id: string, name: string) => {
+        bindings.bindDiscoveredConversation(scope, id, { backendConversationId: `native-${id}`, now: 510 });
+        return groups.createAndAssign(scope, id, {
+          name, members: [{ threadId: id, expectedRevision: 0 }], mutationId: `create-${name}`, now: 520,
+        }).groupId!;
+      };
+      const source = createGroup(threadId, "A");
+      const destination = createGroup(other, "B");
+      const changeInventory = (id: string, action: "archive" | "restore", expectedRevision: number, now: number) =>
+        inventory.transitionInventory(scope, id, { expectedRevision, mutationId: `${action}-${id}`, change: { action }, now });
+      changeInventory(other, "archive", 0, 600);
+      const hub = boundary.hub(scope);
+      const events: string[] = [];
+      hub.subscribe(({ event }) => events.push(event.type));
+      const seed = await boundary.checkpoint(scope, hub);
+      expect(seed.snapshot.groups).toMatchObject([{ id: source, activeMemberCount: 1 }, { id: destination, activeMemberCount: 0 }]);
+
+      // The destination ends with one active thread either way. Its active member
+      // is the restored thread, while the projection still sees the mover as active.
+      changeInventory(threadId, "archive", 0, 700);
+      changeInventory(other, "restore", 1, 701);
+      await new ThreadGroupService(groups, boundary).updateAssignment(scope, threadId, {
+        action: "assign", groupId: destination, expectedRevision: 1, mutationId: "move-after-inventory-changes",
+      }, 702);
+      await boundary.flush();
+      expect(events).toEqual(["snapshot", "snapshot"]);
+      const snapshot = hub.currentCheckpoint()!.event.snapshot;
+      expect(snapshot.groups).toMatchObject([{ id: source, activeMemberCount: 0 }, { id: destination, activeMemberCount: 1 }]);
+      expect(snapshot).toEqual(await application.capture(scope));
+    } finally {
+      await boundary.close();
+      current.database.close();
+    }
+  });
+
   it("keeps real Group counts equal to capture through single and bulk inventory changes", async () => {
     const current = fixture();
     const projection = captureFixture(current);
@@ -655,6 +877,7 @@ describe("backend-normalized application adapters", () => {
         await boundary.flush();
         expect(hub.currentCheckpoint()?.event.snapshot.threads.some(({ id }) => id === "structure-child-0000")).toBe(false);
         const groupService = new ThreadGroupService(groups, boundary);
+        const beforeGrouping = published.length;
         const group = await groupService.updateAssignment(current.scope, "structure-child-0000", {
           action: "create", name: "Retained forks", members: [{ threadId: "structure-child-0000", expectedRevision: 0 }], mutationId: "group-omitted-fork",
         }, 4_004);
@@ -668,6 +891,7 @@ describe("backend-normalized application adapters", () => {
         expect(hub.currentCheckpoint()?.event.snapshot).toEqual(await application.capture(current.scope));
         expect(hub.currentCheckpoint()?.event.snapshot.threads.some(({ id }) => id === "structure-child-0000")).toBe(false);
 
+        expect(published.slice(beforeGrouping)).toEqual(["snapshot", "snapshot"]);
         const selectedIds = hub.currentCheckpoint()!.event.snapshot.threads.map(({ id }) => id);
         const beforeRankingChange = published.length;
         inventory.markDiscoveredAvailable(current.scope, "structure-child-0001", { updatedAt: 9_000, now: 9_000 });

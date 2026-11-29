@@ -2,12 +2,14 @@ import {
   APPLICATION_SNAPSHOT_COLLECTION_LIMITS,
   MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
   applicationEventEnvelopeSchema,
+  compareThreadGroups,
   normalizedApplicationSessionSchema,
   reportApplicationSnapshotReferenceIssues,
   serializedUtf8Bytes,
   type ApplicationEventEnvelope,
   type NormalizedApplicationSnapshot,
   type NormalizedApplicationThreadSummary,
+  type ThreadGroupsChangedEvent,
 } from "../../shared/index.js";
 
 export interface NormalizedApplicationState {
@@ -103,6 +105,56 @@ function removeEntry(
   };
 }
 
+function applyThreadGroupChanges(
+  snapshot: NormalizedApplicationSnapshot,
+  event: ThreadGroupsChangedEvent,
+): CollectionChange | undefined {
+  let byteDelta = 0;
+  const groupsById = new Map(snapshot.groups.map((group) => [group.id, group]));
+  let orderChanged = false;
+  for (const group of event.groups) {
+    const prior = groupsById.get(group.id);
+    if (prior) {
+      if (
+        group.revision < prior.revision ||
+        (group.revision === prior.revision && group.name !== prior.name)
+      ) return undefined;
+      byteDelta -= serializedUtf8Bytes(prior);
+    } else if (groupsById.size > 0) {
+      byteDelta++; // An additional array separator.
+    }
+    orderChanged ||= prior?.name !== group.name;
+    byteDelta += serializedUtf8Bytes(group);
+    groupsById.set(group.id, group);
+  }
+  const groups = [...groupsById.values()];
+  if (orderChanged) groups.sort(compareThreadGroups);
+
+  const threads = [...snapshot.threads];
+  const pending = new Map(event.memberships.map((member) => [member.threadId, member]));
+  for (let index = 0; index < threads.length && pending.size > 0; index++) {
+    const prior = threads[index]!;
+    const patch = pending.get(prior.id);
+    if (!patch) continue;
+    pending.delete(prior.id);
+    if (patch.groupAssignmentRevision < prior.groupAssignmentRevision) return undefined;
+    if (patch.groupAssignmentRevision === prior.groupAssignmentRevision) {
+      if (patch.groupId !== prior.groupId) return undefined;
+      continue;
+    }
+    const next = {
+      ...prior,
+      groupId: patch.groupId,
+      groupAssignmentRevision: patch.groupAssignmentRevision,
+    };
+    byteDelta += serializedUtf8Bytes(next) - serializedUtf8Bytes(prior);
+    threads[index] = next;
+  }
+  // A membership patch cannot admit a previously absent thread or its lineage.
+  if (pending.size > 0) return undefined;
+  return { snapshot: { ...snapshot, groups, threads }, byteDelta };
+}
+
 const collectionByEvent = {
   account_usages_changed: "accountUsages",
   environment_upsert: "environments",
@@ -111,9 +163,10 @@ const collectionByEvent = {
   workspace_remove: "workspaces",
   thread_upsert: "threads",
   thread_remove: "threads",
+  thread_groups_changed: "groups",
   task_upsert: "tasks",
   task_remove: "tasks",
-} as const satisfies Record<string, IncrementalCollection | "accountUsages">;
+} as const satisfies Record<string, IncrementalCollection | "accountUsages" | "groups">;
 
 export class NormalizedApplicationStore {
   #state: NormalizedApplicationState = { authoritative: false };
@@ -306,6 +359,12 @@ export class NormalizedApplicationStore {
       case "workspace_remove":
         change = removeEntry(snapshot, "workspaces", event.workspaceId);
         break;
+      case "thread_groups_changed": {
+        const updated = applyThreadGroupChanges(snapshot, event);
+        if (!updated) return this.#invalidate("application_group_update_invalid");
+        change = updated;
+        break;
+      }
       case "thread_upsert": {
         const prior = snapshot.threads.find(({ id }) => id === event.thread.id);
         if (prior && revisionsRegress(prior, event.thread)) {
@@ -363,7 +422,9 @@ export class NormalizedApplicationStore {
     this.#replaceState({ ...this.#state, snapshot: next });
     if (event.type === "thread_upsert") this.#notifyThreadSummaries(event.thread.id);
     else if (event.type === "thread_remove") this.#notifyThreadSummaries(event.threadId);
-    else if (event.type === "environment_upsert" || event.type === "environment_remove" ||
+    else if (event.type === "thread_groups_changed") {
+      for (const { threadId } of event.memberships) this.#notifyThreadSummaries(threadId);
+    } else if (event.type === "environment_upsert" || event.type === "environment_remove" ||
       event.type === "workspace_upsert" || event.type === "workspace_remove") this.#notifyThreadSummaries(undefined);
     return { kind: "applied" };
   }

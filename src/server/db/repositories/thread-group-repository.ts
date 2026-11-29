@@ -2,7 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { DomainError } from "../../domain/errors.js";
-import { MAXIMUM_NEW_THREAD_GROUP_MEMBERS } from "../../../shared/protocol/thread-groups.js";
+import {
+  MAXIMUM_NEW_THREAD_GROUP_MEMBERS,
+  threadGroupNameKey,
+  type NormalizedThreadGroup,
+} from "../../../shared/protocol/thread-groups.js";
 
 export interface ThreadGroupRecord {
   readonly tenantId: string;
@@ -22,9 +26,26 @@ export interface ThreadGroupAssignmentRecord {
   readonly revision: number;
 }
 
+interface ThreadGroupAssignmentRow extends ThreadGroupAssignmentRecord {
+  readonly archived: 0 | 1;
+}
+
 export interface ThreadGroupDirectoryPage {
   readonly items: readonly Pick<ThreadGroupRecord, "id" | "name">[];
   readonly nextCursor?: string;
+}
+
+/** Exact facts from one principal-owned membership transaction, used for publication. */
+export interface CommittedThreadGroupChange {
+  readonly memberships: readonly {
+    readonly threadId: string;
+    readonly previousGroupId: string | null;
+    readonly archived: boolean;
+    readonly groupId: string | null;
+    readonly groupAssignmentRevision: number;
+  }[];
+  readonly groups: readonly NormalizedThreadGroup[];
+  readonly createdGroupId: string | null;
 }
 
 interface GroupMutationReceipt {
@@ -37,6 +58,10 @@ interface MutationResult {
   readonly groupId: string | null;
   readonly threadId?: string;
   readonly replayed: boolean;
+}
+
+interface AssignmentMutationResult extends MutationResult {
+  readonly change?: CommittedThreadGroupChange;
 }
 
 function fingerprint(value: unknown): string {
@@ -53,7 +78,7 @@ function normalizeName(name: string): { name: string; nameKey: string } {
   }
   return {
     name: normalized,
-    nameKey: normalized.toLocaleLowerCase("en-US"),
+    nameKey: threadGroupNameKey(normalized),
   };
 }
 
@@ -126,6 +151,11 @@ export class ThreadGroupRepository {
   }
 
   list(scope: RequestScope): readonly ThreadGroupRecord[] {
+    return this.#readGroups(scope);
+  }
+
+  #readGroups(scope: RequestScope, groupIds?: readonly string[]): readonly ThreadGroupRecord[] {
+    if (groupIds?.length === 0) return [];
     return this.database
       .prepare(
         `
@@ -151,52 +181,16 @@ export class ThreadGroupRepository {
             AND state.principal_id = membership.principal_id
             AND state.thread_id = membership.thread_id
           WHERE groups.tenant_id = ? AND groups.principal_id = ?
+          ${groupIds ? `AND groups.id IN (${groupIds.map(() => "?").join(",")})` : ""}
           GROUP BY groups.tenant_id, groups.principal_id, groups.id
           ORDER BY groups.name_key, groups.id
         `,
       )
-      .all(scope.tenantId, scope.principalId) as ThreadGroupRecord[];
+      .all(scope.tenantId, scope.principalId, ...(groupIds ?? [])) as ThreadGroupRecord[];
   }
 
   get(scope: RequestScope, groupId: string): ThreadGroupRecord {
-    const group = this.database
-      .prepare(
-        `
-          SELECT
-            groups.tenant_id AS tenantId,
-            groups.principal_id AS principalId,
-            groups.id,
-            groups.name,
-            groups.revision,
-            (
-              SELECT count(*)
-              FROM thread_group_memberships AS membership
-              WHERE membership.tenant_id = groups.tenant_id
-                AND membership.principal_id = groups.principal_id
-                AND membership.group_id = groups.id
-            ) AS memberCount,
-            (
-              SELECT count(*)
-              FROM thread_group_memberships AS membership
-              JOIN thread_principal_state AS state
-                ON state.tenant_id = membership.tenant_id
-                AND state.principal_id = membership.principal_id
-                AND state.thread_id = membership.thread_id
-              WHERE membership.tenant_id = groups.tenant_id
-                AND membership.principal_id = groups.principal_id
-                AND membership.group_id = groups.id
-                AND state.inventory_state <> 'archived'
-            ) AS activeMemberCount,
-            groups.created_at AS createdAt,
-            groups.updated_at AS updatedAt
-          FROM thread_groups AS groups
-          WHERE groups.tenant_id = ? AND groups.principal_id = ?
-            AND groups.id = ?
-        `,
-      )
-      .get(scope.tenantId, scope.principalId, groupId) as
-      | ThreadGroupRecord
-      | undefined;
+    const [group] = this.#readGroups(scope, [groupId]);
     if (!group) throw new DomainError("not_found", "Thread group not found.");
     return group;
   }
@@ -205,13 +199,19 @@ export class ThreadGroupRepository {
     scope: RequestScope,
     threadId: string,
   ): ThreadGroupAssignmentRecord {
+    const { groupId, revision } = this.#readAssignment(scope, threadId);
+    return { threadId, groupId, revision };
+  }
+
+  #readAssignment(scope: RequestScope, threadId: string): ThreadGroupAssignmentRow {
     const row = this.database
       .prepare(
         `
           SELECT
             state.thread_id AS threadId,
             membership.group_id AS groupId,
-            state.group_assignment_revision AS revision
+            state.group_assignment_revision AS revision,
+            state.inventory_state = 'archived' AS archived
           FROM thread_principal_state AS state
           LEFT JOIN thread_group_memberships AS membership
             ON membership.tenant_id = state.tenant_id
@@ -222,7 +222,7 @@ export class ThreadGroupRepository {
         `,
       )
       .get(scope.tenantId, scope.principalId, threadId) as
-      | ThreadGroupAssignmentRecord
+      | ThreadGroupAssignmentRow
       | undefined;
     if (!row) throw new DomainError("not_found", "Thread not found.");
     return row;
@@ -240,7 +240,7 @@ export class ThreadGroupRepository {
       readonly mutationId: string;
       readonly now: number;
     },
-  ): MutationResult {
+  ): AssignmentMutationResult {
     const normalized = normalizeName(input.name);
     if (
       input.members.length < 1 ||
@@ -268,9 +268,9 @@ export class ThreadGroupRepository {
         requestFingerprint,
       );
       if (replay) return replay;
-      for (const member of members) {
-        this.#assertAssignmentRevision(scope, member.threadId, member.expectedRevision);
-      }
+      const previous = members.map(member =>
+        this.#assertAssignmentRevision(scope, member.threadId, member.expectedRevision),
+      );
       const groupId = randomUUID();
       try {
         this.database
@@ -314,7 +314,11 @@ export class ThreadGroupRepository {
         result,
         input.now,
       );
-      return { ...result, replayed: false };
+      return {
+        ...result,
+        replayed: false,
+        change: this.#assignmentChange(scope, previous, groupId, groupId),
+      };
     })();
   }
 
@@ -327,7 +331,7 @@ export class ThreadGroupRepository {
       readonly mutationId: string;
       readonly now: number;
     },
-  ): MutationResult {
+  ): AssignmentMutationResult {
     const operationKind =
       input.groupId === null ? "remove_thread_group" : "assign_thread_group";
     const requestFingerprint = fingerprint([
@@ -349,7 +353,6 @@ export class ThreadGroupRepository {
         threadId,
         input.expectedRevision,
       );
-      if (input.groupId !== null) this.get(scope, input.groupId);
       const changed = current.groupId !== input.groupId;
       if (changed) {
         if (input.groupId === null) {
@@ -376,7 +379,11 @@ export class ThreadGroupRepository {
         result,
         input.now,
       );
-      return { ...result, replayed: false };
+      return {
+        ...result,
+        replayed: false,
+        ...(changed ? { change: this.#assignmentChange(scope, [current], input.groupId, null) } : {}),
+      };
     })();
   }
 
@@ -557,8 +564,8 @@ export class ThreadGroupRepository {
     scope: RequestScope,
     threadId: string,
     expectedRevision: number,
-  ): ThreadGroupAssignmentRecord {
-    const current = this.getAssignment(scope, threadId);
+  ): ThreadGroupAssignmentRow {
+    const current = this.#readAssignment(scope, threadId);
     if (current.revision !== expectedRevision) {
       throw new DomainError(
         "group_assignment_revision_conflict",
@@ -568,24 +575,53 @@ export class ThreadGroupRepository {
     return current;
   }
 
+  #assignmentChange(
+    scope: RequestScope,
+    previous: readonly ThreadGroupAssignmentRow[],
+    groupId: string | null,
+    createdGroupId: string | null,
+  ): CommittedThreadGroupChange {
+    const affectedGroupIds = new Set<string>();
+    if (groupId !== null) affectedGroupIds.add(groupId);
+    const memberships = previous.map(assignment => {
+      if (assignment.groupId !== null) affectedGroupIds.add(assignment.groupId);
+      return {
+        threadId: assignment.threadId,
+        previousGroupId: assignment.groupId,
+        archived: assignment.archived === 1,
+        groupId,
+        groupAssignmentRevision: assignment.revision + 1,
+      };
+    });
+    const groups = this.#readGroups(scope, [...affectedGroupIds]).map(
+      ({ id, name, revision, memberCount, activeMemberCount }) =>
+        ({ id, name, revision, memberCount, activeMemberCount }),
+    );
+    return { memberships, groups, createdGroupId };
+  }
+
   #writeAssignment(
     scope: RequestScope,
     threadId: string,
     groupId: string,
     now: number,
   ): void {
-    this.database
+    const assigned = this.database
       .prepare(
         `
           INSERT INTO thread_group_memberships(
             tenant_id, principal_id, thread_id, group_id, assigned_at
-          ) VALUES (?, ?, ?, ?, ?)
+          )
+          SELECT tenant_id, principal_id, ?, id, ?
+          FROM thread_groups
+          WHERE tenant_id = ? AND principal_id = ? AND id = ?
           ON CONFLICT(tenant_id, principal_id, thread_id) DO UPDATE SET
             group_id = excluded.group_id,
             assigned_at = excluded.assigned_at
         `,
       )
-      .run(scope.tenantId, scope.principalId, threadId, groupId, now);
+      .run(threadId, now, scope.tenantId, scope.principalId, groupId);
+    if (assigned.changes !== 1) throw new DomainError("not_found", "Thread group not found.");
   }
 
   #bumpAssignmentRevision(

@@ -15,7 +15,7 @@ import type { ThreadRunState } from "../../shared/protocol/conversation.js";
 import type { AssociatedTask } from "../../shared/protocol/tasks.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
 import type { AssociatedTaskRecord } from "../db/repositories/task-repository.js";
-import type { ThreadGroupRepository } from "../db/repositories/thread-group-repository.js";
+import type { CommittedThreadGroupChange, ThreadGroupRepository } from "../db/repositories/thread-group-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { presentAssociatedTask } from "./task-presentation.js";
 import type {
@@ -247,6 +247,11 @@ export class ApplicationSnapshotService {
         ),
       )
       .map(presentAssociatedTask);
+    // Memberships and group counts must describe the same database state,
+    // even if a move or deletion commits while target health is pending.
+    const groups = this.groups.list(scope).map(({ id, name, revision, memberCount, activeMemberCount }) => ({
+      id, name, revision, memberCount, activeMemberCount,
+    }));
     const targetCatalog = await this.executionTargets.read(scope);
     const environmentIds = new Set(environments.map(({ id }) => id));
     const admittedEnvironmentIds = new Set(
@@ -327,13 +332,7 @@ export class ApplicationSnapshotService {
         .filter(usage => environmentIds.has(usage.executionEnvironmentId)),
       defaultNewThreadTargetId,
       threads,
-      groups: this.groups.list(scope).map((group) => ({
-        id: group.id,
-        name: group.name,
-        revision: group.revision,
-        memberCount: group.memberCount,
-        activeMemberCount: group.activeMemberCount,
-      })),
+      groups,
       forkOrigins: lineage.forkOrigins,
       lineagePlacements: lineage.lineagePlacements,
       lineageFamilies: lineage.lineageFamilies,
@@ -516,6 +515,75 @@ export class ApplicationSnapshotPublicationBoundary {
       if (hub) this.#failed(scope, error, hub);
     });
   }
+
+  /** Admit the committed membership transaction before another mutation can enter the lane. */
+  handoffThreadGroupChange(scope: RequestScope, change: CommittedThreadGroupChange): void {
+    const hub = this.hubs.peek(scope);
+    if (!hub || this.#closing) return;
+    if (!hub.subscriberCount || hub.state !== "ready" || hub.pendingReplacement) {
+      this.handoffAuthoritativeReplacement(scope);
+      return;
+    }
+    const baseline = hub.projection!;
+    void this.#applyChange(scope, hub, async () => {
+      // A replacement admitted after this commit already includes its facts.
+      if (hub.projection !== baseline) return;
+      if (!this.#canApplyGroupChange(hub, change)) {
+        this.handoffAuthoritativeReplacement(scope);
+        return;
+      }
+      hub.publish({
+        type: "thread_groups_changed",
+        generation: hub.generation,
+        groups: [...change.groups],
+        memberships: change.memberships.map(({ threadId, groupId, groupAssignmentRevision }) => ({
+          threadId, groupId, groupAssignmentRevision,
+        })),
+      });
+    }).catch(error => this.#failed(scope, error, hub));
+  }
+
+  #canApplyGroupChange(hub: ApplicationEventHub, change: CommittedThreadGroupChange): boolean {
+    const projection = hub.projection!;
+    const counts = new Map<string, { members: number; active: number }>();
+    for (const group of change.groups) {
+      const prior = projection.get("groups", group.id);
+      if (group.id === change.createdGroupId) {
+        if (prior) return false;
+      } else if (!prior || prior.revision !== group.revision || prior.name !== group.name) {
+        return false;
+      }
+      counts.set(group.id, { members: prior?.memberCount ?? 0, active: prior?.activeMemberCount ?? 0 });
+    }
+    for (const membership of change.memberships) {
+      const prior = projection.get("threads", membership.threadId);
+      if (!prior || prior.groupId !== membership.previousGroupId ||
+          prior.groupAssignmentRevision + 1 !== membership.groupAssignmentRevision ||
+          (prior.inventoryState === "archived") !== membership.archived) return false;
+      if ((prior.groupId === null || membership.groupId === null) && projection.get("forkOrigins", prior.id)) {
+        const workspace = projection.get("workspaces", prior.workspaceId)!;
+        if (hub.forkSelectionSaturated.get(workspace.environmentId)) return false;
+      }
+      const active = prior.inventoryState === "archived" ? 0 : 1;
+      if (prior.groupId !== null) {
+        const source = counts.get(prior.groupId)!;
+        source.members--;
+        source.active -= active;
+      }
+      if (membership.groupId !== null) {
+        const destination = counts.get(membership.groupId)!;
+        destination.members++;
+        destination.active += active;
+      }
+    }
+    // Inventory changes publish separately. Every total must be explained by
+    // these moves against the installed projection.
+    return change.groups.every(group => {
+      const expected = counts.get(group.id)!;
+      return expected.members === group.memberCount && expected.active === group.activeMemberCount;
+    });
+  }
+
   async publishEnvironmentChange(
     scope: RequestScope,
     environmentId: string,
