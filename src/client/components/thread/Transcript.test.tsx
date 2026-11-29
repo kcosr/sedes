@@ -416,7 +416,7 @@ describe("turn summary presentation", () => {
     const { row, store, publish } = await display("summary");
     const notify = await row.findByRole("button", { name: "Notify Summarizer" });
     fireEvent.click(notify);
-    await row.findByText("Notification queued");
+    expect(await row.findByText("Notification queued")).toHaveClass("sr-only");
     expect(store.notifyTurn).toHaveBeenCalledWith("turn-2", "recipient", expect.any(String));
     publish(1, "manual");
     const toggle = await row.findByRole("button", { name: "Show summary" });

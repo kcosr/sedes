@@ -1,4 +1,4 @@
-import { Send } from "lucide-react";
+import { Send, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ThreadClientStore } from "../../stores/ThreadClientStore.js";
 
@@ -19,11 +19,12 @@ export function TurnNotifyAction({ store, turnId, recipientId, recipientTitle, d
     } finally { pending.current = false; }
   };
   const label = `Notify ${recipientTitle}`;
+  const Icon = state.failed ? X : Send;
   return <>
     <button type="button" className="turn-fork-action" disabled={disabled || state.busy}
-      aria-busy={state.busy || undefined} aria-label={label} title={label} onClick={() => void send()}>
-      <Send size={16} aria-hidden="true" />
+      aria-busy={state.busy || undefined} aria-label={label} title={state.failed ? state.message : label} onClick={() => void send()}>
+      <Icon size={16} aria-hidden="true" />
     </button>
-    {state.message && <span className="turn-notify-feedback" role={state.failed ? "alert" : "status"}>{state.message}</span>}
+    <span className="sr-only" role={state.failed ? "alert" : "status"}>{state.message}</span>
   </>;
 }
