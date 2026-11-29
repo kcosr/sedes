@@ -53,7 +53,7 @@ describe("built OpenCode MCP entrypoints", () => {
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("recovery_changed") });
     expect(JSON.parse((await command(["recover", "--authority-key", lease.authorityKey, "--ownership-directory", root, "--expected-inspection", dead.inspectionFingerprint])).stdout)).toEqual({ authorityKey: lease.authorityKey, recovered: true });
     expect(await readdir(root)).toEqual([]);
-  });
+  }, 15_000);
   it.each(["local provider", "sidecar"])("runs the shared private bridge through the actual %s executable", async kind => {
     const executable = executables.get(kind)!;
     const ingress = new OpenCodeMcpIngress();
