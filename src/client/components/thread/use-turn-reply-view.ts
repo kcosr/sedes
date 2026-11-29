@@ -69,8 +69,8 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
   useLayoutEffect(() => {
     if (!presenting) opening.current = "initial";
     else if (!ready && hydrating) opening.current = "awaiting_confirmation";
-    else if ((ready || unavailable) && !hydrating) opening.current = "presented";
-  }, [presenting, ready, unavailable, hydrating]);
+    else if (!hydrating) opening.current = "presented";
+  }, [presenting, ready, hydrating]);
   useLayoutEffect(() => {
     if (displayed) return store.summaries.retainBody(turnId, displayed.revision, displayed.text);
   }, [store, turnId, displayed]);

@@ -447,6 +447,40 @@ describe("turn summary presentation", () => {
       expect(store.fetchBodies).not.toHaveBeenCalled();
     });
 
+  it("keeps the displayed original through replay until the pushed summary is confirmed", async () => {
+    const { row, store, publish } = await display("summary", undefined, undefined, undefined, ["turn-2"], {
+      prepareStore: store => store.replaceConnection("reconnecting", false),
+    });
+    const original = row.getByText("Message for turn-2");
+    publish(1, "manual", true, false);
+    expect(original).toBeVisible();
+    expect(row.queryByLabelText("Turn summary")).toBeNull();
+    act(() => store.replaceConnection("connected", true));
+    expect(await row.findByText("Summary revision 1")).toBeVisible();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+  });
+
+  it("keeps the displayed original until the body of a newly confirmed summary arrives", async () => {
+    let finishRead!: (result: ReadTurnSummaryBodiesResult) => void;
+    const { row, store } = await display("summary", undefined, undefined,
+      () => new Promise(resolve => { finishRead = resolve; }), ["turn-2"], {
+        prepareStore: store => store.replaceConnection("reconnecting", false),
+      });
+    const original = row.getByText("Message for turn-2");
+    act(() => {
+      const snapshot = store.getSnapshot().snapshot!;
+      store.replaceSnapshot({ ...snapshot, summariesByTurnId: {
+        ...snapshot.summariesByTurnId, "turn-2": { revision: 1, available: true, origin: "automatic" },
+      } });
+      store.replaceConnection("connected", true);
+    });
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
+    expect(original).toBeVisible();
+    await act(async () => finishRead({ results: [{ status: "found", turnId: "turn-2", revision: 1, text: "Confirmed summary" }] }));
+    expect(row.getByText("Confirmed summary")).toBeVisible();
+    expect(row.queryByText("Message for turn-2")).toBeNull();
+  });
+
   it("releases a retained reply immediately on terminal failure or after a stalled handshake", async () => {
     vi.useFakeTimers();
     const { row, store, setOpen } = await display("summary", { revision: 1, available: true, origin: "manual" },
