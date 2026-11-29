@@ -20,13 +20,14 @@ type ThreadPickerProps = {
   onSelect: (thread: NormalizedApplicationThreadSummary) => void;
   /** Listed first under its label when it can be chosen. */
   pinned?: { threadId: string | null; label: string };
-} & ({ presentation?: "dialog"; anchorRef?: never } | {
+} & ({ presentation?: "dialog"; anchorRef?: never; contentId?: never } | {
   presentation: "popover";
+  contentId?: string;
   anchorRef: RefObject<HTMLElement | null>;
 });
 
 export function ThreadPicker({ threads, open, onOpenChange, onSelect, pinned, selectedThreadId,
-  title = "Choose target thread", description = "Choose a thread.", describeThread,
+  contentId, title = "Choose target thread", description = "Choose a thread.", describeThread,
   layer = "dialog", presentation = "dialog", anchorRef }: ThreadPickerProps): React.JSX.Element {
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -80,7 +81,7 @@ export function ThreadPicker({ threads, open, onOpenChange, onSelect, pinned, se
 
   if (presentation === "popover") return <Popover open={open} onOpenChange={changeOpen}>
     <PopoverAnchor virtualRef={anchorRef} />
-    <PopoverContent side="top" align="start" aria-labelledby={titleId} aria-describedby={descriptionId}
+    <PopoverContent {...(contentId && { id: contentId })} side="top" align="start" aria-labelledby={titleId} aria-describedby={descriptionId}
       className="max-h-[min(520px,var(--radix-popover-content-available-height))] w-[min(500px,calc(100vw-16px))] gap-0 overflow-hidden p-0"
       onOpenAutoFocus={pickerFocus.onOpenAutoFocus}
       onInteractOutside={event => {

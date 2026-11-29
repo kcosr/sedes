@@ -6,18 +6,19 @@ export interface ThreadPanelOpenRequest {
   readonly threadId: string;
 }
 
-/**
- * Requests panel activation synchronously, then changes the route. The shell's
- * listener therefore shows the destination's Chat, wherever it lives, before
- * route rendering.
- */
-export function openThreadRoute(threadId: string, turnId?: string): void {
+/** Shows the thread's Chat wherever its panel lives. */
+export function requestThreadChatPanel(threadId: string): void {
   window.dispatchEvent(
     new CustomEvent<ThreadPanelOpenRequest>(THREAD_PANEL_OPEN_REQUEST_EVENT, {
       detail: { threadId },
     }),
   );
-  navigate(turnId ? threadTurnPath(threadId, turnId) : threadPath(threadId));
+}
+
+/** Activate the destination's Chat before the new route renders. */
+export function openThreadRoute(threadId: string, turnId?: string, onCommit?: () => void): void {
+  requestThreadChatPanel(threadId);
+  navigate(turnId ? threadTurnPath(threadId, turnId) : threadPath(threadId), { onCommit });
 }
 
 export function installThreadPanelOpenRequestListener(

@@ -524,6 +524,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- On Android, the sidebar stays open while you choose a voice target, record, or
+  send speech. Tap the voice bar’s title, status, or empty space to open its thread.
+  See [voice controls](docs/operator/clients/voice.md#targeting-and-controls).
+
 - Archive can now recover an accepted Codex turn start after its remote runtime
   has been replaced. Unknown delivery or conflicting proof keeps the thread visible.
   See [Codex archive behavior](docs/operator/backends/codex.md#archiving-conversations).

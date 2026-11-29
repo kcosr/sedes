@@ -2,6 +2,7 @@ import "./voice-sheet.css";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Ear, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Pin, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
+import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
 import { navigate, settingsPath, useRoute } from "../app/router.js";
 import { Button } from "../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog.js";
@@ -31,14 +32,15 @@ const singleRowClass = cn(menuSheetRowClass, "min-h-12");
 const trailClass = "size-(--icon-md) text-muted-foreground-2";
 const lockedClass = "aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity)";
 /** With the card gone (Off while the bar is hidden), closing returns focus to the view the card sat under; not the composer, whose focus raises the keyboard. */
-const viewFocus = () => Array.from(document.querySelectorAll<HTMLElement>(".application-workspace, .settings-content")).find(element => !element.closest("[inert], [hidden]"));
+const viewFocus = () => document.getElementById(MOBILE_DRAWER_CONTENT_ID) ?? Array.from(document.querySelectorAll<HTMLElement>(".application-workspace, .settings-content")).find(element => !element.closest("[inert], [hidden]"));
 
 /** Quick voice settings from the voice card's caret. Every write goes through the store, as in Settings → Voice. */
-export function VoiceQuickSheet({ store, threads, open, onOpenChange }: {
+export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawer }: {
   store: NativeVoiceStore;
   threads: readonly NormalizedApplicationThreadSummary[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  closeDrawer?: () => void;
 }): React.JSX.Element {
   const state = useVoiceState(store);
   const [picker, setPicker] = useState<"default" | "start" | null>(null);
@@ -72,8 +74,13 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange }: {
     void store.run(() => store.plugin.startManualListen({ ...context, threadId: target.threadId, threadTitle: nativeThreadTitle(target.threadTitle ?? "") ?? undefined }))
       .then(() => onOpenChange(false)).catch(() => undefined);
   };
+  const nestedLayer = closeDrawer ? "blocking" : "over-dialog";
+  const settingsRow = <SettingsRow onClick={() => {
+    onOpenChange(false);
+    navigate(settingsPath("voice"), { onCommit: closeDrawer });
+  }} />;
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent layout="sheet" className="voice-sheet" fallbackFocus={viewFocus}>
+    <DialogContent layout="sheet" layer={closeDrawer ? "over-dialog" : "dialog"} className="voice-sheet" fallbackFocus={viewFocus}>
       <DialogHeader>
         <DialogTitle>Voice</DialogTitle>
         <DialogDescription className="voice-sheet-status" data-tone={tone} role="status">{status}</DialogDescription>
@@ -99,7 +106,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange }: {
           {native?.readiness === "storageUnavailable" ? <Button className={cn("h-(--control-touch) w-full", lockedClass)} aria-disabled={locked}
             onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}>Retry voice connection</Button> : null}
         </div>
-        <VoiceRecordingRecovery store={store} threads={threads} onAddedToComposer={() => onOpenChange(false)} confirmLayer="over-dialog" />
+        <VoiceRecordingRecovery store={store} threads={threads} onAddedToComposer={() => { onOpenChange(false); closeDrawer?.(); }} confirmLayer={nestedLayer} />
         {native?.actions.keepListeningBlockedReason === "saved_recording_pending" ? <p className="voice-sheet-help">Resolve saved dictation first to enable Keep listening for the current recording.</p>
           : settings.keepListeningByDefault && saved && !native?.actions.canStart ? <p className="voice-sheet-help">Resolve saved dictation first to start with Keep listening.</p> : null}
         {native && saved?.admission && native.actions.canStart ? <Button variant="outline" disabled={state.pending} onClick={start}>Start new recording</Button> : null}
@@ -117,12 +124,12 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange }: {
             checked={settings.onlyVoiceThread} locked={locked} onCheckedChange={onlyVoiceThread => update({ onlyVoiceThread })} />
           <DefaultThreadRow choice={defaultThread} locked={locked} onClick={() => { if (!state.pending) { pickerGeneration.current = native!.connectionGeneration; setPicker("default"); } }} />
           <Separator className="mx-3 my-1 data-[orientation=horizontal]:w-auto" />
-          <SettingsRow onOpenChange={onOpenChange} />
+          {settingsRow}
         </div>
-      </> : <div className="-mx-3 -mt-2 flex flex-col"><SettingsRow onOpenChange={onOpenChange} /></div>}
+      </> : <div className="-mx-3 -mt-2 flex flex-col">{settingsRow}</div>}
       <ThreadPicker threads={threads} open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
         title={picker === "start" ? "Choose target thread" : "Default thread"}
-        description={picker === "start" ? "Choose a thread and start recording." : "Used when pinned or when no thread is visible."} layer="over-dialog"
+        description={picker === "start" ? "Choose a thread and start recording." : "Used when pinned or when no thread is visible."} layer={nestedLayer}
         selectedThreadId={picker === "start" ? native?.nextRecordingTarget?.threadId : settings?.voiceThreadId}
         pinned={picker === "start" ? { threadId: visibleThreadId, label: "This thread" } : { threadId: settings?.voiceThreadId ?? null, label: "Current default thread" }}
         onSelect={thread => {
@@ -165,8 +172,8 @@ function RowText({ id, label, description }: { id: string; label: string; descri
     <span id={`${id}-description`} className="truncate text-(length:--text-ui) leading-[18px] text-muted-foreground">{description}</span>
   </span>;
 }
-function SettingsRow({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
-  return <button type="button" className={singleRowClass} onClick={() => { onOpenChange(false); navigate(settingsPath("voice")); }}>
+function SettingsRow({ onClick }: { onClick: () => void }) {
+  return <button type="button" className={singleRowClass} onClick={onClick}>
     <Settings2 aria-hidden="true" /><span className="min-w-0 flex-1">All voice settings</span><ChevronRight className={trailClass} aria-hidden="true" />
   </button>;
 }

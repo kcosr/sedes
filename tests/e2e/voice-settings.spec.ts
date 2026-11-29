@@ -122,6 +122,75 @@ test("thread playback shares overrides between Android and Electron and follows 
   await other.close();
 });
 
+test("Android voice controls keep the thread drawer open until the card body is tapped", async ({ page }, testInfo) => {
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await openSedesWorkspace(page);
+  const targetTitle = "Sidebar recording target";
+  const targetPath = await createDraftThread(page, targetTitle);
+  const targetId = targetPath.split("/").at(-1)!;
+  const viewedTitle = "Sidebar viewed thread";
+  const viewedPath = await createDraftThread(page, viewedTitle);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const card = page.getByRole("group", { name: "Voice controls", exact: true });
+  const openDrawer = page.getByRole("button", { name: "Open thread navigation", exact: true });
+  const drawer = page.getByRole("dialog", { name: "Thread navigation", exact: true });
+  await openDrawer.tap();
+  await expect(drawer).toBeVisible();
+  await card.getByRole("button", { name: "Open voice controls", exact: true }).tap();
+  const sheet = page.getByRole("dialog", { name: "Voice", exact: true });
+  await sheet.getByRole("button", { name: "Close", exact: true }).tap();
+  await expect(sheet).toBeHidden();
+  await expect(drawer).toBeVisible();
+
+  await card.getByRole("button", { name: `Choose target thread: ${viewedTitle}`, exact: true }).tap();
+  const picker = page.getByRole("dialog", { name: "Choose target thread", exact: true });
+  await picker.getByRole("searchbox").fill(targetTitle);
+  await picker.getByRole("button", { name: targetTitle, exact: true }).tap();
+  await expect(picker).toBeHidden();
+  await expect(drawer).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
+  await card.getByRole("button", { name: "Start voice recording", exact: true }).tap();
+  await expect.poll(() => page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "startManualListen")))
+    .toEqual([{ method: "startManualListen", args: { expectedConnectionGeneration: 1, threadId: targetId, threadTitle: targetTitle } }]);
+  await expect(drawer).toBeVisible();
+
+  await publishVoiceState(page, { phase: "listening", nextRecordingTarget: null,
+    active: { id: "sidebar-input", eventKind: "manual", threadId: targetId, threadTitle: targetTitle,
+      recognitionThreadId: targetId, recognitionThreadTitle: targetTitle, automatic: false,
+      recording: { id: "sidebar-recording", keepListening: false, reconnecting: false } },
+    actions: { ...voiceFixtureState().actions, canStart: false, canStop: true, canSend: true, canSetKeepListening: true, keepListeningBlockedReason: null } });
+  const keep = card.getByRole("button", { name: "Keep listening", exact: true });
+  const keepBounds = (await keep.boundingBox())!;
+  // The touch target includes the narrow margin just outside the painted button.
+  await page.touchscreen.tap(keepBounds.x + keepBounds.width / 2, keepBounds.y - 1);
+  await expect(keep).toHaveAttribute("aria-pressed", "true");
+  await expect(drawer).toBeVisible();
+  await capture(page, testInfo, "android-voice-recording-with-drawer.png");
+  await card.getByRole("button", { name: "Send voice recording", exact: true }).tap();
+  await expect(card).toContainText("Recognizing");
+  await expect(drawer).toBeVisible();
+  await card.getByRole("button", { name: "Cancel voice recording", exact: true }).tap();
+  await expect(card).toContainText("Ready");
+  await expect(drawer).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
+
+  // The unoccupied area just above the rightmost control opens the chosen thread.
+  await expect(card.locator(".voice-card-title")).toHaveText(targetTitle);
+  const bounds = (await card.boundingBox())!;
+  await page.touchscreen.tap(bounds.x + bounds.width - 20, bounds.y + 3);
+  await expect(drawer).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`${targetPath}$`, "u"));
+  await openDrawer.tap();
+  await expect(drawer).toBeVisible();
+  // Revealing the already-routed thread is also an intentional body action.
+  const title = (await card.locator(".voice-card-title").boundingBox())!;
+  await page.touchscreen.tap(title.x + 4, title.y + title.height / 2);
+  await expect(drawer).toBeHidden();
+  await expect(page).toHaveURL(new RegExp(`${targetPath}$`, "u"));
+});
+
 test("Android upload quality follows optional model capabilities and preserves an unsupported selection until changed", async ({ page }, testInfo) => {
   await installVoiceFixture(page);
   await page.setViewportSize({ width: 360, height: 800 });

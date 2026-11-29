@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
-import { navigate, threadPath } from "../app/router.js";
+import { installNavigationBlocker, navigate, threadPath } from "../app/router.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, VOICE_IDENTITY, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
 
@@ -683,6 +683,39 @@ describe("voice controls card", () => {
     expect(next.querySelector(".lucide-skip-forward")).not.toBeNull();
     expect(next.querySelector(".lucide-locate")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("closes the drawer only when navigation from the voice card commits", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(speaking({ threadId: "named", threadTitle: "Release review" }));
+    navigate(threadPath("long"), { replace: true });
+    const closeDrawer = vi.fn(() => window.location.pathname);
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <VoiceControls threads={threads} closeDrawer={closeDrawer} />
+    </VoiceProvider>);
+    const open = await screen.findByRole("button", { name: "Open thread: Release review" });
+    const approvals: Array<() => void> = [];
+    const removeBlocker = installNavigationBlocker((_current, next, proceed) => {
+      if (next.name !== "thread" || next.threadId !== "named") return true;
+      approvals.push(proceed);
+      return false;
+    });
+    try {
+      fireEvent.click(open);
+      expect(approvals).toHaveLength(1);
+      expect(window.location.pathname).toBe(threadPath("long"));
+      expect(closeDrawer).not.toHaveBeenCalled();
+
+      // Leaving for a different route invalidates the first confirmation.
+      act(() => navigate(threadPath("untitled")));
+      act(approvals[0]!);
+      expect(window.location.pathname).toBe(threadPath("untitled"));
+      expect(closeDrawer).not.toHaveBeenCalled();
+
+      fireEvent.click(open);
+      expect(approvals).toHaveLength(2);
+      act(approvals[1]!);
+      expect(closeDrawer).toHaveBeenCalledOnce();
+      expect(closeDrawer).toHaveReturnedWith(threadPath("named"));
+    } finally { removeBlocker(); }
   });
   it("opens a native notification's thread through the shell's panel request", async () => {
     voice.fake.plugin.setConnection.mockResolvedValue(ready());

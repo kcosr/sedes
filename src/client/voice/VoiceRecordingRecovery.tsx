@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
+import type { DialogLayer } from "../components/ui/dialog.js";
 import { Button } from "../components/ui/button.js";
 import { ConfirmDialog } from "../components/ui/confirm-dialog.js";
 import { useVoiceState } from "./VoiceProvider.js";
@@ -35,7 +36,7 @@ export function recordingRecoveryContext(native: NativeVoiceState, saved: Native
  * revision and closes itself when that item resolves another way.
  */
 export function DiscardSavedDictationDialog({ store, recordingId, onClose, layer }: {
-  store: NativeVoiceStore; recordingId: string | null; onClose: () => void; layer?: "dialog" | "over-dialog";
+  store: NativeVoiceStore; recordingId: string | null; onClose: () => void; layer?: DialogLayer;
 }): React.JSX.Element {
   const native = useVoiceState(store).native;
   const saved = native ? savedRecording(native) : null;
@@ -58,8 +59,8 @@ const actionClass = "min-h-(--control-touch) min-w-0 px-2 aria-disabled:cursor-n
 /** Recovery stays available after copying text, including an explicit copy into the original thread's composer. */
 export function VoiceRecordingRecovery({ store, threads, onAddedToComposer, confirmLayer }: {
   store: NativeVoiceStore; threads: readonly NormalizedApplicationThreadSummary[]; onAddedToComposer?: () => void;
-  /** `over-dialog` when the recovery sits in a sheet. */
-  confirmLayer?: "dialog" | "over-dialog";
+  /** Stacks the confirmation above the surface holding the recovery controls. */
+  confirmLayer?: DialogLayer;
 }): React.JSX.Element | null {
   const state = useVoiceState(store);
   const native = state.native;

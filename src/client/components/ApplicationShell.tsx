@@ -70,9 +70,11 @@ import {
 } from "./ElectronConnectionSettings.js";
 import type { ToolClientSettingsResources } from "./tool-clients/ToolClientsSettingsPage.js";
 import { describeProjectLocations } from "../app/project-locations.js";
-import { VoiceControls } from "../voice/VoiceControls.js";
+import { VoiceControls, VOICE_TARGET_PICKER_ID } from "../voice/VoiceControls.js";
 import { shownAutomationUp } from "./automation/automation-navigation.js";
 import { useAutomationThreadId } from "./automation/automation-route-thread.js";
+
+const voiceDrawerSurfaces = `.voice-dock, #${VOICE_TARGET_PICKER_ID}`;
 
 const SettingsView = lazyView(
   "Settings",
@@ -235,6 +237,7 @@ function ApplicationShellContent({
   const drawerOpenRef = useRef(drawerOpen);
   drawerOpenRef.current = drawerOpen;
   const drawerDismissedFromPersistentBar = useRef(false);
+  const voiceDrawerPresses = useRef(new WeakSet<Event>());
   const [sidebarCollapsed, setSidebarCollapsedState] =
     useState(getSidebarCollapsed);
   const mobileLayout = useMediaQuery(SIDEBAR_NAV_MEDIA_QUERY);
@@ -503,16 +506,16 @@ function ApplicationShellContent({
                   event.preventDefault();
                   return;
                 }
-                if (target.closest(".sidebar-nav-trigger")) {
-                  // Let the persistent toggle own the state transition. If the
-                  // dismissable layer closed first, the click would reopen it.
+                if (voiceDrawerPresses.current.has(event.detail.originalEvent) ||
+                    target.closest(voiceDrawerSurfaces) || target.closest(".sidebar-nav-trigger")) {
+                  // Voice controls (including their portalled picker) work alongside the
+                  // drawer. The navigation toggle and voice destinations dismiss it explicitly.
                   event.preventDefault();
                   return;
                 }
-                // Persistent chrome keeps focus: the card under the drawer
-                // still does what was tapped while the drawer closes.
+                // Other persistent bars retain focus when their controls dismiss the drawer.
                 drawerDismissedFromPersistentBar.current = Boolean(
-                  target.closest(".workspace-workbench-bar, .pane-nav-header, .voice-dock"),
+                  target.closest(".workspace-workbench-bar, .pane-nav-header"),
                 );
               }}
             >
@@ -523,7 +526,13 @@ function ApplicationShellContent({
             </DialogPrimitive.Content>
           </DialogPrimitive.Portal>
         </DialogPrimitive.Root>
-        <div className="application-main">
+        <div className="application-main" onPointerDownCapture={event => {
+          // The drawer checks outside presses after click. Send can already have
+          // replaced the pressed icon, and selecting a picker row can remove it.
+          if (drawerOpen && event.target instanceof Element && event.target.closest(voiceDrawerSurfaces)) {
+            voiceDrawerPresses.current.add(event.nativeEvent);
+          }
+        }}>
           {/* The voice card docks under the view on every route; the drawer
               covers the view only and ends on the card. */}
           <div
@@ -552,10 +561,12 @@ function ApplicationShellContent({
             />
           ) : null}
           </div>
-          <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)} />
+          <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)}
+            closeDrawer={drawerOpen && mobileLayout ? () => setDrawerOpen(false) : undefined} />
         </div>
         <DiscardChangesDialog
           open={Boolean(workspaceNavConfirm)}
+          layer={drawerOpen && mobileLayout ? "over-dialog" : "dialog"}
           onOpenChange={(open) => {
             if (!open) setWorkspaceNavConfirm(undefined);
           }}

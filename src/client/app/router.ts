@@ -39,7 +39,14 @@ window.history.replaceState(indexedState(window.history.state, currentIndex), ""
  * position, so an in-app "up" link can tell where Back leads. */
 const entryLocations = new Map<number, string>([[currentIndex, currentLocation]]);
 
+interface NavigateOptions {
+  readonly replace?: boolean;
+  /** Runs after this navigation has passed all guards and published its route. */
+  readonly onCommit?: () => void;
+}
+
 interface NavigationIntent {
+  readonly onCommit?: () => void;
   readonly current: Route;
   readonly originLocation: string;
   readonly originIndex: number;
@@ -165,6 +172,7 @@ function commit(intent: NavigationIntent): void {
   if (intent.mode === "replace") replaceHistoryEntry(null, intent.path);
   else if (intent.mode === "push") pushHistoryEntry(null, intent.path);
   publish(intent.next);
+  intent.onCommit?.();
 }
 
 function admit(intent: NavigationIntent): void {
@@ -246,8 +254,8 @@ window.addEventListener("popstate", (event: PopStateEvent) => {
   }
 });
 
-export function navigate(path: string, options?: { replace?: boolean }): void {
-  pendingIntent = intentFor(path, options?.replace ? "replace" : "push");
+export function navigate(path: string, options?: NavigateOptions): void {
+  pendingIntent = { ...intentFor(path, options?.replace ? "replace" : "push"), onCommit: options?.onCommit };
   admit(pendingIntent);
 }
 

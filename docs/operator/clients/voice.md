@@ -537,7 +537,10 @@ offers **Resume**, which works like **Resume voice** in Settings. A failed
 connection hides the card; **Settings → Voice** then shows the error and
 **Retry voice connection**.
 
-Tap the title and status area to open the voice target thread. The small chevron beside the title
+Tap the title and status area to open the voice target thread. When the Android
+sidebar is open, this area and empty space on the bar reveal the target thread.
+Using the recording controls or choosing a thread in the picker keeps the sidebar open.
+The small chevron beside the title
 opens its target picker when changes are allowed. While listening,
 choosing another recording target leaves the viewed thread unchanged. When idle,
 the chevron chooses the next recording target without changing the saved default;

@@ -1498,7 +1498,7 @@ describe("application endpoint startup", () => {
     ).toBe(drawer);
   });
 
-  it("keeps the voice dock outside the mobile drawer and leaves focus on it", async () => {
+  it("keeps the mobile drawer open while its voice dock takes focus", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => Response.json(applicationBootstrap)),
@@ -1513,7 +1513,7 @@ describe("application endpoint startup", () => {
     expect(document.documentElement.style.getPropertyValue("--voice-dock-height")).toBe("0px");
     const trigger = screen.getByRole("button", { name: "Open thread navigation" });
     fireEvent.click(trigger);
-    await screen.findByRole("dialog", { name: "Thread navigation" });
+    const drawer = await screen.findByRole("dialog", { name: "Thread navigation" });
     expect(view).toHaveAttribute("data-drawer-open");
 
     // The card's place: the main column's band under the view.
@@ -1523,12 +1523,43 @@ describe("application endpoint startup", () => {
     view.after(dock);
     const record = within(dock).getByRole("button");
     act(() => record.focus());
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Thread navigation" })).not.toBeInTheDocument(),
-    );
-    expect(view).not.toHaveAttribute("data-drawer-open");
     expect(record).toHaveFocus();
+    expect(drawer).toBeInTheDocument();
+    expect(view).toHaveAttribute("data-drawer-open");
+
+    // An unrelated outside control still dismisses the drawer.
+    const outside = document.createElement("button");
+    view.after(outside);
+    act(() => outside.focus());
+    await waitFor(() => expect(drawer).not.toBeInTheDocument());
+    expect(view).not.toHaveAttribute("data-drawer-open");
+    outside.remove();
     dock.remove();
+  });
+
+  it("remembers where a touch began when a voice control replaces its icon before click", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(applicationBootstrap)));
+    stubMediaQueries(true);
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open thread navigation" }));
+    const drawer = await screen.findByRole("dialog", { name: "Thread navigation" });
+    // Radix installs the outside pointerdown listener on the next browser task.
+    await new Promise(resolve => window.setTimeout(resolve, 0));
+
+    const controls = document.createElement("div");
+    controls.innerHTML = '<div class="voice-dock"><button>Send recording</button></div><button>Outside action</button>';
+    document.querySelector(".application-view")!.after(controls);
+    const tapReplacingIcon = (label: string) => {
+      const button = within(controls).getByRole("button", { name: label });
+      const icon = button.appendChild(document.createElement("span"));
+      fireEvent.pointerDown(icon, { pointerType: "touch", button: 0 });
+      icon.remove();
+      fireEvent.click(button);
+    };
+    tapReplacingIcon("Send recording");
+    expect(drawer).toBeInTheDocument();
+    tapReplacingIcon("Outside action");
+    await waitFor(() => expect(drawer).not.toBeInTheDocument());
   });
 
   it("opens packaged server settings from the mobile drawer", async () => {

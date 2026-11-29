@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExter
 import { ArrowUp, AudioLines, ChevronDown, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, parseRoute, settingsPath, useRoute } from "../app/router.js";
-import { openThreadRoute } from "../workspace-panels/thread-panel-navigation.js";
+import { openThreadRoute, requestThreadChatPanel } from "../workspace-panels/thread-panel-navigation.js";
 import { useNativeVoice, useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
@@ -20,11 +20,19 @@ type Tone = "info" | "destructive" | "warning";
 type Part = string | { phase: string; tone?: Tone } | { alert: string; tone?: Tone } | { optional: string } | { reconnecting: true };
 type Line = { parts: Part[] } | { thread: string; reconnecting?: boolean } | { empty: string } | { saved: { label: string; thread: string } };
 
-export function VoiceControls({ threads }: { threads: readonly NormalizedApplicationThreadSummary[] }) {
-  const store = useNativeVoice();
-  return store ? <NativeVoiceControls store={store} threads={threads} /> : null;
+export const VOICE_TARGET_PICKER_ID = "voice-recording-target-picker";
+
+interface VoiceControlsProps {
+  threads: readonly NormalizedApplicationThreadSummary[];
+  /** Available when the mobile thread drawer covers the current view. */
+  closeDrawer?: () => void;
 }
-function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; threads: readonly NormalizedApplicationThreadSummary[] }) {
+
+export function VoiceControls(props: VoiceControlsProps) {
+  const store = useNativeVoice();
+  return store ? <NativeVoiceControls store={store} {...props} /> : null;
+}
+function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps & { store: NativeVoiceStore }) {
   const state = useVoiceState(store);
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
@@ -100,9 +108,10 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
   const act = (action: () => ReturnType<typeof store.plugin.getState>) => { void store.run(action).catch(() => undefined); };
   // Display and Start share native continuity; navigation releases it through foreground context.
   const startTarget = voiceRecordingTarget(threads, native, threadId);
+  const openVoiceSettings = () => navigate(settingsPath("voice"), { onCommit: closeDrawer });
   const start = () => {
     // Native decides when explicit recording can start; it does not need the notification stream that `ready` includes.
-    if (!native.actions.canStart) { navigate(settingsPath("voice")); return; }
+    if (!native.actions.canStart) { openVoiceSettings(); return; }
     if (!startTarget) { pickerGeneration.current = native.connectionGeneration; setPicker("start"); return; }
     act(() => store.plugin.startManualListen({ expectedConnectionGeneration: native.connectionGeneration,
       threadId: startTarget.threadId, threadTitle: nativeThreadTitle(startTarget.threadTitle ?? "") ?? undefined }));
@@ -205,41 +214,46 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
   // An open picker belongs to this connection and this recording or idle interval.
   if (picker && (pickerGeneration.current !== native.connectionGeneration || off ||
       (picker === "retarget" ? !retargets || capture?.id !== pickerRecording.current?.recordingId : active !== null))) setPicker(null);
-  const opens = cardThread != null && cardThread !== threadId;
+  const opens = cardThread != null && (cardThread !== threadId || closeDrawer !== undefined);
+  const openCardThread = () => {
+    if (!opens) return;
+    if (cardThread === threadId) {
+      requestThreadChatPanel(cardThread);
+      closeDrawer?.();
+    } else openThreadRoute(cardThread, undefined, closeDrawer);
+  };
   const keepBlocked = state.pending ? "A voice action is in progress" : keepListeningBlockedReason(native.actions.keepListeningBlockedReason);
-  const targetControl = targetPicker ? <button ref={pickerAnchor} type="button" className="voice-card-target" aria-haspopup="dialog" aria-expanded={picker !== null}
-    aria-label={cardTitle ? `${targetLabel}: ${cardTitle}` : targetLabel} aria-disabled={state.pending || undefined} onClick={() => {
-      if (state.pending) return;
-      pickerRecording.current = targetPicker === "retarget" && capture
-        ? { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id } : null;
-      pickerGeneration.current = native.connectionGeneration;
-      setPicker(current => current === targetPicker ? null : targetPicker);
-    }}><ChevronDown aria-hidden="true" /></button> : null;
+  // Hidden actions can free space under a repeat tap before it arrives.
   const repeatsLastAction = (event: MouseEvent) => {
     const previous = lastActionPress.current;
     return event.detail > 0 && previous !== null && event.timeStamp - previous.at < 500 &&
       event.clientX >= previous.bounds.left && event.clientX <= previous.bounds.right &&
       event.clientY >= previous.bounds.top && event.clientY <= previous.bounds.bottom;
   };
-  const text = <span className="voice-card-text" onClickCapture={event => {
-    // Hidden actions free space for the title and picker immediately, but a rapid
-    // repeat tap at their old position still belongs to that action. Keyboard access is unaffected.
-    if (repeatsLastAction(event)) {
-      event.preventDefault(); event.stopPropagation();
-    }
-  }}>
-    {opens ? <button type="button" className="voice-card-open" aria-label={`Open thread: ${cardTitle ?? "Untitled thread"}`} onClick={() => openThreadRoute(cardThread)} /> : null}
+  const targetControl = targetPicker ? <button ref={pickerAnchor} type="button" className="voice-card-target" aria-haspopup="dialog" aria-expanded={picker !== null} aria-controls={picker ? VOICE_TARGET_PICKER_ID : undefined}
+    aria-label={cardTitle ? `${targetLabel}: ${cardTitle}` : targetLabel} aria-disabled={state.pending || undefined} onClick={event => {
+      if (state.pending || repeatsLastAction(event)) return;
+      pickerRecording.current = targetPicker === "retarget" && capture
+        ? { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id } : null;
+      pickerGeneration.current = native.connectionGeneration;
+      setPicker(current => current === targetPicker ? null : targetPicker);
+    }}><ChevronDown aria-hidden="true" /></button> : null;
+  const openButton = opens ? <button type="button" className="voice-card-open" aria-label={`Open thread: ${cardTitle ?? "Untitled thread"}`}
+    onClick={event => { if (!repeatsLastAction(event)) openCardThread(); }} /> : null;
+  const text = <span className="voice-card-text">
+    {!closeDrawer && openButton}
     <span className="voice-card-heading">{renderLine(line1, "voice-card-title")}{targetControl}</span>
     {renderLine(line2, "voice-card-sub")}
   </span>;
   return <>
-    {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock">
+    {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
       <div className="voice-card" role="group" aria-label="Voice controls" data-tone={recording ? "destructive" : phase === "speaking" ? "info" : undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}
           data-saved-access={savedElsewhere ? "" : undefined} onClick={() => setSheet(true)}>{tile}<ChevronDown className="voice-card-menu-mark" aria-hidden="true" />
           {savedElsewhere ? <span className="voice-card-saved-indicator" aria-hidden="true" /> : null}</button>
+        {closeDrawer && openButton}
         <div className="voice-card-body">
           {text}
         </div>
@@ -331,7 +345,7 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
               }}>{recordingTools ? <ArrowUp strokeWidth={1.8} aria-hidden="true" /> : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}</button>
               : needsStorageRetry ? <button type="button" className="voice-card-button" aria-label="Retry voice connection" title="Retry voice connection"
                 aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
-              : missingRecovery ? <button type="button" className="voice-card-button" aria-label="Open voice settings" title="Open voice settings" onClick={() => navigate(settingsPath("voice"))}><Settings2 aria-hidden="true" /></button>
+              : missingRecovery ? <button type="button" className="voice-card-button" aria-label="Open voice settings" title="Open voice settings" onClick={openVoiceSettings}><Settings2 aria-hidden="true" /></button>
               : resumable ? <button type="button" className="voice-card-button" aria-label="Resume voice" title="Resume voice" disabled={state.pending}
                 onClick={() => { void resumeVoice(store).catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
               : speaking ? <button type="button" className="voice-card-button" aria-label="Record reply" title="Record reply"
@@ -354,7 +368,7 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
       </div>
     </div> : null}
     <ThreadPicker threads={threads} open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
-      presentation="popover" anchorRef={pickerAnchor} title="Choose target thread"
+      presentation="popover" contentId={VOICE_TARGET_PICKER_ID} anchorRef={pickerAnchor} title="Choose target thread"
       selectedThreadId={picker === "retarget" ? targetId : startTarget?.threadId}
       description={picker === "start" ? "Choose a thread and start recording." : "Recognized text will be sent to the thread you select."}
       pinned={{ threadId, label: "This thread" }} onSelect={thread => {
@@ -371,8 +385,8 @@ function NativeVoiceControls({ store, threads }: { store: NativeVoiceStore; thre
         }
       }} />
     {/* Beside the card, so choosing Off in the sheet keeps it open even when Off hides the card. */}
-    <VoiceQuickSheet store={store} threads={threads} open={sheet} onOpenChange={setSheet} />
-    <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} />
+    <VoiceQuickSheet store={store} threads={threads} open={sheet} onOpenChange={setSheet} closeDrawer={closeDrawer} />
+    <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} layer={closeDrawer ? "over-dialog" : "dialog"} />
   </>;
 }
 function subscribeDocumentVisibility(listener: () => void): () => void {

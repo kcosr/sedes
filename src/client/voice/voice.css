@@ -77,6 +77,47 @@
   border-radius: var(--radius-ctl);
 }
 
+/* With the mobile drawer up, the Open thread button covers the dock. Keep
+   controls above it and let taps through the gaps between them. */
+.voice-dock[data-drawer-target] {
+  position: relative;
+}
+
+.voice-dock[data-drawer-target] .voice-card {
+  position: static;
+}
+
+.voice-dock[data-drawer-target] .voice-card-open {
+  z-index: auto;
+}
+
+.voice-dock[data-drawer-target] .voice-card-tile,
+.voice-dock[data-drawer-target] .voice-card-actions {
+  position: relative;
+  z-index: var(--z-sticky);
+}
+
+.voice-dock[data-drawer-target] .voice-card-body,
+.voice-dock[data-drawer-target] .voice-card-actions {
+  pointer-events: none;
+}
+
+.voice-dock[data-drawer-target] .voice-card-target,
+.voice-dock[data-drawer-target] .voice-card-button {
+  pointer-events: auto;
+}
+
+.voice-dock[data-drawer-target] .voice-card-button {
+  position: relative;
+}
+
+/* Keep each control's touch target distinct from the surrounding Open thread button. */
+.voice-dock[data-drawer-target] :is(.voice-card-button, .voice-card-tile)::before {
+  content: "";
+  position: absolute;
+  inset: calc((100% - var(--control-touch)) / 2);
+}
+
 .voice-card-open:focus-visible {
   outline-offset: -2px;
 }

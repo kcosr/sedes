@@ -69,7 +69,9 @@ not record, send, navigate, or change the draft.
 Off, a connection change, an ended voice session, or enabling pinning clears
 retention. Turning pinning off during an interaction retains its current thread.
 
-Tap the title and status area to open the voice target thread. Its separate
+Tap the title and status area to open the voice target thread. With the Android
+sidebar open, tapping that area or empty space on the voice bar shows the thread.
+You can choose a voice target, record, and send while staying in the sidebar. The
 chevron opens **Choose target thread**, a popup available with pinning on or off.
 While idle, it chooses the next manual recording; while listening,
 it changes the current recording target.
