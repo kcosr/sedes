@@ -8,7 +8,7 @@ User-facing changes are collected here before release. See the
 ### Breaking Changes
 
 - Upgrade server and clients together for client protocol **196**, native voice bridge **20** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
 
 - Remote Sedes tools require the server and sidecars to use the
   `agent_tools_cli@7` contract. Rebuild/update them together for the new Execution
@@ -131,6 +131,7 @@ User-facing changes are collected here before release. See the
 ### Added
 
 - Choose **Reply view** in the thread header or sidebar menu to show full replies or summaries by default for that thread. Existing threads follow the account default. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
+  ([#195](https://github.com/kcosr/sedes/pull/195))
 
 - Agent message sends report **Submit**, **Steer**, or **Queue** on admission. Callback requests from one thread for the same recipient turn share one terminal report, with final answer text preferred. Use the send’s operation ID to read later messages in that turn with `thread.messages`.
   ([#182](https://github.com/kcosr/sedes/pull/182))
@@ -374,6 +375,7 @@ User-facing changes are collected here before release. See the
 ### Changed
 
 - **Voice playback** opens as a submenu in both thread menus and shows its current choice beneath the label. See [voice settings](docs/user/settings.md#voice).
+  ([#195](https://github.com/kcosr/sedes/pull/195))
 
 - The Android voice picker uses the composer’s compact thread rows. It lists
   the saved default first, the viewed thread next if distinct, and other
@@ -538,6 +540,7 @@ User-facing changes are collected here before release. See the
 ### Fixed
 
 - Mobile transcript selection actions wait one second after the selection settles, giving you more time to adjust the selection before the quote editor opens. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
+  ([#195](https://github.com/kcosr/sedes/pull/195))
 
 - Antigravity Stop can finish and the next message can be sent when the thread
   contains a timer canceled before its first firing. Upgrade remote execution
