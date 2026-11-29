@@ -634,8 +634,8 @@ terminal**.
 
 ## Voice
 
-The Android app's **Voice** page configures
-[Android voice](../operator/clients/voice.md) for the selected server
+On Android and Electron, **Settings → Voice** is available even when voice is Off.
+It configures [voice](../operator/clients/voice.md) for the selected server
 connection. Its settings are saved on this device for
 that connection and Sedes user. The caret on the voice card opens a **Voice**
 sheet with Audio mode, behavior toggles, and the shared Default thread picker
@@ -652,7 +652,7 @@ app does not wait for voice.
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.
-- To change playback for one thread, open **Thread actions → Voice playback…** in its header, or long-press or right-click its sidebar row. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
+- With this device in **Input** or **Speak** mode, open **Thread actions → Voice playback…** in its header, or long-press or right-click its sidebar row. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
 - **Use default** restores that thread to each device’s preferences. **Reset thread overrides…** in **Settings → Voice** clears the overrides for your account after confirmation. Overrides are shared by Android and Electron. Each device retains its own audio mode and filters.
 
 - **Speech provider** selects OpenAI or **Own speech server**.

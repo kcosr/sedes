@@ -1,7 +1,7 @@
 import { ApiError } from "../api/ApiClient.js";
 import { DefaultThreadProvider, defaultThreadStorageKey } from "../app/default-thread.js";
 // @vitest-environment jsdom
-import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
+import { testThreadPlaybackStore, testThreadPlaybackVoice } from "../../../tests/support/thread-playback-store.js";
 
 import { ThreadArchiveOperationHost } from "../operations/ThreadArchiveOperationHost.js";
 import { OperationOverlayHost } from "../operations/OperationOverlay.js";
@@ -1146,7 +1146,20 @@ describe("ThreadContextMenu content per thread state", () => {
     ).not.toHaveAttribute("aria-disabled");
   });
 
+  it("updates the long-press playback action when native voice is toggled", async () => {
+    stubTouchDensity();
+    const setMode = await testThreadPlaybackVoice("speak");
+    const sheet = await openTouchSheet(renderMenu(makeThread(), makeStore()));
+    const action = () => within(sheet).queryByRole("menuitem", { name: "Voice playback…" });
+    expect(action()).toHaveAccessibleDescription("Use default");
+    act(() => setMode("off"));
+    expect(action()).toBeNull();
+    act(() => setMode("input"));
+    await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+  });
+
   it("restores an archived thread’s playback default from its own menu", async () => {
+    await testThreadPlaybackVoice("speak");
     const store = makeStore();
     const thread = makeThread({ inventoryState: "archived" });
     await store.threadPlayback.set(thread.id, { readAloud: "messages", announceEvents: false }, 0);
@@ -1166,7 +1179,6 @@ describe("ThreadContextMenu content per thread state", () => {
     const menu = await openMenu(trigger);
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
-      "Voice playback…Use default",
       "Move to group",
       "Restore to Active",
       "Automations…",
@@ -1229,7 +1241,6 @@ describe("ThreadContextMenu content per thread state", () => {
     const rows = [
       "Rename",
       "Pin",
-      "Voice playback…Use default",
       "Move to group",
       "|",
       "Park",

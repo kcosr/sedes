@@ -1,4 +1,6 @@
-import { useState, useSyncExternalStore, type RefObject } from "react";
+import { useId, useState, useSyncExternalStore, type RefObject } from "react";
+import { Volume2 } from "lucide-react";
+import type { MenuParts } from "../components/thread/menu-parts.js";
 import type { ThreadPlaybackOverride } from "../../shared/protocol/thread-playback.js";
 import { Button } from "../components/ui/button.js";
 import { Dialog, DialogAlert, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/ui/dialog.js";
@@ -13,7 +15,26 @@ const labels = { none: "None", messages: "Full replies", summaries: "Summaries" 
 const subscribeNone = () => () => {};
 const newOverride: ThreadPlaybackOverride = { readAloud: "messages", announceEvents: false };
 
-export function ThreadPlaybackMenuValue({ store, threadId, id }: { store: ThreadPlaybackStore; threadId: string; id: string }) {
+export function ThreadPlaybackMenuItem({ Item, store, threadId, onSelect }: {
+  Item: MenuParts["Item"];
+  store: ThreadPlaybackStore;
+  threadId: string;
+  onSelect: () => void;
+}) {
+  const voice = useNativeVoice();
+  const enabled = useSyncExternalStore(voice?.subscribe ?? subscribeNone, () => {
+    const mode = voice?.getSnapshot().native?.settings.audioMode;
+    return mode === "input" || mode === "speak";
+  });
+  const valueId = useId();
+  if (!enabled) return null;
+  return <Item aria-label="Voice playback…" aria-describedby={valueId} onSelect={onSelect}>
+    <Volume2 aria-hidden="true" />Voice playback…
+    <ThreadPlaybackMenuValue id={valueId} store={store} threadId={threadId} />
+  </Item>;
+}
+
+function ThreadPlaybackMenuValue({ store, threadId, id }: { store: ThreadPlaybackStore; threadId: string; id: string }) {
   const { data, loadingError } = useThreadPlayback(store);
   if (!data || loadingError) return null;
   const value = data.overrides[threadId];
