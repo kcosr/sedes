@@ -208,10 +208,11 @@ User-facing changes are collected here before release. See the
   ([#144](https://github.com/kcosr/sedes/pull/144), [#168](https://github.com/kcosr/sedes/pull/168), [#172](https://github.com/kcosr/sedes/pull/172))
 
 - Enable **Highlight questions in agent replies** under **Settings > Appearance
-  > Chat formatting** to show completed questions in red with an underline.
+  > Chat formatting** to show questions in completed replies and turn summaries
+  in red, with a dotted underline below the letters.
   Select a question to open the editor with a red quote border. See
   [Appearance settings](docs/user/settings.md#appearance).
-  ([#142](https://github.com/kcosr/sedes/pull/142))
+  ([#142](https://github.com/kcosr/sedes/pull/142), [#188](https://github.com/kcosr/sedes/pull/188))
 
 - A **Chat width** icon beside **Find in thread** opens a slider for the
   transcript up to the available panel width. Reasoning and background work
@@ -531,10 +532,6 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Fixed
-
-- Restored the gap between highlighted questions and their dotted underline
-  in completed replies and turn summaries.
-  ([#188](https://github.com/kcosr/sedes/pull/188))
 
 - You can rename a thread while it is running, even when its activity changes
   during the save. Rename errors and unconfirmed saves appear in a dialog.
