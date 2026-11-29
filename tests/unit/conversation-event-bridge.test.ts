@@ -3,7 +3,9 @@ import type {
   ConversationActor,
   ConversationActorEvent,
   ConversationActorListener,
+  ConversationActorSnapshotState,
 } from "../../src/server/conversations/conversation-actor.js";
+import { SupersededSummarySourceError } from "../../src/server/conversations/conversation-actor.js";
 import type { AcquireConversationActorInput } from "../../src/server/conversations/conversation-actor-manager.js";
 import {
   ConversationEventBridge,
@@ -415,6 +417,93 @@ describe("ConversationEventBridge", () => {
     expect(publications).toEqual(["register","fanout"]);
     expect(registrar).toHaveBeenCalledExactlyOnceWith(scope,"thread-1",[turn]);
     expect(failure).toHaveBeenCalledWith(expect.objectContaining({message:"conversation_event_bridge_generation_mismatch"}));
+  });
+
+  it.each(["same-generation edit", "generation replacement"])("seeds from the current reply after initial preparation is overtaken by a %s", async transition => {
+    const stateAt = (generation: string, revision: number): ConversationActorSnapshotState => {
+      const state = actorState(generation);
+      return { ...state, timeline: { ...state.timeline, orderedTurnIds: ["turn"],
+        turnsById: { turn: { id: "turn", revision, status: "completed", orderedItemIds: ["reply"] } },
+        itemsById: { reply: { id: "reply", turnId: "turn", kind: "assistant_message", revision,
+          status: "completed", markdown: { text: `Reply ${revision}` } } },
+      } };
+    };
+    const initial = stateAt("generation-1", 0);
+    let current = initial;
+    let emit!: ConversationActorListener;
+    const actor: ConversationEventBridgeSource = {
+      subscribe(listener) {
+        emit = listener;
+        listener({ type: "projection_replaced", state: initial });
+        return () => {};
+      },
+      peekSnapshotState: () => current,
+      assertCurrentSummarySource(_generation, source) {
+        if (source !== current.timeline) throw new SupersededSummarySourceError("source changed");
+      },
+    };
+    let started!: () => void;
+    let resume!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    const read = vi.fn(() => ({ summariesByTurnId: {}, clears: [] }));
+    const hub = new ThreadEventHub({}, read);
+    const published = vi.fn();
+    hub.subscribe(published);
+    const failure = vi.fn();
+    const bridge = new ConversationEventBridge({
+      ...targetedProjection,
+      async prepareSnapshot(_scope, _threadId, state) {
+        if (state === initial) { started(); await held; }
+      },
+      async snapshot(_scope, _threadId, state) {
+        const { generation, orderedTurnIds, turnsById, itemsById } = state.timeline;
+        return { ...snapshot(generation), orderedTurnIds: [...orderedTurnIds], turnsById, itemsById,
+          forksByTurnId: { turn: { sourceTurnId: "turn", expectedTurnRevision: turnsById.turn!.revision,
+            available: false, unavailableReason: { text: "Unavailable" } } } };
+      },
+      ancillary: async (_scope, _threadId, generation, event) => event.type === "notice" ? [{ ...event, generation }] : [],
+    }, () => {});
+    const binding = bridge.bind({ scope, applicationThreadId: "thread-1", actor, hub, onFailure: failure });
+    await entered;
+    const generation = transition === "same-generation edit" ? "generation-1" : "generation-2";
+    current = stateAt(generation, 1);
+    if (generation !== initial.timeline.generation) emit({ type: "projection_replaced", state: current });
+    emit({ type: "projection_events", generation, events: [
+      { type: "item_upsert", generation, item: current.timeline.itemsById.reply! },
+    ] });
+    emit({ type: "backend_event", generation, event: { type: "notice", notice: {
+      id: "startup-notice", tone: "info", message: { text: "Connected" }, createdAt: "2026-11-28T00:00:00.000Z",
+    } } });
+    resume();
+    await binding.ready;
+    await binding.release();
+    expect(read).toHaveBeenCalledExactlyOnceWith(current.timeline, ["turn"]);
+    expect(hub.snapshot?.itemsById.reply).toMatchObject({ revision: 1, markdown: { text: "Reply 1" } });
+    expect(published.mock.calls.map(([envelope]) => envelope.event.type)).toEqual(["snapshot", "notice"]);
+    expect(failure).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unavailable initial source even when the actor retains a newer snapshot", async () => {
+    const source = new Source();
+    const failure = new Error("lost provider authority");
+    const peek = vi.fn(() => actorState("generation-2"));
+    const actor = {
+      subscribe: source.subscribe.bind(source),
+      peekSnapshotState: peek,
+      assertCurrentSummarySource() { throw failure; },
+    };
+    const hub = new ThreadEventHub();
+    const bridge = new ConversationEventBridge({
+      ...targetedProjection,
+      snapshot: async (_scope, _threadId, state) => snapshot(state.timeline.generation),
+      ancillary: async () => [],
+    }, () => {});
+    const binding = bridge.bind({ scope, applicationThreadId: "thread-1", actor, hub });
+    await expect(binding.ready).rejects.toBe(failure);
+    await binding.release();
+    expect(peek).not.toHaveBeenCalled();
+    expect(hub.watermark).toBe(0);
   });
 
   it("publishes the complete snapshot before ordered incrementals", async () => {

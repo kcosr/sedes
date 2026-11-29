@@ -181,6 +181,13 @@ export type ConversationActorListener = (event: ConversationActorEvent) => void;
 
 export type TurnSummaryProjection = Pick<ProjectedConversationTimeline, "turnsById" | "itemsById">;
 
+/** A newer authoritative capture can replace this one before publication. */
+export class SupersededSummarySourceError extends DomainError {
+  constructor(message: string) {
+    super("runtime_unavailable", message, true);
+  }
+}
+
 /** The digest depends only on the ordered user/assistant messages. Revisions
  * identify those immutable replacements within a single actor generation. */
 function sameSummaryMessages(left: TurnSummaryProjection, right: TurnSummaryProjection, id: string): boolean {
@@ -1169,9 +1176,11 @@ export class ConversationActor {
     historical = false,
   ): void {
     const current = this.#snapshotState?.timeline;
-    if (this.#closed || this.#closing || this.#handleReplacementRequired || this.#projectionRecoveryRequired ||
-        !current || generation !== current.generation) {
+    if (this.#closed || this.#closing || this.#handleReplacementRequired || this.#projectionRecoveryRequired || !current) {
       throw new DomainError("runtime_unavailable", "The conversation changed while its summary state was loading.", true);
+    }
+    if (generation !== current.generation) {
+      throw new SupersededSummarySourceError("The conversation changed while its summary state was loading.");
     }
     if (source === current) return;
     for (const id of ids) {
@@ -1180,7 +1189,7 @@ export class ConversationActor {
       // capture can authorize a clear.
       if (historical ? current.turnsById[id] !== undefined :
           source.turnsById[id]?.status !== "in_progress" && !sameSummaryMessages(source, current, id)) {
-        throw new DomainError("runtime_unavailable", "The source reply changed while its summary state was loading.", true);
+        throw new SupersededSummarySourceError("The source reply changed while its summary state was loading.");
       }
     }
   }

@@ -18,6 +18,7 @@ import type {
   ConversationActorListener,
   ConversationActorSnapshotState,
 } from "../conversations/conversation-actor.js";
+import { SupersededSummarySourceError } from "../conversations/conversation-actor.js";
 import { SerializedMailbox } from "../conversations/serialized-mailbox.js";
 import { interactionRunState } from "../conversations/thread-interaction-run-state.js";
 import type { ActorThreadEvent } from "../conversations/conversation-projector.js";
@@ -38,6 +39,7 @@ type AncillaryBackendEvent = Extract<
 const MAX_CAPABILITY_COMPOSITION_ATTEMPTS = 3;
 
 export interface ConversationEventBridgeSource {
+  peekSnapshotState?(): ConversationActorSnapshotState | undefined;
   assertCurrentSummarySource?(generation: string, source: Pick<NormalizedThreadSnapshot, "turnsById" | "itemsById">,
     ids: readonly string[]): void;
   subscribe(listener: ConversationActorListener): () => void;
@@ -139,6 +141,8 @@ export class ConversationEventBridge {
     const detachedController = new AbortController();
     let bindingValid = true;
     let initialSeen = false;
+    let startupEvents = 0;
+    let eventsCoveredBySeed = 0;
     let readyResolve!: () => void;
     let readyReject!: (error: unknown) => void;
     const ready = new Promise<void>((resolve, reject) => {
@@ -261,8 +265,13 @@ export class ConversationEventBridge {
     };
 
     const accept = (event: ConversationActorEvent): void => {
+      const startupPosition = initialSeen ? undefined : ++startupEvents;
       const operation = mailbox.enqueue(async () => {
         if (!bindingValid) return;
+        // The recaptured state includes the queued projection and usage
+        // changes. Same-generation transient notices still need delivery.
+        if (startupPosition !== undefined && startupPosition <= eventsCoveredBySeed &&
+          !(event.type === "backend_event" && event.event.type === "notice" && event.generation === input.hub.projectionGeneration)) return;
         if (!initialSeen && event.type !== "projection_replaced") {
           throw new Error("conversation_event_bridge_snapshot_missing");
         }
@@ -270,36 +279,40 @@ export class ConversationEventBridge {
           case "authoritative_completion":
             return;
           case "projection_replaced": {
-            await abortable(
-              this.#projection.prepareSnapshot(
-                input.scope,
-                input.applicationThreadId,
-                event.state,
-              ),
-              detachedController.signal,
-            );
-            await input.hub.serializeApplicationPublication(async () => {
-              if (!bindingValid) return;
-              const snapshot = await abortable(
-                this.#projection.snapshot(
-                  input.scope,
-                  input.applicationThreadId,
-                  event.state,
-                ),
+            let state = event.state;
+            while (bindingValid) {
+              await abortable(
+                this.#projection.prepareSnapshot(input.scope, input.applicationThreadId, state),
                 detachedController.signal,
               );
-              if (!bindingValid) return;
-              input.actor.assertCurrentSummarySource?.(event.state.timeline.generation, event.state.timeline, event.state.timeline.orderedTurnIds);
-              input.hub.publish({
-                type: "snapshot",
-                generation: event.state.timeline.generation,
-                snapshot,
-              }, event.state.timeline);
-              if (!initialSeen) {
-                initialSeen = true;
-                readyResolve();
-              }
-            });
+              const newer = await input.hub.serializeApplicationPublication(async () => {
+                if (!bindingValid) return;
+                const snapshot = await abortable(
+                  this.#projection.snapshot(input.scope, input.applicationThreadId, state),
+                  detachedController.signal,
+                );
+                if (!bindingValid) return;
+                const { timeline } = state;
+                try {
+                  input.actor.assertCurrentSummarySource?.(timeline.generation, timeline, timeline.orderedTurnIds);
+                } catch (error) {
+                  if (initialSeen || !(error instanceof SupersededSummarySourceError)) throw error;
+                  const latest = input.actor.peekSnapshotState?.();
+                  if (!latest || latest === state) throw error;
+                  // Capture the state and the exact callback prefix it covers
+                  // synchronously, before releasing the publication queue.
+                  eventsCoveredBySeed = startupEvents;
+                  return latest;
+                }
+                input.hub.publish({ type: "snapshot", generation: timeline.generation, snapshot }, timeline);
+                if (!initialSeen) {
+                  initialSeen = true;
+                  readyResolve();
+                }
+              });
+              if (!newer) return;
+              state = newer;
+            }
             return;
           }
           case "projection_events": {
