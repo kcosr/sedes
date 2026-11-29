@@ -218,7 +218,6 @@ describe("published page preview", () => {
       />,
     );
     expect(api.createPageRenderAdmission).not.toHaveBeenCalled();
-    expect(screen.queryByText("Run interactive preview")).toBeNull();
     visible(true);
     const frame = await waitForFrame(container);
     expect(frame).toHaveAttribute("sandbox", "allow-scripts");

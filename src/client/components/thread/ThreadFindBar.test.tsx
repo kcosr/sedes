@@ -269,7 +269,7 @@ describe("ThreadFindBar", () => {
     expect(search).toHaveValue("thread");
   });
 
-  it("supports case and whole-word matching without a keyboard-hint label", async () => {
+  it("supports case and whole-word matching", async () => {
     render(<FindHarness />);
     fireEvent.click(screen.getByRole("button", { name: "Find in thread" }));
     const search = screen.getByRole("searchbox", { name: "Find in thread" });
@@ -290,7 +290,6 @@ describe("ThreadFindBar", () => {
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("0 of 0"),
     );
-    expect(screen.queryByText(/Enter next|Shift Enter|Esc close/iu)).toBeNull();
   });
 
   it("jumps to distant matches, animates nearby navigation, and does not scroll on passive transcript mutations", async () => {

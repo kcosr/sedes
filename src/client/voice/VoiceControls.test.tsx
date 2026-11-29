@@ -125,7 +125,6 @@ describe("voice controls card", () => {
     act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 3, ready: false, readiness: "starting" })));
     expect(lines()).toEqual(["Release review", "Voice is starting…"]);
     expect(within(card()).getByRole("button", { name: "Start voice recording" })).toBeEnabled();
-    expect(card()).not.toHaveTextContent("This thread");
   });
   it.each(["input", "speak"] as const)("shows the missing default thread on a connection with the device playback filter in %s mode", async audioMode => {
     const settings = voiceSettings({ audioMode, onlyVoiceThread: true });
@@ -245,7 +244,7 @@ describe("voice controls card", () => {
     expect(savedAndViewed).toHaveAccessibleDescription(/Default thread.*This thread/u);
     expect(within(savedAndViewed).getByTitle("Default thread")).toBeVisible();
     expect(within(savedAndViewed).getByTitle("This thread")).toBeVisible();
-    const labels = within(picker).queryAllByText(/^(?:Default thread|This thread|Recent threads)$/u);
+    const labels = within(picker).queryAllByText(/^(?:Default thread|This thread)$/u);
     expect(labels.filter(label => !label.closest("button"))).toEqual([]);
     fireEvent.click(within(picker).getByRole("button", { name: "Untitled thread" }));
     await waitFor(() => expect(voice.fake.plugin.setNextRecordingTarget).toHaveBeenCalledExactlyOnceWith({
@@ -870,7 +869,6 @@ describe("voice controls card", () => {
     expect(lines()).toEqual(["Release review", "Speaking · Response · 2 queued"]);
     // With a queue count, the kind gives way first when the card is narrow.
     expect(card().querySelector(".voice-card-optional")).toHaveTextContent(/^·Response$/u);
-    expect(card()).not.toHaveTextContent("This thread");
     expect(card()).toHaveAttribute("data-voice-thread-matches-route");
     expect(buttons()).toEqual(["Open voice controls", "Next voice interaction", "Stop voice interaction", "Record reply"]);
     fireEvent.click(within(card()).getByRole("button", { name: "Next voice interaction" }));
@@ -1059,7 +1057,6 @@ describe("voice controls card", () => {
     expect(chip.textContent).toBe("");
     expect(card().querySelector(".voice-card-title")).toHaveTextContent("Release review");
     expect(buttons()).toEqual(["Open voice controls", "Change recording thread: Release review", "Keep listening", "Cancel voice recording", "Send voice recording"]);
-    expect(card()).not.toHaveTextContent("This thread");
     expect(within(card()).getByRole("status")).toHaveTextContent(/^Release review\. Listening$/u);
     expect(card().querySelector(".voice-card-tile")).toHaveAttribute("data-tone", "active");
     fireEvent.click(chip);

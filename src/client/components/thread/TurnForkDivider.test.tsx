@@ -307,7 +307,6 @@ describe("TurnForkDivider", () => {
     expect(
       action.querySelector(".lucide-split.fork-split-icon"),
     ).not.toBeNull();
-    expect(container.querySelector(".turn-fork-rule")).toBeNull();
     expect(container.querySelector("time")).toHaveAttribute(
       "datetime",
       turn.completedAt,

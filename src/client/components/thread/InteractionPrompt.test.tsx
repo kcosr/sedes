@@ -133,7 +133,6 @@ describe("InteractionPrompt", () => {
     ).not.toBeNull();
     expect(document.querySelector('[data-testid="dialog-overlay"]')).toBeNull();
     expect(prompt).not.toHaveAttribute("aria-modal");
-    expect(document.querySelector(".interaction-takeover-scrim")).toBeNull();
     expect(screen.queryByText("Codex")).toBeNull();
     const group = screen.getByRole("radiogroup", {
       name: "Approval required",

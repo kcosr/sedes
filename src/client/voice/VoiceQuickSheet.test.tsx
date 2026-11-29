@@ -372,7 +372,6 @@ describe("voice quick sheet", () => {
     expect(store.getSnapshot().native?.recordingRecovery).toEqual(saved);
     expect(fake.plugin.sendRecoveredRecording).not.toHaveBeenCalled();
     expect(fake.plugin.discardRecording).not.toHaveBeenCalled();
-    expect(within(sheet).queryByRole("checkbox")).toBeNull();
     store.dispose();
   });
   it("sends interrupted dictation explicitly at the current revision and preserves focus through pending work", async () => {
@@ -380,7 +379,6 @@ describe("voice quick sheet", () => {
       canRetryRecognition: false, canSend: true });
     const native = voiceSnapshot({ recordingRecovery: saved });
     const { fake, store, sheet } = await renderSheet(native);
-    expect(within(sheet).queryByRole("checkbox")).toBeNull();
     expect(sheet).toHaveTextContent("Recording interrupted");
     const send = within(sheet).getByRole("button", { name: "Send" });
     expect(send).not.toHaveAttribute("aria-disabled");

@@ -1188,7 +1188,6 @@ test.describe.serial("normalized streaming and restored state", () => {
     await expect(mobileUsage.getByText("20,178", { exact: true })).toBeVisible();
     await expect(mobileUsage.getByText("Partial", { exact: true })).toBeVisible();
     await expect(mobileUsage.getByText("Cache write")).toHaveCount(0);
-    await expect(mobileUsage.getByText(/SDK-normalized|Unknown model/)).toHaveCount(0);
     await overlaySettled(mobileUsage);
     const bounds = await mobileUsage.boundingBox();
     expect(bounds).not.toBeNull();

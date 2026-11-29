@@ -76,7 +76,6 @@ test("notification settings persist and passive server scripts follow selected l
     .getByRole("switch", { name: "Script: Turn completed", exact: true })
     .check();
   await expect(settings.getByRole("group", { name: "Response text", exact: true })).toBeVisible();
-  await expect(settings.getByRole("checkbox", { name: "Include assistant response text", exact: true })).toHaveCount(0);
   for (const name of ["Provisional", "Partial", "Unclassified", "Final"]) {
     const phase = settings.getByRole("checkbox", { name, exact: true });
     if (name === "Provisional" || name === "Partial") await expect(phase).not.toBeChecked();

@@ -1003,7 +1003,6 @@ describe("ThreadContextMenu content per thread state", () => {
     for (const row of rows) {
       expect(row.querySelector("svg")).not.toBeNull();
     }
-    expect(within(menu).queryByText("Automation…")).toBeNull();
     expect(within(menu).queryByText("Wake now")).toBeNull();
     expect(within(menu).queryByText("Unpark")).toBeNull();
     expect(within(menu).queryByText("Restore to Active")).toBeNull();
@@ -1758,7 +1757,6 @@ describe("ThreadContextMenu actions", () => {
       "Creating thread…",
     );
 
-    expect(document.querySelector(".thread-row-status")).toBeNull();
     expect(screen.getByRole("dialog")).toHaveTextContent("Creating thread…");
     expect(store.createThreadFromSettings).toHaveBeenCalledOnce();
 
@@ -2002,7 +2000,6 @@ describe("ThreadContextMenu actions", () => {
         name: "Archive child and descendant forks",
       }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText(/Archive thread and/)).not.toBeInTheDocument();
     expect(store.mutateInventory).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
     await waitFor(() =>

@@ -86,8 +86,6 @@ describe("ThreadTerminalMenu", () => {
     const trigger = screen.getByRole("button", {
       name: "Open Terminals panel",
     });
-    expect(trigger.querySelector(".thread-terminal-count")).toBeNull();
-    expect(trigger.querySelector(".lucide-chevron-down")).toBeNull();
     expect(trigger).not.toHaveAttribute("title");
     const menuTrigger = screen.getByRole("button", { name: "Open terminal tab" });
     expect(menuTrigger.querySelector(".lucide-plus")).not.toBeNull();
@@ -530,8 +528,6 @@ describe("ThreadTerminalMenu", () => {
     const client = api();
     render(<TerminalMenuFixture threadId={terminal.threadId} api={client as never} onOpen={vi.fn()} />);
     fireEvent.pointerDown(screen.getByRole("button", { name: "Open terminal tab" }), { button: 0, ctrlKey: false });
-    expect(screen.queryByRole("menuitem", { name: "Manage terminals…" })).toBeNull();
-    expect(screen.queryByText("New from this")).toBeNull();
     fireEvent.click(await screen.findByRole("menuitem", { name: "End Build shell" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();

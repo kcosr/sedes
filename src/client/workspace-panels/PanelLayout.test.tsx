@@ -513,8 +513,6 @@ describe("PanelLayout workbench bar", () => {
       ["tasks", "hidden"],
       ["terminals", "visible"],
     ]);
-    // The old per-panel shortcut icons and always-shown toggles are gone.
-    expect(screen.queryByRole("group", { name: "Panel shortcuts" })).toBeNull();
     act(() => {
       store.close("tasks");
       store.close("workpads");

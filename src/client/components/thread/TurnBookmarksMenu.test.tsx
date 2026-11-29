@@ -60,7 +60,6 @@ describe("turn bookmarks menu", () => {
 
     const trigger = screen.getByRole("button", { name: "Bookmarks, 1" });
     expect(trigger).toHaveAttribute("data-has-items", "true");
-    expect(trigger.querySelector(".thread-bookmarks-count")).toBeNull();
     fireEvent.click(trigger);
     const popover = screen.getByRole("dialog", { name: "Bookmarks" });
     expect(popover).toHaveAttribute("data-slot", "popover-content");

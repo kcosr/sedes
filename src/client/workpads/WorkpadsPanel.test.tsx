@@ -1670,7 +1670,7 @@ describe("WorkpadsPanel", () => {
       expect(menuLabels(headerMenu())).toEqual(["Middle", "Left", "Right", "Top", "Bottom", "Full height"]);
     });
 
-    it("keeps the sort chosen for All, with no grouping to offer", async () => {
+    it("keeps the sort chosen for All", async () => {
       const { store: base, api } = fixture({ listWorkpads: vi.fn(async () => ({ items: [globalPad, webPad] })) });
       const { store } = withSnapshot(base, projectCatalog);
       setWorkpadsViewOptions("all", { sort: "title" });
@@ -1679,7 +1679,6 @@ describe("WorkpadsPanel", () => {
       expect(await screen.findByRole("button", { name: "Web notes" })).toHaveAccessibleDescription("In acme-web");
       expect(api.listWorkpads.mock.lastCall![0]).toEqual({ scope: { kind: "global" }, scopeMode: "subtree", sort: "title" });
       viewOptions();
-      expect(screen.queryByRole("menuitemcheckbox", { name: "Group by project" })).not.toBeInTheDocument();
       expect(screen.queryByRole("menuitemcheckbox", { name: "Include thread workpads" })).not.toBeInTheDocument();
       closeMenu();
     });

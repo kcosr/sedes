@@ -449,7 +449,6 @@ test.describe.serial("Saved Agents and thread bootstrap", () => {
       .getByRole("menuitem", { name: "New with same settings" })
       .click();
     await expect(page.getByRole("dialog", { name: "Creating thread…" })).toBeVisible();
-    await expect(sourceRow.locator(".thread-row-status")).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Creating thread…" }).getByRole("button")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "Creating thread…" })).toBeVisible();

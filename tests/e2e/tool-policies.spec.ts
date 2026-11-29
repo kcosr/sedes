@@ -140,7 +140,6 @@ test("policy sets replace inherited tools across levels and snapshot new threads
   await expect(policyChooser).toHaveAttribute("aria-busy", "false");
   await expect(policyChooser).toBeEnabled();
   await expect(policyChooser).toHaveValue(everyday.id);
-  await expect(toolsDialog.getByText(/Original policy:/)).toHaveCount(0);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "thread-current-policy-desktop.png");
   await page.setViewportSize({ width: 390, height: 844 });

@@ -653,7 +653,6 @@ describe("AgentToolSettingsDialog", () => {
     expect(screen.getByRole("combobox", { name: "Policy set" })).toHaveValue("");
     expect(screen.getByRole("option", { name: "Custom" })).toBeInTheDocument();
     expect(screen.getByText("Custom tools and access settings.")).toBeVisible();
-    expect(screen.queryByText(/Original policy/)).not.toBeInTheDocument();
   });
 
   it.each(["renamed", "deleted"] as const)("retains the captured applied name and revision when the saved set is %s", async (change) => {

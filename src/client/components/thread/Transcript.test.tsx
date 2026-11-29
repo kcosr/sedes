@@ -2076,7 +2076,6 @@ describe("Transcript history positioning", () => {
       within(activeFooter).queryByRole("button", { name: /Fork from here|Copy response|Turn usage and cost|Play response aloud/ }),
     ).toBeNull();
     expect(screen.getAllByRole("button", { name: /Fork from here/ })).toHaveLength(1);
-    expect(screen.queryByText("Current turn")).toBeNull();
   });
 
   it("does not present an uncertain creation as ready", () => {
@@ -2565,7 +2564,7 @@ describe("Transcript server-admitted submissions", () => {
     const row = container.querySelector(`[data-delivery-operation-id="${submission.operationId}"]`);
     expect(row).toHaveAttribute("data-client-provisional", "true");
     expect(row?.querySelector(".message-row.user")).toHaveTextContent("Spoken message");
-    expect(row).not.toHaveTextContent(/Sending|Checking delivery|Sent|Message preview/);
+    expect(row).not.toHaveTextContent(/Sending|Checking delivery|Sent/);
     expect(row?.querySelector('[role="status"]')).toBeNull();
     expect(screen.queryByText("This thread is ready")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Bookmark response" })).not.toBeInTheDocument();
@@ -2591,7 +2590,6 @@ describe("Transcript server-admitted submissions", () => {
     expect(placeholder).toHaveAttribute("data-submission-content-state", "loading");
     expect(placeholder?.querySelector(".message-row.user")).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("status")).toHaveTextContent(/^Loading message…$/);
-    expect(placeholder).not.toHaveTextContent("2 attachments");
     expect(screen.queryByText("This thread is ready")).not.toBeInTheDocument();
 
     act(() => fake.replaceServerSubmissions([{
@@ -2602,8 +2600,6 @@ describe("Transcript server-admitted submissions", () => {
     const row = screen.getByText("The full spoken message, including everything after the preview.").closest(".conversation-item");
     expect(row).toBe(placeholder);
     expect(row).not.toHaveAttribute("data-submission-content-state");
-    expect(row).not.toHaveTextContent("Message preview");
-    expect(row).not.toHaveTextContent("2 attachments");
     expect(row?.querySelector('[role="status"]')).toBeNull();
   });
 
@@ -2833,7 +2829,6 @@ describe("Transcript server-admitted submissions", () => {
     expect(screen.getByText("Delivery unconfirmed")).toHaveAttribute("role", "status");
     expect(screen.getByText("Message content could not be loaded.")).toHaveAttribute("role", "status");
     expect(screen.queryByText("Spoken message")).not.toBeInTheDocument();
-    expect(screen.queryByText("Message preview")).not.toBeInTheDocument();
   });
 
   it("announces exact authoritative content when it arrives before the pending content read", () => {

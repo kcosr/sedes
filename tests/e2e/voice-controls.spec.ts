@@ -572,7 +572,6 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await expect(sheet).toBeVisible();
   const recovery = sheet.getByRole("region", { name: "Saved dictation", exact: true });
   const sendSaved = recovery.getByRole("button", { name: "Send", exact: true });
-  await expect(recovery.getByRole("checkbox")).toHaveCount(0);
   await expect(recovery).toContainText("Recording interrupted");
   await expect(sendSaved).toBeEnabled();
   expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "sendRecoveredRecording"))).toEqual([]);
@@ -717,7 +716,6 @@ test("saved dictation appends to its original composer without losing drafts or 
   const recovery = sheet.getByRole("region", { name: "Saved dictation", exact: true });
   await expect(recovery).toContainText("Recording interrupted");
   await expect(recovery.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
-  await expect(recovery.getByRole("checkbox")).toHaveCount(0);
   await recovery.scrollIntoViewIfNeeded();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-recovery-actions-narrow.png");

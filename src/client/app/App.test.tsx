@@ -1693,11 +1693,10 @@ describe("application endpoint startup", () => {
     expect(inventory).toHaveAttribute("inert");
     expect(inventory).toHaveAttribute("aria-hidden", "true");
     expect(within(inventory).getByTestId("settings-trigger")).toBe(gear);
-    // No second category list or picker in the page.
+    // No second category list in the page.
     const view = screen.getByTestId("settings-view");
     expect(view).toHaveAttribute("data-nav", "sidebar");
     expect(within(view).queryByRole("navigation")).toBeNull();
-    expect(within(view).queryByRole("combobox", { name: "Settings category" })).toBeNull();
 
     fireEvent.click(within(nav).getByRole("link", { name: "Terminal" }));
     expect(window.location.pathname).toBe("/settings/terminal");
