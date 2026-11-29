@@ -455,6 +455,9 @@ control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
 Keep listening controls. A completed turn's speaker action replays that reply.
+The target picker shows backend, project, environment, and thread status. It
+lists the saved default first, the viewed thread next if distinct, and the
+remaining available threads by most recent activity.
 The visible composer's normal delivery path is used when it can accept the
 recording; other targets use Sedes direct input. **Keep listening** can span
 pauses and recognition segments in memory. Its maximum duration finishes the

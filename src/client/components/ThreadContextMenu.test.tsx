@@ -167,6 +167,10 @@ function makeStore(): ApplicationClientStore & {
     },
   } as unknown as ApplicationClientState;
   const store = {
+    api: {
+      readThreadSummary: vi.fn(async (id: string) => makeThread({ id })),
+      setThreadReplyViewPreference: vi.fn(),
+    },
     threadPlayback: testThreadPlaybackStore(),
     subscribe: vi.fn(() => () => undefined),
     getSnapshot: vi.fn(() => state),
@@ -451,6 +455,7 @@ describe("ThreadContextMenu content per thread state", () => {
     const store = makeStore();
     store.getSnapshot.mockReturnValue({
       snapshot: {
+        threads: [makeThread()],
         executionTargets: [
           {
             id: "target-1",
@@ -505,6 +510,7 @@ describe("ThreadContextMenu content per thread state", () => {
     const store = makeStore();
     store.getSnapshot.mockReturnValue({
       snapshot: {
+        threads: [makeThread()],
         executionTargets: [
           {
             id: "target-1",
@@ -1147,20 +1153,29 @@ describe("ThreadContextMenu content per thread state", () => {
     ).not.toHaveAttribute("aria-disabled");
   });
 
-  it("updates the long-press playback action when native voice is toggled", async () => {
+  it("keeps Back available in the long-press playback pane when native voice turns off", async () => {
     stubTouchDensity();
     const setMode = await testThreadPlaybackVoice("off");
     const store = makeStore();
     const readOverrides = vi.spyOn(store.threadPlayback.api, "readThreadPlaybackOverrides");
     const sheet = await openTouchSheet(renderMenu(makeThread(), store));
-    const action = () => within(sheet).queryByRole("menuitem", { name: "Voice playback…" });
+    const action = () => within(sheet).queryByRole("menuitem", { name: "Voice playback" });
     expect(action()).toBeNull();
     expect(readOverrides).not.toHaveBeenCalled();
     act(() => setMode("input"));
     await waitFor(() => expect(action()).toHaveAccessibleDescription("Use default"));
+    expect(action()!.previousElementSibling).toBe(within(sheet).getByRole("menuitem", { name: "Reply view" }));
+    expect(action()!.nextElementSibling).toHaveAttribute("role", "separator");
     expect(readOverrides).toHaveBeenCalled();
+    await drillIn(sheet, "Voice playback");
+    const readsWhileEnabled = readOverrides.mock.calls.length;
     act(() => setMode("off"));
+    const pane = within(sheet).getByRole("group", { name: "Voice playback" });
+    expect(within(pane).getByRole("status")).toHaveTextContent("Voice playback is unavailable.");
+    await userEvent.click(within(pane).getByRole("menuitem", { name: "Voice playback" }));
     expect(action()).toBeNull();
+    expect(within(sheet).getByRole("menuitem", { name: "Reply view" })).toBeVisible();
+    expect(readOverrides).toHaveBeenCalledTimes(readsWhileEnabled);
   });
 
   it("restores an archived thread’s playback default from its own menu", async () => {
@@ -1169,12 +1184,31 @@ describe("ThreadContextMenu content per thread state", () => {
     const thread = makeThread({ inventoryState: "archived" });
     await store.threadPlayback.set(thread.id, { readAloud: "messages", announceEvents: false }, 0);
     const menu = await openMenu(renderMenu(thread, store));
-    const action = within(menu).getByRole("menuitem", { name: "Voice playback…" });
+    const action = within(menu).getByRole("menuitem", { name: "Voice playback" });
     expect(action).toHaveAccessibleDescription("Full replies");
-    await userEvent.click(action);
-    const editor = await screen.findByRole("dialog", { name: "Voice playback" });
-    await userEvent.click(within(editor).getByText("Use default"));
+    const editor = await openSubmenu(menu, "Voice playback");
+    await userEvent.click(within(editor).getByRole("menuitemradio", { name: "Use default" }));
     await waitFor(() => expect(store.threadPlayback.getSnapshot().data?.overrides).toEqual({}));
+    expect(within(editor).getByRole("menuitemradio", { name: "Use default" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("refreshes a paged thread's reply view before accepting a change", async () => {
+    stubTouchDensity();
+    const store = makeStore();
+    const thread = makeThread();
+    const read = deferred<NormalizedApplicationThreadSummary>();
+    vi.mocked(store.api.readThreadSummary).mockReturnValueOnce(read.promise);
+    const save = vi.mocked(store.api.setThreadReplyViewPreference).mockResolvedValue({ view: "default", revision: 5 });
+    const sheet = await openTouchSheet(renderMenu(thread, store));
+    await drillIn(sheet, "Reply view");
+    const pane = within(sheet).getByRole("group", { name: "Reply view" });
+    expect(within(pane).getByRole("status")).toHaveTextContent("Loading reply view");
+    expect(store.api.readThreadSummary).toHaveBeenCalledWith(thread.id, expect.any(AbortSignal));
+    await act(async () => read.resolve({ ...thread, replyViewPreference: { view: "summary", revision: 4 } }));
+    expect(within(pane).getByRole("menuitemradio", { name: "Summary when available" })).toBeChecked();
+    await userEvent.click(within(pane).getByRole("menuitemradio", { name: "Use default" }));
+    expect(save).toHaveBeenCalledWith(thread.id, { view: "default", expectedRevision: 4 });
+    await waitFor(() => expect(within(pane).getByRole("menuitemradio", { name: "Use default" })).toBeChecked());
   });
 
   it("keeps settings copy available beside restore for an archived thread", async () => {
@@ -1183,8 +1217,9 @@ describe("ThreadContextMenu content per thread state", () => {
     const trigger = renderMenu(thread, store);
     const menu = await openMenu(trigger);
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual([
+    expect(items.map((item) => item.getAttribute("aria-label") ?? item.textContent)).toEqual([
       "Move to group",
+      "Reply view",
       "Restore to Active",
       "Automations…",
       "New with same settings",
@@ -1240,13 +1275,14 @@ describe("ThreadContextMenu content per thread state", () => {
         node.getAttribute("data-slot") === "context-menu-separator"
           ? "|"
           : node.getAttribute("role") === "menuitem"
-            ? node.textContent?.trim()
+            ? node.getAttribute("aria-label") ?? node.textContent?.trim()
             : node.getAttribute("data-slot"),
       );
     const rows = [
       "Rename",
       "Pin",
       "Move to group",
+      "Reply view",
       "|",
       "Park",
       "Snooze…",
@@ -1825,7 +1861,11 @@ describe("ThreadContextMenu actions", () => {
     });
   });
 
-  it("explains parking a reconciling turn in the sidebar menu and stash confirmation", async () => {
+  it.each([
+    [false, "Returns to Active when this turn ends."],
+    [true, "Returns to Active when this turn ends. Mutes progress speech."],
+  ] as const)("explains parking a reconciling turn with voice supported: %s", async (speechCapable, description) => {
+    if (speechCapable) await testThreadPlaybackVoice("off");
     const store = makeStore();
     const thread = makeThread({ runState: "reconciling", parkUntilTurnEnd: true });
     store.getThreadArchiveImpact.mockResolvedValueOnce({
@@ -1833,9 +1873,10 @@ describe("ThreadContextMenu actions", () => {
     });
     const menu = await openMenu(renderMenu(thread, store));
     const park = within(menu).getByRole("menuitem", { name: "Park until done" });
-    expect(park).toHaveAccessibleDescription("Mutes progress speech. Returns to Active when this turn ends.");
+    expect(park).toHaveAccessibleDescription(description);
     await userEvent.click(park);
     const dialog = await screen.findByRole("dialog", { name: "Park this thread until done" });
+    expect(dialog).toHaveAccessibleDescription(`${description} Review stashed prompts before parking this thread.`);
     await userEvent.click(within(dialog).getByRole("button", { name: "Park until done" }));
     await waitFor(() => expect(store.mutateInventory).toHaveBeenCalledWith(thread, "park", {
       expectedStashedPromptCount: 1,

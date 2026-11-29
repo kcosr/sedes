@@ -1,5 +1,13 @@
 import { threadParkAction } from "../../../shared/thread-parking.js";
 import type { BulkInventoryAction } from "../../../shared/index.js";
+import { useNativeVoice } from "../../voice/VoiceProvider.js";
+
+export function useThreadParkDescription(parkUntilTurnEnd: boolean): string | undefined {
+  const voice = useNativeVoice();
+  if (!parkUntilTurnEnd) return undefined;
+  const description = "Returns to Active when this turn ends.";
+  return voice ? `${description} Mutes progress speech.` : description;
+}
 
 /** Labels for the inventory actions a row or stack offers. */
 export function inventoryActionLabel(

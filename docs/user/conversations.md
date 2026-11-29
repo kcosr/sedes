@@ -368,7 +368,7 @@ A fork has its own title. Rename the fork in Sedes to keep its name across refre
 From an existing thread, choose **New with same settings** in **Thread
 actions** or in the thread's sidebar context menu. Sedes creates an independent
 empty draft in the same project and target and copies the source thread's
-eligible next-turn settings and agent-tool policy.
+eligible next-turn settings, agent-tool policy, and Reply view preference.
 
 It does not copy the source title, draft, stashes, attachments, Task
 references, pending input, automation, transcript, Goal, terminal, runtime, or
@@ -766,7 +766,9 @@ eligible only after confirmed provider history replaces it.
 
 After choosing a recipient in Notifications, use **Notify** in an ended turn’s footer to send that turn, including one from history. You can send it with automatic notifications off or silenced. The recipient’s own turns are excluded. The recipient can publish a summary, keep the original wording, or do other work.
 
-Automatic summaries switch the displayed reply when **Summary when available** is your default. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
+In the thread header or the sidebar menu, open **Reply view** and choose **Use default**, **Full**, or **Summary when available**. **Use default** follows your account setting in Quick settings and Notifications. The choice is saved per thread across clients. Ordinary new threads and forks start with **Use default**. **New with same settings** copies the source thread’s choice, including **Use default** when it follows the account setting.
+
+Automatic summaries switch the displayed reply when the thread uses **Summary when available**. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. On mobile, the selection actions open after a one-second pause so you have time to adjust the handles. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
 
 When you open a thread in **Summary when available**, turns without a saved summary show their original reply immediately. A turn with a saved summary reserves its place until the current revision is confirmed. If reconnecting stalls, the original becomes readable. While the summary text loads, **Show full reply** lets you switch back immediately.
 

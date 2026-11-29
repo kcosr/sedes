@@ -208,11 +208,13 @@ function summary(
   threadId: string,
 ) {
   const { thread, inventory } = repository.getThread(scope, threadId);
+  const replyViewPreference = repository.getReplyViewPreference(scope, threadId);
   const groupAssignment = new ThreadGroupRepository(
     repository.database,
   ).getAssignment(scope, threadId);
   return {
     id: thread.id,
+    ...(replyViewPreference.revision > 0 ? { replyViewPreference } : {}),
     workspaceId: thread.workspaceId,
     targetId: thread.connectionProfileId,
     title: { text: thread.title },
@@ -6182,6 +6184,55 @@ describe("normalized HTTP application contract", () => {
         .expect(({ body }) =>
           expect(body.error.code).toBe("pin_revision_conflict"),
         );
+    } finally {
+      current.close();
+    }
+  });
+
+  it("updates and publishes a principal-owned reply view without changing notification settings", async () => {
+    const current = await fixture();
+    try {
+      const workspace = await current
+        .mutate(request(current.app).post("/api/workspaces/open"))
+        .send({
+          environmentId: current.environmentId,
+          path: current.workspacePath,
+          project: { kind: "new", name: "workspace" },
+        })
+        .expect(201);
+      const created = await current
+        .mutate(request(current.app).post("/api/threads"))
+        .send({
+          workspaceId: workspace.body.id,
+          configuration: { kind: "custom", targetId: current.profile.id },
+          executionWorkspace: { kind: "direct" },
+          title: "Reply view route target",
+        })
+        .expect(201);
+      const threadId = created.body.threadId as string;
+      const path = `/api/threads/${threadId}/reply-view-preference`;
+      const save = () => current.mutate(request(current.app).patch(path));
+      const initialNotifications = await current
+        .withHost(request(current.app).get("/api/application/notifications"))
+        .expect(200);
+      expect(current.repository.getReplyViewPreference(current.owner, threadId)).toEqual({ view: "default", revision: 0 });
+      current.threadSnapshotPublications.mockClear();
+
+      await save().send({ view: "invalid", expectedRevision: 0 }).expect(400);
+      await save().send({ view: "summary", expectedRevision: 0, principalId: current.owner.principalId }).expect(400);
+      await save().set("X-Test-Foreign-Principal", "yes").send({ view: "summary", expectedRevision: 0 }).expect(404);
+      expect(current.threadSnapshotPublications).not.toHaveBeenCalled();
+
+      await save().send({ view: "summary", expectedRevision: 0 }).expect(200, { view: "summary", revision: 1 });
+      await save().send({ view: "summary", expectedRevision: 0 }).expect(200, { view: "summary", revision: 1 });
+      await save().send({ view: "full", expectedRevision: 0 }).expect(409);
+      expect(current.threadSnapshotPublications).toHaveBeenCalledWith(current.owner, threadId);
+      await save().send({ view: "full", expectedRevision: 1 }).expect(200, { view: "full", revision: 2 });
+      await save().send({ view: "default", expectedRevision: 2 }).expect(200, { view: "default", revision: 3 });
+      expect(current.repository.getReplyViewPreference(current.owner, threadId)).toEqual({ view: "default", revision: 3 });
+      await current
+        .withHost(request(current.app).get("/api/application/notifications"))
+        .expect(200, initialNotifications.body);
     } finally {
       current.close();
     }

@@ -212,6 +212,8 @@ function fixture(
     workspaceAuthorityIsCurrent: () => true,
     assertWorkspaceActive: vi.fn(),
     database,
+    getReplyViewPreference: vi.fn(() => ({ view: "default", revision: 0 })),
+    setReplyViewPreference: vi.fn(),
     getWorkspace: (_scope: unknown, requestedWorkspaceId: string) => ({
       id: requestedWorkspaceId,
       environmentId: workspaceEnvironmentId,
@@ -432,6 +434,7 @@ describe("SavedAgentApplicationService", () => {
       eligibleToolIds: new Set(["task.list"]),
     });
     try {
+      current.inventory.getReplyViewPreference.mockReturnValue({ view: "summary", revision: 7 });
       await expect(
         current.service.createThreadFromSettings(scope, "source-thread", {
           title: "New thread",
@@ -480,6 +483,12 @@ describe("SavedAgentApplicationService", () => {
         scope,
         "30000000-0000-4000-8000-000000000001",
       );
+      expect(current.inventory.getReplyViewPreference).toHaveBeenCalledWith(scope, "source-thread");
+      expect(current.inventory.setReplyViewPreference).toHaveBeenCalledWith(
+        scope,
+        "30000000-0000-4000-8000-000000000001",
+        { view: "summary", expectedRevision: 0 },
+      );
     } finally {
       current.database.close();
     }
@@ -512,6 +521,22 @@ describe("SavedAgentApplicationService", () => {
       expect(current.initializeToolPolicy).not.toHaveBeenCalled();
       expect(current.handoffThreadChange).not.toHaveBeenCalled();
     } finally {current.database.close();}
+  });
+
+  it("lets an automation draft copy inherit the default reply view", async () => {
+    const current = fixture({ adapterAFails: false, eligibleToolIds: new Set(["task.list"]) });
+    try {
+      current.inventory.getReplyViewPreference.mockReturnValue({ view: "summary", revision: 7 });
+      const bindResult = vi.fn();
+      await current.service.createAutomationForkFromDraft(scope, "source-thread", {
+        title: "Copy",
+        mutationId: "30000000-0000-4000-8000-000000000099",
+      }, { automationId: "automation", automationRunId: "run", assertAdmission: vi.fn(), bindResult });
+      expect(bindResult).toHaveBeenCalledOnce();
+      expect(current.inventory.setReplyViewPreference).not.toHaveBeenCalled();
+    } finally {
+      current.database.close();
+    }
   });
 
   it("refuses an automation settings copy when the source starts before its reservation", async () => {

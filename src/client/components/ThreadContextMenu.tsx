@@ -1,4 +1,4 @@
-import { ThreadPlaybackDialog, ThreadPlaybackMenuItem } from "../voice/ThreadPlaybackDialog.js";
+import { ThreadPlaybackMenu } from "../voice/ThreadPlaybackMenu.js";
 import { leaveArchivedThread } from "../operations/thread-archive.js";
 import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
 import { runThreadCreation, runThreadFork } from "../operations/thread-creation.js";
@@ -68,8 +68,10 @@ import {
   type IsolatedWorkspace,
 } from "./thread/ExecutionWorkspaceActions.js";
 import { ExecutionWorkspaceMenu } from "./thread/ExecutionWorkspaceMenu.js";
+import { ThreadReplyViewMenu } from "./thread/ThreadReplyViewMenu.js";
 import { contextMenuParts } from "./thread/menu-parts.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
+import { useThreadParkDescription } from "./thread/inventory-action-labels.js";
 import {
   ParkImpactDialog,
   parkNeedsConfirmation,
@@ -266,7 +268,6 @@ export function ThreadContextMenu({
   const projectLabel = catalogProjectLocations(
     application?.snapshot,
   )?.projectFolderLabel(thread.workspaceId);
-  const [playbackOpen, setPlaybackOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [forceResetOpen, setForceResetOpen] = useState(false);
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
@@ -306,7 +307,6 @@ export function ThreadContextMenu({
   const newGroupDialogRef = useRef<HTMLDivElement>(null);
   const interactionOpen =
     menuOpen ||
-    playbackOpen ||
     newGroupName !== undefined ||
     snoozeOpen ||
     archiveChoicesOpen ||
@@ -418,6 +418,7 @@ export function ThreadContextMenu({
   };
   const archived = thread.inventoryState === "archived";
   const parkAction = threadParkAction(thread.parkUntilTurnEnd === true);
+  const parkDescription = useThreadParkDescription(parkAction.untilDone);
   const latestFork = latestTurnForkDecision(forkState);
   const forkUnavailableDescriptionId = `sidebar-fork-unavailable-${thread.id}`;
 
@@ -625,8 +626,6 @@ export function ThreadContextMenu({
           {defaultThread.threadId === thread.id ? "Clear default thread" : "Make default thread"}
         </ContextMenuItem>
       )}
-      {menuOpen && <ThreadPlaybackMenuItem Item={ContextMenuItem} store={store.threadPlayback}
-        threadId={thread.id} onSelect={() => afterSheet(() => setPlaybackOpen(true))} />}
       <MoveToGroupSubmenu
         groups={groupCatalog}
         currentGroupId={thread.groupId}
@@ -656,6 +655,12 @@ export function ThreadContextMenu({
             : "Group under source"}
         </ContextMenuItem>
       )}
+      {menuOpen && <>
+        <ThreadReplyViewMenu key={`reply-view:${thread.id}`} menu={contextMenuParts}
+          store={store} threadId={thread.id} preference={thread.replyViewPreference}
+          refreshOnMount={Boolean(application?.snapshot && !application.snapshot.threads.some(row => row.id === thread.id))} />
+        <ThreadPlaybackMenu key={`playback:${thread.id}`} menu={contextMenuParts} store={store.threadPlayback} threadId={thread.id} />
+      </>}
     </>
   );
 
@@ -685,14 +690,14 @@ export function ThreadContextMenu({
       ) : (
         <ContextMenuItem
           aria-label={parkAction.label}
-          aria-description={parkAction.description}
+          aria-description={parkDescription}
           onSelect={() => afterSheet(requestPark)}
         >
           <ArrowDownToDot aria-hidden="true" />
           <span className="min-w-0 flex-1">
             {parkAction.label}
-            {parkAction.description && (
-              <ContextMenuItemDescription>{parkAction.description}</ContextMenuItemDescription>
+            {parkDescription && (
+              <ContextMenuItemDescription>{parkDescription}</ContextMenuItemDescription>
             )}
           </span>
         </ContextMenuItem>
@@ -924,8 +929,6 @@ export function ThreadContextMenu({
           )}
         </ContextMenuContent>
       </ContextMenu>
-      {playbackOpen && <ThreadPlaybackDialog key={thread.id} store={store.threadPlayback}
-        threadId={thread.id} title={title} returnFocusRef={returnFocusRef} onClose={() => setPlaybackOpen(false)} />}
       {newGroupDialogMounted && (
         <NewGroupDialog
           open={newGroupName !== undefined}

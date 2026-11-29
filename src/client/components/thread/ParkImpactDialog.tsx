@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@client/components/ui/dialog";
 import { messageFrom } from "../../stores/ApplicationClientStore.js";
+import { useThreadParkDescription } from "./inventory-action-labels.js";
 
 export function parkNeedsConfirmation(impact: ThreadArchiveImpact): boolean {
   return impact.stashedPrompts.root > 0;
@@ -51,6 +52,7 @@ export function ParkImpactDialog({
   }, [impact, open]);
 
   const parkAction = threadParkAction(parkUntilTurnEnd);
+  const parkDescription = useThreadParkDescription(parkAction.untilDone);
   const stashedPromptCount = currentImpact?.stashedPrompts.root ?? 0;
 
   const park = () => {
@@ -88,7 +90,7 @@ export function ParkImpactDialog({
         <DialogHeader>
           <DialogTitle>{parkAction.untilDone ? "Park this thread until done" : "Park this thread"}</DialogTitle>
           <DialogDescription>
-            {parkAction.description && `${parkAction.description} `}Review stashed prompts before parking this thread.
+            {parkDescription && `${parkDescription} `}Review stashed prompts before parking this thread.
           </DialogDescription>
         </DialogHeader>
         <DialogBody>

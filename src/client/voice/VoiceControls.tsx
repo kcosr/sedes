@@ -77,7 +77,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const threadId = route.name === "thread" ? route.threadId : null;
   const android = isAndroidClient();
   const threads = useVoiceDestinationThreads(inventory, {
-    applicationStore: android && state.native && state.native.settings.audioMode !== "off" ? applicationStore : undefined,
+    applicationStore: state.native && state.native.settings.audioMode !== "off" ? applicationStore : undefined,
     authoritative: backgroundWorkCurrent, viewedId: threadId, nextId: state.native?.nextRecordingTarget?.threadId,
   });
   const composerAvailable = useSyncExternalStore(store.subscribeSubmissionComposers, () => store.hasSubmissionComposer(threadId));
@@ -388,15 +388,14 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     </div> : null}
     <ThreadPicker open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
       presentation="popover" contentId={VOICE_TARGET_PICKER_ID} anchorRef={android ? pickerAnchor : pickerTrigger} triggerRef={pickerTrigger} title="Choose target thread"
-      {...(android ? {
-        choicesForSearch: (search: string) => voiceDestinationChoices(threads, {
-          search, defaultThreadId: settings.voiceThreadId, viewedThreadId: threadId,
-          catalog: applicationStore?.getSnapshot().snapshot, locations,
-        }),
-        locations, backgroundWorkCurrent,
-      } : { threads, pinned: { threadId, label: "This thread" } })}
+      constrainToAnchorWidth={android}
+      choicesForSearch={search => voiceDestinationChoices(threads, {
+        search, defaultThreadId: settings.voiceThreadId, viewedThreadId: threadId,
+        catalog: applicationStore?.getSnapshot().snapshot, locations,
+      })}
+      locations={locations} backgroundWorkCurrent={backgroundWorkCurrent}
       selectedThreadId={picker === "retarget" ? targetId : startTarget?.threadId}
-      description={picker === "start" ? "Choose a thread and start recording." : android ? undefined : "Recognized text will be sent to the thread you select."}
+      description={picker === "start" ? "Choose a thread and start recording." : undefined}
       onSelect={thread => {
         const target = { threadId: thread.id, threadTitle: nativeThreadTitle(thread.title.text) ?? undefined };
         const expectedConnectionGeneration = pickerGeneration.current;

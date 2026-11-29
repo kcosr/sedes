@@ -6,7 +6,7 @@ import { openPanel, quickButton } from "./workspace-panel-helpers.js";
 
 test.use({ hasTouch: true });
 
-const voiceAction = { name: "Voice playback…", exact: true } as const;
+const voiceAction = { name: "Voice playback", exact: true } as const;
 
 async function expectPickerMarker(row: Locator, title: string, aboveSelector = "[data-backend-brand]") {
   const marker = row.getByTitle(title, { exact: true });
@@ -104,6 +104,7 @@ test("web omits device voice from Settings, Quick settings and both thread menus
 
 test("thread playback shares overrides between Android and Electron and follows each device's live audio mode", async ({ page, browser }, testInfo) => {
   await installVoiceFixture(page);
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1280, height: 840 });
   await openSedesWorkspace(page);
   const threadPath = await createDraftThread(page, "Summarizer");
@@ -118,6 +119,21 @@ test("thread playback shares overrides between Android and Electron and follows 
   await expectDesktopThreadMenus(other, "Summarizer", false);
   await toggleDeviceVoice(other, true);
   await expectDesktopThreadMenus(other, "Summarizer", true);
+  const target = other.getByRole("button", { name: "Choose target thread: Summarizer", exact: true });
+  await target.click();
+  const picker = other.getByRole("dialog", { name: "Choose target thread", exact: true });
+  await overlaySettled(picker);
+  const viewed = picker.getByRole("button", { name: "Summarizer", exact: true });
+  await expect(viewed).toHaveAccessibleDescription(/This thread.*Project:.*Environment: Local/u);
+  await expect(viewed).toHaveAttribute("aria-current", "true");
+  await expectPickerMarker(viewed, "This thread");
+  const bounds = (await picker.boundingBox())!;
+  expect(bounds.width).toBeGreaterThanOrEqual(360);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual((await target.boundingBox())!.y);
+  await capture(other, testInfo, "thread-target-picker-electron.png");
+  await other.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  await expect(target).toBeFocused();
   await toggleDeviceVoice(other, false);
   await other.goto("/settings/voice");
   await expect(other.getByRole("heading", { name: "Voice", exact: true })).toBeVisible();
@@ -127,43 +143,61 @@ test("thread playback shares overrides between Android and Electron and follows 
 
   await page.setViewportSize({ width: 390, height: 800 });
   await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-  const playbackAction = page.getByRole("menuitem", { name: "Voice playback…", exact: true });
-  await expect(playbackAction).toContainText("Use default");
-  await playbackAction.click();
-  const editor = page.getByRole("dialog", { name: "Voice playback", exact: true });
-  const content = editor.getByRole("combobox", { name: "Read aloud" });
-  const announce = editor.getByRole("switch", { name: "Announce events" });
-  await expect(content).toBeDisabled();
-  await expect(announce).toBeChecked();
-  await editor.getByText("Override for thread", { exact: true }).click();
-  await expect(content).toBeEnabled();
-  await expect(content).toHaveValue("messages");
+  const headerSheet = page.getByTestId("thread-settings-sheet");
+  const playbackAction = headerSheet.getByRole("menuitem", voiceAction);
+  const toolCount = headerSheet.getByRole("menuitem", { name: /^Agent tools/ }).locator('[data-slot="dropdown-menu-item-description"]');
+  const status = playbackAction.locator('[data-slot="dropdown-menu-item-description"]');
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(status).toHaveText("Use default");
+  await expect(status).toHaveCSS("font-size", await toolCount.evaluate(item => getComputedStyle(item).fontSize));
+  await expect(status).toHaveCSS("color", await toolCount.evaluate(item => getComputedStyle(item).color));
+  await expect(headerSheet.getByRole("menuitem", { name: "Reply view", exact: true })).toHaveAccessibleDescription("Use default");
+  await capture(page, testInfo, "thread-header-actions-mobile.png");
+  await playbackAction.tap();
+  const editor = page.getByRole("group", voiceAction);
+  const content = editor.getByRole("group", { name: "Read aloud" });
+  const announce = editor.getByRole("menuitemcheckbox", { name: "Announce events" });
+  const defaultChoice = editor.getByRole("menuitemradio", { name: "Use default" });
+  const override = editor.getByRole("menuitemradio", { name: "Override for thread" });
+  await expect(defaultChoice).toBeChecked();
+  await expect(content).toHaveCount(0);
+  await override.tap();
+  await expect(override).toBeChecked();
+  await expect(content.getByRole("menuitemradio", { name: "Full replies" })).toBeChecked();
   await expect(announce).not.toBeChecked();
+  await announce.tap();
+  await expect(announce).toBeChecked();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "thread-voice-playback-mobile.png");
-  await editor.getByRole("button", { name: "Close" }).click();
+  await editor.getByRole("menuitem", voiceAction).tap();
   await expect(editor).toHaveCount(0);
+  await expect(playbackAction).toHaveAccessibleDescription("Full replies");
+  await headerSheet.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
   const row = page.getByTestId("thread-row-link").filter({ hasText: "Summarizer" }).filter({ visible: true });
   await row.dispatchEvent("pointerdown", { pointerType: "touch", button: 0, clientX: 8, clientY: 8 });
-  const sidebarAction = page.getByTestId("thread-actions-sheet").getByRole("menuitem", { name: "Voice playback…", exact: true });
-  await expect(sidebarAction).toContainText("Full replies");
+  const sidebarSheet = page.getByTestId("thread-actions-sheet");
+  const sidebarAction = sidebarSheet.getByRole("menuitem", voiceAction);
+  await expect(sidebarAction).toHaveAccessibleDescription("Full replies");
+  await expect(sidebarSheet.getByRole("menuitem", { name: "Reply view", exact: true })).toHaveAccessibleDescription("Use default");
+  await capture(page, testInfo, "thread-sidebar-actions-mobile.png");
   await sidebarAction.tap();
-  await expect(content).toBeEnabled();
-  await content.selectOption("summaries");
-  await expect(content).toHaveValue("summaries");
+  await expect(announce).toBeChecked();
+  const summaries = content.getByRole("menuitemradio", { name: "Summaries" });
+  await summaries.tap();
+  await expect(summaries).toBeChecked();
 
   await reset.click();
   const confirmation = other.getByRole("dialog", { name: "Reset playback overrides for 1 thread?" });
   await confirmation.getByRole("button", { name: "Cancel" }).click();
-  await expect(content).toBeEnabled();
+  await expect(summaries).toBeChecked();
   await reset.click();
   await confirmation.getByRole("button", { name: "Reset overrides", exact: true }).click();
   await expect(reset).toHaveCount(0);
-  await expect(content).toBeDisabled();
-  await expect(content).toHaveValue("messages");
-  await expect(announce).toBeChecked();
+  await expect(defaultChoice).toBeChecked();
+  await expect(content).toHaveCount(0);
+  await expect(announce).toHaveCount(0);
   await other.close();
 });
 

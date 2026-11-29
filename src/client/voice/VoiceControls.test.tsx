@@ -217,7 +217,7 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.setKeepListening).not.toHaveBeenCalled();
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
   });
-  it("keeps the Electron target chooser anchored with the viewed thread first", async () => {
+  it("shares compact rows and default-first ordering with the Electron target chooser", async () => {
     voice.android = false;
     voice.fake.plugin.setConnection.mockResolvedValue(ready({ settings: voiceSettings({ audioMode: "speak", voiceThreadId: "long" }) }));
     navigate(threadPath("named"), { replace: true });
@@ -226,9 +226,12 @@ describe("voice controls card", () => {
     const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
     expect(picker).toHaveAttribute("data-slot", "popover-content");
     const choices = within(await screen.findByRole("list", { name: "Threads" })).getAllByRole("button");
-    expect(choices[0]).toHaveAccessibleName("Release review");
-    expect(choices[0]).toHaveAccessibleDescription("This thread");
-    expect(choices[0]).toHaveAttribute("aria-current", "true");
+    expect(choices[0]).toHaveAccessibleName(longTitle);
+    expect(choices[0]).toHaveAccessibleDescription("Default thread");
+    expect(choices[1]).toHaveAccessibleName("Release review");
+    expect(choices[1]).toHaveAccessibleDescription("This thread");
+    expect(choices[1]).toHaveAttribute("aria-current", "true");
+    expect(within(choices[1]!).getByTitle("This thread")).toBeVisible();
   });
   it.each([false, true])("chooses the next recording independently of navigation and the saved default (pinned: %s)", async pinDefaultVoiceThread => {
     const initial = ready({ settings: voiceSettings({ audioMode: "speak", pinDefaultVoiceThread, voiceThreadId: "named", voiceThreadTitle: "Release review" }) });

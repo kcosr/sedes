@@ -5,7 +5,7 @@ import { useNotificationSettings, type NotificationSettingsStore } from "../../s
 
 type PresentationSettings = {
   readonly pending: boolean;
-  readonly defaultReplyView: NotificationSettings["defaultReplyView"];
+  readonly defaultReplyView?: NotificationSettings["defaultReplyView"];
   readonly recipientThreadId: string | null;
   readonly recipient?: NormalizedApplicationThreadSummary;
 };
@@ -29,7 +29,7 @@ export function TurnPresentationSettingsProvider({ store, snapshot, children }: 
     return () => controller.abort();
   }, [store, recipientThreadId, inventoryThread]);
   const recipient = inventoryThread ?? (resolved?.store === store && resolved.thread.id === recipientThreadId ? resolved.thread : undefined);
-  const defaultReplyView = settings?.defaultReplyView ?? "full";
+  const defaultReplyView = settings?.defaultReplyView;
   const value = useMemo(() => ({ pending, defaultReplyView, recipientThreadId, recipient }),
     [pending, defaultReplyView, recipientThreadId, recipient]);
   return <Context.Provider value={value}>{children}</Context.Provider>;

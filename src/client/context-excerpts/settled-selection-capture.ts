@@ -6,11 +6,10 @@ interface SettledSelectionCaptureOptions {
 }
 
 /**
- * Runs DOM-selection capture only after the gesture that owns the selection
- * has ended. Native selection dispatches `selectionchange` repeatedly while a
- * mouse drag or Android long-press/handle drag is still active; opening an
- * action overlay during those changes interrupts multi-line selection and
- * edge autoscroll.
+ * Waits for observed pointer and touch gestures to end, then for the selection
+ * to settle. Native handles can take over a gesture and cancel DOM events
+ * before release, or drag without emitting those events at all. In those cases
+ * each `selectionchange` restarts the timer, since no release is observable.
  */
 export function observeSettledSelection({
   root,

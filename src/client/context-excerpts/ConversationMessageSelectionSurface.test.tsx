@@ -884,6 +884,46 @@ describe("ConversationMessageSelectionSurface", () => {
     await waitFor(() => expect(screen.getByRole("blockquote").textContent).toBe("Touch second line."));
     expect(screen.getByRole("textbox")).toHaveFocus();
   });
+
+  it("waits one second from the last mobile selection change after native handles take over", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+    try {
+      render(
+        <ConversationMessageSelectionSurface
+          enabled
+          source={{ kind: "conversation_message", itemId: "touch-item", itemRevision: 1 }}
+          selectionKind="plain_text"
+          stagingTarget={stagingTarget()}
+        >
+          <span {...conversationMessageSelectableTextProps}>Select the whole message</span>
+        </ConversationMessageSelectionSurface>,
+      );
+      const text = screen.getByText("Select the whole message");
+      fireEvent.pointerDown(text, { isPrimary: true, pointerType: "touch" });
+      fireEvent.touchStart(text, { touches: [{ identifier: 1, target: text }] });
+      selectText(text.firstChild!, 0, 6);
+      fireEvent(document, new Event("selectionchange"));
+      fireEvent.pointerCancel(text, { isPrimary: true, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByRole("toolbar")).toBeNull();
+
+      fireEvent.touchCancel(text, { touches: [] });
+      act(() => vi.advanceTimersByTime(900));
+      expect(screen.queryByRole("toolbar")).toBeNull();
+
+      // The native handle can extend the range without another DOM touch event.
+      selectText(text.firstChild!);
+      fireEvent(document, new Event("selectionchange"));
+      act(() => vi.advanceTimersByTime(999));
+      expect(screen.queryByRole("toolbar")).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByRole("blockquote")).toHaveTextContent("Select the whole message");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
 });
 
 function stagingTarget(

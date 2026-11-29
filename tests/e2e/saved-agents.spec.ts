@@ -426,6 +426,14 @@ test.describe.serial("Saved Agents and thread bootstrap", () => {
     const source = normalizedThreadSnapshotSchema.parse(
       await sourceResponse.json(),
     );
+    expect(source.thread.replyViewPreference).toBeUndefined();
+    const session = await (await page.request.get("/api/application/session")).json() as { csrfToken: string };
+    const headers = { "X-CSRF-Token": session.csrfToken };
+    const preferenceResponse = await page.request.patch(`/api${threadPath}/reply-view-preference`, {
+      headers,
+      data: { view: "summary", expectedRevision: 0 },
+    });
+    expect(preferenceResponse.ok()).toBe(true);
 
     const sourceRow = page
       .getByTestId("desktop-sidebar")
@@ -477,6 +485,7 @@ test.describe.serial("Saved Agents and thread bootstrap", () => {
       workspaceId: source.thread.workspaceId,
       targetId: source.thread.targetId,
       backingState: "unbound",
+      replyViewPreference: { view: "summary", revision: 1 },
     });
     expect(
       Object.fromEntries(
@@ -527,12 +536,27 @@ test.describe.serial("Saved Agents and thread bootstrap", () => {
     expect(snapshotResponse.ok()).toBe(true);
     const snapshot = (await snapshotResponse.json()) as {
       forkOrigins: Array<{ childThreadId: string }>;
+      threads: Array<{ id: string; replyViewPreference?: { view: string; revision: number } }>;
     };
+    expect(snapshot.threads.find(thread => thread.id === result.threadId)?.replyViewPreference)
+      .toEqual({ view: "summary", revision: 1 });
     expect(
       snapshot.forkOrigins.some(
         ({ childThreadId }) => childThreadId === result.threadId,
       ),
     ).toBe(false);
+
+    const replay = await page.request.post(`/api${threadPath}/configuration-copies`, {
+      headers,
+      data: copyResponse.request().postDataJSON(),
+    });
+    expect(replay.ok()).toBe(true);
+    expect(await replay.json()).toEqual(result);
+    const afterReplay = await page.request.get("/api/application/snapshot");
+    expect(afterReplay.ok()).toBe(true);
+    const replayedSnapshot: typeof snapshot = await afterReplay.json();
+    expect(replayedSnapshot.threads.map(thread => thread.id).sort())
+      .toEqual(snapshot.threads.map(thread => thread.id).sort());
 
     const thinking = page.getByRole("combobox", { name: "Thinking" });
     await expect(thinking).toContainText("High");

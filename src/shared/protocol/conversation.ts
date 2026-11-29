@@ -1365,9 +1365,18 @@ export const threadDeliveryPreferenceSchema = z.strictObject({
 export type ThreadDeliveryPreference = z.infer<typeof threadDeliveryPreferenceSchema>;
 export const initialThreadDeliveryPreference: ThreadDeliveryPreference = { mode: "steer", revision: 0 };
 
+export const threadReplyViewPreferenceSchema = z.strictObject({
+  view: z.enum(["default", "full", "summary"]),
+  revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+});
+export type ThreadReplyViewPreference = z.infer<typeof threadReplyViewPreferenceSchema>;
+export const initialThreadReplyViewPreference: ThreadReplyViewPreference = { view: "default", revision: 0 };
+
 export const normalizedThreadSummarySchema = z.strictObject({
   /** An unset per-thread preference uses Steer at revision zero. */
   deliveryPreference: threadDeliveryPreferenceSchema.optional(),
+  /** An untouched thread follows the account's reply view at revision zero. */
+  replyViewPreference: threadReplyViewPreferenceSchema.optional(),
   id: z.string().min(1).max(160),
   workspaceId: z.string().min(1).max(160),
   /** Stable application-issued connection-profile identity for this thread. */

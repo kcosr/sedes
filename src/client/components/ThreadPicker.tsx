@@ -38,7 +38,8 @@ type ThreadPickerProps = {
   contentId?: string;
   anchorRef: RefObject<HTMLElement | null>;
   triggerRef: RefObject<HTMLElement | null>;
-} & (BasicThreadList | ReferenceThreadList)));
+  constrainToAnchorWidth?: boolean;
+} & ReferenceThreadList));
 
 function basicChoices({ threads, pinned }: BasicThreadList, search: string): ThreadChoice[] {
   const query = search.trim().toLocaleLowerCase();
@@ -54,7 +55,7 @@ function ThreadPickerChoices(props: ThreadPickerProps & { searchRef: RefObject<H
   const [search, setSearch] = useState("");
   const choiceRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const labelId = useId();
-  const referenceRows = "choicesForSearch" in props;
+  const referenceRows = props.presentation === "popover";
   const choices = referenceRows ? props.choicesForSearch(search) : basicChoices(props, search);
   const searchInput = <SearchableSelectSearch ref={searchRef} type="search" aria-label="Search threads" placeholder="Search threads"
     value={search} onChange={event => setSearch(event.currentTarget.value)} onKeyDown={event => {
@@ -104,7 +105,7 @@ function ThreadPickerChoices(props: ThreadPickerProps & { searchRef: RefObject<H
 
   return <>{searchInput}
     {props.presentation === "popover"
-      ? <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-(--menu-panel-padding)", referenceRows && "composer-thread-picker-list")}>{list}</div>
+      ? <div className="composer-thread-picker-list flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-(--menu-panel-padding)">{list}</div>
       : <DialogBody>{list}</DialogBody>}
   </>;
 }
@@ -116,16 +117,16 @@ export function ThreadPicker(props: ThreadPickerProps): React.JSX.Element {
   const pickerFocus = usePickerFocus(searchRef);
   const titleId = useId();
   const descriptionId = useId();
-  const referenceRows = "choicesForSearch" in props;
   // Each opening mounts fresh content, resetting the search even for a native-initiated close.
   const choices = <ThreadPickerChoices {...props} searchRef={searchRef} />;
 
   if (props.presentation === "popover") return <Popover open={open} onOpenChange={onOpenChange}>
     <PopoverAnchor virtualRef={props.anchorRef} />
     <PopoverContent id={props.contentId} side="top" align="start" aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined}
-      className={cn("gap-0 overflow-hidden p-0", referenceRows
-        ? "max-h-[min(440px,70dvh,var(--radix-popover-content-available-height))] w-[min(500px,var(--radix-popover-trigger-width),var(--radix-popover-content-available-width))]"
-        : "max-h-[min(520px,var(--radix-popover-content-available-height))] w-[min(500px,calc(100vw-16px))]")}
+      className={cn("max-h-[min(440px,70dvh,var(--radix-popover-content-available-height))] gap-0 overflow-hidden p-0",
+        props.constrainToAnchorWidth
+          ? "w-[min(500px,var(--radix-popover-trigger-width),var(--radix-popover-content-available-width))]"
+          : "w-[min(500px,var(--radix-popover-content-available-width))]")}
       onOpenAutoFocus={event => {
         interactedOutside.current = false;
         pickerFocus.onOpenAutoFocus(event);
@@ -139,12 +140,12 @@ export function ThreadPicker(props: ThreadPickerProps): React.JSX.Element {
         if (!interactedOutside.current) props.triggerRef.current?.focus({ preventScroll: true });
         interactedOutside.current = false;
       }}>
-      <div className={cn("flex min-w-0 shrink-0 items-center justify-between", referenceRows ? "gap-2 py-1 pr-1 pl-3" : "px-3 pt-2.5 pb-2")}>
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 py-1 pr-1 pl-3">
         <div className="grid min-w-0 gap-0.5">
           <PopoverTitle id={titleId} className="m-0 leading-5">{title}</PopoverTitle>
           {description && <PopoverDescription id={descriptionId} className="m-0 text-(length:--text-meta) leading-4 text-muted-foreground-2">{description}</PopoverDescription>}
         </div>
-        {referenceRows && <Button type="button" variant="ghost" size="icon" aria-label="Close thread picker" onClick={() => onOpenChange(false)}><X aria-hidden="true" /></Button>}
+        <Button type="button" variant="ghost" size="icon" aria-label="Close thread picker" onClick={() => onOpenChange(false)}><X aria-hidden="true" /></Button>
       </div>
       {choices}
     </PopoverContent>

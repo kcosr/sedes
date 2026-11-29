@@ -333,7 +333,7 @@ test("notification settings persist and passive server scripts follow selected l
   await row.getByTestId("thread-row-link").click({ button: "right" });
   const parkInSidebar = page.getByTestId("thread-context-menu").getByRole("menuitem", { name: "Park until done", exact: true });
   await expect(parkInSidebar).toBeEnabled();
-  await expect(parkInSidebar).toHaveAccessibleDescription("Mutes progress speech. Returns to Active when this turn ends.");
+  await expect(parkInSidebar).toHaveAccessibleDescription("Returns to Active when this turn ends.");
   await capture(page, testInfo, "park-until-done-sidebar-desktop.png");
   await page.keyboard.press("Escape");
   await expect(parkInSidebar).toBeHidden();
@@ -344,6 +344,7 @@ test("notification settings persist and passive server scripts follow selected l
   const sheet = page.getByTestId("thread-settings-sheet");
   const parkInHeader = sheet.getByRole("menuitem", { name: "Park until done", exact: true });
   await expect(parkInHeader).toBeEnabled();
+  await expect(parkInHeader).toHaveAccessibleDescription("Returns to Active when this turn ends.");
   await overlaySettled(sheet);
   await parkInHeader.scrollIntoViewIfNeeded();
   await expectNoPageOverflow(page);

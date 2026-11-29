@@ -451,8 +451,7 @@ export class ThreadApplicationService {
 
   /**
    * Reads the application-owned fields that a dormant bound thread's open
-   * stream keeps current, its saved tool policy and its location, without
-   * attaching or consulting the provider runtime.
+   * stream keeps current without attaching or consulting the provider runtime.
    */
   async retainedOverlay(
     scope: RequestScope,
@@ -460,9 +459,14 @@ export class ThreadApplicationService {
   ): Promise<{
     readonly agentTools: NormalizedThreadAgentToolPolicy;
     readonly workspace: NormalizedThreadSnapshot["workspace"];
+    readonly replyViewPreference?: NormalizedThreadSnapshot["thread"]["replyViewPreference"];
   }> {
-    const { agentTools, workspace } = await this.#authorize(scope, applicationThreadId);
-    return { agentTools, workspace };
+    const { agentTools, workspace, thread } = await this.#authorize(scope, applicationThreadId);
+    return {
+      agentTools,
+      workspace,
+      ...(thread.replyViewPreference ? { replyViewPreference: thread.replyViewPreference } : {}),
+    };
   }
 
   /**

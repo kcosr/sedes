@@ -177,9 +177,11 @@ function retainedPolicyFixture(initial: NormalizedThreadSnapshot) {
   const subscription = hub.subscribe(received);
   const agentToolPolicy = vi.fn(async (_scope: unknown, _threadId: string) => initial.agentTools);
   const workspace = vi.fn((): NormalizedThreadSnapshot["workspace"] => initial.workspace);
+  const replyViewPreference = vi.fn(() => initial.thread.replyViewPreference);
   const retainedOverlay = vi.fn(async (eventScope: unknown, threadId: string) => ({
     agentTools: await agentToolPolicy(eventScope, threadId),
     workspace: workspace(),
+    replyViewPreference: replyViewPreference(),
   }));
   const acquire = vi.fn(() => {
     throw new Error("policy publication must not reopen the provider");
@@ -194,7 +196,7 @@ function retainedPolicyFixture(initial: NormalizedThreadSnapshot) {
       quiet: vi.fn(() => ({ hub, release })),
     } as never,
   );
-  return { hub, received, subscription, agentToolPolicy, workspace, acquire, release, publisher };
+  return { hub, received, subscription, agentToolPolicy, workspace, replyViewPreference, acquire, release, publisher };
 }
 
 describe("ThreadSnapshotPublisher", () => {
@@ -477,6 +479,25 @@ describe("ThreadSnapshotPublisher", () => {
     expect(fixture.received.mock.calls.map(([event]) => event.event.type)).toEqual(["application_state_changed", "application_state_changed"]);
     expect(fixture.acquire).not.toHaveBeenCalled();
     fixture.subscription.close(); await fixture.publisher.close();
+  });
+
+  it("publishes a dormant archived thread's reply view and reset without reopening the provider", async () => {
+    const initial = snapshot();
+    initial.thread.inventoryState = "archived";
+    const fixture = retainedPolicyFixture(initial);
+    const summary = { view: "summary", revision: 1 } as const;
+    const inherited = { view: "default", revision: 2 } as const;
+    fixture.replyViewPreference.mockReturnValueOnce(summary).mockReturnValueOnce(inherited);
+    await fixture.publisher.publish(scope, "thread-1");
+    expect(fixture.hub.snapshot?.thread.replyViewPreference).toEqual(summary);
+    await fixture.publisher.publish(scope, "thread-1");
+    expect(fixture.hub.snapshot?.thread.replyViewPreference).toEqual(inherited);
+    expect(fixture.received.mock.calls.map(([envelope]) => envelope.event.type)).toEqual([
+      "application_state_changed", "application_state_changed",
+    ]);
+    expect(fixture.acquire).not.toHaveBeenCalled();
+    fixture.subscription.close();
+    await fixture.publisher.close();
   });
 
   it("does not replace newer runtime eligibility with an older equal-revision overlay capture", async () => {

@@ -1004,6 +1004,12 @@ export class SavedAgentApplicationService {
         },
         initializeApplicationThread: (input) => {
           workspaceInitialization.initializeApplicationThread?.(input);
+          if (!automation) {
+            const { view } = this.input.inventory.getReplyViewPreference(scope, sourceApplicationThreadId);
+            if (view !== "default") {
+              this.input.inventory.setReplyViewPreference(scope, input.applicationThreadId, { view, expectedRevision: 0 });
+            }
+          }
           automation?.bindResult(input.applicationThreadId, input.now);
         },
         bootstrap: {
