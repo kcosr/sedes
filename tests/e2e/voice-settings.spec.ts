@@ -126,11 +126,15 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await installVoiceFixture(page);
   await page.setViewportSize({ width: 1280, height: 840 });
   await openSedesWorkspace(page);
+  const defaultTitle = "Default voice inbox";
+  const defaultPath = await createDraftThread(page, defaultTitle);
+  const defaultId = defaultPath.split("/").at(-1)!;
   const targetTitle = "Sidebar recording target";
   const targetPath = await createDraftThread(page, targetTitle);
   const targetId = targetPath.split("/").at(-1)!;
   const viewedTitle = "Sidebar viewed thread";
   const viewedPath = await createDraftThread(page, viewedTitle);
+  await publishVoiceState(page, { settings: { ...voiceFixtureState().settings, voiceThreadId: defaultId, voiceThreadTitle: defaultTitle } });
   await page.setViewportSize({ width: 390, height: 844 });
 
   const card = page.getByRole("group", { name: "Voice controls", exact: true });
@@ -146,11 +150,38 @@ test("Android voice controls keep the thread drawer open until the card body is 
 
   await card.getByRole("button", { name: `Choose target thread: ${viewedTitle}`, exact: true }).tap();
   const picker = page.getByRole("dialog", { name: "Choose target thread", exact: true });
-  await picker.getByRole("searchbox").fill(targetTitle);
+  const search = picker.getByRole("searchbox", { name: "Search threads", exact: true });
+  const choices = picker.getByRole("list", { name: "Threads" }).getByRole("button");
+  await expect(picker).toHaveAttribute("data-side", "top");
+  await expect(picker).toBeFocused();
+  await expect(search).not.toBeFocused();
+  await expect(choices.nth(0)).toHaveAccessibleName(defaultTitle);
+  await expect(choices.nth(1)).toHaveAccessibleName(viewedTitle);
+  await expect(choices.nth(1)).toHaveAttribute("aria-current", "true");
+  await search.tap();
+  await search.fill(targetTitle);
+  await expect(choices).toHaveCount(1);
   await picker.getByRole("button", { name: targetTitle, exact: true }).tap();
   await expect(picker).toBeHidden();
   await expect(drawer).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
+  const targetTrigger = card.getByRole("button", { name: `Choose target thread: ${targetTitle}`, exact: true });
+  await targetTrigger.tap();
+  await expect(search).toHaveValue("");
+  await expect(choices.nth(0)).toHaveAccessibleName(defaultTitle);
+  await expect(choices.nth(1)).toHaveAccessibleName(viewedTitle);
+  await expect(picker.getByRole("button", { name: targetTitle, exact: true })).toHaveAttribute("aria-current", "true");
+  await expect(choices.nth(0).getByTitle("Default thread", { exact: true })).toBeVisible();
+  await expect(choices.nth(1).getByTitle("This thread", { exact: true })).toBeVisible();
+  // A section label would add height outside the tappable thread row.
+  const largestInset = await choices.evaluateAll(buttons => Math.max(...buttons.map(button =>
+    button.closest("li")!.getBoundingClientRect().height - button.getBoundingClientRect().height)));
+  expect(largestInset).toBeLessThanOrEqual(2);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "android-voice-destination-picker-with-drawer.png");
+  await targetTrigger.tap();
+  await expect(picker).toBeHidden();
+  await expect(drawer).toBeVisible();
   await card.getByRole("button", { name: "Start voice recording", exact: true }).tap();
   await expect.poll(() => page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "startManualListen")))
     .toEqual([{ method: "startManualListen", args: { expectedConnectionGeneration: 1, threadId: targetId, threadTitle: targetTitle } }]);

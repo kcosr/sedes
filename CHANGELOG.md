@@ -370,6 +370,11 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- The Android voice picker uses the composer’s compact thread rows. It lists
+  the saved default first, the viewed thread next if distinct, and other
+  available threads by most recent activity.
+  See [voice controls](docs/operator/clients/voice.md#targeting-and-controls).
+
 - Published turn summaries arrive with the open thread and recover on reconnect. Earlier summaries load together and can be reused when returning to a thread. Opening a thread in Summary view displays a confirmed cached summary immediately or reserves its place while it loads. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary). ([#184](https://github.com/kcosr/sedes/pull/184))
 
 - New approvals, input dialogs, and nonblocking questions bring Parked and

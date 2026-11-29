@@ -81,10 +81,14 @@ starts, and clears when voice is turned Off or the connection changes.
 Headset and notification Start use that same choice, followed by the pinned
 default, retained destination, visible thread, or saved default. Idle headset or notification **Next** releases
 the retained destination. Automatic notification replies keep their own targets.
-The popup lists the visible thread first. On mobile, search stays visible and
-the keyboard stays closed until you tap it. **Default thread** in the voice
-sheet or **Settings → Voice** edits the same shared choice as **Settings → General**
-and the thread’s sidebar menu, with the same search and rows.
+The popup lists your saved default first, the thread you’re viewing next if it
+differs, and other available threads by most recent activity. A house marks
+the saved default, an eye marks the viewed thread, and a checkmark shows the
+voice destination. You can search by thread title, project, workspace path,
+environment, execution target, or backend. The keyboard stays closed until
+you tap the search field. **Default thread** in the voice sheet or
+**Settings → Voice** edits the same shared choice as **Settings → General**
+and the thread’s sidebar menu.
 Once recognition finishes, its target and delivery policy stay fixed through
 any connection recovery. The left status icon opens the **Voice** sheet with
 **Audio mode**, **Auto-listen**, **Keep listening by default**, **Follow composer mode**, **Pin default

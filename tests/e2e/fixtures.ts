@@ -71,6 +71,9 @@ export const test = base.extend<{
               // Loss of authority or leaving the thread can cancel a batched body read.
               (request.method() === "POST" &&
                 /^\/api\/threads\/[^/]+\/turn-summaries\/bodies$/u.test(new URL(request.url()).pathname)) ||
+              // Voice cancels its summary read when the inventory supplies the thread or the target changes.
+              (request.method() === "GET" &&
+                /^\/api\/threads\/[^/]+\/summary$/u.test(new URL(request.url()).pathname)) ||
               // Each query or scope change cancels the superseded mention search.
               (request.method() === "GET" &&
                 /^\/api\/threads\/[^/]+\/mention-candidates$/u.test(new URL(request.url()).pathname)) ||

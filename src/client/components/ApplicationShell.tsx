@@ -71,6 +71,7 @@ import {
 } from "./ElectronConnectionSettings.js";
 import type { ToolClientSettingsResources } from "./tool-clients/ToolClientsSettingsPage.js";
 import { describeProjectLocations } from "../app/project-locations.js";
+import { useThreadPickerLocations } from "../app/thread-picker-locations.js";
 import { VoiceControls, VOICE_TARGET_PICKER_ID } from "../voice/VoiceControls.js";
 import { shownAutomationUp } from "./automation/automation-navigation.js";
 import { useAutomationThreadId } from "./automation/automation-route-thread.js";
@@ -134,6 +135,7 @@ function ApplicationShellContent({
     };
   }, [applicationStore, state.status]);
   const defaultThread = useDefaultThread();
+  const voiceLocations = useThreadPickerLocations(isAndroidClient() ? state.snapshot : undefined);
   const route = useRoute();
   // An automation's route names only the automation; its page says the thread.
   const automationThreadId = useAutomationThreadId(
@@ -566,7 +568,8 @@ function ApplicationShellContent({
             />
           ) : null}
           </div>
-          <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)}
+          <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)} applicationStore={applicationStore}
+            locations={voiceLocations} backgroundWorkCurrent={state.authoritative && state.connection === "connected"}
             closeDrawer={drawerOpen && mobileLayout ? () => setDrawerOpen(false) : undefined} />
         </div>
         <DiscardChangesDialog

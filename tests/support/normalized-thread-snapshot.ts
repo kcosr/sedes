@@ -1,4 +1,17 @@
+import type { NormalizedApplicationThreadSummary } from "../../src/shared/protocol/application.js";
 import type { NormalizedThreadSnapshot } from "../../src/shared/protocol/conversation.js";
+
+export function normalizedApplicationThreadSummary(overrides: Partial<NormalizedApplicationThreadSummary> = {}): NormalizedApplicationThreadSummary {
+  return {
+    ...normalizedThreadSnapshot().thread,
+    terminalSummary: { runningCount: 0, retainedCount: 0 },
+    pinned: false, pinRevision: 0, preferredWorktreeRevision: 0, preferredWorktree: null,
+    bookmarkRevision: 0, turnBookmarkCount: 0, groupId: null, groupAssignmentRevision: 0,
+    stashedPromptCount: 0, nonArchivedWorkpadCount: 0, pendingQuestionCount: 0,
+    attention: { wake: false, automationContext: null, unseenCompletion: false, queueFailure: false },
+    ...overrides,
+  };
+}
 
 export function normalizedThreadSnapshot(): NormalizedThreadSnapshot {
   return {

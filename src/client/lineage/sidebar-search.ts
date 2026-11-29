@@ -3,7 +3,7 @@ import type {
   NormalizedApplicationThreadSummary,
 } from "../../shared/index.js";
 
-type SearchCatalog = Pick<
+export type SearchCatalog = Pick<
   NormalizedApplicationSnapshot,
   "projects" | "workspaces" | "environments" | "executionTargets"
 >;
