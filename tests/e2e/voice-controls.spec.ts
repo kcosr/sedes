@@ -127,7 +127,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await expect(targetPicker).toHaveCount(0);
   await page.setViewportSize({ width: 320, height: 780 });
   await change.click();
-  await expect(targetPicker).toContainText("Recognized text will be sent to the thread you select.");
+  await expect(targetPicker).not.toContainText("Recognized text will be sent");
   await expect(targetPicker).toBeFocused();
   await expect(targetPicker.getByRole("searchbox", { name: "Search threads" })).not.toBeFocused();
   await capture(page, testInfo, "voice-thread-picker-mobile-browsing.png");

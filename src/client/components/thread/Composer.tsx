@@ -156,9 +156,8 @@ import {
 } from "../../../shared/thread-references.js";
 import { ComposerReferenceEditor, editorOffsetText, type ComposerReferenceEditorHandle } from "./ComposerReferenceEditor.js";
 import { useThreadMentionPicker } from "./useThreadMentionPicker.js";
-import { ComposerThreadPicker, type ThreadReferenceLocation } from "./ComposerThreadPicker.js";
-import { describeProjectLocations } from "../../app/project-locations.js";
-import { environmentDisplayLabel } from "../../app/sidebar-scope-presentation.js";
+import { ComposerThreadPicker } from "./ComposerThreadPicker.js";
+import { useThreadPickerLocations } from "../../app/thread-picker-locations.js";
 
 export const OPEN_PROMPTS_SETTINGS_EVENT = "sedes-open-settings-prompts";
 
@@ -1467,21 +1466,7 @@ export function Composer({
   ].map((thread) => [thread.id, thread])).values()].filter((thread) =>
     thread.id !== store.threadId),
   [application.descendantPages, application.snapshot?.threads, store.threadId]);
-  const referenceLocations = useMemo(() => {
-    const catalog = application.snapshot;
-    const locations = new Map<string, ThreadReferenceLocation>();
-    if (!catalog) return locations;
-    const projects = describeProjectLocations(catalog);
-    const environments = new Map(catalog.environments.map((environment) => [environment.id, environment]));
-    for (const workspace of catalog.workspaces) {
-      const environment = environments.get(workspace.environmentId);
-      locations.set(workspace.id, {
-        project: projects.projectFolderLabel(workspace.id),
-        environment: environment && environmentDisplayLabel(environment, catalog.environments),
-      });
-    }
-    return locations;
-  }, [application.snapshot]);
+  const referenceLocations = useThreadPickerLocations(application.snapshot);
   const threadMenu = useThreadMentionPicker({
     open: active && threadPickerOpen,
     sourceThreadId: store.threadId,

@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
-import { ChevronLeft, ChevronRight, Folder, List, Server } from "lucide-react";
+import { ChevronLeft, ChevronRight, List } from "lucide-react";
 import type { ThreadMentionPickerMenu } from "./useThreadMentionPicker.js";
 import { Popover, PopoverAnchor, PopoverContent } from "@client/components/ui/popover";
 import { menuEmptyClass, menuRowClass, menuLabelClass } from "@client/components/ui/floating";
-import { BackendBrandIcon } from "../brand-icons.js";
-import { flatRowGlyphIcon, flatRowGlyphKind, flatRowGlyphLabel } from "./FlatThreadRow.js";
-
-export interface ThreadReferenceLocation {
-  readonly project: string | undefined;
-  readonly environment: string | undefined;
-}
+import type { ThreadReferenceLocation } from "../../app/thread-picker-locations.js";
+import { ThreadPickerRow } from "./ThreadPickerRow.js";
 
 export function ComposerThreadPicker({ open, onOpenChange, menu, locations, backgroundWorkCurrent, anchor, listId }: {
   readonly open: boolean;
@@ -70,32 +65,9 @@ export function ComposerThreadPicker({ open, onOpenChange, menu, locations, back
                 {row.kind === "all" && <ChevronRight size={15} className="ml-auto" aria-hidden="true" />}
               </button>;
             }
-            const { thread } = row;
-            const glyphKind = flatRowGlyphKind(thread, backgroundWorkCurrent);
-            const glyphLabel = glyphKind === "idle" ? undefined : flatRowGlyphLabel(thread, backgroundWorkCurrent);
-            const title = thread.title.text.trim() || "Untitled thread";
-            const location = locations.get(thread.workspaceId);
-            const description = [glyphLabel, location?.project && `Project: ${location.project}`, location?.environment && `Environment: ${location.environment}`].filter(Boolean).join(". ");
-            const descriptionId = `${listId}-${index}-description`;
-            return <button key={thread.id} {...selectProps}
-              aria-label={title} aria-describedby={description ? descriptionId : undefined}
-              title={[title, location?.project, location?.environment].filter(Boolean).join(" · ")}
-              className={`${menuRowClass} composer-thread-picker-row ${index === selectedIndex ? "bg-accent" : ""}`}>
-              <span className="flat-row-glyph" data-glyph={glyphLabel ? glyphKind : undefined} aria-hidden="true" title={glyphLabel}>
-                {glyphLabel ? flatRowGlyphIcon(glyphKind) : null}
-              </span>
-              <BackendBrandIcon brand={thread.backend.brand} size={15} className="shrink-0" data-backend-brand={thread.backend.brand} aria-hidden="true" />
-              <span className="composer-thread-picker-title truncate">{title}</span>
-              <span className="composer-thread-picker-context">
-                <span className="composer-thread-picker-project composer-thread-picker-location" title={location?.project}>
-                  {location?.project && <><Folder size={13} aria-hidden="true" /><span className="truncate">{location.project}</span></>}
-                </span>
-                <span className="composer-thread-picker-environment composer-thread-picker-location" title={location?.environment}>
-                  {location?.environment && <><Server size={12} aria-hidden="true" /><span className="truncate">{location.environment}</span></>}
-                </span>
-              </span>
-              {description && <span id={descriptionId} className="sr-only">{description}</span>}
-            </button>;
+            return <ThreadPickerRow key={row.thread.id} {...selectProps} thread={row.thread}
+              backgroundWorkCurrent={backgroundWorkCurrent} location={locations.get(row.thread.workspaceId)}
+              className={index === selectedIndex ? "bg-accent" : undefined} />;
           })}
         </div>
       </PopoverContent>

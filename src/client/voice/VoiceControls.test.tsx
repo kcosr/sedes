@@ -2,12 +2,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { installNavigationBlocker, navigate, threadPath } from "../app/router.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, VOICE_IDENTITY, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
 
-const voice = vi.hoisted(() => ({ fake: undefined as unknown as ReturnType<typeof fakeVoicePlugin> }));
+const voice = vi.hoisted(() => ({ android: true, fake: undefined as unknown as ReturnType<typeof fakeVoicePlugin> }));
+vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => voice.android, isElectronClient: () => !voice.android }));
 vi.mock("@capacitor/app", () => ({ App: { addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })) } }));
 vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./native-voice-plugin.js")>(),
@@ -17,14 +19,15 @@ vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
 
 import { VoiceProvider, useNativeVoice } from "./VoiceProvider.js";
 import { VoiceControls } from "./VoiceControls.js";
+import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { installThreadPanelOpenRequestListener, type ThreadPanelOpenRequest } from "../workspace-panels/thread-panel-navigation.js";
 
 type Active = NonNullable<NativeVoiceState["active"]>;
 const longTitle = "L".repeat(600);
-const thread = (id: string, title: string) => ({ id, title: { text: title }, available: true, inventoryState: "active" }) as unknown as NormalizedApplicationThreadSummary;
-const threads = [thread("long", longTitle), thread("untitled", "  "), thread("named", "Release review"),
-  { ...thread("archived", "Archived notes"), inventoryState: "archived" }, { ...thread("offline", "Offline review"), available: false }] as NormalizedApplicationThreadSummary[];
+const thread = (id: string, title: string) => normalizedApplicationThreadSummary({ id, title: { text: title } });
+const threads: NormalizedApplicationThreadSummary[] = [thread("long", longTitle), thread("untitled", "  "), thread("named", "Release review"),
+  { ...thread("archived", "Archived notes"), inventoryState: "archived" }, { ...thread("offline", "Offline review"), available: false }];
 const idleActions = voiceActions({ canStart: true });
 const ready = (patch: Partial<NativeVoiceState> = {}) => voiceSnapshot({ ready: true, readiness: "ready", phase: "idle", settings: voiceSettings({ audioMode: "speak" }),
   speech: { ...voiceSnapshot().speech, credentialConfigured: true }, actions: idleActions, ...patch });
@@ -63,6 +66,7 @@ function clickAtTime(element: HTMLElement, at: number, detail = 1, x = 20) {
   fireEvent(element, event);
 }
 beforeEach(() => {
+  voice.android = true;
   voice.fake = fakeVoicePlugin(); navigate("/", { replace: true });
   // Another tab clearing storage resets the preference to its default.
   localStorage.clear(); window.dispatchEvent(new StorageEvent("storage", { key: null }));
@@ -214,6 +218,19 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.setKeepListening).not.toHaveBeenCalled();
     expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
   });
+  it("keeps the Electron target chooser anchored with the viewed thread first", async () => {
+    voice.android = false;
+    voice.fake.plugin.setConnection.mockResolvedValue(ready({ settings: voiceSettings({ audioMode: "speak", voiceThreadId: "long" }) }));
+    navigate(threadPath("named"), { replace: true });
+    renderControls();
+    fireEvent.click(await screen.findByRole("button", { name: "Choose target thread: Release review" }));
+    const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    expect(picker).toHaveAttribute("data-slot", "popover-content");
+    const choices = within(await screen.findByRole("list", { name: "Threads" })).getAllByRole("button");
+    expect(choices[0]).toHaveAccessibleName("Release review");
+    expect(choices[0]).toHaveAccessibleDescription("This thread");
+    expect(choices[0]).toHaveAttribute("aria-current", "true");
+  });
   it.each([false, true])("chooses the next recording independently of navigation and the saved default (pinned: %s)", async pinDefaultVoiceThread => {
     const initial = ready({ settings: voiceSettings({ audioMode: "speak", pinDefaultVoiceThread, voiceThreadId: "named", voiceThreadTitle: "Release review" }) });
     const chosen = { ...initial, stateRevision: 2, nextRecordingTarget: { threadId: "untitled", threadTitle: null } };
@@ -224,6 +241,12 @@ describe("voice controls card", () => {
     renderControls();
     fireEvent.click(await screen.findByRole("button", { name: "Choose target thread: Release review" }));
     const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    const savedAndViewed = within(picker).getByRole("button", { name: "Release review" });
+    expect(savedAndViewed).toHaveAccessibleDescription(/Default thread.*This thread/u);
+    expect(within(savedAndViewed).getByTitle("Default thread")).toBeVisible();
+    expect(within(savedAndViewed).getByTitle("This thread")).toBeVisible();
+    const labels = within(picker).queryAllByText(/^(?:Default thread|This thread|Recent threads)$/u);
+    expect(labels.filter(label => !label.closest("button"))).toEqual([]);
     fireEvent.click(within(picker).getByRole("button", { name: "Untitled thread" }));
     await waitFor(() => expect(voice.fake.plugin.setNextRecordingTarget).toHaveBeenCalledExactlyOnceWith({
       expectedConnectionGeneration: 1, threadId: "untitled", threadTitle: undefined }));
@@ -239,6 +262,97 @@ describe("voice controls card", () => {
     // A native admission consumes the one-recording choice; the following idle state uses policy again.
     act(() => voice.fake.emit("stateChanged", { ...initial, stateRevision: 3 }));
     expect(lines()[0]).toBe(pinDefaultVoiceThread ? "Release review" : longTitle);
+  });
+  it.each(["deep link", "loaded descendant"])("records in a selected %s after closing the picker and navigating Home", async source => {
+    const target = thread("outside", "Older conversation");
+    const read = vi.fn().mockResolvedValue(target);
+    const applicationStore = {
+      getSnapshot: () => ({ snapshot: { threads }, descendantPages: source === "loaded descendant"
+        ? { root: { descendants: [{ thread: target }] } } : {} }),
+      normalized: { subscribeThreadSummaryChanges: () => () => {} },
+      api: { readThreadSummary: read },
+    } as unknown as ApplicationClientStore;
+    const initial = ready();
+    const chosen = { ...initial, stateRevision: 2, nextRecordingTarget: { threadId: target.id, threadTitle: target.title.text } };
+    voice.fake.plugin.setConnection.mockResolvedValue(initial);
+    voice.fake.plugin.setNextRecordingTarget.mockResolvedValue(chosen);
+    voice.fake.plugin.startManualListen.mockResolvedValue(chosen);
+    navigate(threadPath(target.id), { replace: true });
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <VoiceControls threads={threads} applicationStore={applicationStore} backgroundWorkCurrent />
+    </VoiceProvider>);
+    const trigger = await screen.findByRole("button", { name: "Choose target thread: Older conversation" });
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "Choose target thread" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(lines()[0]).toBe(target.title.text);
+    expect(voice.fake.plugin.setNextRecordingTarget).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Choose target thread: Older conversation" }));
+    const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    fireEvent.click(await within(picker).findByRole("button", { name: target.title.text }));
+    await waitFor(() => expect(voice.fake.plugin.setNextRecordingTarget).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => navigate("/", { replace: true }));
+    await screen.findByRole("button", { name: "Choose target thread: Older conversation" });
+    fireEvent.click(within(card()).getByRole("button", { name: "Start voice recording" }));
+    await waitFor(() => expect(voice.fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, threadId: target.id, threadTitle: target.title.text,
+    }));
+    expect(read).toHaveBeenCalledOnce();
+  });
+  it("starts from the quick sheet in the fork selected on the voice bar", async () => {
+    const target = thread("fork", "Selected fork");
+    const applicationStore = {
+      getSnapshot: () => ({ snapshot: { threads }, descendantPages: { root: { descendants: [{ thread: target }] } } }),
+      normalized: { subscribeThreadSummaryChanges: () => () => {} },
+      api: { readThreadSummary: vi.fn().mockResolvedValue(target) },
+    } as unknown as ApplicationClientStore;
+    const native = ready({
+      nextRecordingTarget: { threadId: target.id, threadTitle: target.title.text },
+      recordingRecovery: recordingRecovery({ stage: "admitting", hasUnrecognizedAudio: false,
+        admission: { mutationId: "older-dictation", status: "uncertain", cancelled: false } }),
+    });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    voice.fake.plugin.startManualListen.mockResolvedValue({ ...native, stateRevision: 2 });
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <VoiceControls threads={threads} applicationStore={applicationStore} backgroundWorkCurrent />
+    </VoiceProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Open voice controls" }));
+    const sheet = await screen.findByRole("dialog", { name: "Voice" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Start new recording" }));
+    await waitFor(() => expect(voice.fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, threadId: target.id, threadTitle: target.title.text }));
+  });
+  it("refreshes a deep-linked voice destination after dismissing the picker", async () => {
+    const target = thread("outside", "Older conversation");
+    let changed!: (id: string | undefined) => void;
+    const read = vi.fn().mockResolvedValue(target);
+    const applicationStore = {
+      getSnapshot: () => ({ snapshot: { threads }, descendantPages: {} }),
+      normalized: { subscribeThreadSummaryChanges: (listener: typeof changed) => { changed = listener; return () => {}; } },
+      api: { readThreadSummary: read },
+    } as unknown as ApplicationClientStore;
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    navigate(threadPath(target.id), { replace: true });
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <VoiceControls threads={threads} applicationStore={applicationStore} backgroundWorkCurrent />
+    </VoiceProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Choose target thread: Older conversation" }));
+    await screen.findByRole("dialog", { name: "Choose target thread" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    read.mockResolvedValue({ ...target, title: { text: "Renamed conversation" } });
+    act(() => changed(target.id));
+    await screen.findByRole("button", { name: "Choose target thread: Renamed conversation" });
+    read.mockResolvedValue({ ...target, inventoryState: "archived" });
+    act(() => changed(target.id));
+    await screen.findByRole("button", { name: "Choose target thread" });
+    fireEvent.click(within(card()).getByRole("button", { name: "Start voice recording" }));
+    const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    expect(within(picker).queryByRole("button", { name: target.title.text })).toBeNull();
+    expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
   });
   it.each(["connection", "interaction", "off"])("closes an idle target picker when the %s changes", async change => {
     const initial = ready();
@@ -747,7 +861,8 @@ describe("voice controls card", () => {
   });
   it("shows speech from the visible thread with the queue, and Next and Stop reach native", async () => {
     voice.fake.plugin.setConnection.mockResolvedValue(speaking({ threadId: "named", eventKind: "turn.completed" }, { queue: { count: 2, bytes: 0, droppedCount: 0, droppedReasons: {} } }));
-    voice.fake.plugin.skipCurrentPlayback.mockResolvedValue(speaking({ threadId: "named" }, { stateRevision: 2 }));
+    let advance!: (state: NativeVoiceState) => void;
+    voice.fake.plugin.skipCurrentPlayback.mockImplementationOnce(() => new Promise(resolve => { advance = resolve; }));
     voice.fake.plugin.stopPlayback.mockResolvedValue(ready({ stateRevision: 3 }));
     navigate(threadPath("named"), { replace: true });
     renderControls();
@@ -756,15 +871,17 @@ describe("voice controls card", () => {
     // With a queue count, the kind gives way first when the card is narrow.
     expect(card().querySelector(".voice-card-optional")).toHaveTextContent(/^·Response$/u);
     expect(card()).not.toHaveTextContent("This thread");
-    expect(card().querySelector(".voice-card-tile")).toHaveAttribute("data-tone", "info");
-    expect(card()).toHaveAttribute("data-tone", "info");
+    expect(card()).toHaveAttribute("data-voice-thread-matches-route");
     expect(buttons()).toEqual(["Open voice controls", "Next voice interaction", "Stop voice interaction", "Record reply"]);
     fireEvent.click(within(card()).getByRole("button", { name: "Next voice interaction" }));
     await waitFor(() => expect(voice.fake.plugin.skipCurrentPlayback).toHaveBeenCalledWith({ expectedConnectionGeneration: 1, interactionId: "item" }));
+    expect(card()).toHaveAttribute("data-voice-thread-matches-route");
+    await act(async () => advance(speaking({ id: "next", threadId: "untitled" }, { stateRevision: 2 })));
     await waitFor(() => expect(within(card()).getByRole("button", { name: "Stop voice interaction" })).toBeEnabled());
-    expect(lines()).toEqual(["Release review", "Speaking"]);
+    expect(lines()).toEqual(["Untitled thread", "Speaking"]);
+    expect(card()).not.toHaveAttribute("data-voice-thread-matches-route");
     fireEvent.click(within(card()).getByRole("button", { name: "Stop voice interaction" }));
-    await waitFor(() => expect(voice.fake.plugin.stopPlayback).toHaveBeenCalledWith({ expectedConnectionGeneration: 1, interactionId: "item" }));
+    await waitFor(() => expect(voice.fake.plugin.stopPlayback).toHaveBeenCalledWith({ expectedConnectionGeneration: 1, interactionId: "next" }));
     expect(await within(card()).findByRole("button", { name: "Start voice recording" })).toBeInTheDocument();
   });
   it.each(["synthesizing", "speaking", "waiting_for_reply_text"] as const)("updates Next during %s as queued playback and Auto-listen change", async phase => {
@@ -910,7 +1027,7 @@ describe("voice controls card", () => {
     expect(card().querySelector(".voice-card-title[data-thread]")).toHaveTextContent("L".repeat(512));
     expect(buttons()).toEqual(["Open voice controls", `Open thread: ${"L".repeat(512)}`, `Change recording thread: ${"L".repeat(512)}`, "Target this thread: Release review", "Keep listening", "Cancel voice recording", "Send voice recording"]);
     expect(within(card()).getByRole("status")).toHaveTextContent("Listening");
-    expect(card()).toHaveAttribute("data-tone", "destructive");
+    expect(card()).toHaveAttribute("data-tone", "active");
     fireEvent.click(within(card()).getByRole("button", { name: `Open thread: ${"L".repeat(512)}` }));
     expect(window.location.pathname).toBe(threadPath("long"));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -944,18 +1061,64 @@ describe("voice controls card", () => {
     expect(buttons()).toEqual(["Open voice controls", "Change recording thread: Release review", "Keep listening", "Cancel voice recording", "Send voice recording"]);
     expect(card()).not.toHaveTextContent("This thread");
     expect(within(card()).getByRole("status")).toHaveTextContent(/^Release review\. Listening$/u);
-    expect(card().querySelector(".voice-card-tile")).toHaveAttribute("data-tone", "destructive");
+    expect(card().querySelector(".voice-card-tile")).toHaveAttribute("data-tone", "active");
     fireEvent.click(chip);
-    // The visible thread leads the picker as This thread; the rest keep their order without a duplicate.
     const list = await screen.findByRole("list", { name: "Threads" });
-    expect(within(list).getAllByRole("listitem").map(item => item.textContent)).toEqual(["This threadRelease review", "L".repeat(600), "Untitled thread"]);
-    expect(within(list).getByRole("button", { name: "Release review" })).toHaveAccessibleDescription("This thread");
+    const choices = within(list).getAllByRole("button");
+    expect(choices).toHaveLength(3);
+    expect(choices[0]).toHaveAccessibleName("Release review");
+    expect(choices[0]).toHaveAccessibleDescription(/This thread/u);
+    expect(choices[0]).toHaveAttribute("aria-current", "true");
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("list", { name: "Threads" })).toBeNull());
     const cancel = within(card()).getByRole("button", { name: "Cancel voice recording" });
     expect(cancel).toHaveAttribute("title", "Cancel");
     fireEvent.click(cancel);
     await waitFor(() => expect(voice.fake.plugin.stopCurrentInteraction).toHaveBeenCalledWith({ expectedConnectionGeneration: 1, interactionId: "item" }));
+  });
+  it.each([true, false])("matches playback by source and recording by destination only on a visible Android route (Android=%s)", async android => {
+    voice.android = android;
+    const active = { threadId: "long", recognitionThreadId: "named" };
+    voice.fake.plugin.setConnection.mockResolvedValue(speaking(active));
+    navigate(threadPath("named"), { replace: true });
+    renderControls();
+    await screen.findByRole("button", { name: "Stop voice interaction" });
+    const match = () => card().hasAttribute("data-voice-thread-matches-route");
+    const expectTone = (tone: "info" | "active") => {
+      expect(card()).toHaveAttribute("data-tone", tone);
+      expect(card().querySelector(".voice-card-tile")).toHaveAttribute("data-tone", tone);
+      expect(card().querySelector(".voice-card-phase")).toHaveAttribute("data-tone", tone);
+    };
+    expectTone(android ? "active" : "info");
+    expect(card().querySelector(".voice-card-wave")).toBeVisible();
+    expect(match()).toBe(false);
+    act(() => navigate(threadPath("long")));
+    expect(match()).toBe(android);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      act(() => { visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); });
+      expect(match()).toBe(false);
+      act(() => { visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange")); });
+      expect(match()).toBe(android);
+      act(() => voice.fake.emit("stateChanged", { ...listening(active), phase: "arming", stateRevision: 2 }));
+      expect(match()).toBe(false);
+      expect(card()).not.toHaveAttribute("data-tone");
+      act(() => voice.fake.emit("stateChanged", { ...listening(active), stateRevision: 3 }));
+      expectTone("active");
+      expect(card().querySelector(".voice-card-rec")).toBeVisible();
+      expect(match()).toBe(false);
+      act(() => navigate(threadPath("named")));
+      expect(match()).toBe(android);
+      act(() => { visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); });
+      expect(match()).toBe(false);
+      act(() => { visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange")); });
+      act(() => voice.fake.emit("stateChanged", { ...listening({ threadId: "named" }), stateRevision: 4 }));
+      expect(match()).toBe(false);
+      act(() => voice.fake.emit("stateChanged", speaking({ recognitionThreadId: "named" }, { stateRevision: 5 })));
+      expect(match()).toBe(false);
+      act(() => navigate("/"));
+      expect(match()).toBe(false);
+    } finally { visibility.mockRestore(); }
   });
   it("labels the primary action for each phase", async () => {
     voice.fake.plugin.setConnection.mockResolvedValue(ready());
@@ -992,7 +1155,7 @@ describe("voice controls card", () => {
     expect(lines()).toEqual(["Renamed destination", "Announcing thread…"]);
     expect(buttons()).toEqual(["Open voice controls", "Open thread: Renamed destination", "Keep listening", "Cancel voice recording", "Send voice recording"]);
     expect(card()).toHaveAttribute("data-input-actions");
-    expect(card()).not.toHaveAttribute("data-tone", "destructive");
+    expect(card()).not.toHaveAttribute("data-tone", "active");
     expect(within(card()).getByRole("status")).toHaveTextContent("Renamed destination. Announcing thread…");
     fireEvent.click(cancel);
     await waitFor(() => expect(voice.fake.plugin.stopCurrentInteraction).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "announcement" }));
@@ -1983,7 +2146,9 @@ describe("voice controls card lifecycle", () => {
     // A pending retarget does not open a second picker.
     fireEvent.click(chip);
     expect(screen.queryByRole("list", { name: "Threads" })).toBeNull();
+    expect(card()).toHaveAttribute("data-voice-thread-matches-route");
     await act(async () => { settle({ ...listening({ recognitionThreadId: "untitled" }), stateRevision: 2 }); });
+    expect(card()).not.toHaveAttribute("data-voice-thread-matches-route");
     expect(lines()).toEqual(["Untitled thread", "Listening"]);
     expect(screen.getByRole("button", { name: "Change recording thread: Untitled thread" })).toBe(chip);
     expect(within(card()).getByRole("status")).toHaveTextContent(/^Untitled thread\. Listening$/u);

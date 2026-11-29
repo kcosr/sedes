@@ -6490,8 +6490,12 @@ textarea:disabled {
 :is(.markdown, .turn-summary-text) [data-assistant-question-text] {
   color: var(--chat-question);
   text-decoration: underline dotted;
-  /* Keep the underline inside the text paint bounds when the reply fades out. */
-  text-underline-offset: 0;
+  text-underline-offset: 0.2em;
+}
+
+/* Refresh the whole question's painted area when switching reply views. */
+:is(.markdown, .turn-summary-text):has([data-assistant-question-text]) {
+  isolation: isolate;
 }
 
 [data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-text] {

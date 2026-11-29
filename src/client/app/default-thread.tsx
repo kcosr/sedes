@@ -4,6 +4,7 @@ import type { NativeVoiceStore } from "../voice/NativeVoiceStore.js";
 import { nativeThreadTitle } from "../voice/native-voice-plugin.js";
 import { connectionScopeKey, type ConnectionScope } from "./connection-scope.js";
 import { ApiError } from "../api/ApiClient.js";
+import { findLoadedThread } from "../automation/loaded-threads.js";
 import { useApplicationStore, type ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 
 export function defaultThreadStorageKey(scope: ConnectionScope): string {
@@ -24,21 +25,20 @@ const Context = createContext<DefaultThreadControls | null>(null);
 const ScopeContext = createContext("");
 export const useDefaultThread = () => useContext(Context);
 
-/** Resolve a saved ID outside the bounded bootstrap without attaching its backend. */
-export function DefaultThreadResolutionProvider({ store, children }: { store: ApplicationClientStore; children: ReactNode }) {
-  const selection = useDefaultThread();
+/** Read one missing inventory summary on this authenticated connection without attaching its backend. */
+export function useMissingThreadSummary(
+  store: ApplicationClientStore | undefined, threadId: string | null | undefined, canRead: boolean,
+  loaded?: NormalizedApplicationThreadSummary,
+) {
   const scopeKey = useContext(ScopeContext);
-  const application = useApplicationStore(store);
-  const threadId = selection?.threadId;
-  const inventoryThread = application.snapshot?.threads.find(thread => thread.id === threadId);
-  const hasInventoryThread = inventoryThread !== undefined;
   const [refresh, setRefresh] = useState(0);
   const [resolution, setResolution] = useState<{
     store: ApplicationClientStore; scopeKey: string; id: string;
-    thread?: NormalizedApplicationThreadSummary; pending: boolean; error?: string;
+    // A definitive denial suppresses any older descendant-page copy, including during retries.
+    thread?: NormalizedApplicationThreadSummary | null; pending: boolean; error?: "unavailable" | "refresh";
   }>();
   useEffect(() => {
-    if (!threadId) return;
+    if (!store || !threadId || !canRead) return;
     const refresh = () => { if (document.visibilityState !== "hidden") setRefresh(value => value + 1); };
     const unsubscribe = store.normalized.subscribeThreadSummaryChanges(changed => {
       if (changed === undefined || changed === threadId) setRefresh(value => value + 1);
@@ -52,13 +52,13 @@ export function DefaultThreadResolutionProvider({ store, children }: { store: Ap
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [store, scopeKey, threadId]);
+  }, [store, scopeKey, threadId, canRead]);
   useEffect(() => {
-    if (!threadId || hasInventoryThread) {
+    if (!store || !threadId) {
       setResolution(undefined);
       return;
     }
-    if (application.status !== "ready" || !application.authoritative || application.connection !== "connected") return;
+    if (!canRead) return;
     const controller = new AbortController();
     const matches = (current: typeof resolution) => current?.store === store && current.scopeKey === scopeKey && current.id === threadId;
     setResolution(current => ({ store, scopeKey, id: threadId, thread: matches(current) ? current!.thread : undefined, pending: true }));
@@ -68,19 +68,38 @@ export function DefaultThreadResolutionProvider({ store, children }: { store: Ap
       if (controller.signal.aborted) return;
       const inaccessible = error instanceof ApiError && [401, 403, 404].includes(error.status);
       setResolution(current => ({ store, scopeKey, id: threadId,
-        thread: !inaccessible && matches(current) ? current!.thread : undefined,
+        thread: inaccessible ? null : matches(current) ? current!.thread : undefined,
         pending: false,
-        error: inaccessible ? "The default thread is unavailable." : "Could not refresh the default thread.",
+        error: inaccessible ? "unavailable" : "refresh",
       }));
     });
     return () => controller.abort();
-  }, [store, scopeKey, threadId, hasInventoryThread, application.status, application.authoritative, application.connection, refresh]);
+  }, [store, scopeKey, threadId, canRead, refresh]);
+  const current = resolution && resolution.store === store && resolution.scopeKey === scopeKey && resolution.id === threadId ? resolution : undefined;
+  return {
+    thread: current?.thread === null ? undefined : current?.thread ?? loaded,
+    pending: Boolean(threadId && (!current || current.pending)),
+    error: current?.error,
+  };
+}
+
+/** Resolve a saved ID outside the bounded bootstrap without attaching its backend. */
+export function DefaultThreadResolutionProvider({ store, children }: { store: ApplicationClientStore; children: ReactNode }) {
+  const selection = useDefaultThread();
+  const application = useApplicationStore(store);
+  const threadId = selection?.threadId;
+  const inventoryThread = application.snapshot?.threads.find(thread => thread.id === threadId);
+  const missingId = inventoryThread ? undefined : threadId;
+  const loaded = missingId ? findLoadedThread(application, missingId) : undefined;
+  const current = useMissingThreadSummary(store, missingId,
+    application.status === "ready" && application.authoritative && application.connection === "connected", loaded);
   if (!selection) return children;
-  const current = resolution?.store === store && resolution.scopeKey === scopeKey && resolution.id === threadId ? resolution : undefined;
+  const error = current.error === "unavailable" ? "The default thread is unavailable."
+    : current.error === "refresh" ? "Could not refresh the default thread." : null;
   return <Context.Provider value={{ ...selection,
-    thread: inventoryThread ?? current?.thread,
-    resolving: Boolean(threadId && !inventoryThread && (!current || current.pending)),
-    error: selection.error ?? current?.error ?? null,
+    thread: inventoryThread ?? current.thread,
+    resolving: current.pending,
+    error: selection.error ?? error,
   }}>{children}</Context.Provider>;
 }
 

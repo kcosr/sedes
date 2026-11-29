@@ -410,9 +410,11 @@ An unavailable visible destination opens the
 chooser rather than redirecting to the default thread.
 Recording can target a running thread. While
 voice is listening, the target picker on the voice card changes the target before
-finishing starts. Pickers list the visible thread first as **This thread**;
-when choosing a default, the saved thread comes first as **Current default
-thread**. Ordinary navigation does not change an active target. **Only play
+finishing starts. The voice destination picker puts the saved default first,
+then the viewed thread if distinct, followed by other available threads in
+descending order of last activity. Its checkmark identifies the recording
+destination. When choosing a default in Settings, the saved thread comes first
+as **Current default thread**. Ordinary navigation does not change an active target. **Only play
 from default thread** filters automatic playback and listening. This
 preference follows the device, but each connection needs its own default thread.
 Until one is selected, the idle card says **Default thread needed** and
@@ -554,9 +556,13 @@ left of Keep listening when available. Idle shows **Target this thread** beside
 the infinity or microphone Start button when its destination differs from the
 viewed thread. It uses the same target icon and hides
 unavailable target and Stop actions so the text can use their space.
-Record/Send stays at the right edge,
-and microphone preparation shows progress there. The outline is blue while
-speaking and red while recording.
+Record/Send stays at the right edge, and microphone preparation shows progress
+there. During **Speaking**, the Android voice bar uses the thread of the item
+currently playing. During **Listening**, it uses the confirmed recording
+destination. The outline, status icon and label are blue when that chat is
+visible and the sidebar is closed. They are red elsewhere, including playback
+without a thread. New arrivals in the queue affect the color only when they
+start playing.
 
 While **Listening** on a different thread, the target icon offers **Target this
 thread** when the viewed thread can accept a recording. It moves the entire

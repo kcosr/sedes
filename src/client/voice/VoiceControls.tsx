@@ -7,6 +7,11 @@ import { useNativeVoice, useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
+import { isAndroidClient } from "../app/client-platform.js";
+import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
+import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
+import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
+import { voiceDestinationChoices } from "./voice-destination-choices.js";
 import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
@@ -16,7 +21,7 @@ import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import "./voice.css";
 
 /** Card text: parts joined by dots, a named thread, or a muted placeholder. */
-type Tone = "info" | "destructive" | "warning";
+type Tone = "info" | "active" | "warning";
 type Part = string | { phase: string; tone?: Tone } | { alert: string; tone?: Tone } | { optional: string } | { reconnecting: true };
 type Line = { parts: Part[] } | { thread: string; reconnecting?: boolean } | { empty: string } | { saved: { label: string; thread: string } };
 
@@ -24,6 +29,9 @@ export const VOICE_TARGET_PICKER_ID = "voice-recording-target-picker";
 
 interface VoiceControlsProps {
   threads: readonly NormalizedApplicationThreadSummary[];
+  applicationStore?: ApplicationClientStore;
+  locations?: ReadonlyMap<string, ThreadReferenceLocation>;
+  backgroundWorkCurrent?: boolean;
   /** Available when the mobile thread drawer covers the current view. */
   closeDrawer?: () => void;
 }
@@ -32,13 +40,14 @@ export function VoiceControls(props: VoiceControlsProps) {
   const store = useNativeVoice();
   return store ? <NativeVoiceControls store={store} {...props} /> : null;
 }
-function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps & { store: NativeVoiceStore }) {
+function NativeVoiceControls({ store, threads: inventory, applicationStore, locations, backgroundWorkCurrent, closeDrawer }: VoiceControlsProps & { store: NativeVoiceStore }) {
   const state = useVoiceState(store);
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
   const [showWhenOff] = useShowVoiceBarWhenOff();
   const [picker, setPicker] = useState<"start" | "retarget" | "next" | null>(null);
-  const pickerAnchor = useRef<HTMLButtonElement>(null);
+  const pickerAnchor = useRef<HTMLDivElement>(null);
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
   const pickerRecording = useRef<NativeRecordingCommandContext | null>(null);
   const pickerGeneration = useRef<number | null>(null);
   const lastActionPress = useRef<{ kind: "next" | "target" | "stop" | "retarget"; bounds: DOMRect; at: number } | null>(null);
@@ -66,6 +75,11 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
   const closeDiscard = useCallback(() => setDiscarding(null), []);
   const statusId = useId();
   const threadId = route.name === "thread" ? route.threadId : null;
+  const android = isAndroidClient();
+  const threads = useVoiceDestinationThreads(inventory, {
+    applicationStore: android && state.native && state.native.settings.audioMode !== "off" ? applicationStore : undefined,
+    authoritative: backgroundWorkCurrent, viewedId: threadId, nextId: state.native?.nextRecordingTarget?.threadId,
+  });
   const composerAvailable = useSyncExternalStore(store.subscribeSubmissionComposers, () => store.hasSubmissionComposer(threadId));
   const viewedThread = threads.find(thread => thread.id === threadId);
   const composerMode = useSyncExternalStore(store.subscribeSubmissionComposers, () =>
@@ -123,8 +137,12 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
   const missingRecovery = phase === "recordingRecovery" && saved === null;
   const needsStorageRetry = native.readiness === "storageUnavailable";
   const failed = phase === "error" || missingRecovery;
-  const speaking = phase === "synthesizing" || phase === "speaking" || phase === "waiting_for_reply_text";
+  const playing = phase === "speaking";
+  const speaking = phase === "synthesizing" || playing || phase === "waiting_for_reply_text";
   const recording = phase === "listening";
+  const phaseTone = recording || (android && playing) ? "active" : playing ? "info" : undefined;
+  const activeVoiceThreadId = recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
+  const voiceThreadMatchesRoute = android && documentVisible && threadId !== null && activeVoiceThreadId === threadId;
   const capture = active?.recording;
   const recordingTools = recording && capture != null;
   const retargets = !off && native.actions.canRetarget && capture != null;
@@ -154,7 +172,7 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
   const message = actionMessage ?? (failed ? latest?.message ?? (missingRecovery && !needsStorageRetry ? "Voice storage needs attention. Open voice settings to retry." : cardReadiness(native.readiness)) : undefined);
   const kind = speaking && active?.eventKind ? eventLabels.get(active.eventKind) : undefined;
   const phaseWord: Part = actionMessage && !recording ? { alert: actionMessage, tone: "warning" }
-    : { phase: phaseLabel(phase), tone: recording ? "destructive" : phase === "speaking" ? "info" : undefined };
+    : { phase: phaseLabel(phase), tone: phaseTone };
   let tile: ReactNode, tone: string | undefined, line1: Line, line2: Line;
   const errorLook = (!off || needsStorageRetry || state.uncertainInputWarning !== undefined) && (failed || (!busy && message !== undefined));
   // The card's thread: the idle start target, the spoken notice's thread, or the recording target; Off and an error have none.
@@ -186,10 +204,10 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
         : ["Ready", settings.audioMode === "input" ? "Input" : "Speak", `Auto-listen ${settings.autoListen ? "on" : "off"}`];
       if (native.ready && filterWarning) tone = "warning";
     } else {
-      tile = phase === "speaking" ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
+      tile = playing ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
         : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" /><span className="voice-card-rec" aria-hidden="true" /></>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
-      tone = phase === "speaking" ? "info" : recording ? "destructive" : undefined;
+      tone = phaseTone;
       const queued = speaking && native.queue.count > 0 ? `${native.queue.count} queued` : undefined;
       // A failed action takes the phase word's place. Beside a thread's phase and queue count, the kind gives way first on a narrow card.
       // Thread-less speech puts the phase on its own line, so its kind stays visible with the queue on line 2.
@@ -230,7 +248,7 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
       event.clientX >= previous.bounds.left && event.clientX <= previous.bounds.right &&
       event.clientY >= previous.bounds.top && event.clientY <= previous.bounds.bottom;
   };
-  const targetControl = targetPicker ? <button ref={pickerAnchor} type="button" className="voice-card-target" aria-haspopup="dialog" aria-expanded={picker !== null} aria-controls={picker ? VOICE_TARGET_PICKER_ID : undefined}
+  const targetControl = targetPicker ? <button ref={pickerTrigger} type="button" className="voice-card-target" aria-haspopup="dialog" aria-expanded={picker !== null} aria-controls={picker ? VOICE_TARGET_PICKER_ID : undefined}
     aria-label={cardTitle ? `${targetLabel}: ${cardTitle}` : targetLabel} aria-disabled={state.pending || undefined} onClick={event => {
       if (state.pending || repeatsLastAction(event)) return;
       pickerRecording.current = targetPicker === "retarget" && capture
@@ -247,7 +265,8 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
   </span>;
   return <>
     {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
-      <div className="voice-card" role="group" aria-label="Voice controls" data-tone={recording ? "destructive" : phase === "speaking" ? "info" : undefined}
+      <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
+        data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}
@@ -367,11 +386,18 @@ function NativeVoiceControls({ store, threads, closeDrawer }: VoiceControlsProps
         {inputActions && keepBlocked ? <span id={`${statusId}-keep-blocked`} className="sr-only">{keepBlocked}</span> : null}
       </div>
     </div> : null}
-    <ThreadPicker threads={threads} open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
-      presentation="popover" contentId={VOICE_TARGET_PICKER_ID} anchorRef={pickerAnchor} title="Choose target thread"
+    <ThreadPicker open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
+      presentation="popover" contentId={VOICE_TARGET_PICKER_ID} anchorRef={android ? pickerAnchor : pickerTrigger} triggerRef={pickerTrigger} title="Choose target thread"
+      {...(android ? {
+        choicesForSearch: (search: string) => voiceDestinationChoices(threads, {
+          search, defaultThreadId: settings.voiceThreadId, viewedThreadId: threadId,
+          catalog: applicationStore?.getSnapshot().snapshot, locations,
+        }),
+        locations, backgroundWorkCurrent,
+      } : { threads, pinned: { threadId, label: "This thread" } })}
       selectedThreadId={picker === "retarget" ? targetId : startTarget?.threadId}
-      description={picker === "start" ? "Choose a thread and start recording." : "Recognized text will be sent to the thread you select."}
-      pinned={{ threadId, label: "This thread" }} onSelect={thread => {
+      description={picker === "start" ? "Choose a thread and start recording." : android ? undefined : "Recognized text will be sent to the thread you select."}
+      onSelect={thread => {
         const target = { threadId: thread.id, threadTitle: nativeThreadTitle(thread.title.text) ?? undefined };
         const expectedConnectionGeneration = pickerGeneration.current;
         if (expectedConnectionGeneration === null) return;

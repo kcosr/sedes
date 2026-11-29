@@ -208,10 +208,11 @@ User-facing changes are collected here before release. See the
   ([#144](https://github.com/kcosr/sedes/pull/144), [#168](https://github.com/kcosr/sedes/pull/168), [#172](https://github.com/kcosr/sedes/pull/172))
 
 - Enable **Highlight questions in agent replies** under **Settings > Appearance
-  > Chat formatting** to show completed questions in red with an underline.
+  > Chat formatting** to show questions in completed replies and turn summaries
+  in red, with a dotted underline below the letters.
   Select a question to open the editor with a red quote border. See
   [Appearance settings](docs/user/settings.md#appearance).
-  ([#142](https://github.com/kcosr/sedes/pull/142))
+  ([#142](https://github.com/kcosr/sedes/pull/142), [#188](https://github.com/kcosr/sedes/pull/188))
 
 - A **Chat width** icon beside **Find in thread** opens a slider for the
   transcript up to the available panel width. Reasoning and background work
@@ -369,6 +370,14 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Changed
+
+- The Android voice picker uses the composer’s compact thread rows. It lists
+  the saved default first, the viewed thread next if distinct, and other
+  available threads by most recent activity. The Android voice bar is blue
+  when you’re viewing the chat you’re recording into or hearing from and red
+  elsewhere. The color follows playback as the queue advances.
+  See [voice controls](docs/operator/clients/voice.md#targeting-and-controls).
+  ([#188](https://github.com/kcosr/sedes/pull/188))
 
 - Published turn summaries arrive with the open thread and recover on reconnect. Earlier summaries load together and can be reused when returning to a thread. Opening a thread in Summary view displays a confirmed cached summary immediately or reserves its place while it loads. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary). ([#184](https://github.com/kcosr/sedes/pull/184))
 
