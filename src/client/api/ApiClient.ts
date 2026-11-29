@@ -2,7 +2,7 @@ import {
   threadPlaybackOverridesSchema, setThreadPlaybackOverrideSchema, resetThreadPlaybackOverridesSchema,
   type ThreadPlaybackOverride, type ThreadPlaybackOverrides,
 } from "../../shared/protocol/thread-playback.js";
-import { listTurnSummariesRequestSchema, listTurnSummariesResultSchema, turnSummaryTextSchema } from "../../shared/protocol/turn-summaries.js";
+import { readTurnSummaryBodiesRequestSchema, readTurnSummaryBodiesResultSchema, type ReadTurnSummaryBodiesRequest } from "../../shared/protocol/turn-summaries.js";
 import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../../shared/protocol/thread-notifications.js";
 import { threadDeliveryPreferenceSchema } from "../../shared/protocol/conversation.js";
 import {
@@ -1129,15 +1129,17 @@ export class ApiClient {
     return this.#request(`/api/environment-variables/preview?${parameters}`, { signal }, environmentVariablesPreviewResultSchema);
   }
 
-  getTurnSummaries(threadId: string, turnIds: readonly string[], signal?: AbortSignal) {
-    const body = listTurnSummariesRequestSchema.parse({ turnIds });
-    return this.#mutation(`/api/threads/${encodeURIComponent(threadId)}/turn-summaries/query`, listTurnSummariesResultSchema,
-      { method: "POST", body: JSON.stringify(body), signal });
-  }
-
-  getTurnSummaryText(threadId: string, turnId: string, signal?: AbortSignal) {
-    return this.#request(`/api/threads/${encodeURIComponent(threadId)}/turn-summaries/${encodeURIComponent(turnId)}`,
-      { signal }, turnSummaryTextSchema);
+  async readTurnSummaryBodies(threadId: string, turns: ReadTurnSummaryBodiesRequest["turns"], signal: AbortSignal) {
+    const body = readTurnSummaryBodiesRequestSchema.parse({ turns });
+    const response = await this.#mutation(
+      `/api/threads/${encodeURIComponent(threadId)}/turn-summaries/bodies`, readTurnSummaryBodiesResultSchema,
+      { method: "POST", body: JSON.stringify(body), signal },
+    );
+    if (response.results.length !== turns.length || response.results.some((row, index) =>
+      row.turnId !== turns[index]!.turnId || row.revision !== turns[index]!.revision)) {
+      throw new Error("The summary response did not match the requested turns and revisions.");
+    }
+    return response;
   }
 
   notifyTurn(threadId: string, turnId: string, expectedRecipientThreadId: string, mutationId: string) {

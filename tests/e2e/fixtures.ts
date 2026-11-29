@@ -68,12 +68,9 @@ export const test = base.extend<{
               // navigating away from its view deliberately cancels the read.
               (request.method() === "POST" &&
                 /^\/api\/threads\/[^/]+\/usage\/turn-availability$/u.test(new URL(request.url()).pathname)) ||
-              // Leaving the transcript cancels its visible-turn summary lookup.
-              // Toggling versions or observing a new revision cancels the exact-text read.
+              // Loss of authority or leaving the thread can cancel a batched body read.
               (request.method() === "POST" &&
-                /^\/api\/threads\/[^/]+\/turn-summaries\/query$/u.test(new URL(request.url()).pathname)) ||
-              (request.method() === "GET" &&
-                /^\/api\/threads\/[^/]+\/turn-summaries\/[^/]+$/u.test(new URL(request.url()).pathname)) ||
+                /^\/api\/threads\/[^/]+\/turn-summaries\/bodies$/u.test(new URL(request.url()).pathname)) ||
               // Each query or scope change cancels the superseded mention search.
               (request.method() === "GET" &&
                 /^\/api\/threads\/[^/]+\/mention-candidates$/u.test(new URL(request.url()).pathname)) ||

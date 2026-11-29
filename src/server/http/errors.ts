@@ -115,7 +115,7 @@ function projectApiErrorAt(
         ? 404
         : error.code === "workspace_missing"
           ? 404
-          : error.code === "attachment_quota_exceeded"
+          : error.code === "attachment_quota_exceeded" || error.code === "thread_payload_too_large"
             ? 413
             : error.code === "workspace_file_download_too_large"
               ? 413

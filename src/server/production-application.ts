@@ -1,6 +1,6 @@
 import { notificationTurnPolicy } from "./db/repositories/notification-turn-policy.js";
 import { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
-import { TurnSummaryService } from "./domain/turn-summary-service.js";
+import { createThreadTurnSummaries } from "./events/thread-turn-summary-delivery.js";
 import { TurnSummaryRepository } from "./db/repositories/turn-summary-repository.js";
 import { recoverParkedTurns, type ParkedTurnRetry } from "./conversations/parked-turn-recovery.js";
 import { storedFileRootBinding } from "./db/repositories/workspace-file-root-authority.js";
@@ -1481,7 +1481,7 @@ export async function startProductionApplication(
       actionPersistence,
       attachmentDelivery,
     });
-    const turnSummaries = new TurnSummaryService(new TurnSummaryRepository(database, inventoryRepository), {
+    const turnSummaries = createThreadTurnSummaries(new TurnSummaryRepository(database, inventoryRepository), threadHubs, threads, {
       async source(eventScope, threadId, turnId) {
         inventoryRepository.getInventory(eventScope, threadId);
         if (!runtimes) throw new DomainError("runtime_unavailable", "Turn history is unavailable.");
@@ -1494,10 +1494,6 @@ export async function startProductionApplication(
           throw new DomainError("not_found", "Summary publication is disabled for this agent.");
         }
       },
-      onChanged(eventScope, threadId, summary) {
-        const hub = threadHubs.thread(eventScope, threadId);
-        if (hub.projectionGeneration) hub.publish({type: "turn_summary_changed", generation: hub.projectionGeneration, summary});
-      },
       canDeliverOriginalReading: notifications.canDeliverOriginalReading.bind(notifications),
       dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
       summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
@@ -1505,8 +1501,7 @@ export async function startProductionApplication(
       onLiveSummary: (eventScope, summary) => notificationLifecycle.summaryPublished(eventScope, summary),
       onError: reportBackgroundError("Turn summary publication"),
     });
-    const observeSummaryProjection = turnSummaries.observeProjection.bind(turnSummaries);
-    const history = new ThreadHistoryService({ usage, inventory: threadInventory, observeProjection: observeSummaryProjection });
+    const history = new ThreadHistoryService({ usage, inventory: threadInventory, turnSummaries: threadHubs.projectTurnSummaries.bind(threadHubs) });
     threads.bindHistory(history);
     const agentToolApplication = new DatabaseAgentToolApplicationReader(
       database,
@@ -1554,7 +1549,7 @@ export async function startProductionApplication(
       isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       actors,
       targets: actorTargets,
-      bridge: new ConversationEventBridge(new ThreadEventPresentation(threads), (scope, threadId, turns) => usage.registerVisibleTurns(scope, threadId, turns), observeSummaryProjection),
+      bridge: new ConversationEventBridge(new ThreadEventPresentation(threads), (scope, threadId, turns) => usage.registerVisibleTurns(scope, threadId, turns)),
       interactions,
       hubs: threadHubs,
       retentionMilliseconds: config.conversationRetentionMilliseconds,

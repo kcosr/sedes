@@ -1680,6 +1680,7 @@ describe("ApiClient normalized contract", () => {
                 },
               },
             },
+            summariesByTurnId: {},
             forksByTurnId: {
               "turn-old": {
                 sourceTurnId: "turn-old",

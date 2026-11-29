@@ -200,11 +200,16 @@ export function projectedThreadForkSourceCapability(input: {
   };
 }
 
+/** Summary metadata is joined at the scoped hub after all actor events are staged. */
+export type ActorThreadEvent =
+  | Exclude<NormalizedThreadEvent, { readonly type: "turn_upsert" }>
+  | Omit<Extract<NormalizedThreadEvent, { readonly type: "turn_upsert" }>, "summary">;
+
 export type ProjectedThreadEvent =
   | Exclude<NormalizedThreadEvent, { readonly type: "turn_upsert" }>
   | Omit<
       Extract<NormalizedThreadEvent, { readonly type: "turn_upsert" }>,
-      "fork"
+      "fork" | "summary"
     >;
 
 export type ProjectionApplication =
@@ -748,6 +753,7 @@ export class ConversationProjector {
     }
 
     const basePage = historyPageSchema.parse({
+      summariesByTurnId: {},
       orderedTurnIds,
       turnsById: Object.fromEntries(
         boundedPage.orderedBackendTurnIds.map((backendTurnId) => {

@@ -27,6 +27,7 @@ function snapshot(): NormalizedThreadSnapshot {
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {
       "turn-1": {
         sourceTurnId: "turn-1",
@@ -263,6 +264,30 @@ function queuedInput(
 }
 
 describe("NormalizedThreadStore", () => {
+  it("folds summary descriptors without text, counts sparse bytes exactly and admits a prior off-window publication on turn upsert", () => {
+    const store = new NormalizedThreadStore();
+    const initial = snapshot();
+    const generation = "summaries";
+    const available = { available: true, revision: 1, origin: "automatic" } as const;
+    const cleared = { available: false, revision: 2, origin: "manual" } as const;
+    const check = (seq: number, event: ThreadEventEnvelope["event"]) => {
+      expect(store.apply(envelope(seq, event))).toEqual({ kind: "applied" });
+      expect(store.snapshotSerializedBytes).toBe(serializedUtf8Bytes(store.state.snapshot));
+    };
+    check(0, { type: "snapshot", generation, snapshot: initial });
+    check(1, { type: "turn_summary_changed", generation, summary: { ...available, turnId: "turn-1", text: "live" } });
+    expect(store.state.snapshot!.summariesByTurnId).toEqual({ "turn-1": available });
+    const id = 'old-"turn"';
+    check(2, { type: "turn_summary_changed", generation, summary: { ...available, turnId: id, text: "off window" } });
+    expect(store.state.snapshot!.summariesByTurnId[id]).toBeUndefined();
+    check(3, { type: "turn_upsert", generation, turn: { ...initial.turnsById["turn-1"]!, id },
+      fork: { ...initial.forksByTurnId["turn-1"]!, sourceTurnId: id }, summary: available });
+    check(4, { type: "turn_summary_changed", generation, summary: { ...cleared, turnId: "turn-1" } });
+    expect(store.state.snapshot!.summariesByTurnId).toEqual({ "turn-1": cleared, [id]: available });
+    expect(store.apply(envelope(5, { type:"turn_summary_changed", generation,
+      summary:{...available,turnId:"turn-1",text:"stale"} }))).toMatchObject({kind:"resnapshot_required"});
+  });
+
   it("validates page ordering and keeps fork authority independent of presentation revisions", () => {
     const initial = snapshot();
     const page: ConversationItem = { id: "page-one", turnId: "turn-1", kind: "page", revision: 0, status: "completed", page: {
@@ -274,14 +299,14 @@ describe("NormalizedThreadStore", () => {
     const store = new NormalizedThreadStore();
     store.apply(envelope(0, { type: "snapshot", generation: "pages", snapshot: initial }));
     expect(store.apply(envelope(1, { type: "item_upsert", generation: "pages", item: page }))).toEqual({ kind: "applied" });
-    expect(store.apply(envelope(2, { type: "turn_upsert", generation: "pages", turn, fork }))).toEqual({ kind: "applied" });
+    expect(store.apply(envelope(2, { type: "turn_upsert", summary: null, generation: "pages", turn, fork }))).toEqual({ kind: "applied" });
     expect(store.apply(envelope(3, { type: "fork_source_state_changed", generation: "pages", forkSource: initial.forkSource }))).toEqual({ kind: "applied" });
     expect(store.state.snapshot?.forksByTurnId["turn-1"]?.expectedTurnRevision).toBe(0);
-    expect(store.apply(envelope(4, { type: "turn_upsert", generation: "pages", turn: { ...turn, revision: 2 },
+    expect(store.apply(envelope(4, { type: "turn_upsert", summary: null, generation: "pages", turn: { ...turn, revision: 2 },
       fork: { ...fork, expectedTurnRevision: 2 } }))).toEqual({ kind: "resnapshot_required", reason: "turn_fork_revision_invalid" });
     const outOfOrder = new NormalizedThreadStore();
     outOfOrder.apply(envelope(0, { type: "snapshot", generation: "pages", snapshot: initial }));
-    expect(outOfOrder.apply(envelope(1, { type: "turn_upsert", generation: "pages", turn, fork })))
+    expect(outOfOrder.apply(envelope(1, { type: "turn_upsert", summary: null, generation: "pages", turn, fork })))
       .toEqual({ kind: "resnapshot_required", reason: "turn_item_reference_invalid" });
   });
 
@@ -431,7 +456,7 @@ describe("NormalizedThreadStore", () => {
       type: "history_prepend",
       generation: "projection-1",
       page: {
-        orderedTurnIds: [], turnsById: {}, itemsById: {}, forksByTurnId: {},
+        orderedTurnIds: [], turnsById: {}, itemsById: {}, summariesByTurnId: {}, forksByTurnId: {},
         forkSource: replacement.forkSource,
       },
     }))).toEqual({ kind: "ignored" });
@@ -997,6 +1022,7 @@ describe("NormalizedThreadStore", () => {
       store.apply(
         envelope(6, {
           type: "turn_upsert",
+          summary: null,
           generation: "projection-1",
           turn: {
             ...snapshot().turnsById["turn-1"]!,
@@ -1047,6 +1073,7 @@ describe("NormalizedThreadStore", () => {
           store.apply(
             envelope(index + 1, {
               type: "turn_upsert",
+              summary: null,
               generation: "projection-1",
               turn: {
                 id,
@@ -1099,6 +1126,7 @@ describe("NormalizedThreadStore", () => {
       store.apply(
         envelope(1, {
           type: "turn_upsert",
+          summary: null,
           generation: "projection-1",
           turn: { ...initial.turnsById["turn-1"]!, revision: 10 },
           fork: {
@@ -1151,6 +1179,7 @@ describe("NormalizedThreadStore", () => {
       },
       {
         type: "turn_upsert" as const,
+        summary: null,
         generation: "projection-1",
         turn: {
           ...snapshot().turnsById["turn-1"]!,
@@ -1173,6 +1202,7 @@ describe("NormalizedThreadStore", () => {
       },
       {
         type: "turn_upsert" as const,
+        summary: null,
         generation: "projection-1",
         turn: {
           ...snapshot().turnsById["turn-1"]!,
@@ -1237,6 +1267,7 @@ describe("NormalizedThreadStore", () => {
                 },
               },
             },
+            summariesByTurnId: {},
             forksByTurnId: {
               "older-turn": {
                 sourceTurnId: "older-turn",
@@ -1365,7 +1396,7 @@ describe("NormalizedThreadStore", () => {
     expect(store.state.snapshot?.itemsById).toEqual({});
   });
 
-  it("counts history additions without reserializing retained message text", () => {
+  it("counts history additions without reserializing retained message text or summary descriptors", () => {
     const store = new NormalizedThreadStore();
     const initial = snapshot();
     const retained = {
@@ -1374,12 +1405,14 @@ describe("NormalizedThreadStore", () => {
       markdown: { text: "retained text ".repeat(160_000) },
     };
     initial.itemsById = { retained };
+    initial.summariesByTurnId = { "turn-1": { revision: 1, available: true, origin: "manual" } };
     initial.turnsById = { "turn-1": { ...initial.turnsById["turn-1"]!, orderedItemIds: [retained.id] } };
     store.apply(envelope(0, { type: "snapshot", generation: "projection-1", snapshot: initial }));
     const stringify = vi.spyOn(JSON, "stringify");
     try {
       expect(store.apply(envelope(1, { type: "history_prepend", generation: "projection-1", page: {
         orderedTurnIds: ["older"], forkSource: initial.forkSource,
+        summariesByTurnId: { older: { revision: 2, available: false, origin: "automatic" } },
         forksByTurnId: { older: { sourceTurnId: "older", expectedTurnRevision: 0, available: false,
           unavailableReason: { text: "Unavailable" } } },
         turnsById: { older: { id: "older", revision: 0, status: "completed", orderedItemIds: ["older-item"] } },
@@ -1389,6 +1422,8 @@ describe("NormalizedThreadStore", () => {
       const serializedCharacters = stringify.mock.results.reduce((sum, result) =>
         sum + (result.type === "return" && typeof result.value === "string" ? result.value.length : 0), 0);
       expect(serializedCharacters).toBeLessThan(20_000);
+      expect(stringify.mock.calls.some(([value]) =>
+        value?.summariesByTurnId?.["turn-1"] !== undefined)).toBe(false);
     } finally { stringify.mockRestore(); }
     expect(store.state.snapshot?.orderedTurnIds).toEqual(["older", "turn-1"]);
     expect(store.state.snapshot?.itemsById.retained).toEqual(retained);
@@ -2895,6 +2930,7 @@ describe("NormalizedThreadStore", () => {
       store.apply(
         envelope(11, {
           type: "turn_upsert",
+          summary: null,
           generation: "projection-1",
           turn: snapshot().turnsById["turn-1"]!,
           fork: snapshot().forksByTurnId["turn-1"]!,
@@ -2933,6 +2969,7 @@ describe("NormalizedThreadStore", () => {
       store.apply(
         envelope(2, {
           type: "turn_upsert",
+          summary: null,
           generation: "projection-1",
           turn: { ...initial.turnsById["turn-1"]!, revision: 1 },
           fork: {

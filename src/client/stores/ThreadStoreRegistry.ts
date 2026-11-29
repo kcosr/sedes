@@ -155,7 +155,7 @@ export class ThreadStoreRegistry {
       this.#armExpiration(threadId, entry);
       if (threadLoadDiagnosticsEnabled()) {
         recordThreadLoadCategoryDiagnostic("thread_store_cached", {
-          bytes: entry.store.snapshotSerializedBytes,
+          bytes: entry.store.retainedSerializedBytes,
           itemCount: itemCount(entry.store),
         });
       }
@@ -197,7 +197,7 @@ export class ThreadStoreRegistry {
       .filter(([, entry]) => entry.references === 0)
       .sort((left, right) => left[1].inactiveOrder - right[1].inactiveOrder);
     let bytes = inactive.reduce(
-      (total, [, entry]) => total + entry.store.snapshotSerializedBytes,
+      (total, [, entry]) => total + entry.store.retainedSerializedBytes,
       0,
     );
     while (
@@ -211,7 +211,7 @@ export class ThreadStoreRegistry {
         inactive.length + 1 > MAXIMUM_INACTIVE_THREAD_STORES
           ? "entry_limit"
           : "byte_limit";
-      bytes -= entry.store.snapshotSerializedBytes;
+      bytes -= entry.store.retainedSerializedBytes;
       this.#disposeEntry(threadId, entry, reason);
       this.#stores.delete(threadId);
     }
@@ -230,7 +230,7 @@ export class ThreadStoreRegistry {
     if (threadLoadDiagnosticsEnabled()) {
       recordThreadLoadCategoryDiagnostic("thread_store_evicted", {
         reason,
-        bytes: entry.store.snapshotSerializedBytes,
+        bytes: entry.store.retainedSerializedBytes,
         itemCount: itemCount(entry.store),
         durationMilliseconds:
           entry.references === 0

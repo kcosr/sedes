@@ -1821,6 +1821,8 @@ inherit the behavior.
 
 ## Normalize history and live events
 
+Turn-summary delivery uses the same normalized turn IDs across all backends. Supply complete source turns and items for the existing digest check. The application adds summary descriptors to browser snapshots, prepends, single-turn seeks and upserts. Materialize and reconcile at the publication boundary so a settled source edit clears its prior summary before a viewer can display the edited reply. After a turn enters the projection, streaming its in-progress text requires no summary reads or hashes. Native provider history, fork revision and provider protocols remain independent of the overlay revision.
+
 Provider-private history caches must retain their exact principal, backend,
 execution environment, workspace, and native-session scope. Suppressing an
 unchanged transcript must not suppress permission events, operation receipts,

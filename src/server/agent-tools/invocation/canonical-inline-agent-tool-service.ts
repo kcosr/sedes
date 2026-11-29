@@ -269,6 +269,7 @@ export function mapAgentToolDomainError(
     case "task_context_too_large":
     case "workspace_file_revision_conflict":
     case "workspace_file_download_too_large":
+    case "thread_payload_too_large":
     case "invalid_transition":
     case "steer_target_unavailable":
     case "attachment_quota_exceeded":

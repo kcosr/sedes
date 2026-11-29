@@ -160,6 +160,7 @@ function snapshot(): NormalizedThreadSnapshot {
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {
       "turn-1": {
         sourceTurnId: "turn-1",
@@ -439,6 +440,39 @@ function emitMaterializedSteer(
 }
 
 describe("ThreadClientStore normalized operations", () => {
+  it("shares a live summary with a visible Full row and replaces missed changes through a recovery checkpoint", async () => {
+    const transport = new FakeTransport();
+    const readTurnSummaryBodies = vi.fn();
+    const store = new ThreadClientStore("thread-1", { readTurnSummaryBodies } as unknown as ApiClient, transport);
+    await store.start();
+    const current = snapshot();
+    installSnapshot(transport, current);
+    const client = transport.thread!;
+    const id = "turn-1";
+    const visible = store.summaries.retainVisible(id);
+    const state = { revision: 1, available: true, origin: "automatic" } as const;
+    client.onEnvelope({eventId: `${hubId}.1`, projectionGeneration:"projection-1", event:{
+      type:"turn_summary_changed", generation:"projection-1", summary:{...state,turnId:id,text:"pushed"}
+    }});
+    client.onLive?.();
+    expect(store.summaries.isLive(id,1)).toBe(true);
+    await expect(store.summaries.readBody(id,1,new AbortController().signal)).resolves.toBe("pushed");
+    expect(readTurnSummaryBodies).not.toHaveBeenCalled();
+
+    const before = store.summaries.continuityEpoch;
+    client.onEnvelope({eventId:`${hubId}.2`,projectionGeneration:"projection-1",event:{
+      type:"snapshot",generation:"projection-1",snapshot:{ ...current, summariesByTurnId:{ [id]:state } }
+    }});
+    expect(store.summaries.continuityEpoch).toBe(before);
+    client.onCheckpoint?.({eventId:`${hubId}.10`,projectionGeneration:"projection-1",notices:[],
+      capabilityThreadRevision:current.thread.threadRevision,capabilityRunState:current.runState,
+      snapshot:{ ...current,summariesByTurnId:{[id]:{revision:2,available:false,origin:"manual"}} }});
+    expect(store.summaries.continuityEpoch).toBeGreaterThan(before);
+    expect(store.summaries.getDescriptor(id)).toMatchObject({revision:2,available:false});
+    expect(store.summaries.getBody(id,1)).toBeUndefined();
+    visible();
+  });
+
   it("reads the exact retained 256 KiB user text without changing client state or the composer", async () => {
     const readQueuedInput = vi.fn(async () => ({
       threadId: "thread-1", queuedInputId: "large-input", origin: "user", state: "failed",
@@ -765,6 +799,7 @@ describe("ThreadClientStore normalized operations", () => {
           orderedTurnIds: [],
           turnsById: {},
           forkSource: initial.forkSource,
+          summariesByTurnId: {},
           forksByTurnId: {},
           itemsById: {},
         },
@@ -869,6 +904,7 @@ describe("ThreadClientStore normalized operations", () => {
           },
         },
         forkSource: snapshot().forkSource,
+        summariesByTurnId: {},
         forksByTurnId: {
           "turn-old": {
             sourceTurnId: "turn-old",
@@ -4110,6 +4146,26 @@ describe("ThreadClientStore normalized operations", () => {
     await expect(first).resolves.toMatchObject({ status: "not_found" });
   });
 
+  it("starts a fresh seek when a target is reopened while the previous request is pending", async () => {
+    const requests: Array<(value: ThreadHistorySeekResult) => void> = [];
+    const seekHistoryTurn = vi.fn(() => new Promise<ThreadHistorySeekResult>(resolve => requests.push(resolve)));
+    const store = new ThreadClientStore("thread-1", { seekHistoryTurn } as unknown as ApiClient, new FakeTransport());
+    const release = store.summaries.retainSeek("turn-old");
+    const previous = store.seekHistoryTurn("turn-old");
+    release();
+    const releaseCurrent = store.summaries.retainSeek("turn-old");
+    const current = store.seekHistoryTurn("turn-old");
+    const result = { status: "not_found", targetTurnId: "turn-old" } as const;
+    requests[0]!(result);
+    await expect(previous).rejects.toThrow("thread projection changed");
+    expect(store.seekHistoryTurn("turn-old")).toBe(current);
+    requests[1]!(result);
+    await expect(current).resolves.toEqual(result);
+    expect(seekHistoryTurn).toHaveBeenCalledTimes(2);
+    releaseCurrent();
+    store.dispose();
+  });
+
   it("coalesces fork activation and replays the exact request after a transport error", async () => {
     let release!: (value: { status: "created"; childThreadId: string }) => void;
     const forkThread = vi
@@ -4997,6 +5053,7 @@ describe("ThreadClientStore normalized operations", () => {
               },
             },
           },
+          summariesByTurnId: {},
           forksByTurnId: {
             "turn-older": {
               sourceTurnId: "turn-older",
@@ -5079,6 +5136,7 @@ describe("ThreadClientStore normalized operations", () => {
               unavailableReason: { text: "Unavailable." },
             },
           },
+          summariesByTurnId: {},
           forksByTurnId: {},
           turnsById: {},
           itemsById: {},
@@ -5140,6 +5198,7 @@ describe("ThreadClientStore normalized operations", () => {
               unavailableReason: { text: "Unavailable." },
             },
           },
+          summariesByTurnId: {},
           forksByTurnId: {
             [turnId]: {
               sourceTurnId: turnId,
@@ -5218,6 +5277,7 @@ describe("ThreadClientStore normalized operations", () => {
               unavailableReason: { text: "Unavailable." },
             },
           },
+          summariesByTurnId: {},
           forksByTurnId: {
             "turn-older": {
               sourceTurnId: "turn-older",
@@ -6848,6 +6908,7 @@ describe("ThreadClientStore projected question resolution", () => {
           turnsById: { "older-turn": { id: "older-turn", revision: 0, status: "completed", orderedItemIds: [item.id] } },
           itemsById: { [item.id]: item },
           forkSource: older.forkSource,
+          summariesByTurnId: {},
           forksByTurnId: {
             "older-turn": { ...older.forksByTurnId["turn-1"]!, sourceTurnId: "older-turn" },
           },

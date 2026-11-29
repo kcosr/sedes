@@ -486,6 +486,25 @@ function createService(input?: {
 }
 
 describe("ThreadApplicationService", () => {
+  it("joins current descriptors to a direct snapshot only after its source is checked", async () => {
+    const current = createService({ runState: "idle" });
+    const capture = await current.capture();
+    if (capture.status !== "connected") throw new Error("expected actor capture");
+    const assertCurrentSummarySource = vi.fn();
+    current.capture.mockResolvedValue({ ...capture, assertCurrentSummarySource } as typeof capture);
+    const descriptor = { available: true as const, origin: "manual" as const, revision: 2 };
+    const read = vi.fn(() => ({ "turn-1": descriptor }));
+    current.service.bindTurnSummaryReader(read);
+    const snapshot = await current.service.snapshot(scope, "thread-1");
+    expect(snapshot.summariesByTurnId).toEqual({ "turn-1": descriptor });
+    expect(read).toHaveBeenCalledWith(scope, "thread-1", capture.state.timeline, ["turn-1"]);
+    expect(assertCurrentSummarySource.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0]!);
+
+    assertCurrentSummarySource.mockImplementationOnce(() => { throw new Error("superseded capture"); });
+    await expect(current.service.snapshot(scope, "thread-1")).rejects.toThrow("superseded capture");
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["idle", undefined, "Park", true],
     ["starting", undefined, "Park", false],
@@ -590,7 +609,7 @@ describe("ThreadApplicationService", () => {
     expect(retryPending).not.toHaveBeenCalled();
   });
 
-  it("fits pages only after including the complete application envelope", async () => {
+  it("fits optional pages and rejects mandatory data that leaves no room for summary descriptors", async () => {
     const state = { ...inventory(), stashes: Array.from({ length: 120 }, (_, index) => ({
       id: `padding-${index}`, text: "s".repeat(200_000), contextExcerpts: [], attachments: [], taskReferences: [],
       createdAt: "2026-10-11T00:00:00.000Z",
@@ -616,6 +635,17 @@ describe("ThreadApplicationService", () => {
     expect(result.itemsById[native.id]).toEqual(native);
     expect(result.turnsById["turn-1"]).toMatchObject({ revision: 0, orderedItemIds: [native.id] });
     expect(serializedUtf8Bytes(result)).toBe(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 100);
+
+    // The native window itself still fits. Its mandatory future descriptor does not.
+    const exact = { ...native, markdown: { text: native.markdown.text + "x".repeat(100) } };
+    current.capture.mockResolvedValue({
+      ...capture,
+      state: { ...capture.state, timeline: { ...capture.state.timeline, itemsById: { [exact.id]: exact } } },
+    });
+    await expect(current.service.snapshot(scope, "thread-1")).rejects.toMatchObject({
+      code: "thread_payload_too_large",
+      retryable: false,
+    });
   });
 
   it("reads saved agent-tool policy and location without consulting a bound provider", async () => {
@@ -2440,8 +2470,9 @@ describe("ActorBackedThreadApplicationConversationReader", () => {
     };
     const release = vi.fn();
     const captureSnapshotState = vi.fn(async () => state);
+    const assertCurrentSummarySource = vi.fn();
     const acquire = vi.fn(async () => ({
-      actor: { captureSnapshotState },
+      actor: { captureSnapshotState, assertCurrentSummarySource },
       release,
     }));
     const reader = new ActorBackedThreadApplicationConversationReader({
@@ -2449,11 +2480,17 @@ describe("ActorBackedThreadApplicationConversationReader", () => {
       targets: { resolve: async () => target },
     });
 
-    await expect(reader.capture(scope, "thread-1")).resolves.toEqual({
+    const captured = await reader.capture(scope, "thread-1");
+    expect(captured).toEqual({
       status: "connected",
       state,
+      assertCurrentSummarySource: expect.any(Function),
     });
     expect(release).toHaveBeenCalledOnce();
+    if (captured.status !== "connected") throw new Error("expected actor capture");
+    captured.assertCurrentSummarySource!();
+    expect(assertCurrentSummarySource).toHaveBeenCalledWith(state.timeline.generation, state.timeline, []);
+
   });
 
   it.each(["unavailable", "overloaded"] as const)("maps %s backend acquisition failures to disconnected state", async (category) => {

@@ -40,15 +40,20 @@ import { assertConversationRetentionMilliseconds } from "../conversations/conver
 import { ThreadEventHub } from "./thread-event-hub.js";
 import type { ThreadForceResetConversationRuntimeBlocker } from "../db/repositories/thread-force-reset-repository.js";
 import type { DismissRuntimeNoticeRequest } from "../../shared/protocol/api.js";
+import type { ScopedTurnSummaryProjection } from "../domain/turn-summary-service.js";
 
 function scopedKey(scope: RequestScope, applicationThreadId: string): string {
   return [scope.tenantId, scope.principalId, applicationThreadId].join("\0");
 }
 
+type ReadScopedTurnSummaries = (scope: RequestScope, threadId: string,
+  ...args: Parameters<ScopedTurnSummaryProjection>) => ReturnType<ScopedTurnSummaryProjection>;
+
 export class ScopedThreadEventHubRegistry {
   readonly #hubs = new Map<string, ThreadEventHub>();
   readonly #maximumRetainedHubs: number;
   readonly #owners = new Map<ThreadEventHub, number>();
+  #summaries?: ReadScopedTurnSummaries;
 
   constructor(maximumRetainedHubs = 128) {
     if (
@@ -64,6 +69,23 @@ export class ScopedThreadEventHubRegistry {
     const hub = this.#lookup(scope, applicationThreadId);
     this.#evictInactive();
     return hub;
+  }
+
+  bindTurnSummaries(read: ReadScopedTurnSummaries): void {
+    if (this.#summaries) throw new Error("thread_summary_reader_already_bound");
+    this.#summaries = read;
+  }
+
+  peek(scope: RequestScope, threadId: string): ThreadEventHub | undefined {
+    return this.#hubs.get(scopedKey(scope, threadId));
+  }
+
+  projectTurnSummaries(scope: RequestScope, threadId: string, ...args: Parameters<ScopedTurnSummaryProjection>): NormalizedThreadSnapshot["summariesByTurnId"] {
+    const result = this.#summaries?.(scope, threadId, ...args);
+    if (!result) return {};
+    const hub = this.peek(scope, threadId);
+    for (const clear of result.clears) hub?.publishSummaryChange(clear);
+    return result.summariesByTurnId;
   }
 
   dismissNotice(scope: RequestScope, applicationThreadId: string, request: DismissRuntimeNoticeRequest): void {
@@ -96,7 +118,8 @@ export class ScopedThreadEventHubRegistry {
     const key = scopedKey(scope, applicationThreadId);
     let hub = this.#hubs.get(key);
     if (!hub) {
-      hub = new ThreadEventHub();
+      hub = new ThreadEventHub({}, (...args) =>
+        this.#summaries?.(scope, applicationThreadId, ...args) ?? { summariesByTurnId: {}, clears: [] });
       this.#hubs.set(key, hub);
     } else {
       this.#hubs.delete(key);
@@ -252,7 +275,7 @@ export class ThreadRuntimeRestoreFailedError extends Error {
 function canAutomaticallyRelease(runtime: EstablishedRuntime): boolean {
   return runtime.actor.canAutomaticallyEvict &&
     (runtime.actor.automaticEviction !== "client_detach" ||
-      !runtime.hub.snapshot || runtime.hub.snapshot.interactions.length === 0);
+      !runtime.hub.retainedControls?.interactions.length);
 }
 
 interface ThreadArchiveMaintenance {

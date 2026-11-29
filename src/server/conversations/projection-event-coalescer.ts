@@ -1,8 +1,8 @@
 import type {
   ConversationItem,
   ConversationTurn,
-  NormalizedThreadEvent,
 } from "../../shared/protocol/conversation.js";
+import type { ActorThreadEvent } from "./conversation-projector.js";
 import { serializedUtf8Bytes } from "../../shared/protocol/payload.js";
 
 export interface ProjectionEventClock {
@@ -31,7 +31,7 @@ export type ProjectionCoalescerFailureReason =
 export type ProjectionCoalescerOutput =
   | {
       readonly kind: "event";
-      readonly event: NormalizedThreadEvent;
+      readonly event: ActorThreadEvent;
     }
   | {
       readonly kind: "resnapshot_required";
@@ -55,7 +55,7 @@ export interface ProjectionEventSeed {
 }
 
 interface PendingItem {
-  event: Extract<NormalizedThreadEvent, { type: "item_upsert" }>;
+  event: Extract<ActorThreadEvent, { type: "item_upsert" }>;
   bytes: number;
   sequence: number;
   dueAt: number;
@@ -124,7 +124,7 @@ export class ProjectionEventCoalescer {
     this.#scheduler = options.scheduler ?? defaultScheduler;
   }
 
-  accept(event: NormalizedThreadEvent): void {
+  accept(event: ActorThreadEvent): void {
     if (event.type === "snapshot") {
       this.reset({
         generation: event.generation,
@@ -210,7 +210,7 @@ export class ProjectionEventCoalescer {
   }
 
   #acceptItem(
-    event: Extract<NormalizedThreadEvent, { type: "item_upsert" }>,
+    event: Extract<ActorThreadEvent, { type: "item_upsert" }>,
   ): void {
     const { item } = event;
     const seen = this.#seenItems.get(item.id);
@@ -249,7 +249,7 @@ export class ProjectionEventCoalescer {
   }
 
   #acceptTurn(
-    event: Extract<NormalizedThreadEvent, { type: "turn_upsert" }>,
+    event: Extract<ActorThreadEvent, { type: "turn_upsert" }>,
   ): void {
     const prior = this.#turns.get(event.turn.id);
     if (prior && event.turn.revision < prior.revision) {
@@ -270,7 +270,7 @@ export class ProjectionEventCoalescer {
   }
 
   #retainPending(
-    event: Extract<NormalizedThreadEvent, { type: "item_upsert" }>,
+    event: Extract<ActorThreadEvent, { type: "item_upsert" }>,
     dueAt: number,
     now: number,
   ): void {
@@ -362,11 +362,11 @@ export class ProjectionEventCoalescer {
     });
   }
 
-  #serializedBytes(event: NormalizedThreadEvent): number {
+  #serializedBytes(event: ActorThreadEvent): number {
     return serializedUtf8Bytes(event);
   }
 
-  #emit(event: NormalizedThreadEvent): void {
+  #emit(event: ActorThreadEvent): void {
     this.#emitOutput({ kind: "event", event });
   }
 }

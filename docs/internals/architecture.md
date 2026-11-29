@@ -230,6 +230,8 @@ handoff does not publish a replacement into the shared hub or recapture the
 provider. The client restores controls after `thread-live`, subject to actual
 capability freshness and outstanding mutation receipts.
 
+For each turn in a snapshot or history page, `summariesByTurnId` records the latest positive summary revision, including a clear. A `turn_upsert` carries its summary descriptor, and a `turn_summary_changed` event carries the text of an available revision. The checkpoint retains the descriptor. Clients recover historical text through `POST /api/threads/:threadId/turn-summaries/bodies`, supplying up to twelve turn/revision pairs and receiving an exact match or current descriptor for each. Bodies retained for reuse in a browser thread store count against its memory budget. Recreating a projection or replaying an event does not dispatch a notification.
+
 Queue mutation receipts can arrive before older thread SSE events. The client
 keeps stream revision validation separate from the newer queue and restored
 draft shown by an HTTP receipt. Ordered stream updates still apply unrelated

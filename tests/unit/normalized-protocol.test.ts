@@ -32,6 +32,9 @@ import {
   normalizedApplicationSessionSchema,
   normalizedApplicationEventSchema,
   normalizedThreadSnapshotSchema,
+  normalizedThreadEventSchema,
+  readTurnSummaryBodiesRequestSchema,
+  readTurnSummaryBodiesResultSchema,
   MAXIMUM_BACKEND_ITEMS_PER_TURN,
   MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES,
   MAXIMUM_NORMALIZED_ITEMS_PER_TURN,
@@ -1358,7 +1361,7 @@ describe("normalized conversation protocol", () => {
     }
   });
 
-  it("rejects provider cursor material in a targeted history result", () => {
+  it("limits a targeted history result to one turn with its descriptor and no provider cursor", () => {
     const result = {
       status: "found",
       targetTurnId: "turn-1",
@@ -1380,6 +1383,7 @@ describe("normalized conversation protocol", () => {
             unavailableReason: { text: "Provider snapshots are unavailable." },
           },
         },
+        summariesByTurnId: {},
         forksByTurnId: {
           "turn-1": {
             sourceTurnId: "turn-1",
@@ -1392,6 +1396,37 @@ describe("normalized conversation protocol", () => {
       },
     };
 
+    const descriptor = { revision: 1, available: true, origin: "automatic" };
+    const page = {
+      ...result.page,
+      previousCursor: undefined,
+      summariesByTurnId: { "turn-1": descriptor },
+    };
+    expect(historyPageSchema.parse(page)).toEqual(page);
+    for (const summariesByTurnId of [
+      undefined,
+      { other: descriptor },
+      { "turn-1": { ...descriptor, revision: 0 } },
+      { "turn-1": { ...descriptor, text: "Body belongs on the live event." } },
+    ]) {
+      expect(historyPageSchema.safeParse({ ...page, summariesByTurnId }).success).toBe(false);
+    }
+    const upsert = {
+      type: "turn_upsert", generation: "stream",
+      turn: page.turnsById["turn-1"], fork: page.forksByTurnId["turn-1"],
+    };
+    for (const summary of [null, descriptor, { revision: 2, available: false, origin: null }]) {
+      expect(normalizedThreadEventSchema.parse({ ...upsert, summary })).toEqual({ ...upsert, summary });
+    }
+    expect(normalizedThreadEventSchema.safeParse(upsert).success).toBe(false);
+    const anotherTurn = {
+      ...page,
+      orderedTurnIds: ["turn-1", "turn-2"],
+      turnsById: { ...page.turnsById, "turn-2": { ...page.turnsById["turn-1"], id: "turn-2" } },
+      forksByTurnId: { ...page.forksByTurnId, "turn-2": { ...page.forksByTurnId["turn-1"], sourceTurnId: "turn-2" } },
+    };
+    expect(historyPageSchema.safeParse(anotherTurn).success).toBe(true);
+    expect(threadHistorySeekResultSchema.safeParse({ ...result, page: anotherTurn }).success).toBe(false);
     expect(threadHistorySeekResultSchema.safeParse(result).success).toBe(false);
     expect(
       threadHistorySeekResultSchema.safeParse({
@@ -1406,6 +1441,38 @@ describe("normalized conversation protocol", () => {
         page: { ...result.page, previousCursor: undefined },
       }).success,
     ).toBe(false);
+  });
+
+  it("accepts only committed revisioned live summary bodies and clears", () => {
+    const event = (summary: unknown) => ({ type: "turn_summary_changed", generation: "stream", summary });
+    const published = { turnId: "t", revision: 1, available: true, origin: "automatic", text: "Ready" };
+    const cleared = { turnId: "t", revision: 2, available: false, origin: null };
+    expect(normalizedThreadEventSchema.parse(event(published))).toEqual(event(published));
+    expect(normalizedThreadEventSchema.parse(event(cleared))).toEqual(event(cleared));
+    for (const invalid of [
+      { ...published, text: undefined }, { ...published, origin: null }, { ...published, revision: 0 },
+      { ...cleared, text: "retired" },
+    ]) expect(normalizedThreadEventSchema.safeParse(event(invalid)).success).toBe(false);
+  });
+
+  it("validates bounded summary body requests and closed per-revision results", () => {
+    const turns = Array.from({ length: 12 }, (_, i) => ({ turnId: String(i), revision: 1 }));
+    expect(readTurnSummaryBodiesRequestSchema.parse({ turns })).toEqual({ turns });
+    for (const invalid of [[], [...turns, { turnId: "13", revision: 1 }], [turns[0], turns[0]], [{ turnId: "t", revision: 0 }]]) {
+      expect(readTurnSummaryBodiesRequestSchema.safeParse({ turns: invalid }).success).toBe(false);
+    }
+    const found = { status: "found", ...turns[0], text: "Ready" };
+    const stale = { status: "stale", ...turns[1], current: { available: false, origin: null, revision: 0 } };
+    expect(readTurnSummaryBodiesResultSchema.parse({ results: [found, stale] })).toEqual({ results: [found, stale] });
+    for (const invalid of [
+      [], [found, found], [{ ...stale, text: "retired" }],
+      [{ ...stale, current: { revision: 1, available: true, origin: "manual" } }],
+      [{ ...stale, current: { revision: 0, available: true, origin: "manual" } }],
+    ]) expect(readTurnSummaryBodiesResultSchema.safeParse({ results: invalid }).success).toBe(false);
+    const text = '"'.repeat(16_383);
+    const results = turns.map(pair => ({ ...pair, status: "found", text }));
+    expect(readTurnSummaryBodiesResultSchema.safeParse({ results }).success).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify({ results }))).toBeLessThan(512 * 1024);
   });
 
   it("exposes uncertain-operation recovery as a closed no-parameter capability", () => {
@@ -1900,6 +1967,9 @@ describe("normalized conversation protocol", () => {
 
   it("rejects structurally inconsistent normalized snapshots and history pages", () => {
     const timeline = {
+      summariesByTurnId: {},
+      forkSource: { selectedCompletedTurn: { available: true }, latestProviderSnapshot: { available: true } },
+      forksByTurnId: { "turn-1": { sourceTurnId: "turn-1", expectedTurnRevision: 0, available: true } },
       orderedTurnIds: ["turn-1"],
       turnsById: {
         "turn-1": {
@@ -1920,6 +1990,7 @@ describe("normalized conversation protocol", () => {
         },
       },
     };
+    expect(historyPageSchema.safeParse(timeline).success).toBe(true);
     const invalid = [
       { ...timeline, orderedTurnIds: ["turn-1", "turn-1"] },
       {
@@ -2021,6 +2092,9 @@ describe("normalized conversation protocol", () => {
     );
     expect(
       historyPageSchema.safeParse({
+        summariesByTurnId: {},
+        forkSource: { selectedCompletedTurn: { available: true }, latestProviderSnapshot: { available: true } },
+        forksByTurnId: { "turn": { sourceTurnId: "turn", expectedTurnRevision: 0, available: true } },
         orderedTurnIds: ["turn"],
         turnsById: {
           turn: {
@@ -2157,6 +2231,7 @@ describe("normalized conversation protocol", () => {
           unavailableReason: { text: "Provider snapshots are unavailable." },
         },
       },
+      summariesByTurnId: {},
       forksByTurnId: {},
       itemsById: {},
       history: { hasOlder: false },
@@ -2431,7 +2506,7 @@ describe("application sidebar background-work wire contract", () => {
     }).success).toBe(false);
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(192);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(193);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

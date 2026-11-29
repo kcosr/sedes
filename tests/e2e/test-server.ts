@@ -1,5 +1,5 @@
 import { notificationTurnPolicy } from "../../src/server/db/repositories/notification-turn-policy.js";
-import { TurnSummaryService } from "../../src/server/domain/turn-summary-service.js";
+import { createThreadTurnSummaries } from "../../src/server/events/thread-turn-summary-delivery.js";
 import { ThreadNotificationRouter } from "../../src/server/domain/thread-notification-router.js";
 import { DomainError } from "../../src/server/domain/errors.js";
 import { TurnSummaryRepository } from "../../src/server/db/repositories/turn-summary-repository.js";
@@ -4917,7 +4917,7 @@ async function main(): Promise<void> {
     actionPersistence: actionPersistenceByBackend,
     attachmentDelivery,
   });
-  const turnSummaries = new TurnSummaryService(new TurnSummaryRepository(database, inventoryRepository), {
+  const turnSummaries = createThreadTurnSummaries(new TurnSummaryRepository(database, inventoryRepository), threadHubs, threads, {
     async source(eventScope, threadId, turnId) {
       inventoryRepository.getInventory(eventScope, threadId);
       const runtime = await runtimes.acquire(eventScope, threadId);
@@ -4928,10 +4928,6 @@ async function main(): Promise<void> {
       if (!policy.enabled || !policy.enabledToolIds.includes("turn.publish_summary"))
         throw new DomainError("not_found", "Summary publication is disabled for this agent.");
     },
-    onChanged(eventScope, threadId, summary) {
-      const hub = threadHubs.thread(eventScope, threadId);
-      if (hub.projectionGeneration) hub.publish({ type: "turn_summary_changed", generation: hub.projectionGeneration, summary });
-    },
     canDeliverOriginalReading: notifications.canDeliverOriginalReading.bind(notifications),
     dispatchGeneration: eventScope => notificationRepository.readDispatch(eventScope).generation,
     summaryVoiceCurrent: async (eventScope, threadId, turnId, revision) =>
@@ -4939,7 +4935,7 @@ async function main(): Promise<void> {
     onLiveSummary: (eventScope, summary) => notificationLifecycle.summaryPublished(eventScope, summary),
     onError: error => console.error("Summary publication failed", error),
   });
-  const history = new ThreadHistoryService({ usage, inventory: threadInventory, observeProjection: turnSummaries.observeProjection.bind(turnSummaries) });
+  const history = new ThreadHistoryService({ usage, inventory: threadInventory, turnSummaries: threadHubs.projectTurnSummaries.bind(threadHubs) });
   threads.bindHistory(history);
 
   let queue!: QueuedInputDispatcher;
@@ -6283,6 +6279,21 @@ async function main(): Promise<void> {
         kind: "agent", threadId: request.params.threadId,
       });
       response.json(workpad);
+    } catch (error) {
+      next(error);
+    }
+  });
+  // Substitute the scripted Pi recipient's tool invocation after normal notification admission.
+  app.post("/__e2e/pi/threads/:threadId/publish-summary", express.json({ limit: "64kb" }), async (request, response, next) => {
+    try {
+      const sourceThreadId = request.params.threadId;
+      inventoryRepository.getInventory(scope, sourceThreadId);
+      response.json(await turnSummaries.publish(request.body, {
+        tenantId: scope.tenantId,
+        principalId: scope.principalId,
+        subject: { kind: "thread_agent", backendKind: "pi", sourceThreadId },
+        abortSignal: AbortSignal.timeout(10_000),
+      }));
     } catch (error) {
       next(error);
     }

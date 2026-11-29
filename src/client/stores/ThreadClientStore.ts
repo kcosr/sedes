@@ -1,4 +1,4 @@
-import type { TurnSummaryState } from "../../shared/protocol/turn-summaries.js";
+import { ThreadTurnSummaries } from "./ThreadTurnSummaries.js";
 import { UsageQueryCache } from "./UsageQueryCache.js";
 import type { EnvironmentVariableOverrides } from "../../shared/protocol/environment-variables.js";
 import type { TurnReplySpeech } from "../../shared/protocol/turn-reply-speech.js";
@@ -358,7 +358,7 @@ export class ThreadClientStore {
   #draftFlush?: () => Promise<NormalizedDraft | undefined>;
   #mutationChain: Promise<unknown> = Promise.resolve();
   #bookmarkMutationChain: Promise<unknown> = Promise.resolve();
-  readonly #turnSummaryListeners = new Set<(summary?: TurnSummaryState) => void>();
+  readonly summaries: ThreadTurnSummaries;
   readonly #bookmarkPreviewRefreshAttempts = new Map<string, string>();
   #bookmarkLoadGeneration = 0;
   #questionLoadGeneration = 0;
@@ -369,7 +369,10 @@ export class ThreadClientStore {
   #publishedBookmarkRevision = 0;
   #historyLoad?: Promise<void>;
   #nextTransferPresentationSequence = 1;
-  readonly #historySeeks = new Map<string, Promise<ThreadHistorySeekResult>>();
+  readonly #historySeeks = new Map<string, {
+    readonly interest: object | undefined;
+    readonly operation: Promise<ThreadHistorySeekResult>;
+  }>();
   readonly #forkRequests = new Map<string, ForkThreadRequest>();
   readonly #forkInFlight = new Map<string, Promise<ForkThreadResult>>();
   readonly #queuedInputMutationIds = new Map<string, string>();
@@ -387,6 +390,10 @@ export class ThreadClientStore {
   ) {
     this.threadId = threadId;
     this.#api = api;
+    this.summaries = new ThreadTurnSummaries(
+      () => this.normalized.state.snapshot,
+      (turns, signal) => api.readTurnSummaryBodies(threadId, turns, signal),
+    );
     this.usage = new UsageQueryCache(threadId, api);
     this.#transport = transport;
     this.#activityDetail = activityDetail;
@@ -449,6 +456,10 @@ export class ThreadClientStore {
     return this.normalized.snapshotSerializedBytes;
   }
 
+  get retainedSerializedBytes(): number {
+    return this.snapshotSerializedBytes + this.summaries.retainedBytes;
+  }
+
   get activityDetail(): ActivityDetailMode {
     return this.#activityDetail;
   }
@@ -487,7 +498,7 @@ export class ThreadClientStore {
     this.#cancelEnvelopeFlush();
     this.#pendingEnvelopes = [];
     this.#historyLoad = undefined;
-    this.#historySeeks.clear();
+    this.#invalidateSummaryContinuity();
     if (this.#resubscribeTimer !== undefined) {
       globalThis.clearTimeout(this.#resubscribeTimer);
       this.#resubscribeTimer = undefined;
@@ -620,7 +631,7 @@ export class ThreadClientStore {
     this.#providerFeatureAttempts.clear();
     this.#serverSubmissions.dispose();
     this.usage.dispose();
-    this.#turnSummaryListeners.clear();
+    this.summaries.dispose();
     this.#subscriptionEpoch += 1;
     this.#cancelEnvelopeFlush();
     this.#pendingEnvelopes = [];
@@ -832,17 +843,6 @@ export class ThreadClientStore {
     return this.#api.listSkills(this.threadId, options);
   }
 
-  subscribeTurnSummaries(listener: (summary?: TurnSummaryState) => void): () => void {
-    this.#turnSummaryListeners.add(listener);
-    return () => { this.#turnSummaryListeners.delete(listener); };
-  }
-
-  getTurnSummaries(turnIds: readonly string[], signal?: AbortSignal) {
-    return this.#api.getTurnSummaries(this.threadId, turnIds, signal);
-  }
-  getTurnSummaryText(turnId: string, signal?: AbortSignal) {
-    return this.#api.getTurnSummaryText(this.threadId, turnId, signal);
-  }
   notifyTurn(turnId: string, expectedRecipientThreadId: string, mutationId: string) {
     return this.#api.notifyTurn(this.threadId, turnId, expectedRecipientThreadId, mutationId);
   }
@@ -1541,7 +1541,7 @@ export class ThreadClientStore {
         }
         if (this.#disposed) return;
         pages += 1;
-        const result = this.normalized.apply(envelope);
+        const result = this.#applyEnvelope(envelope);
         if (this.#disposed) return;
         if (result.kind === "resnapshot_required") {
           this.#replaceState({
@@ -1584,14 +1584,20 @@ export class ThreadClientStore {
   }
 
   seekHistoryTurn(targetTurnId: string): Promise<ThreadHistorySeekResult> {
+    const interest = this.summaries.seekIdentity(targetTurnId);
     const inFlight = this.#historySeeks.get(targetTurnId);
-    if (inFlight) return inFlight;
+    if (inFlight && inFlight.interest === interest) return inFlight.operation;
     const projectionEpoch = this.#projectionEpoch;
+    const summaryEpoch = this.summaries.continuityEpoch;
     const operation = this.#api
       .seekHistoryTurn(this.threadId, targetTurnId, this.#activityDetail)
       .then((result) => {
         if (projectionEpoch !== this.#projectionEpoch) {
           throw new Error("Activity detail changed while history was loading.");
+        }
+        if (this.#disposed || summaryEpoch !== this.summaries.continuityEpoch ||
+          interest !== this.summaries.seekIdentity(targetTurnId)) {
+          throw new Error("The thread projection changed while history was loading.");
         }
         if (
           result.status === "found" &&
@@ -1604,14 +1610,17 @@ export class ThreadClientStore {
             "History returned the wrong activity detail projection.",
           );
         }
+        if (result.status === "found") {
+          this.summaries.acceptSeek(targetTurnId, result.page.summariesByTurnId[targetTurnId]);
+        }
         return result;
       })
       .finally(() => {
-        if (this.#historySeeks.get(targetTurnId) === operation) {
+        if (this.#historySeeks.get(targetTurnId)?.operation === operation) {
           this.#historySeeks.delete(targetTurnId);
         }
       });
-    this.#historySeeks.set(targetTurnId, operation);
+    this.#historySeeks.set(targetTurnId, { interest, operation });
     return operation;
   }
 
@@ -2544,6 +2553,7 @@ export class ThreadClientStore {
           });
           return;
         }
+        this.#streamWasLive = true;
         this.usage.invalidate();
         this.normalized.confirmReplayCaughtUp();
         this.#replaceState({ ...this.#state, connection });
@@ -2726,7 +2736,6 @@ export class ThreadClientStore {
                 envelopeCount,
                 snapshotReceived,
               }) => {
-                this.#streamWasLive = true;
                 const handshake = snapshotReceived
                   ? cursorAvailable
                     ? "replacement_snapshot"
@@ -2811,6 +2820,41 @@ export class ThreadClientStore {
     this.#envelopeFlushScheduledAt = undefined;
   }
 
+  #invalidateSummaryContinuity() {
+    this.#historySeeks.clear();
+    this.summaries.resetContinuity();
+  }
+
+  #applyEnvelope(envelope: ThreadEventEnvelope): NormalizedThreadApplyResult {
+    const priorCursor = this.normalized.replayCursor;
+    const priorGeneration = this.normalized.state.generation;
+    const priorSummaries = this.normalized.state.snapshot?.summariesByTurnId;
+    const result = this.normalized.apply(envelope);
+    if (result.kind !== "applied") return result;
+    const event = envelope.event;
+    switch (event.type) {
+      case "snapshot": {
+        // A snapshot may legally skip a suffix. Private seek state cannot fold omitted changes.
+        if (priorGeneration && (event.generation !== priorGeneration ||
+          !priorCursor || !nextStreamEvent(priorCursor, envelope.eventId))) this.#invalidateSummaryContinuity();
+        this.summaries.acceptBaseline();
+        break;
+      }
+      case "turn_summary_changed":
+        this.summaries.acceptChange(event.summary, this.#streamWasLive);
+        break;
+      case "history_prepend":
+        if (priorSummaries !== this.normalized.state.snapshot?.summariesByTurnId)
+          this.summaries.acceptWindowTurns(event.page.orderedTurnIds);
+        break;
+      case "turn_upsert":
+        if (priorSummaries !== this.normalized.state.snapshot?.summariesByTurnId)
+          this.summaries.acceptWindowTurns([event.turn.id]);
+        break;
+    }
+    return result;
+  }
+
   /**
    * Applies the buffered envelopes in arrival order with a single
    * derive/notify at the end. A resnapshot_required result stops the batch
@@ -2856,7 +2900,7 @@ export class ThreadClientStore {
     this.#applyingBatch = true;
     try {
       for (const envelope of batch) {
-        const result = this.normalized.apply(envelope);
+        const result = this.#applyEnvelope(envelope);
         if (result.kind === "resnapshot_required") {
           resnapshot = result.reason;
           break;
@@ -2864,9 +2908,6 @@ export class ThreadClientStore {
         if (result.kind === "applied") {
           if (envelope === diagnosticSnapshot) {
             diagnosticSnapshotApplied = true;
-          }
-          if (envelope.event.type === "turn_summary_changed" || envelope.event.type === "snapshot") {
-            for (const listener of this.#turnSummaryListeners) listener(envelope.event.type === "snapshot" ? undefined : envelope.event.summary);
           }
           if (envelope.event.type === "usage_revision_changed") this.usage.invalidate(envelope.event.revision);
           if (envelope.event.type === "snapshot") this.usage.invalidate();
@@ -2968,6 +3009,9 @@ export class ThreadClientStore {
       }
       result = this.normalized.applyCheckpoint(checkpoint);
       if (result.kind === "applied") {
+        this.#streamWasLive = false;
+        this.#invalidateSummaryContinuity();
+        this.summaries.acceptBaseline();
         this.usage.invalidate();
         this.#questionStatusProjectionKey = "";
         void this.loadQuestionRequests();
@@ -3013,6 +3057,7 @@ export class ThreadClientStore {
   #resubscribe(): void {
     if (this.#resubscribing || this.#disposed) return;
     this.#resubscribing = true;
+    if (!this.normalized.replayCursor) this.#invalidateSummaryContinuity();
     // A fresh invalidation cancels any pending healthy-window reset.
     if (this.#healthyResetTimer !== undefined) {
       globalThis.clearTimeout(this.#healthyResetTimer);
@@ -3779,6 +3824,7 @@ export class ThreadClientStore {
     });
     this.#state = pendingQuestionReplies.length === state.pendingQuestionReplies.length
       ? state : { ...state, pendingQuestionReplies };
+    this.summaries.setAuthority(this.#state.authoritative && this.#state.connection === "connected" && this.#streamWasLive);
     this.#refreshProjectedQuestionStatuses();
     for (const listener of this.#listeners) listener();
   }
@@ -3892,4 +3938,10 @@ export function useThreadStore(store: ThreadClientStore): ThreadClientState {
     store.getSnapshot,
     store.getSnapshot,
   );
+}
+
+function nextStreamEvent(previous: string, next: string): boolean {
+  const [previousGeneration, previousSequence] = previous.split(".");
+  const [generation, sequence] = next.split(".");
+  return previousGeneration === generation && Number(sequence) === Number(previousSequence) + 1;
 }

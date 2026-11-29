@@ -104,7 +104,7 @@ import {
   backendNormalizedMigrations,
 } from "../../src/server/db/migrate.js";
 import { AutomationService } from "../../src/server/domain/automation-service.js";
-import { DomainError } from "../../src/server/domain/errors.js";
+import { DomainError, threadPayloadTooLarge } from "../../src/server/domain/errors.js";
 import { InventoryService } from "../../src/server/domain/inventory-service.js";
 import { ConversationTurnBookmarkService } from "../../src/server/domain/conversation-turn-bookmark-service.js";
 import { CannedPromptService } from "../../src/server/domain/canned-prompt-service.js";
@@ -409,6 +409,7 @@ function threadSnapshot(
         unavailableReason: { text: "Provider snapshots are unavailable." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: activitySecret
       ? {
           "turn-activity": {
@@ -663,7 +664,7 @@ async function fixture(
     readonly activitySecret?: string;
     readonly outputImage?: NormalizedImage;
     readonly runtimeAcquireError?: unknown;
-    readonly quietSnapshotError?: unknown;
+    readonly snapshotError?: DomainError;
     readonly agentTools?: AgentToolRouterDependencies;
     readonly providerPulseEnabled?: boolean;
     readonly experimentalUsageEnabled?: boolean;
@@ -815,6 +816,7 @@ async function fixture(
       })();
     },
     async snapshot(scope: RequestScope, threadId: string) {
+      if (options.snapshotError) throw options.snapshotError;
       return threadSnapshot(
         repository,
         scope,
@@ -1176,7 +1178,6 @@ async function fixture(
     ) {
       const quiet = threadRuntimes.quiet(scope, threadId);
       try {
-        if (options.quietSnapshotError) throw options.quietSnapshotError;
         return quiet.publishIfUnowned(await snapshots.snapshot(scope, threadId),
         )!;
       } finally {
@@ -1471,6 +1472,7 @@ async function fixture(
                   ],
                 },
               },
+              summariesByTurnId: {},
               forksByTurnId: {
                 "turn-history-activity": {
                   sourceTurnId: "turn-history-activity",
@@ -1526,6 +1528,7 @@ async function fixture(
                     orderedItemIds: ["history-output-image"],
                   },
                 },
+                summariesByTurnId: {},
                 forksByTurnId: {
                   "turn-history-output-image": {
                     sourceTurnId: "turn-history-output-image",
@@ -1549,6 +1552,7 @@ async function fixture(
             : {
                 orderedTurnIds: [],
                 turnsById: {},
+                summariesByTurnId: {},
                 forksByTurnId: {},
                 itemsById: {},
               };
@@ -1597,6 +1601,7 @@ async function fixture(
                 "turn-activity": snapshot.turnsById["turn-activity"]!,
               },
               forkSource: snapshot.forkSource,
+              summariesByTurnId: {},
               forksByTurnId: {
                 "turn-activity": snapshot.forksByTurnId["turn-activity"]!,
               },
@@ -6197,15 +6202,38 @@ describe("normalized HTTP application contract", () => {
         .expect(201);
       const threadId = created.body.threadId as string;
       const summaries = `/api/threads/${threadId}/turn-summaries`;
-      const absent = {turnId: "turn-durable-one", available: false, revision: 0, origin: null};
-      await current.mutate(request(current.app).post(`${summaries}/query`))
-        .send({turnIds: [absent.turnId]}).expect(200, {summaries: [absent]});
-      await current.mutate(request(current.app).post(`${summaries}/query`))
-        .send({turnIds: Array.from({length: 33}, (_, index) => String(index))}).expect(400);
-      await current.withHost(request(current.app).get(`${summaries}/${absent.turnId}`))
-        .expect(200, {...absent, text: null});
-      await current.withHost(request(current.app).get(`${summaries}/${absent.turnId}`).set("X-Test-Foreign-Principal", "yes"))
-        .expect(404);
+      const bodies = () => current.mutate(request(current.app).post(`${summaries}/bodies`));
+      const wanted = { turnId: "turn-durable-one", revision: 1 };
+      const readOne = { turns: [wanted] };
+      await bodies().send(readOne).expect(200, { results: [{ status: "stale", ...wanted,
+        current: { revision: 0, available: false, origin: null } }] });
+      for (const turns of [[], [wanted, wanted], [{ ...wanted, revision: 0 }],
+        Array.from({ length: 13 }, (_, i) => ({ turnId: String(i), revision: 1 }))]) {
+        await bodies().send({ turns }).expect(400);
+      }
+      const upsert = current.database.prepare(`
+        INSERT INTO turn_summaries(tenant_id,principal_id,thread_id,turn_id,source_digest,origin,revision,summary_text)
+        VALUES(?,?,?,?,?,'manual',?,?)`);
+      const seed = (turnId: string, revision: number, text: string | null) =>
+        upsert.run(current.owner.tenantId, current.owner.principalId, threadId, turnId, "0".repeat(64), revision, text);
+      seed("superseded", 3, "Different revision");
+      seed("cleared", 4, null);
+      const maxText = "\\".repeat(16_383);
+      const batch = Array.from({ length: 12 }, (_, i) => ({ turnId: `large-${i}`, revision: i + 1 }));
+      for (const turn of batch) seed(turn.turnId, turn.revision, maxText);
+      await bodies().send({ turns: batch }).expect(200).expect(({ body, text }) => {
+        expect(body.results).toEqual(batch.map(turn => ({ status: "found", ...turn, text: maxText })));
+        expect(Buffer.byteLength(text)).toBeLessThan(512 * 1_024);
+      });
+      await bodies().send({ turns: [{ turnId: "superseded", revision: 1 }, batch[0], { turnId: "cleared", revision: 4 }] })
+        .expect(200, { results: [
+          { status: "stale", turnId: "superseded", revision: 1, current: { available: true, origin: "manual", revision: 3 } },
+          { status: "found", ...batch[0], text: maxText },
+          { status: "stale", turnId: "cleared", revision: 4, current: { available: false, origin: "manual", revision: 4 } },
+        ] });
+      await bodies().set("X-Test-Foreign-Principal", "yes").send(readOne).expect(404);
+      await current.mutate(request(current.app).post(`${summaries}/query`)).send({ turnIds: [wanted.turnId] }).expect(404);
+      await current.withHost(request(current.app).get(`${summaries}/${wanted.turnId}`)).expect(404);
       const mutationId = randomUUID();
       const body = {
         bookmarked: true,
@@ -6286,6 +6314,10 @@ describe("normalized HTTP application contract", () => {
         .expect(({ body: conflict }) =>
           expect(conflict.error.code).toBe("bookmark_revision_conflict"),
         );
+      current.database.prepare(`
+        UPDATE thread_principal_state SET inventory_state='archived'
+        WHERE tenant_id=? AND principal_id=? AND thread_id=?`).run(current.owner.tenantId, current.owner.principalId, threadId);
+      await bodies().send({ turns: [batch[0]] }).expect(200, { results: [{ status: "found", ...batch[0], text: maxText }] });
     } finally {
       current.close();
     }
@@ -8670,13 +8702,11 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
-  it("releases a quiet hub when initial stream snapshot composition fails", async () => {
-    const current = await fixture({
-      quietSnapshotError: new DomainError(
-        "workspace_missing",
-        "Workspace missing",
-      ),
-    });
+  it.each([
+    { error: new DomainError("workspace_missing", "Workspace missing"), status: 404 },
+    { error: threadPayloadTooLarge(), status: 413 },
+  ])("reports a snapshot failure consistently over HTTP ($status) and SSE and releases its quiet hub", async ({ error, status }) => {
+    const current = await fixture({ snapshotError: error });
     try {
       const workspace = await current
         .mutate(request(current.app).post("/api/workspaces/open"))
@@ -8695,6 +8725,9 @@ describe("normalized HTTP application contract", () => {
           title: "Snapshot failure",
         })
         .expect(201);
+      const expected = { code: error.code, message: error.message, retryable: false };
+      await current.withHost(request(current.app).get(`/api/threads/${created.body.threadId}?activityDetail=full`))
+        .expect(status, { error: expected });
       const response = await current
         .withHost(
           request(current.app).get(
@@ -8703,6 +8736,8 @@ describe("normalized HTTP application contract", () => {
         )
         .expect(200);
       expect(response.text).toContain("event: thread-load-error");
+      expect(response.text).toContain(JSON.stringify(expected));
+      expect(response.text).not.toContain("event: thread-live");
       await vi.waitFor(() => expect(current.quietHubs.size).toBe(0));
     } finally {
       current.close();

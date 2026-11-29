@@ -1852,6 +1852,7 @@ function normalizedFixtureSnapshot(
         },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "33000000-0000-4000-8000-000000000033",

@@ -36,6 +36,7 @@ function snapshot(title = "Thread"): NormalizedThreadSnapshot {
         },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "thread-1",
@@ -241,6 +242,7 @@ const older = hub.publish({
         kind: "assistant_message", revision: 1, status: "completed",
         markdown: { text: "An explicitly loaded older turn stays available. 界 🌍" } },
     },
+    summariesByTurnId: {},
     forksByTurnId: {
       "turn-older": { sourceTurnId: "turn-older", expectedTurnRevision: 1,
         available: false, unavailableReason: { text: "Unavailable in this fixture." } },

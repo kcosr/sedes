@@ -231,7 +231,9 @@ describe("application page publication projection", () => {
     const turnId = base.orderedTurnIds[0]!;
     base.turnsById[turnId]!.revision = 9;
     const unavailable = { available: false as const, unavailableReason: { text: "No forks" } };
-    const history = { ...base, forksByTurnId: { [turnId]: { ...unavailable, sourceTurnId: turnId, expectedTurnRevision: 9 } },
+    const history = { ...base,
+      summariesByTurnId: { [turnId]: { revision: Number.MAX_SAFE_INTEGER, available: false, origin: "automatic" } as const },
+      forksByTurnId: { [turnId]: { ...unavailable, sourceTurnId: turnId, expectedTurnRevision: 9 } },
       forkSource: { selectedCompletedTurn: unavailable, latestProviderSnapshot: unavailable } };
     const publications = [publicationFor(base)];
     const finalize = (value: typeof history) => ({ ...value, forksByTurnId: { [turnId]: {

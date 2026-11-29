@@ -24,6 +24,7 @@ export type DomainErrorCode =
   | "archived_thread"
   | "operation_outcome_uncertain"
   | "attachment_quota_exceeded"
+  | "thread_payload_too_large"
   | "runtime_unavailable";
 
 export class DomainError extends Error {
@@ -36,4 +37,8 @@ export class DomainError extends Error {
     super(message, options);
     this.name = "DomainError";
   }
+}
+
+export function threadPayloadTooLarge(message = "This thread is too large to display safely."): DomainError {
+  return new DomainError("thread_payload_too_large", message);
 }

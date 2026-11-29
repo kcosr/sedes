@@ -5698,8 +5698,7 @@ textarea:disabled {
 .turn-failure-details summary { cursor: pointer; }
 .turn-failure-details p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* Keep the transcript's scroll geometry until the saved view resolves. */
-[data-summary-hydrating] > [data-item-kind="assistant_message"]:not([data-question-disclosure]) { visibility: hidden; }
+.turn-summary-placeholder { min-block-size: 1lh; }
 .turn-notify-feedback { font-size: var(--text-meta); overflow-wrap: anywhere; }
 
 .turn-fork-footer {

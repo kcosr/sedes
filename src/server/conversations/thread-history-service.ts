@@ -1,4 +1,6 @@
 import type { UsageService } from "../usage/usage-service.js";
+import { turnSummaryReserveBytes } from "./turn-summary-budget.js";
+import { fitApplicationItemsToSnapshot } from "./application-publication-projection.js";
 import { randomUUID } from "node:crypto";
 import type {
   ConversationHistoryWindow,
@@ -19,12 +21,12 @@ import {
   MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
   serializedUtf8Bytes,
 } from "../../shared/protocol/payload.js";
-import { DomainError } from "../domain/errors.js";
+import { DomainError, threadPayloadTooLarge } from "../domain/errors.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { ThreadRuntimeCoordinator } from "../events/thread-runtime-coordinator.js";
-import type { ConversationActorSnapshotState } from "./conversation-actor.js";
+import type { ConversationActor, ConversationActorSnapshotState } from "./conversation-actor.js";
 import { MAXIMUM_TARGETED_TURN_LOOKUP_CANDIDATES } from "./conversation-actor.js";
-import type { ThreadApplicationInventoryReader } from "./thread-application-service.js";
+import type { ThreadApplicationInventoryReader, ThreadTurnSummaryReader } from "./thread-application-service.js";
 import {
   projectedThreadForkSourceCapability,
   projectedTurnForkCapability,
@@ -116,6 +118,7 @@ function serializedBytesAfterPage(
       entry.itemRecordCount,
       Object.keys(page.itemsById).length,
     ) +
+    turnSummaryReserveBytes(page.orderedTurnIds, entry.orderedTurnCount) +
     serializedUtf8Bytes(nextHistory) -
     entry.currentHistoryBytes
   );
@@ -139,17 +142,17 @@ export class ThreadHistoryService {
   #runtimes?: ThreadRuntimeCoordinator;
 
   readonly #usage: Pick<UsageService, "registerVisibleTurns">;
-  readonly #observeProjection?: (scope: RequestScope, threadId: string, page: Pick<HistoryPage, "turnsById" | "itemsById">, ids?: readonly string[]) => void;
+  readonly #turnSummaries?: ThreadTurnSummaryReader;
   constructor(input: {
     readonly usage: Pick<UsageService, "registerVisibleTurns">;
     readonly inventory: ThreadApplicationInventoryReader;
-    readonly observeProjection?: (scope: RequestScope, threadId: string, page: Pick<HistoryPage, "turnsById" | "itemsById">, ids?: readonly string[]) => void;
+    readonly turnSummaries?: ThreadTurnSummaryReader;
     readonly maximumCursors?: number;
     readonly cursorLifetimeMilliseconds?: number;
     readonly now?: () => number;
   }) {
     this.#usage = input.usage;
-    this.#observeProjection = input.observeProjection;
+    this.#turnSummaries = input.turnSummaries;
     this.#inventory = input.inventory;
     this.#maximumCursors = input.maximumCursors ?? DEFAULT_MAXIMUM_CURSORS;
     this.#cursorLifetimeMilliseconds =
@@ -193,10 +196,10 @@ export class ThreadHistoryService {
       hasOlder: true as const,
       olderCursor: historyCursorPlaceholder,
     };
-    const currentSerializedBytes = serializedUtf8Bytes({
-      ...snapshot,
-      history,
-    });
+    const candidate = { ...snapshot, summariesByTurnId: {}, history };
+    const fitted = fitApplicationItemsToSnapshot(candidate, serializedUtf8Bytes(candidate) +
+      turnSummaryReserveBytes(candidate.orderedTurnIds));
+    const currentSerializedBytes = fitted.serializedBytes;
     if (currentSerializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES) {
       return { hasOlder: false };
     }
@@ -332,7 +335,6 @@ export class ThreadHistoryService {
       const state = await runtime.actor.captureSnapshotState();
       const currentTurn = state.timeline.turnsById[targetTurnId];
       if (currentTurn) {
-        this.#observeProjection?.(scope, applicationThreadId, state.timeline, [targetTurnId]);
         this.#usage.registerVisibleTurns(scope, applicationThreadId, [currentTurn]);
         const forkSource = projectedThreadForkSourceCapability({
           branching: state.backendCapabilities.branching,
@@ -342,6 +344,8 @@ export class ThreadHistoryService {
           status: "found",
           targetTurnId,
           page: {
+            summariesByTurnId: this.#readSeekSummaries(
+              runtime.actor, scope, applicationThreadId, state.timeline.generation, state.timeline, targetTurnId, false),
             orderedTurnIds: [targetTurnId],
             turnsById: { [targetTurnId]: currentTurn },
             forkSource,
@@ -372,17 +376,29 @@ export class ThreadHistoryService {
           retryable: false,
         });
       }
+      const priorSource = this.#turnSummaries && runtime.hub.sourceSnapshot;
       const located = await runtime.actor.locateTurn({
         targetTurnId,
         maximumTurnCandidates: MAXIMUM_TARGETED_TURN_LOOKUP_CANDIDATES,
       });
       if (located.status === "found") {
-        this.#observeProjection?.(scope, applicationThreadId, located.page);
+        // A concurrent history prepend can admit the target into the shared
+        // window without changing the actor's provider-owned latest window.
+        const resident = this.#turnSummaries && runtime.hub.sourceSnapshot;
+        const residentTurn = resident?.turnsById[targetTurnId];
+        if (residentTurn && resident !== priorSource && (
+          residentTurn !== priorSource?.turnsById[targetTurnId] ||
+          residentTurn.orderedItemIds.some(id => resident.itemsById[id] !== priorSource?.itemsById[id])
+        )) {
+          throw new DomainError("runtime_unavailable", "The selected reply changed while its history was loading.", true);
+        }
+        const summariesByTurnId = this.#readSeekSummaries(
+          runtime.actor, scope, applicationThreadId, state.timeline.generation, located.page, targetTurnId, true);
         this.#usage.registerVisibleTurns(scope, applicationThreadId, Object.values(located.page.turnsById));
         return threadHistorySeekResultSchema.parse({
           status: "found",
           targetTurnId,
-          page: located.page,
+          page: { ...located.page, summariesByTurnId },
         });
       }
       if (located.status === "search_limit_reached") {
@@ -402,6 +418,16 @@ export class ThreadHistoryService {
     } finally {
       runtime.release();
     }
+  }
+
+  #readSeekSummaries(
+    actor: ConversationActor, scope: RequestScope, threadId: string,
+    generation: string, source: Pick<HistoryPage, "turnsById" | "itemsById">, targetTurnId: string,
+    historical: boolean,
+  ) {
+    if (!this.#turnSummaries) return {};
+    actor.assertCurrentSummarySource(generation, source, [targetTurnId], historical);
+    return this.#turnSummaries(scope, threadId, source, [targetTurnId]);
   }
 
   async #fetch(
@@ -454,6 +480,7 @@ export class ThreadHistoryService {
           : { hasOlder: false };
         const parsedCandidate = safeParseHistoryPageStructure({
           ...capture.page,
+          summariesByTurnId: {},
           previousCursor: undefined,
         });
         if (!parsedCandidate.success || pageTurns > requestedLimit) {
@@ -499,13 +526,12 @@ export class ThreadHistoryService {
           break;
         }
         if (requestedLimit === 1) {
-          throw new DomainError(
-            "runtime_unavailable",
-            "One earlier conversation turn is too large to transfer within the normalized history window.",
-            true,
-          );
+          throw threadPayloadTooLarge("One earlier conversation turn is too large to transfer within the normalized history window.");
         }
         requestedLimit = Math.max(1, Math.floor(requestedLimit / 2));
+      }
+      if (this.#turnSummaries) {
+        runtime.actor.assertCurrentSummarySource(entry.projectionGeneration, page, page.orderedTurnIds, true);
       }
       this.#usage.registerVisibleTurns(scope, applicationThreadId, Object.values(page.turnsById));
       const envelope = runtime.hub.publish({
@@ -513,7 +539,6 @@ export class ThreadHistoryService {
         generation: entry.projectionGeneration,
         page,
       });
-      this.#observeProjection?.(scope, applicationThreadId, page);
       entry.result = envelope;
       return envelope;
     } finally {

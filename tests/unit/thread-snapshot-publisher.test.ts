@@ -32,6 +32,7 @@ function snapshot(title = "Thread"): NormalizedThreadSnapshot {
         },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     thread: {
       id: "thread-1",
@@ -158,6 +159,7 @@ function applicationState(
     orderedTurnIds: _orderedTurnIds,
     turnsById: _turnsById,
     itemsById: _itemsById,
+    summariesByTurnId: _summariesByTurnId,
     forksByTurnId: _forksByTurnId,
     history: _history,
     runState: _runState,

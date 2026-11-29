@@ -19,6 +19,7 @@ function snapshot(): NormalizedThreadSnapshot {
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {
       "turn-1": {
         sourceTurnId: "turn-1",
@@ -207,6 +208,7 @@ for (let run = 0; run < 6; run += 1) {
     sequence += 1;
     apply(sequence, {
       type: "turn_upsert",
+      summary: null,
       generation: "projection-1",
       turn: { ...turnsById["turn-1"]!, revision: sequence },
       fork: { ...forksByTurnId["turn-1"]!, expectedTurnRevision: sequence },

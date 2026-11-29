@@ -1,5 +1,9 @@
 import { hasOutstandingBackgroundActivity } from "../../shared/protocol/background-activity.js";
 import { initialThreadSettingsReady, threadInputDeliveryAvailability } from "./thread-input-readiness.js";
+import { turnSummaryReserveBytes } from "./turn-summary-budget.js";
+import { serializedUtf8Bytes, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES } from "../../shared/protocol/payload.js";
+import type { TurnSummaryDescriptor } from "../../shared/protocol/turn-summaries.js";
+import { threadPayloadTooLarge } from "../domain/errors.js";
 import { fitApplicationItemsToSnapshot } from "./application-publication-projection.js";
 import type { UsageService } from "../usage/usage-service.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
@@ -48,7 +52,7 @@ import type {
   AcquireConversationActorInput,
   ConversationActorManager,
 } from "./conversation-actor-manager.js";
-import type { ConversationActorSnapshotState } from "./conversation-actor.js";
+import type { ConversationActorSnapshotState, TurnSummaryProjection } from "./conversation-actor.js";
 import { projectedThreadForkSourceCapability } from "./conversation-projector.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { ThreadActionPersistenceProvider } from "./thread-mutation-gateway.js";
@@ -93,10 +97,15 @@ export interface ThreadApplicationInventoryReader {
   ): Promise<AuthorizedThreadApplicationState>;
 }
 
+export type ThreadTurnSummaryReader = (
+  scope: RequestScope, threadId: string, source: TurnSummaryProjection, ids: readonly string[],
+) => Record<string, TurnSummaryDescriptor>;
+
 export type ThreadConversationCapture =
   | {
       readonly status: "connected";
       readonly state: ConversationActorSnapshotState;
+      readonly assertCurrentSummarySource?: () => void;
     }
   | {
       readonly status: "disconnected";
@@ -150,9 +159,12 @@ export class ActorBackedThreadApplicationConversationReader implements ThreadApp
         idleRelease: "retain",
       });
       try {
+        const state = await acquired.actor.captureSnapshotState();
         return {
           status: "connected",
-          state: await acquired.actor.captureSnapshotState(),
+          state,
+          assertCurrentSummarySource: () => acquired.actor.assertCurrentSummarySource(
+            state.timeline.generation, state.timeline, state.timeline.orderedTurnIds),
         };
       } finally {
         acquired.release();
@@ -315,6 +327,7 @@ export class ThreadApplicationService {
   >;
   #mutations?: ThreadApplicationMutationGateway;
   #history?: ThreadApplicationHistoryBoundary;
+  #readTurnSummaries?: ThreadTurnSummaryReader;
 
   readonly #usage: Pick<UsageService, "registerVisibleTurns">;
   readonly #isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
@@ -364,6 +377,11 @@ export class ThreadApplicationService {
     this.#history = history;
   }
 
+  bindTurnSummaryReader(reader: ThreadTurnSummaryReader): void {
+    if (this.#readTurnSummaries) throw new Error("thread_application_summary_reader_already_bound");
+    this.#readTurnSummaries = reader;
+  }
+
   async skills(
     scope: RequestScope,
     applicationThreadId: string,
@@ -382,12 +400,8 @@ export class ThreadApplicationService {
     applicationThreadId: string,
   ): Promise<NormalizedThreadSnapshot> {
     const inventory = await this.#authorize(scope, applicationThreadId);
-    return this.#composeSnapshot(
-      scope,
-      applicationThreadId,
-      inventory,
-      await this.#capture(scope, applicationThreadId, inventory),
-    );
+    const capture = await this.#capture(scope, applicationThreadId, inventory);
+    return this.#composeSnapshot(scope, applicationThreadId, inventory, capture, "fresh", this.#readTurnSummaries);
   }
 
   /**
@@ -733,6 +747,7 @@ export class ThreadApplicationService {
     inventory: AuthorizedThreadApplicationState,
     capture: ThreadConversationCapture,
     presentationSource: "fresh" | "cached" = "fresh",
+    readTurnSummaries?: ThreadTurnSummaryReader,
   ): Promise<NormalizedThreadSnapshot> {
     const {
       queue,
@@ -772,6 +787,7 @@ export class ThreadApplicationService {
       composerCommands: [...presentation.composerCommands],
       agentTools: inventory.agentTools,
       orderedTurnIds: [...(timeline?.orderedTurnIds ?? [])],
+      summariesByTurnId: {},
       turnsById: timeline?.turnsById ?? {},
       forkSource,
       forksByTurnId: Object.fromEntries(
@@ -812,7 +828,7 @@ export class ThreadApplicationService {
       ...(recovery ? { recovery } : {}),
       attention: inventory.attention,
     };
-    const snapshot = normalizedThreadSnapshotSchema.parse(fitApplicationItemsToSnapshot({
+    const candidate: NormalizedThreadSnapshot = {
       ...snapshotWithoutHistory,
       history: historyOperational ? this.#history!.window(
         scope,
@@ -820,7 +836,19 @@ export class ThreadApplicationService {
         actor,
         snapshotWithoutHistory,
       ) : snapshotWithoutHistory.history,
-    }).snapshot);
+    };
+    const fitted = fitApplicationItemsToSnapshot(candidate,
+      serializedUtf8Bytes(candidate) + turnSummaryReserveBytes(candidate.orderedTurnIds));
+    if (fitted.serializedBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES) {
+      throw threadPayloadTooLarge();
+    }
+    if (capture.status === "connected" && readTurnSummaries && fitted.snapshot.orderedTurnIds.length) {
+      capture.assertCurrentSummarySource?.();
+      fitted.snapshot.summariesByTurnId = readTurnSummaries(
+        scope, applicationThreadId, capture.state.timeline, fitted.snapshot.orderedTurnIds,
+      );
+    }
+    const snapshot = normalizedThreadSnapshotSchema.parse(fitted.snapshot);
     this.#usage.registerVisibleTurns(scope, applicationThreadId, Object.values(snapshot.turnsById));
     return snapshot;
   }

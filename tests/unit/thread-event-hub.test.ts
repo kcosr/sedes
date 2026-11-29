@@ -1,3 +1,5 @@
+import { normalizedThreadSnapshot as snapshot } from "../support/normalized-thread-snapshot.js";
+import { turnSummaryReserveBytes } from "../../src/server/conversations/turn-summary-budget.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   NormalizedThreadEvent,
@@ -6,7 +8,10 @@ import type {
 } from "../../src/shared/protocol/conversation.js";
 import { MAXIMUM_NORMALIZED_TIMELINE_TURNS, normalizedThreadSnapshotSchema, pageItemSchema, threadEventEnvelopeSchema, type PageItem } from "../../src/shared/protocol/conversation.js";
 import { ScopedThreadEventHubRegistry } from "../../src/server/events/thread-runtime-coordinator.js";
-import { ThreadEventHub } from "../../src/server/events/thread-event-hub.js";
+import { ThreadEventHub, THREAD_SSE_SMALL_REPLAY_BYTES } from "../../src/server/events/thread-event-hub.js";
+import { threadEventFrame } from "../../src/server/events/thread-event-frames.js";
+import type { ScopedTurnSummaryProjection } from "../../src/server/domain/turn-summary-service.js";
+import type { TurnSummaryDescriptor } from "../../src/shared/protocol/turn-summaries.js";
 import { showAutomaticModelRetryNotice } from "../../src/server/events/automatic-model-retry-notice.js";
 import { fitApplicationItemsToSnapshot } from "../../src/server/conversations/application-publication-projection.js";
 import * as pageProjection from "../../src/server/conversations/application-publication-projection.js";
@@ -37,7 +42,7 @@ function snapshotAtPageBoundary(): { native: NormalizedThreadSnapshot; source: N
   native.itemsById = { [item.id]: item };
   native.forksByTurnId = { "preview-turn": { sourceTurnId: "preview-turn", expectedTurnRevision: 0, available: false,
     unavailableReason: { text: "Unavailable" } } };
-  item.markdown.text = "x".repeat(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 100 - serializedUtf8Bytes(native));
+  item.markdown.text = "x".repeat(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 100 - serializedUtf8Bytes(native) - turnSummaryReserveBytes(native.orderedTurnIds));
   const page = previewItem();
   return { native, source: { ...native, itemsById: { ...native.itemsById, [page.id]: page }, turnsById: {
     "preview-turn": { ...native.turnsById["preview-turn"]!, revision: 1, orderedItemIds: [item.id, page.id] },
@@ -62,134 +67,6 @@ it("fits shown images at snapshot limits and reveals their retained descriptor o
   expect(hub.snapshot!.turnsById[page.turnId]!.orderedItemIds).toEqual(["native-answer", shown.id]);
 });
 
-function snapshot(): NormalizedThreadSnapshot {
-  return {
-    executionWorkspace: { kind: "direct" },
-    forkSource: {
-      selectedCompletedTurn: {
-        available: false,
-        unavailableReason: { text: "Forking is unavailable in this fixture." },
-      },
-      latestProviderSnapshot: {
-        available: false,
-        unavailableReason: { text: "Forking is unavailable in this fixture." },
-      },
-    },
-    forksByTurnId: {},
-    thread: {
-      id: "thread-1",
-      workspaceId: "workspace-1",
-      targetId: "target-1",
-      title: { text: "Thread" },
-      backend: { label: { text: "Pi" }, brand: "pi" },
-      backingState: "bound",
-      inventoryState: "active",
-      inventoryRevision: 0,
-      threadRevision: 0,
-      runState: "idle",
-      queuedInputCount: 0,
-      available: true,
-      lastActivityAt: "2026-07-30T15:00:00.000Z",
-      stateChangedAt: "2026-07-30T15:00:00.000Z",
-      automations: { totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0, inFlightCount: 0, attentionCount: 0, revision: 0 },
-    },
-    workspace: {
-      id: "workspace-1",
-      environmentId: "environment-1",
-      projectId: "project-1",
-      label: { text: "Workspace" },
-      displayPath: { text: "/workspace" },
-      available: true,
-    },
-    environment: {
-      id: "environment-1",
-      kind: "local" as const,
-      label: { text: "Machine" },
-      available: true,
-      directoryBrowsing: "available" as const,
-    },
-    draft: {
-      text: "",
-      contextExcerpts: [],
-      attachments: [],
-      taskReferences: [],
-      revision: 0,
-    },
-    stashes: [],
-    composerCommands: [],
-    agentTools: {
-      policySet: null,
-      runtimeAvailability: { availability: "available" },
-      enabled: false,
-      resourceScope: { allowOtherEnvironments: false, allowOtherProjects: true },
-      groups: [],
-      presentation: { surface: "native", mode: "individual" },
-      presentationOptions: [
-        { surface: "native", modes: ["progressive", "individual"] },
-        { surface: "cli", modes: ["progressive", "individual"] },
-      ],
-      revision: 0,
-    },
-    orderedTurnIds: [],
-    turnsById: {},
-    itemsById: {},
-    history: { hasOlder: false },
-    runState: "idle",
-    queue: [],
-    capabilities: {
-      nonblockingQuestions: false,
-      providerOutputArtifacts: { nativeImage: false },
-      composerAttachments: {
-        fileStaging: {
-          availability: "unavailable",
-          reason: { text: "Unavailable." },
-        },
-        nativeImage: {
-          availability: "unavailable",
-          reason: { text: "Unavailable." },
-        },
-        policy: {
-          maximumAttachments: 8,
-          maximumImages: 4,
-          maximumAggregateBytes: 67_108_864,
-          maximumFileBytes: 26_214_400,
-          maximumImageBytes: 16_777_216,
-          maximumImagePixels: 40_000_000,
-          maximumImageDimension: 16_384,
-          imageMediaTypes: [
-            "image/png",
-            "image/jpeg",
-            "image/gif",
-            "image/webp",
-          ],
-        },
-      },
-      revision: "capabilities-1",
-      backend: { label: { text: "Backend" } },
-      interactionMode: "interactive",
-      runState: "idle",
-      operations: [],
-      deliveryModes: [],
-      settings: [],
-      composerActions: [],
-      interactions: [],
-      providerFeatures: [],
-      history: { available: true, paginated: true },
-      automation: {
-        available: true,
-        canAttach: true,
-        canRunNow: true,
-        canCloneOnRun: true,
-      },
-    },
-    settings: { revision: 0, values: [] },
-    providerFeatures: [],
-    usage: {},
-    interactions: [],
-    attention: { automationContexts: [] },
-  };
-}
-
 function replacement(
   generation: string,
 ): Extract<NormalizedThreadEvent, { readonly type: "snapshot" }> {
@@ -211,6 +88,7 @@ function applicationState(
     orderedTurnIds: _orderedTurnIds,
     turnsById: _turnsById,
     itemsById: _itemsById,
+    summariesByTurnId: _summariesByTurnId,
     forksByTurnId: _forksByTurnId,
     history: _history,
     runState: _runState,
@@ -222,6 +100,164 @@ function applicationState(
 }
 
 describe("ThreadEventHub", () => {
+  function addCompletedTurns(source: NormalizedThreadSnapshot, ids: string[]): void {
+    for (const id of ids) {
+      source.orderedTurnIds.push(id);
+      source.turnsById[id] = { id, status: "completed", endedBy: "agent_settled", revision: 0, orderedItemIds: [] };
+      source.forksByTurnId[id] = { sourceTurnId: id, expectedTurnRevision: 0,
+        available: false, unavailableReason: { text: "Unavailable" } };
+    }
+  }
+
+  it("fits escaped turn keys at the exact snapshot limit through publication and clearing in both activity modes", () => {
+    const { source } = snapshotAtPageBoundary();
+    const page = previewItem();
+    const turn = source.turnsById[page.turnId]!;
+    const reasoning = { id: "reasoning", turnId: turn.id, kind: "reasoning" as const, status: "completed" as const,
+      revision: 0, markdown: { text: "private detail".repeat(100) } };
+    source.itemsById[reasoning.id] = reasoning;
+    turn.orderedItemIds.push(reasoning.id);
+    source.history = { hasOlder: true, olderCursor: "earlier-turns" };
+    addCompletedTurns(source, ['turn"\\雪', "turn\n🐦", "turn\tend"]);
+    const largest = { revision: Number.MAX_SAFE_INTEGER, available: false, origin: "automatic" } as const;
+    const largestMap = Object.fromEntries(source.orderedTurnIds.map(id => [id, largest]));
+    // Derive the boundary from the actual JSON, independently of the admission reserve.
+    const excess = serializedUtf8Bytes({ ...source, summariesByTurnId: largestMap }) - MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES;
+    const answer = source.itemsById["native-answer"];
+    if (answer?.kind !== "assistant_message" || excess <= 0) throw new Error("unexpected boundary fixture");
+    answer.markdown.text = answer.markdown.text.slice(0, -excess);
+    const admittedItems = Object.keys(source.itemsById).sort();
+    const overflowPage = { ...page, id: "overflow-page" };
+    source.itemsById[overflowPage.id] = overflowPage;
+    turn.orderedItemIds.push(overflowPage.id);
+    turn.revision++;
+
+    const hub = new ThreadEventHub();
+    const initial = hub.publish({ type: "snapshot", generation: "capacity", snapshot: source });
+    const initialBytes = {
+      full: serializedUtf8Bytes(hub.snapshot),
+      summary: serializedUtf8Bytes(projectThreadSnapshotActivity(hub.snapshot!, "summary")),
+    };
+    expect(initialBytes.full + serializedUtf8Bytes(largestMap) - 2).toBe(MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES);
+    expect(initialBytes.summary).toBeLessThan(initialBytes.full);
+    const events: ThreadEventEnvelope[] = [];
+    const subscription = hub.subscribe(event => events.push(event), initial.eventId);
+    const fitting = vi.spyOn(pageProjection, "fitApplicationItemsToSnapshot");
+    try {
+      const published = { revision: Number.MAX_SAFE_INTEGER - 1, available: true, origin: "manual" } as const;
+      for (const descriptor of [published, largest]) {
+        for (const turnId of source.orderedTurnIds) {
+          hub.publishSummaryChange(descriptor.available
+            ? { ...descriptor, turnId, text: "live text only" }
+            : { ...descriptor, turnId });
+        }
+        const expected = Object.fromEntries(source.orderedTurnIds.map(id => [id, descriptor]));
+        const checkpoint = hub.currentCheckpoint()!;
+        expect(checkpoint.eventId).toBe(events.at(-1)!.eventId);
+        for (const mode of ["full", "summary"] as const) {
+          const view = projectThreadSnapshotActivity(checkpoint.snapshot, mode);
+          expect(view.orderedTurnIds).toEqual(source.orderedTurnIds);
+          expect(view.history).toEqual(source.history);
+          expect(Object.keys(view.itemsById).sort()).toEqual(admittedItems);
+          expect(view.summariesByTurnId).toEqual(expected);
+          expect(serializedUtf8Bytes(view)).toBe(initialBytes[mode] + serializedUtf8Bytes(expected) - 2);
+          expect(hub.replayBytesAfter(initial.eventId)).toBe(events.reduce((bytes, event) => bytes + threadEventFrame(event, mode).bytes, 0));
+        }
+      }
+      expect(events.map(value => value.event.type)).toEqual(Array(source.orderedTurnIds.length * 2).fill("turn_summary_changed"));
+      expect(fitting).not.toHaveBeenCalled();
+    } finally { fitting.mockRestore(); subscription.close(); }
+  });
+
+  it("evicts replay against the actual sparse snapshot bytes, including only populated descriptor keys", () => {
+    const source = snapshot();
+    addCompletedTurns(source, Array.from({ length: 40 }, (_, n) => `turn"\\雪${n}`));
+    const hub = new ThreadEventHub();
+    hub.publish({ type: "snapshot", generation: "actual-size", snapshot: source });
+    for (const turnId of source.orderedTurnIds.slice(0, 10)) {
+      hub.publishSummaryChange({ turnId, available: true, origin: "manual", revision: 1, text: "a" });
+    }
+    const anchor = hub.eventIdAt(hub.watermark);
+    const snapshotBytes = Buffer.byteLength(JSON.stringify(hub.currentCheckpoint()!.snapshot));
+    const budget = THREAD_SSE_SMALL_REPLAY_BYTES + 2 * (snapshotBytes + serializedUtf8Bytes([]));
+    let spent = 0;
+    function append(bodyLength: number): void {
+      const envelope = hub.publish({ type: "turn_summary_changed", generation: "actual-size",
+        summary: { turnId: "outside", available: true, revision: hub.watermark + 1, origin: "manual", text: "x".repeat(bodyLength) } });
+      spent += threadEventFrame(envelope, "full").bytes;
+    }
+    while (budget - spent > 15_000) append(7_000);
+    const next = hub.watermark + 1;
+    const empty = { eventId: hub.eventIdAt(next), projectionGeneration: "actual-size", event: {
+      type: "turn_summary_changed", generation: "actual-size",
+      summary: { turnId: "outside", available: true, revision: next, origin: "manual", text: "" },
+    } } as const;
+    append(budget - spent - threadEventFrame(empty, "full").bytes);
+    expect(hub.replayBytesAfter(anchor)).toBe(budget);
+    append(1);
+    expect(hub.canReplay(anchor)).toBe(false);
+  });
+
+  it("projects admissions and clears a changed completed reply before exposing its items", () => {
+    let descriptor: TurnSummaryDescriptor = { revision: 1, available: true, origin: "automatic" };
+    const read = vi.fn<ScopedTurnSummaryProjection>((projection, ids) => {
+      expect(ids).toEqual(["turn"]);
+      const reply = projection.itemsById.reply;
+      if (descriptor.available && reply?.kind === "assistant_message" && reply.markdown.text === "edited") {
+        descriptor = { revision: 2, available: false, origin: "automatic" };
+        return { summariesByTurnId: { turn: descriptor }, clears: [{ ...descriptor, turnId: "turn" }] };
+      }
+      return { summariesByTurnId: { turn: descriptor }, clears: [] };
+    });
+    const hub = new ThreadEventHub({}, read);
+    const generation = "generation";
+    hub.publish({ type: "snapshot", generation, snapshot: snapshot() });
+    hub.publishSummaryChange({ ...descriptor, turnId: "turn", text: "original summary" });
+    expect(hub.currentCheckpoint()?.snapshot.summariesByTurnId).toEqual({});
+    const fork = { sourceTurnId: "turn", expectedTurnRevision: 0, available: false as const, unavailableReason: { text: "Unavailable" } };
+    const turn = { id: "turn", revision: 0, status: "in_progress" as const, orderedItemIds: [] };
+    const admission = hub.publish({ type: "turn_upsert", generation, turn, fork });
+    expect(admission.event).toMatchObject({ type: "turn_upsert", summary: descriptor });
+    expect(hub.currentCheckpoint()?.snapshot.summariesByTurnId).toEqual({ turn: descriptor });
+    const item = { kind: "assistant_message" as const, turnId: "turn", id: "reply", revision: 0, status: "streaming" as const, markdown: { text: "streaming" } };
+    read.mockClear();
+    hub.publishBatch([{ type: "item_upsert", generation, item }, { type: "turn_upsert", generation,
+      turn: { ...turn, orderedItemIds: ["reply"], revision: 1 }, fork: { ...fork, expectedTurnRevision: 1 } }]);
+    expect(read).not.toHaveBeenCalled();
+    const observed: string[] = [];
+    const sub = hub.subscribe(envelope => { observed.push(envelope.event.type); });
+    hub.publishBatch([{ type: "item_upsert", generation, item: { ...item, revision: 2, status: "completed", markdown: { text: "edited" } } },
+      { type: "turn_upsert", generation, turn: { ...turn, revision: 2, status: "completed", endedBy: "agent_settled", orderedItemIds: ["reply"] },
+        fork: { ...fork, expectedTurnRevision: 2 } }]);
+    expect(read).toHaveBeenCalledOnce();
+    expect(observed).toEqual(["turn_summary_changed", "item_upsert", "turn_upsert"]);
+    expect(hub.currentCheckpoint()?.snapshot.summariesByTurnId.turn).toEqual({ revision: 2, available: false, origin: "automatic" });
+    const cursor = hub.currentCheckpoint()!.eventId;
+    hub.publishSummaryChange({ turnId: "turn", revision: 3, available: true, origin: "manual", text: "new body" });
+    expect(hub.subscribe(vi.fn(), cursor).replay[0]?.event).toMatchObject({ summary: { text: "new body", revision: 3 } });
+    expect(hub.currentCheckpoint()!.snapshot.summariesByTurnId).toEqual({ turn: { revision: 3, available: true, origin: "manual" } });
+    sub.close();
+  });
+
+  it("fences a failed post-commit fold before another attachment can inspect or replay the broken generation", async () => {
+    const hub = new ThreadEventHub();
+    const initial = hub.publish(replacement("generation"));
+    const cursor = initial.eventId;
+    let checkpointOnInvalidation: unknown = "never called";
+    hub.onSummaryInvalidated(() => { checkpointOnInvalidation = hub.currentCheckpoint(); });
+    expect(() => hub.publishSummaryChange({ turnId: "turn", revision: 0, available: false, origin: null })).toThrow();
+    expect(checkpointOnInvalidation).toBeUndefined();
+    expect(hub.canReplay(cursor)).toBe(false);
+    expect(hub.subscribe(vi.fn(), cursor).replay).toEqual([]);
+    expect(hub.currentCheckpoint()).toBeUndefined();
+    expect(hub.snapshot).toBeUndefined();
+    const capture = vi.fn(async () => hub.publish(replacement("generation")));
+    await Promise.all([hub.recoverSummaryProjection(capture), hub.recoverSummaryProjection(capture)]);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(hub.currentCheckpoint()?.eventId).toBe(hub.eventIdAt(2));
+    expect(hub.canReplay(cursor)).toBe(false);
+    expect(hub.canReplay(hub.eventIdAt(2))).toBe(true);
+  });
   it("publishes runtime tool eligibility changes at one saved policy revision through server and client", () => {
     const initial = snapshot();
     const hub = new ThreadEventHub();
@@ -245,7 +281,7 @@ describe("ThreadEventHub", () => {
     source.thread.runState = source.runState = source.capabilities.runState = "running";
     const answer = source.itemsById["native-answer"];
     if (answer?.kind !== "assistant_message") throw new Error("fixture");
-    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source));
+    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source) - turnSummaryReserveBytes(source.orderedTurnIds));
     const hub = new ThreadEventHub();
     const store = new NormalizedThreadStore();
     store.apply(hub.publish({ type: "snapshot", generation: "authority", snapshot: source }));
@@ -281,7 +317,7 @@ describe("ThreadEventHub", () => {
     source.capabilities.revision = "prior-capability-" + "x".repeat(100);
     const answer = source.itemsById["native-answer"];
     if (answer?.kind !== "assistant_message") throw new Error("fixture");
-    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source));
+    answer.markdown.text = answer.markdown.text.slice(0, MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES + 4 - serializedUtf8Bytes(source) - turnSummaryReserveBytes(source.orderedTurnIds));
     const hub = new ThreadEventHub();
     const store = new NormalizedThreadStore();
     store.apply(hub.publish({ type: "snapshot", generation: "authority", snapshot: source }));
@@ -364,6 +400,7 @@ describe("ThreadEventHub", () => {
     store.apply(hub.publish(replacement("history-pages")));
     const page = { ...previewItem(), id: "older-page", turnId: "older" };
     const event = hub.publish({ type: "history_prepend", generation: "history-pages", page: {
+      summariesByTurnId: {},
       orderedTurnIds: ["older"], turnsById: { older: { id: "older", status: "completed", endedBy: "agent_settled", revision: 1, orderedItemIds: [page.id] } },
       itemsById: { [page.id]: page }, forkSource: snapshot().forkSource,
       forksByTurnId: { older: { sourceTurnId: "older", expectedTurnRevision: 0, available: false, unavailableReason: { text: "Unavailable" } } },
@@ -480,7 +517,7 @@ describe("ThreadEventHub", () => {
     expect(() => hub.publish({ type: "stashes_changed", generation: "native-bound", stashes: [
       ...native.stashes, { id: "too-large", text: "x".repeat(200), contextExcerpts: [], attachments: [], taskReferences: [],
         createdAt: "2026-10-11T00:00:00.000Z" },
-    ] })).toThrow("thread_projection_snapshot_limit_exceeded");
+    ] })).toThrow(expect.objectContaining({ code: "thread_payload_too_large", retryable: false }));
     expect(hub.snapshot?.itemsById).toEqual(native.itemsById);
   });
 
@@ -977,6 +1014,7 @@ describe("ThreadEventHub", () => {
         type: "history_prepend",
         generation: "projection-1",
         page: {
+          summariesByTurnId: {},
           orderedTurnIds: ["older-turn"],
           turnsById: {
             "older-turn": {
@@ -998,7 +1036,7 @@ describe("ThreadEventHub", () => {
           itemsById: {},
         },
       }),
-    ).toThrow("thread_projection_history_limit_exceeded");
+    ).toThrow(expect.objectContaining({ code: "thread_payload_too_large", retryable: false }));
     expect(hub.snapshot?.orderedTurnIds).toHaveLength(
       MAXIMUM_NORMALIZED_TIMELINE_TURNS,
     );
@@ -1181,6 +1219,7 @@ describe("ThreadEventHub", () => {
       type: "history_prepend",
       generation: "projection-1",
       page: {
+        summariesByTurnId: {},
         orderedTurnIds: ["older-turn"],
         turnsById: {
           "older-turn": { id: "older-turn", revision: 1, status: "completed",

@@ -1,4 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import type { Page } from "@playwright/test";
+import { notificationSettingsSchema } from "../../src/shared/protocol/notification.js";
+import type { PublishTurnSummaryRequest, TurnSummaryChange } from "../../src/shared/protocol/turn-summaries.js";
+import { normalizedThreadSnapshotSchema, type ThreadEventEnvelope } from "../../src/shared/protocol/conversation.js";
 import { test, expect } from "./fixtures";
 import {
   capture,
@@ -141,12 +146,148 @@ test("streaming code fades literally before a closed fence gains syntax colors",
   }
 });
 
+async function configureSummaryRecipient(page: Page) {
+  const recipientPath = await createDraftThread(page, "Summary recipient");
+  const recipientId = recipientPath.split("/").at(-1)!;
+  const [session, snapshot, settings] = await Promise.all([
+    page.request.get("/api/application/session"),
+    page.request.get(`/api${recipientPath}?activityDetail=summary`),
+    page.request.get("/api/application/notifications"),
+  ]);
+  for (const response of [session, snapshot, settings]) await expect(response).toBeOK();
+  const headers = { "X-CSRF-Token": (await session.json()).csrfToken as string };
+  const { agentTools } = normalizedThreadSnapshotSchema.parse(await snapshot.json());
+  const policy = await page.request.post(`/api${recipientPath}/operations`, { headers, data: {
+    kind: "set_agent_tool_policy", mutationId: randomUUID(), expectedPolicyRevision: agentTools.revision,
+    enabled: true, enabledToolIds: ["turn.publish_summary"], presentation: agentTools.presentation,
+    resourceScope: agentTools.resourceScope,
+  } });
+  await expect(policy).toBeOK();
+  const { revision, silenced: _silenced, ...configuration } = notificationSettingsSchema.parse(await settings.json());
+  const configured = await page.request.put("/api/application/notifications", { headers, data: {
+    ...configuration, expectedRevision: revision, recipientThreadId: recipientId, defaultReplyView: "full",
+  } });
+  await expect(configured).toBeOK();
+  return { recipientId, headers };
+}
+
+async function publishForTurn(page: Page, threadPath: string, turnId: string, recipientId: string,
+  headers: Record<string, string>, result: PublishTurnSummaryRequest["result"]) {
+  const notification = await page.request.post(`/api${threadPath}/turns/${encodeURIComponent(turnId)}/notify`,
+    { headers, data: { mutationId: randomUUID(), expectedRecipientThreadId: recipientId } });
+  await expect(notification).toBeOK();
+  const { deliveryId } = await notification.json();
+  const publication = await page.request.post(`/__e2e/pi/threads/${recipientId}/publish-summary`, { data: { deliveryId, result } });
+  await expect(publication).toBeOK();
+  const committed = await publication.json() as { turnId: string; available: boolean; revision: number };
+  expect(committed).toMatchObject({ turnId, available: result.kind === "summary" });
+  return committed;
+}
+
+test("two viewers converge on a replayed summary and clear without extra body reads", async ({ page, browser }) => {
+  await openSedesWorkspace(page);
+  const { recipientId, headers } = await configureSummaryRecipient(page);
+  const threadPath = await createDraftThread(page, "Summary reconnect");
+  await fillAndPersistDraft(page, "Measure turn throughput");
+  await sendCurrentDraft(page);
+  const turn = (client: Page) => client.locator('.conversation-turn[data-turn-status="completed"]');
+  await expect(turn(page)).toHaveCount(1, { timeout: 15_000 });
+  const turnId = (await turn(page).getAttribute("data-turn-id"))!;
+  const peerContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  try {
+    const peer = await peerContext.newPage();
+    const reads: string[] = [];
+    for (const client of [page, peer]) {
+      client.on("request", request => {
+        if (new URL(request.url()).pathname.startsWith(`/api${threadPath}/turn-summaries/`)) reads.push(request.url());
+      });
+    }
+    const frames: (TurnSummaryChange | "live")[] = [];
+    const network = await peerContext.newCDPSession(peer);
+    await network.send("Network.enable");
+    network.on("Network.eventSourceMessageReceived", message => {
+      if (message.eventName === "thread-live") frames.push("live");
+      if (message.eventName !== "thread") return;
+      const { event } = JSON.parse(message.data) as ThreadEventEnvelope;
+      if (event.type === "turn_summary_changed" && event.summary.turnId === turnId) frames.push(event.summary);
+    });
+    // Chromium's offline emulation can keep an already-open SSE socket receiving
+    // frames. Close the real thread connection on offline to exercise an actual
+    // cursor replay on the next connection.
+    await peer.addInitScript(eventsPath => {
+      let threadStream: EventSource | undefined;
+      window.EventSource = class extends EventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          if (new URL(url, location.href).pathname === eventsPath) threadStream = this;
+        }
+      };
+      window.addEventListener("offline", () => threadStream?.close());
+    }, `/api${threadPath}/events`);
+    await peer.goto(threadPath);
+    await expect(turn(peer)).toHaveAttribute("data-turn-id", turnId);
+    const body = (client: Page) => turn(client).getByLabel("Turn summary", { exact: true });
+    const toggle = (client: Page) => turn(client).getByRole("button", { name: /^Show (summary|full reply)$/u });
+    const publish = (result: PublishTurnSummaryRequest["result"]) =>
+      publishForTurn(page, threadPath, turnId, recipientId, headers, result);
+    const firstText = "Initial summary visible in both viewers.";
+    const first = await publish({ kind: "summary", text: firstText });
+    for (const client of [page, peer]) {
+      await toggle(client).click();
+      await expect(body(client)).toHaveText(firstText);
+    }
+    const replayAnimations = await peer.evaluateHandle(() => {
+      const animations: string[] = [];
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...args) {
+        if (this.matches(".turn-summary-copy, .turn-summary-toggle")) animations.push(this.className);
+        return animate.apply(this, args);
+      };
+      return animations;
+    });
+    const replacement = "Revised summary committed while one viewer is offline.";
+    frames.length = 0;
+    await peerContext.setOffline(true);
+    await expect(toggle(peer)).toBeDisabled();
+    const second = await publish({ kind: "summary", text: replacement });
+    expect(second.revision).toBe(first.revision + 1);
+    await expect(body(page)).toHaveText(replacement);
+    await expect(body(peer)).toHaveText(firstText);
+    expect(frames).toEqual([]);
+    await peerContext.setOffline(false);
+    await expect(body(peer)).toHaveText(replacement, { timeout: 12_000 });
+    await expect(toggle(peer)).toBeEnabled();
+    expect(frames).toEqual([{ ...second, text: replacement, origin: "manual" }, "live"]);
+
+    frames.length = 0;
+    await peerContext.setOffline(true);
+    await expect(toggle(peer)).toBeDisabled();
+    const clear = await publish({ kind: "use_original" });
+    expect(clear.revision).toBe(second.revision + 1);
+    await expect(toggle(page)).toHaveCount(0);
+    await expect(body(peer)).toHaveText(replacement);
+    expect(frames).toEqual([]);
+    await peerContext.setOffline(false);
+    await expect(toggle(peer)).toHaveCount(0, { timeout: 12_000 });
+    for (const client of [page, peer]) {
+      await expect(body(client)).toHaveCount(0);
+      await expect(turn(client).getByText("The measured response is complete.", { exact: true })).toBeVisible();
+    }
+    expect(frames).toEqual([{ ...clear, origin: "manual" }, "live"]);
+    expect(await replayAnimations.jsonValue()).toEqual([]);
+    expect(reads).toEqual([]);
+  } finally {
+    await peerContext.close();
+  }
+});
+
 test.describe("turn summary text", () => {
   test.use({ hasTouch: true });
 
   test("highlights and quotes the displayed questions and copies selected summary text into the composer", async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await openSedesWorkspace(page);
+    const { recipientId, headers } = await configureSummaryRecipient(page);
     const threadPath = await createDraftThread(page, "Rollout review");
     const threadId = threadPath.split("/").at(-1)!;
     await fillAndPersistDraft(page, "Show a question for the note shortcut.");
@@ -158,21 +299,24 @@ test.describe("turn summary text", () => {
     const questions = ["Which region should go first?", "Should we keep <fallback> enabled?"];
     const statement = "Use **both** regions for the rollout.";
     const text = `Rollout plan — ${statement}\n\n${questions.join("\n")}`;
-    const metadata = { turnId, origin: "manual", available: true, revision: 3 };
     const summariesPath = `/api${threadPath}/turn-summaries`;
-    // Supply a published summary for this real turn; the transcript, footer, composer and draft writes use their ordinary paths.
-    await page.route(`**${summariesPath}/query`, async route => {
-      const response = await route.fetch();
-      const { summaries } = await response.json();
-      await route.fulfill({ response, json: { summaries: summaries.map((state: { turnId: string }) => state.turnId === turnId ? metadata : state) } });
+    const reads: unknown[] = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.startsWith(`${summariesPath}/`)) reads.push(request.postDataJSON());
     });
-    await page.route(`**${summariesPath}/${encodeURIComponent(turnId)}`, route => route.fulfill({ json: { ...metadata, text } }));
-
-    await page.reload();
+    const metadata = await publishForTurn(page, threadPath, turnId, recipientId, headers, { kind: "summary", text });
     const showSummary = turn.getByRole("button", { name: "Show summary", exact: true });
     await showSummary.click();
     const summary = turn.getByLabel("Turn summary", { exact: true });
     const body = summary.locator(".turn-summary-text");
+    await expect(body).toHaveText(text);
+    expect(reads).toEqual([]);
+    await page.reload();
+    await expect(showSummary).toBeVisible();
+    expect(reads).toEqual([]);
+    await showSummary.click();
+    await expect(body).toHaveText(text);
+    expect(reads).toEqual([{ turns: [{ turnId, revision: metadata.revision }] }]);
     const highlighted = body.locator("[data-assistant-question-text]");
     await expect.poll(() => body.textContent()).toBe(text);
     await expect(highlighted).toHaveCount(0);

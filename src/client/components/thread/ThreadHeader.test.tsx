@@ -110,6 +110,7 @@ function makeSnapshot({
         unavailableReason: { text: "Forking is unavailable in this fixture." },
       },
     },
+    summariesByTurnId: {},
     forksByTurnId: {},
     orderedTurnIds: [],
     turnsById: {},
