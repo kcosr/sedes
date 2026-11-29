@@ -139,7 +139,7 @@ it.each(["registered", "unregistered"] as const)("propagates cancellation when t
   const connection = CodexSidecarRuntimeConnection.prototype;
   vi.spyOn(connection, "lookup").mockResolvedValue(registration === "registered" ? "runtime" : undefined);
   vi.spyOn(connection, registration === "registered" ? "prepareThreadArchive" : "inspectUnregisteredExternalArchive")
-    .mockImplementation(async () => { controller.abort(reason); return "released"; });
+    .mockImplementation(async () => { controller.abort(reason); return "released" as const; });
   const close = vi.spyOn(connection, "close");
   const supervisor = new CodexRemoteRuntimeSupervisor({
     scope, provider: { acquire: vi.fn(), acquireExisting: async () => ({
