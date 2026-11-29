@@ -122,7 +122,7 @@ test("cold and retained display of ten turn summaries", async ({ page }, testInf
       summaryResponseBytes: 0, checkpointJsonBytes: 0, replayEventJsonBytes: 0, retainedStoreBytes: 0 };
     const requestOffset = summaryRequests.length;
     active = sample;
-    const times = await nav(target).evaluate(async (node, { target, view }) => {
+    const times = await nav(target).evaluate(async (node, { target, view, checkFirstFrame }) => {
       const start = performance.now();
       const startEpoch = performance.timeOrigin + start;
       const selector = view === "summary" ? ".turn-summary-copy" : view === "empty" ? ".empty-transcript" :
@@ -131,6 +131,11 @@ test("cold and retained display of ten turn summaries", async ({ page }, testInf
       (node as HTMLElement).click();
       return new Promise<{ startEpoch: number; first: number; all: number }>((resolve, reject) => {
         const inspect = () => {
+          if (checkFirstFrame && location.pathname === target &&
+            document.querySelector('.conversation-turn [data-item-kind="assistant_message"]:not([data-question-disclosure])')) {
+            reject(new Error("An original assistant reply mounted while opening in Summary view."));
+            return;
+          }
           const rows = document.querySelectorAll(selector);
           if (location.pathname === target && rows.length) {
             first ||= performance.now() - start;
@@ -147,7 +152,7 @@ test("cold and retained display of ten turn summaries", async ({ page }, testInf
         };
         requestAnimationFrame(inspect);
       });
-    }, { target, view });
+    }, { target, view, checkFirstFrame: !observeLegacy && view === "summary" });
     await expect.poll(() => live, { message: "source thread SSE handshake" }).toBe(true);
     if (cold) expect(sample.checkpointJsonBytes).toBeGreaterThan(0);
     if (hasSummaries && view === "original") await expect(page.getByRole("button", { name: "Show summary", exact: true })).toHaveCount(10);

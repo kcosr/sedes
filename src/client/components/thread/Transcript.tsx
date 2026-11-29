@@ -2508,10 +2508,16 @@ const TranscriptTurn = memo(function TranscriptTurn({
     turn.status === "in_progress", summaryReady, presentationPending);
   const shown = reply.shown;
   const isOrdinaryReply = (item?: ConversationItem) => item?.kind === "assistant_message" && item.status === "completed" && !item.nonblockingQuestions;
-  const lastReplyId = shown ? turn.orderedItemIds.findLast(id => isOrdinaryReply(itemsById[id])) : undefined;
+  const useSummarySlot = shown !== undefined || reply.hydrating;
+  const lastReplyId = useSummarySlot ? turn.orderedItemIds.findLast(id => isOrdinaryReply(itemsById[id])) : undefined;
   const responseItemId = lastReplyId ?? turnResponseItemId(turn, itemsById);
-  const summaryRow = shown && <TurnSummaryRow key="turn-summary" threadId={store.threadId} turnId={turn.id}
-    revision={shown.revision} text={shown.text} anchorItemId={lastReplyId} />;
+  let summaryRow: ReactNode;
+  if (shown) {
+    summaryRow = <TurnSummaryRow key="turn-summary" threadId={store.threadId} turnId={turn.id}
+      revision={shown.revision} text={shown.text} anchorItemId={lastReplyId} />;
+  } else if (reply.hydrating) {
+    summaryRow = <div key="pending-summary" className="turn-summary-placeholder" data-item-id={lastReplyId} aria-hidden="true" />;
+  }
   const presentation: ReactNode[] = [];
   let activityItems: ActivityItem[] = [];
   const flushActivity = () => {
@@ -2567,7 +2573,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
           {...(context ? { context } : {})}
         />,
       );
-    } else if (shown && isOrdinaryReply(item)) {
+    } else if (useSummarySlot && isOrdinaryReply(item)) {
       flushActivity();
       if (item.id === lastReplyId) presentation.push(summaryRow);
     } else if (isActivityItem(item)) {
@@ -2618,7 +2624,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
       aria-label={selected ? "Selected turn" : undefined}
     >
       {presentation}
-      {shown && !lastReplyId && summaryRow}
+      {!lastReplyId && summaryRow}
       {failureDetails && <TurnFailureDetails turn={turn} />}
       <TurnForkDivider
         turn={turn}

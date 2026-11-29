@@ -370,7 +370,7 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
-- Published turn summaries arrive with the open thread and recover on reconnect. Earlier summaries load together when displayed and can be reused when returning to a thread. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
+- Published turn summaries arrive with the open thread and recover on reconnect. Earlier summaries load together and can be reused when returning to a thread. Opening a thread in Summary view displays a confirmed cached summary immediately or reserves its place while it loads. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary). ([#184](https://github.com/kcosr/sedes/pull/184))
 
 - New approvals, input dialogs, and nonblocking questions bring Parked and
   Snoozed threads back to Active while you stay in your current chat. A pending

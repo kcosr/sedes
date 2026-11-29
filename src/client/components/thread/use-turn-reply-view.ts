@@ -33,6 +33,8 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     presenting && ready && !settingsPending ? { store, summary: descriptor, keepFull: false, animate: false } : undefined);
   const summary = presentation?.summary;
   const shouldShow = Boolean(summary?.available && (choice === "summary" || (!choice && preferSummary && !presentation?.keepFull)));
+  const opening = useRef(true);
+  const cached = ready && summary?.available ? store.summaries.getBody(turnId, summary.revision) : undefined;
   if (presentation && (!presenting || presentation.store !== store)) {
     setPresentation(undefined);
     setChoice(undefined);
@@ -48,16 +50,18 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     });
     if (!descriptor?.available && choice === "summary") setChoice(undefined);
     setLoadingError(undefined);
+  } else if (presenting && opening.current && !settingsPending && shouldShow && summary &&
+    cached !== undefined && shown?.revision !== summary.revision) {
+    // Commit a confirmed cache hit together with the row and footer, before effects.
+    setShown({ revision: summary.revision, text: cached });
   }
-  const cached = ready && summary?.available ? store.summaries.getBody(turnId, summary.revision) : undefined;
   // A ready replacement can crossfade directly from the old row. An absent
   // replacement releases obsolete text while the new revision is requested.
   const displayed = summary?.available && (!ready || shown?.revision === summary.revision ||
     (shouldShow && cached !== undefined)) ? shown : undefined;
-  const opening = useRef(true);
   const manualToggle = useRef(false);
-  const hydrating = opening.current && presenting && ready && !loadingError &&
-    (settingsPending || (shouldShow && !displayed));
+  const hydrating = opening.current && presenting && !loadingError &&
+    (settingsPending || (!ready && preferSummary) || (shouldShow && !displayed));
   useLayoutEffect(() => {
     if (!presenting) opening.current = true;
     else if (ready && !hydrating) opening.current = false;

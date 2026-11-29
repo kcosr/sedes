@@ -358,7 +358,11 @@ describe("turn summary presentation", () => {
   async function display(defaultReplyView: "full" | "summary", existing?: TurnSummaryDescriptor,
     bodyText = (revision: number) => `Summary revision ${revision}`,
     read?: (turns: ReadTurnSummaryBodiesRequest["turns"]) => Promise<ReadTurnSummaryBodiesResult>,
-    visibleIds = ["turn-2"]) {
+    visibleIds = ["turn-2"], opening?: {
+      prepareStore?: (store: FakeTranscriptStore) => void;
+      waitForSettings?: Promise<void>;
+      onCommit?: () => void;
+    }) {
     const turnId = "turn-2";
     let intersect: (value: boolean) => void = () => {};
     vi.stubGlobal("IntersectionObserver", class {
@@ -380,20 +384,22 @@ describe("turn summary presentation", () => {
     store.fetchBodies.mockImplementation(read ?? (async turns => ({
       results: turns.map(({turnId, revision}) => ({ status: "found", turnId, revision, text: bodyText(revision) })),
     })));
+    opening?.prepareStore?.(store);
     const settings: NotificationSettings = { enabled: false, silenced: true, revision: 1, defaultReplyView,
       recipientThreadId: "recipient", allowRecipientVoice: false, scriptPath: "", arguments: [], timeoutSeconds: 30,
       assistantResultPhases: [], delivery: defaultNotificationDelivery() };
     const config = new NotificationSettingsStore({
-      readNotificationSettings: async () => settings,
+      readNotificationSettings: async () => { await opening?.waitForSettings; return settings; },
       readThreadSummary: async () => ({ id: "recipient", title: { text: "Summarizer" } }),
     } as unknown as ApiClient);
-    await config.refresh();
-    const content = (open: boolean) => <TurnPresentationSettingsProvider store={config}><ChatViewVisibilityContext.Provider value={open}>
-      <Transcript store={store as unknown as ThreadClientStore}/></ChatViewVisibilityContext.Provider></TurnPresentationSettingsProvider>;
+    const settingsLoaded = config.refresh();
+    if (!opening?.waitForSettings) await settingsLoaded;
+    const content = (open: boolean) => <Profiler id="summary" onRender={opening?.onCommit ?? (() => {})}><TurnPresentationSettingsProvider store={config}><ChatViewVisibilityContext.Provider value={open}>
+      <Transcript store={store as unknown as ThreadClientStore}/></ChatViewVisibilityContext.Provider></TurnPresentationSettingsProvider></Profiler>;
     const view = render(content(true));
     Object.defineProperty(view.container.querySelector(".message-viewport")!, "scrollTo", { configurable: true, value: vi.fn() });
     const row = within(document.querySelector<HTMLElement>(`[data-turn-id="${turnId}"]`)!);
-    return { row, store, setOpen: (open: boolean) => view.rerender(content(open)), setVisible: (visible: boolean) => act(() => intersect(visible)),
+    return { row, store, settingsLoaded, setOpen: (open: boolean) => view.rerender(content(open)), setVisible: (visible: boolean) => act(() => intersect(visible)),
       publish: (revision: number, origin: "manual" | "automatic", available = true, live = true) => act(() => {
         const current = store.getSnapshot().snapshot!;
         if ((current.summariesByTurnId[turnId]?.revision ?? 0) > revision) return;
@@ -403,6 +409,52 @@ describe("turn summary presentation", () => {
           { turnId, revision, origin, available }, live);
       }) };
   }
+  it.each(["unchanged", "replaced", "cleared"] as const)("chooses the first confirmed reply on warm reopen (%s)", async outcome => {
+    const original = "Message for turn-2";
+    const commits: { text: string; pending: boolean }[] = [];
+    const existing = { revision: 1, available: true, origin: "manual" } as const;
+    const { row, store, publish } = await display("summary", existing, undefined, undefined, ["turn-2"], {
+      prepareStore: store => {
+        // An earlier visit retained this revision before the thread stream paused.
+        store.summaries.retainBody("turn-2", 1, "Cached reply")();
+        store.replaceConnection("reconnecting", false);
+      },
+      onCommit: () => {
+        const section = document.querySelector('[data-turn-id="turn-2"]');
+        if (section) commits.push({ text: section.textContent ?? "", pending: section.hasAttribute("data-summary-hydrating") });
+      },
+    });
+    if (outcome !== "unchanged") publish(2, "manual", outcome === "replaced", false);
+    expect(commits.length).toBeGreaterThan(0);
+    expect(commits.every(commit => commit.pending && !commit.text.includes(original) && !commit.text.includes("Cached reply"))).toBe(true);
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+    commits.length = 0;
+    act(() => store.replaceConnection("connected", true));
+    const expected = outcome === "cleared" ? original : outcome === "replaced" ? "Summary revision 2" : "Cached reply";
+    expect(commits[0]).toMatchObject({ text: expect.stringContaining(expected), pending: false });
+    expect(row.getByText(expected)).toBeVisible();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+  });
+
+  it("keeps originals unmounted through a cold open while settings and then the body are pending", async () => {
+    let finishSettings!: () => void;
+    let finishRead!: (value: ReadTurnSummaryBodiesResult) => void;
+    const waitForSettings = new Promise<void>(resolve => { finishSettings = resolve; });
+    const commits: string[] = [];
+    const { row, store, settingsLoaded } = await display("summary", { revision: 1, available: true, origin: "automatic" },
+      undefined, () => new Promise(resolve => { finishRead = resolve; }), ["turn-2"], { waitForSettings, onCommit: () => {
+        commits.push(document.querySelector('[data-turn-id="turn-2"]')?.textContent ?? "");
+      } });
+    expect(row.queryByText("Message for turn-2")).toBeNull();
+    expect(store.fetchBodies).not.toHaveBeenCalled();
+    await act(async () => { finishSettings(); await settingsLoaded; });
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
+    expect(row.queryByText("Message for turn-2")).toBeNull();
+    await act(async () => finishRead({ results: [{ status: "found", turnId: "turn-2", revision: 1, text: "Cold summary" }] }));
+    expect(row.getByText("Cold summary")).toBeVisible();
+    expect(commits.some(text => text.includes("Message for turn-2"))).toBe(false);
+  });
+
   it.each(["full", "summary"] as const)("requests historical text only for visible Summary rows with %s selected", async defaultReplyView => {
     const ids = Array.from({length: 10}, (_, index) => `turn-${index + 2}`);
     const {row, store, setOpen} = await display(defaultReplyView, {revision: 1, origin: "manual", available: true},
@@ -592,11 +644,11 @@ describe("turn summary presentation", () => {
 
   it("uses the displayed Full view for toggle taps while a historical body is pending", async () => {
     let release!: (value: ReadTurnSummaryBodiesResult) => void;
-    const { row, store } = await display("summary", { revision: 1, origin: "automatic", available: true },
+    const { row, store } = await display("full", { revision: 1, origin: "automatic", available: true },
       undefined, () => new Promise(resolve => { release = resolve; }));
-    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
     const toggle = row.getByRole("button", { name: "Show summary" });
     fireEvent.click(toggle);
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(row.getByText("Message for turn-2")).toBeVisible();
