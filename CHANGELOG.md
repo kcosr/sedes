@@ -8,7 +8,7 @@ User-facing changes are collected here before release. See the
 ### Breaking Changes
 
 - Upgrade server and clients together for client protocol **192**, native voice bridge **20** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#179](https://github.com/kcosr/sedes/pull/179))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181))
 
 - Remote Sedes tools require the server and sidecars to use the
   `agent_tools_cli@7` contract. Rebuild/update them together for the new Execution
@@ -131,7 +131,7 @@ User-facing changes are collected here before release. See the
 ### Added
 
 - Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Summary text supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with shared per-thread playback overrides and a reset in Voice settings. To hear regular replies from a summarizer, select **Full replies** in its thread’s **Voice playback** menu. See [Notifications](docs/user/settings.md#notifications).
-  ([#179](https://github.com/kcosr/sedes/pull/179))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181))
 
 - Claude threads show remaining subscription quota under the composer. Fable
   threads show their matching weekly allowance. Open the bar for all reported
