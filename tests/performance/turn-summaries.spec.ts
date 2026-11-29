@@ -239,8 +239,12 @@ test("cold and retained display of ten turn summaries", async ({ page }, testInf
     const first = rows[0]!.getBoundingClientRect();
     const fourteenth = rows[13]!.getBoundingClientRect();
     element.style.maxHeight = `${fourteenth.top - first.top + fourteenth.height / 2}px`;
-    element.scrollTop = 0;
   });
+  // A reader scroll cancels the transcript's initial follow-to-bottom. A bare
+  // scrollTop assignment can be overtaken while the row observers are updating.
+  await viewport.hover();
+  await page.mouse.wheel(0, -10_000);
+  await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBe(0);
   const readVisibleIds = () => viewport.evaluate(async element => {
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     const frame = element.getBoundingClientRect();
@@ -249,8 +253,8 @@ test("cold and retained display of ten turn summaries", async ({ page }, testInf
       return bounds.top < frame.bottom && bounds.bottom > frame.top;
     }).map(row => row.dataset.turnId!);
   });
-  const visibleIds = await readVisibleIds();
-  expect(visibleIds).toHaveLength(14);
+  const visibleIds = larger.orderedTurnIds.slice(0, 14);
+  await expect.poll(readVisibleIds).toEqual(visibleIds);
   expectBodyRequests(summaryRequests.slice(offset), api, [], []);
   const selected = visibleIds.slice(0, 13);
   // Click in one browser task to create simultaneous demand via the actual row controls.
