@@ -8855,23 +8855,6 @@ tr.diff-hunk td {
   height: var(--icon-sm);
 }
 
-.composer-footer .delivery-split {
-  height: 40px;
-}
-
-.composer-footer .delivery-split-submit,
-.composer-footer .delivery-split-menu {
-  height: 38px;
-}
-
-.composer-footer .delivery-split-submit {
-  width: 38px;
-}
-
-.composer-footer .delivery-split-menu {
-  width: var(--control-sm);
-}
-
 .composer-tools {
   display: flex;
   min-width: 0;
@@ -9169,38 +9152,6 @@ tr.diff-hunk td {
   border: 1px solid color-mix(in oklch, var(--destructive) 36%, transparent);
   background: color-mix(in oklch, var(--destructive) 12%, transparent);
   color: var(--destructive);
-}
-
-.delivery-split {
-  display: flex;
-  flex: 0 0 auto;
-  height: 36px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
-}
-.delivery-split-submit,
-.delivery-split-menu {
-  display: grid;
-  place-items: center;
-  height: 34px;
-  padding: 0;
-  background: transparent;
-  color: var(--foreground);
-}
-.delivery-split .delivery-split-submit {
-  width: 34px;
-  min-height: 34px;
-}
-.delivery-split-menu {
-  width: 24px;
-  border-left: 1px solid var(--border);
-}
-.delivery-split button:hover:not(:disabled) {
-  background: var(--accent);
-}
-.delivery-split button:disabled {
-  opacity: 0.4;
 }
 
 .stash-button,
@@ -10987,8 +10938,7 @@ tr.diff-hunk td {
   .project-row,
   .project-filter-shortcut,
   .sidebar-scope-select,
-  .sidebar-create-action,
-  .queue-button {
+  .sidebar-create-action {
     min-height: 44px;
   }
 

@@ -376,12 +376,12 @@ User-facing changes are collected here before release. See the
 
 - The composer keeps Model and Reasoning on the main rail when space allows,
   with matching borderless controls.
-  Open **Composer options** for Skills, Codex Goal, Reply view, and the idle
-  Steer/Queue preference. The options row starts collapsed and remembers your
-  choice. Quick menus open near their buttons, and the mobile model picker
-  opens for browsing without bringing up the keyboard.
+  **Composer options** starts collapsed and remembers your choice. It holds
+  Skills, Codex Goal, Reply view, and a single Steer/Queue selector for idle
+  and running threads. Quick menus open near their buttons, and the mobile
+  model picker opens for browsing without bringing up the keyboard.
   See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#197](https://github.com/kcosr/sedes/pull/197))
+  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199))
 
 - Server delivery diagnostics identify which thread and operation used the
   archive timeout budget. See [archive diagnostics](docs/developer/diagnostics.md#native-archive-synchronization).
