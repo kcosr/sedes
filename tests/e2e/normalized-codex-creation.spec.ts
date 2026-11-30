@@ -2,6 +2,7 @@ import { test, expect } from "./fixtures";
 import { speedArgumentsValue } from "../../src/shared/provider-features/codex-speed.js";
 import { normalizedThreadSnapshotSchema } from "../../src/shared/protocol/conversation.js";
 import {
+  openComposerOptions,
   openSettingsPage,
   returnFromSettings,
   capture,
@@ -30,6 +31,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     await created;
     await expect(page).toHaveURL(/\/threads\/[0-9a-f-]+$/);
 
+    await openComposerOptions(page);
     await page.getByRole("button", { name: "Choose skill" }).click();
     let picker = page.getByRole("dialog", { name: "Choose a skill" });
     await expect(
@@ -83,6 +85,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     });
     await returnFromSettings(page);
 
+    await openComposerOptions(page);
     await page.getByRole("button", { name: "Choose skill" }).click();
     picker = page.getByRole("dialog", { name: "Choose a skill" });
     await expect(

@@ -344,9 +344,8 @@ export function subscribePromptsPlacement(
   );
 }
 
-export function getComposerOptionsExpanded(): boolean | undefined {
-  const value = readStorage(composerOptionsExpandedKey);
-  return value === "true" ? true : value === "false" ? false : undefined;
+export function getComposerOptionsExpanded(): boolean {
+  return readStorage(composerOptionsExpandedKey) === "true";
 }
 
 export function setComposerOptionsExpanded(expanded: boolean): void {

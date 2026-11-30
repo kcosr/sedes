@@ -2,6 +2,7 @@ import type { Page, TestInfo } from "@playwright/test";
 import { expect, type BrowserDiagnostics } from "./fixtures.js";
 import {
   capture,
+  openComposerOptions,
   openSedesWorkspace,
   selectCustomNewThreadTarget,
 } from "./helpers.js";
@@ -153,6 +154,7 @@ export async function exerciseClaudeParityCoverage(
     page.getByText("claude-parity.png", { exact: true }),
   ).toBeVisible();
 
+  await openComposerOptions(page);
   await page.getByRole("button", { name: "Choose skill" }).click();
   const skillPicker = page.getByRole("dialog", { name: "Choose a skill" });
   await skillPicker.getByRole("searchbox", { name: "Search skills" }).fill("old-review-directory");

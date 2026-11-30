@@ -514,8 +514,7 @@ export function Composer({
   const threadDrag = useThreadDrag();
   const mobileTerminalLayout = useMediaQuery(MOBILE_TUI_MEDIA_QUERY);
   const mobileComposerLayout = useTouchDensity();
-  const [rememberedOptions, setRememberedOptions] = useState(getComposerOptionsExpanded);
-  const optionsExpanded = rememberedOptions ?? !mobileComposerLayout;
+  const [optionsExpanded, setOptionsExpanded] = useState(getComposerOptionsExpanded);
   const showComposerOptions = optionsExpanded || skillPickerOpen;
   const [tuiSubmissionError, setTuiSubmissionError] = useState<string>();
   const [attachmentInputError, setAttachmentInputError] = useState<string>();
@@ -721,7 +720,7 @@ export function Composer({
   attachmentUploadsRef.current = attachmentUploads.uploads;
   const tuiActive = terminalControl?.active === true;
   useEffect(() => subscribeComposerOptionsExpanded(() => {
-    setRememberedOptions(getComposerOptionsExpanded());
+    setOptionsExpanded(getComposerOptionsExpanded());
   }), []);
   useEffect(() => subscribeShowPromptsTab(setShowPromptsTab), []);
   useEffect(() => subscribePromptsPlacement(setPromptsPlacementState), []);
@@ -3221,7 +3220,7 @@ export function Composer({
               }
               const next = !showComposerOptions;
               setComposerOptionsExpanded(next);
-              setRememberedOptions(next);
+              setOptionsExpanded(next);
             }}
           >
             {showComposerOptions ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}

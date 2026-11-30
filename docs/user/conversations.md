@@ -470,7 +470,7 @@ and choose **Add to message** or **Add note**. See
 
 **Composer options** is the chevron beside **Prompts**. It opens a row with
 Skills, Codex Goal when available, Reply view, and the idle Steer/Queue
-preference. The row starts open on desktop and collapsed on touch layouts.
+preference. The row starts collapsed.
 The client remembers your choice. At narrow panel widths, **Thread actions**
 and the sidebar thread menu still offer **Reply view**.
 
