@@ -374,7 +374,8 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
-- The composer keeps Model and Reasoning on the main rail when space allows.
+- The composer keeps Model and Reasoning on the main rail when space allows,
+  with matching borderless controls.
   Open **Composer options** for Skills, Codex Goal, Reply view, and the idle
   Steer/Queue preference. The options row starts collapsed and remembers your
   choice. Quick menus open near their buttons, and the mobile model picker

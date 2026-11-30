@@ -116,7 +116,7 @@ function ComposerModelPicker({
     <Button
       ref={triggerRef}
       type="button"
-      variant="outline"
+      variant="ghost"
       data-slot="model-picker-trigger"
       className={`h-6 max-w-56 justify-between ${PILL_CLASS}`}
       {...(mobile ? {
@@ -133,7 +133,7 @@ function ComposerModelPicker({
       } : {})}
     >
       <span data-slot="model-picker-value">{label}</span>
-      <ChevronDown aria-hidden="true" />
+      <ChevronDown className="size-(--icon-md) opacity-50" aria-hidden="true" />
     </Button>
   );
   return mobile ? (
