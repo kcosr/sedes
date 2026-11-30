@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { SettingDescriptor } from "../../../shared/index.js";
 
-const layouts = ["full", "bars", "model", "actions"] as const;
+const layouts = ["full", "model-reasoning", "bars", "model", "actions"] as const;
 
-function holdsPicker(trigger: HTMLButtonElement | null): boolean {
+function holdsPicker(trigger: HTMLButtonElement | null, incomingFocus: EventTarget | null): boolean {
   return Boolean(trigger && (
     trigger === document.activeElement ||
+    trigger === incomingFocus ||
     trigger.getAttribute("aria-expanded") === "true" ||
     trigger.dataset.state === "open"
   ));
@@ -13,12 +15,13 @@ function holdsPicker(trigger: HTMLButtonElement | null): boolean {
 /** Fit the model and reasoning controls around the current composer actions. */
 export function useComposerSettingsFit() {
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
-  const [reasoningPickerOpen, setReasoningPickerOpen] = useState(false);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const openPickers = useRef(new Set<SettingDescriptor["id"]>());
   const measureRef = useRef<(() => void) | undefined>(undefined);
-
-  // Refit in the same commit as changes such as the appearance of Stop.
-  useLayoutEffect(() => { measureRef.current?.(); });
+  const onPickerOpenChange = useCallback((id: SettingDescriptor["id"], open: boolean) => {
+    if (open) openPickers.current.add(id);
+    else openPickers.current.delete(id);
+    measureRef.current?.();
+  }, []);
 
   useLayoutEffect(() => {
     if (!footer) return;
@@ -26,29 +29,40 @@ export function useComposerSettingsFit() {
     const actions = footer.querySelector<HTMLElement>(".send-group");
     if (!tools || !actions) return;
     let disposed = false;
+    let incomingFocus: EventTarget | null = null;
+    let focusFrame: number | undefined;
 
     const measure = () => {
-      if (disposed || footer.getBoundingClientRect().width === 0) return;
+      if (disposed) return;
+      const { width, height } = footer.getBoundingClientRect();
+      if (width === 0) return;
       const reasoning = tools.querySelector<HTMLButtonElement>('[data-setting-id="thinking_level"] > button');
       const model = tools.querySelector<HTMLButtonElement>('[data-setting-id="model"] > button');
-      const keepReasoning = reasoningPickerOpen || holdsPicker(reasoning);
-      const keepModel = modelPickerOpen || holdsPicker(model);
-      const smallestLayout = keepReasoning ? "bars" : keepModel ? "model" : "actions";
+      const toolAccess = tools.querySelector<HTMLButtonElement>('[data-setting-id="tool_access"] > button');
+      const keepReasoning = openPickers.current.has("thinking_level") || holdsPicker(reasoning, incomingFocus);
+      const keepModel = openPickers.current.has("model") || holdsPicker(model, incomingFocus);
+      const keepToolAccess = openPickers.current.has("tool_access") || holdsPicker(toolAccess, incomingFocus);
+      const smallestLayout = keepToolAccess ? "full" : keepReasoning ? "bars" : keepModel ? "model" : "actions";
 
-      // Measure the real controls in one row before paint. Test the widest
-      // layout first, regardless of which controls were previously visible.
+      // Measure in one row without shortening the footer. A transiently
+      // taller transcript can clamp its scroll position even before paint.
+      const previousBlockSize = footer.style.blockSize;
+      footer.style.blockSize = `${height}px`;
       footer.setAttribute("data-settings-measuring", "");
       let fits = false;
       try {
         for (const layout of layouts) {
+          // Skip this tier if Tool access did not take space in the full row.
+          if (layout === "model-reasoning" && !toolAccess?.offsetWidth) continue;
           footer.dataset.settingsLayout = layout;
           fits = tools.scrollWidth <= tools.clientWidth + 1;
           if (fits || layout === smallestLayout) break;
         }
+        footer.toggleAttribute("data-settings-overflow", !fits);
       } finally {
         footer.removeAttribute("data-settings-measuring");
+        footer.style.blockSize = previousBlockSize;
       }
-      footer.toggleAttribute("data-settings-overflow", !fits);
     };
 
     const resize = new ResizeObserver(measure);
@@ -62,7 +76,17 @@ export function useComposerSettingsFit() {
       characterData: true,
       attributeFilter: ["class", "hidden", "data-state", "aria-expanded"],
     });
-    const refitAfterFocus = () => queueMicrotask(measure);
+    const refitAfterFocus = (event: FocusEvent) => {
+      incomingFocus = event.relatedTarget;
+      if (focusFrame !== undefined) return;
+      // The active element can still be body during focusout. Let the browser
+      // finish transferring focus before deciding which controls can yield.
+      focusFrame = requestAnimationFrame(() => {
+        focusFrame = undefined;
+        incomingFocus = null;
+        measure();
+      });
+    };
     footer.addEventListener("focusout", refitAfterFocus);
     window.addEventListener("resize", measure);
     void document.fonts?.ready.then(measure);
@@ -74,6 +98,7 @@ export function useComposerSettingsFit() {
       measureRef.current = undefined;
       resize.disconnect();
       mutations.disconnect();
+      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
       footer.removeEventListener("focusout", refitAfterFocus);
       window.removeEventListener("resize", measure);
       document.fonts?.removeEventListener("loadingdone", measure);
@@ -81,11 +106,10 @@ export function useComposerSettingsFit() {
       footer.removeAttribute("data-settings-layout");
       footer.removeAttribute("data-settings-overflow");
     };
-  }, [footer, modelPickerOpen, reasoningPickerOpen]);
+  }, [footer]);
 
   return {
     footerRef: setFooter,
-    onModelPickerOpenChange: setModelPickerOpen,
-    onReasoningPickerOpenChange: setReasoningPickerOpen,
+    onPickerOpenChange,
   };
 }

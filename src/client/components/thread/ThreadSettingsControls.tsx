@@ -41,7 +41,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@client/components/ui/select";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 const MODEL_SETTING_ID = "model";
 const REASONING_SETTING_ID = "thinking_level";
@@ -218,17 +218,19 @@ export function ThreadSettingsControls({
   snapshot,
   disabled,
   mobile = false,
-  onModelPickerOpenChange,
-  onReasoningPickerOpenChange,
+  onPickerOpenChange,
 }: {
   store: ThreadClientStore;
   snapshot: NormalizedThreadSnapshot;
   disabled: boolean;
   mobile?: boolean;
-  onModelPickerOpenChange?: (open: boolean) => void;
-  onReasoningPickerOpenChange?: (open: boolean) => void;
+  onPickerOpenChange?: (id: SettingDescriptor["id"], open: boolean) => void;
 }): React.JSX.Element {
   const reasoningTrigger = useRef<HTMLButtonElement>(null);
+  const toolAccessTrigger = useRef<HTMLButtonElement>(null);
+  const onModelPickerOpenChange = useCallback((open: boolean) => {
+    onPickerOpenChange?.(MODEL_SETTING_ID, open);
+  }, [onPickerOpenChange]);
   return (
     <div
       className="desktop-config"
@@ -240,6 +242,7 @@ export function ThreadSettingsControls({
           const { setting, value, selectedLabel, placeholder } = state;
           const settingDisabled = disabled || !setting.available;
           const isReasoning = setting.id === REASONING_SETTING_ID;
+          const selectTrigger = isReasoning ? reasoningTrigger : toolAccessTrigger;
           const reasoningLevel = isReasoning && selectedLabel
             ? REASONING_BAR_COUNTS.get(value)
             : undefined;
@@ -264,13 +267,11 @@ export function ThreadSettingsControls({
                 onOpenChange={(open) => {
                   // Keep the trigger mounted through the close animation and
                   // focus restoration, not just while Select's open is true.
-                  if (isReasoning && open) {
-                    onReasoningPickerOpenChange?.(true);
-                  }
+                  if (open) onPickerOpenChange?.(setting.id, true);
                 }}
               >
                 <SelectTrigger
-                  ref={isReasoning ? reasoningTrigger : undefined}
+                  ref={selectTrigger}
                   size="sm"
                   aria-label={reasoningLabel ?? setting.label.text}
                   title={reasoningLabel}
@@ -288,10 +289,10 @@ export function ThreadSettingsControls({
                 <SelectContent
                   side={isReasoning ? "top" : undefined}
                   onCloseAutoFocus={(event) => {
-                    if (!isReasoning || !onReasoningPickerOpenChange) return;
+                    if (!onPickerOpenChange) return;
                     event.preventDefault();
-                    reasoningTrigger.current?.focus({ preventScroll: true });
-                    onReasoningPickerOpenChange(false);
+                    selectTrigger.current?.focus({ preventScroll: true });
+                    onPickerOpenChange(setting.id, false);
                   }}
                 >
                   {setting.options.map((option) => (

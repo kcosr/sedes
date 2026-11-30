@@ -475,8 +475,9 @@ At narrow panel widths, **Thread actions** and the sidebar thread menu still
 offer **Reply view**.
 
 The main rail shows the model name and the reasoning level with colored bars.
-As space runs out, it drops the reasoning label, then the Reasoning control,
-then the Model control. **Thread actions** provides both settings at every width.
+As space runs out, it drops Tool access where it appears, followed by the
+reasoning label, the Reasoning control, and the Model control. **Thread actions**
+provides these settings at every width.
 On touch layouts, the Model sheet opens for browsing. Tap **Search models**
 to bring up the keyboard.
 

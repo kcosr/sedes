@@ -375,8 +375,9 @@ User-facing changes are collected here before release. See the
 ### Changed
 
 - The composer shows reasoning bars and the selected level alongside Model.
-  As space runs out, the reasoning label yields first, then Reasoning, then
-  Model. Both settings are available under **Thread actions**. The bottom row
+  As space runs out, Tool access yields first where it appears, followed by
+  the reasoning label, Reasoning, and Model. These settings are available
+  under **Thread actions**. The bottom row
   uses the wider button spacing on touch and desktop layouts.
   **Composer options** starts collapsed and remembers your choice. It holds
   Skills, Codex Goal, Reply view, and a single Steer/Queue selector for idle

@@ -247,7 +247,7 @@ describe("ThreadSettingsControls", () => {
   });
 
   it("keeps the open model picker and its focus target across a density change", async () => {
-    const onModelPickerOpenChange = vi.fn();
+    const onPickerOpenChange = vi.fn();
     const store = { perform: vi.fn() } as unknown as ThreadClientStore;
     const snapshot = settingsSnapshot([modelSetting([["model-a", "Model A"]])], { model: "model-a" });
     const controls = (mobile: boolean) => (
@@ -257,7 +257,7 @@ describe("ThreadSettingsControls", () => {
           snapshot={snapshot}
           disabled={false}
           mobile={mobile}
-          onModelPickerOpenChange={onModelPickerOpenChange}
+          onPickerOpenChange={onPickerOpenChange}
         />
         <button type="button">Other control</button>
       </>
@@ -267,7 +267,7 @@ describe("ThreadSettingsControls", () => {
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     const search = screen.getByRole("combobox", { name: "Search models" });
     expect(search).toHaveFocus();
-    expect(onModelPickerOpenChange).toHaveBeenLastCalledWith(true);
+    expect(onPickerOpenChange).toHaveBeenLastCalledWith("model", true);
 
     stubTouchDensity();
     rerender(controls(true));
@@ -275,7 +275,7 @@ describe("ThreadSettingsControls", () => {
     fireEvent.keyDown(search, { key: "Escape" });
     await waitFor(() => {
       expect(trigger).toHaveFocus();
-      expect(onModelPickerOpenChange).toHaveBeenLastCalledWith(false);
+      expect(onPickerOpenChange).toHaveBeenLastCalledWith("model", false);
     });
 
     act(() => screen.getByRole("button", { name: "Other control" }).focus());

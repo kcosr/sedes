@@ -433,8 +433,7 @@ export function Composer({
   const state = useThreadStore(store);
   const voice = useNativeVoice();
   const [voiceComposerInstance] = useState(() => ++nextVoiceComposerInstance);
-  const { footerRef: composerFooterRef, onModelPickerOpenChange, onReasoningPickerOpenChange } =
-    useComposerSettingsFit();
+  const { footerRef: composerFooterRef, onPickerOpenChange } = useComposerSettingsFit();
   const chatViewVisible = useContext(ChatViewVisibilityContext);
   const voiceTargetActive = useContext(VoiceComposerTargetContext);
   const voiceDiagnosticPresentation = useRef({ active, chatVisible: chatViewVisible });
@@ -3936,8 +3935,7 @@ export function Composer({
                       snapshot={snapshot}
                       disabled={effectiveDisabled || !active}
                       mobile={mobileComposerLayout}
-                      onModelPickerOpenChange={onModelPickerOpenChange}
-                      onReasoningPickerOpenChange={onReasoningPickerOpenChange}
+                      onPickerOpenChange={onPickerOpenChange}
                     />
                   </div>
                   <div className="send-group">

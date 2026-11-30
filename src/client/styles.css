@@ -8902,6 +8902,7 @@ tr.diff-hunk td {
   align-items: baseline;
 }
 
+.composer-footer[data-settings-layout]:not([data-settings-layout="full"]) [data-setting-id="tool_access"],
 .composer-footer[data-settings-layout="bars"] [data-reasoning-bars] [data-slot="composer-reasoning-label"],
 .composer-footer:is([data-settings-layout="model"], [data-settings-layout="actions"]) [data-setting-id="thinking_level"],
 .composer-footer[data-settings-layout="actions"] [data-setting-id="model"] {

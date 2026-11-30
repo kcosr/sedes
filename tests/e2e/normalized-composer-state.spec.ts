@@ -112,11 +112,30 @@ test("composer settings yield in order as the available width changes", async ({
   await expect(reasoning).toBeVisible();
   await reasoning.click();
   await expect(reasoningMenu).toBeVisible();
-  await page.setViewportSize({ width: 330, height: 844 });
+  await page.setViewportSize({ width: 300, height: 420 });
   // Select dismisses on window resize and returns focus to its anchor.
   await expect(reasoningMenu).toBeHidden();
   await expect(reasoning).toBeFocused();
+  await expect(footer).toHaveAttribute("data-settings-overflow", "");
+  const viewport = page.getByRole("region", { name: "Messages", exact: true });
+  expect(await viewport.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  })).toBeGreaterThan(0);
+  // A refit must leave the live edge in place while a focused control is held.
+  expect(await viewport.evaluate(element => {
+    window.dispatchEvent(new Event("resize"));
+    return element.scrollHeight - element.clientHeight - element.scrollTop;
+  })).toBeLessThanOrEqual(2);
+  await page.keyboard.press("Shift+Tab");
+  await expect(model).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  const mobileModelPicker = page.getByRole("dialog", { name: "Choose model" });
+  await expect(mobileModelPicker).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(model).toBeFocused();
   await message.click();
+  await page.setViewportSize({ width: 330, height: 844 });
   await expect(footer).toHaveAttribute("data-settings-layout", "actions");
   await page.getByRole("button", { name: "Thread actions", exact: true }).click();
   const actions = page.getByTestId("thread-settings-sheet");
