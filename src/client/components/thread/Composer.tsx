@@ -1,6 +1,6 @@
 import { usePickerFocus } from "../../lib/use-picker-focus.js";
 import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
-import { useComposerReasoningFit } from "./use-composer-reasoning-fit.js";
+import { useComposerSettingsFit } from "./use-composer-settings-fit.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 import { VoiceComposerTargetContext } from "../../voice/voice-composer-target.js";
 import type { VoiceComposerAdoption } from "../../voice/NativeVoiceStore.js";
@@ -433,8 +433,7 @@ export function Composer({
   const state = useThreadStore(store);
   const voice = useNativeVoice();
   const [voiceComposerInstance] = useState(() => ++nextVoiceComposerInstance);
-  const { footerRef: composerFooterRef, onReasoningPickerOpenChange } =
-    useComposerReasoningFit();
+  const { footerRef: composerFooterRef, onPickerOpenChange } = useComposerSettingsFit();
   const chatViewVisible = useContext(ChatViewVisibilityContext);
   const voiceTargetActive = useContext(VoiceComposerTargetContext);
   const voiceDiagnosticPresentation = useRef({ active, chatVisible: chatViewVisible });
@@ -1555,6 +1554,7 @@ export function Composer({
     taskReferences,
   });
   const attachmentUploadPending = attachmentUploads.uploads.length > 0;
+  const hasDraftContent = hasStashableDraft || attachmentUploadPending;
   const promptDeliveryMode = busyForDelivery ? deliveryMode : "submit";
   const promptSendDisabled =
     state.actionPending ||
@@ -3033,9 +3033,7 @@ export function Composer({
           queueRestorePending ||
           attachmentUploadPending
         }
-        currentDraftState={
-          hasStashableDraft || attachmentUploadPending ? "dirty" : "empty"
-        }
+        currentDraftState={hasDraftContent ? "dirty" : "empty"}
         onRetry={() => promptStore.refresh()}
         updateAvailable={promptState?.updateAvailable === true}
         onOpen={() => {
@@ -3936,7 +3934,7 @@ export function Composer({
                       snapshot={snapshot}
                       disabled={effectiveDisabled || !active}
                       mobile={mobileComposerLayout}
-                      onReasoningPickerOpenChange={onReasoningPickerOpenChange}
+                      onPickerOpenChange={onPickerOpenChange}
                     />
                   </div>
                   <div className="send-group">
@@ -4124,7 +4122,7 @@ export function Composer({
                       </button>
                     ) : (
                       <>
-                        {snapshot.runState !== "stopping" && (
+                        {snapshot.runState !== "stopping" && (!busy || hasDraftContent) && (
                           <button
                             className="send-button"
                             aria-label={sendActionLabel}

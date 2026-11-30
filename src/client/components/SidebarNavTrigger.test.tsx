@@ -81,7 +81,7 @@ describe("SidebarNavTrigger", () => {
     expect(screen.queryByRole("button", { name: "Home" })).toBeNull();
   });
 
-  it("keeps the connection slot after Sidebar, Notifications, and Home throughout reconnects", () => {
+  it("keeps the connection slot after Sidebar, Home, and Quick settings throughout reconnects", () => {
     vi.useFakeTimers();
     const controls = {
       notifications: new NotificationSettingsStore(new ApiClient()),
@@ -89,24 +89,24 @@ describe("SidebarNavTrigger", () => {
     };
     const view = renderTrigger("connected", controls);
     const sidebar = screen.getByRole("button", { name: "Hide sidebar" });
-    const notifications = screen.getByRole("button", { name: "Quick settings" });
     const home = screen.getByRole("button", { name: "Home" });
+    const quickSettings = screen.getByRole("button", { name: "Quick settings" });
     const slot = view.container.querySelector(".sidebar-connection-status-slot");
     expect(slot).toBeEmptyDOMElement();
-    expect(home.nextElementSibling).toBe(slot);
-    expect(screen.getAllByRole("button")).toEqual([sidebar, notifications, home]);
+    expect(quickSettings.nextElementSibling).toBe(slot);
+    expect(screen.getAllByRole("button")).toEqual([sidebar, home, quickSettings]);
 
     view.rerender(triggerView("reconnecting", controls));
     act(() => vi.advanceTimersByTime(CONNECTION_INDICATOR_DELAY_MILLISECONDS));
     const dot = screen.getByRole("img", { name: "Application reconnecting" });
     expect(dot.parentElement).toBe(slot);
     expect([...view.container.querySelectorAll("button, [role=img]")])
-      .toEqual([sidebar, notifications, home, dot]);
+      .toEqual([sidebar, home, quickSettings, dot]);
 
     view.rerender(triggerView("connected", controls));
-    expect(home.nextElementSibling).toBe(slot);
+    expect(quickSettings.nextElementSibling).toBe(slot);
     expect(slot).toBeEmptyDOMElement();
-    expect(screen.getAllByRole("button")).toEqual([sidebar, notifications, home]);
+    expect(screen.getAllByRole("button")).toEqual([sidebar, home, quickSettings]);
   });
 
   it("does not clear the retained workspace trigger when a replaced pane trigger unmounts", () => {

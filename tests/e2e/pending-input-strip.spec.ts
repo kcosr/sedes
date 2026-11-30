@@ -1075,7 +1075,7 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   await expect(composer).toBeVisible();
   await expect(composer).toHaveText(queuedMessages[1]);
   await expect(deliveryButton).toBeVisible();
-  await expect(page.getByTestId("composer").getByRole("combobox", { name: "Model", exact: true })).toBeVisible();
+  await expect(page.getByTestId("composer").getByRole("combobox", { name: "Model", exact: true })).toBeHidden();
   const mobileRestore = rows.nth(0).getByRole("button", {
     name: `Restore queued input to composer: ${queuedMessages[2]}`,
   });

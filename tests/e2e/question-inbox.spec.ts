@@ -29,7 +29,7 @@ test("nonblocking questions navigate oldest first, send individual answers, and 
     "GPT-5.6 Codex",
   );
   await expect(
-    page.getByRole("combobox", { name: "Reasoning", exact: true }),
+    page.getByRole("combobox", { name: "Reasoning Low", exact: true }),
   ).toContainText(/low/i);
   const saveDraft = async (text: string) => {
     const saved = page.waitForResponse(

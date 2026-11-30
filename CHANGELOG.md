@@ -274,8 +274,8 @@ User-facing changes are collected here before release. See the
   embedded Pi SDK remains pinned separately.
   ([#124](https://github.com/kcosr/sedes/pull/124), [#133](https://github.com/kcosr/sedes/pull/133))
 
-- A Home button beside Notifications opens the configured default thread and
-  reveals Chat. The connection indicator now follows these buttons in reserved
+- A **Home** button before **Quick settings** opens the configured default thread
+  and reveals Chat. The connection indicator follows these buttons in reserved
   space, keeping the toolbar steady when connection status changes.
   ([#120](https://github.com/kcosr/sedes/pull/120))
 
@@ -374,14 +374,21 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
-- The composer keeps Model and Reasoning on the main rail when space allows,
-  with matching borderless controls.
+- The composer shows reasoning bars and the selected level alongside Model.
+  As space runs out, Tool access yields first where it appears, followed by
+  the reasoning label, Reasoning, and Model. These settings are available
+  under **Thread actions**. The bottom row uses wider spacing on touch and
+  desktop layouts. During a run, the send arrow appears when the draft has
+  content, with **Stop** at the right edge. Disabled Model and Reasoning
+  selectors dim and keep their selected values visible. Disabled Reasoning keeps
+  its tooltip without highlighting on hover.
   **Composer options** starts collapsed and remembers your choice. It holds
   Skills, Codex Goal, Reply view, and a single Steer/Queue selector for idle
-  and running threads. Quick menus open near their buttons, and the mobile
-  model picker opens for browsing without bringing up the keyboard.
+  and running threads. In **Reply view**, **Use default** shows the inherited
+  view. Quick menus open near their buttons, and the mobile model picker opens
+  for browsing without bringing up the keyboard.
   See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199))
+  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199), [#202](https://github.com/kcosr/sedes/pull/202))
 
 - Server delivery diagnostics identify which thread and operation used the
   archive timeout budget. See [archive diagnostics](docs/developer/diagnostics.md#native-archive-synchronization).

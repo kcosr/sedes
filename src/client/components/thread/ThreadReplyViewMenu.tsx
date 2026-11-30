@@ -86,16 +86,18 @@ function ReplyViewChoices({ menu, view, pending, save }: {
   save: (view: ReplyView) => Promise<void>;
 }) {
   const { ItemDescription, RadioGroup, RadioItem } = menu;
+  const descriptionId = useId();
   const accountView = useTurnPresentationSettings()?.defaultReplyView;
   return <RadioGroup aria-label="Reply view" value={view}>
     {(["default", "full", "summary"] as const).map(option => <RadioItem key={option} value={option} aria-disabled={pending || undefined}
+      aria-label={labels[option]} aria-describedby={option === "default" && accountView ? descriptionId : undefined}
       onSelect={event => {
         event.preventDefault();
         if (!pending) void save(option);
       }}>
       <span className="min-w-0 flex-1">
         {labels[option]}
-        {option === "default" && accountView && <ItemDescription>Currently {labels[accountView]}</ItemDescription>}
+        {option === "default" && accountView && <ItemDescription id={descriptionId}>{labels[accountView]}</ItemDescription>}
       </span>
     </RadioItem>)}
   </RadioGroup>;
@@ -141,7 +143,6 @@ export function ComposerReplyViewControl({ disabled = false, ...props }: ReplyVi
     <DropdownMenuTrigger asChild>
       <button type="button" className="composer-reply-view" aria-label="Reply view" aria-describedby={descriptionId}
         title="Reply view" disabled={disabled}>
-        <MessageSquareText className="composer-reply-view-icon" size={15} aria-hidden="true" />
         <span id={descriptionId}>{label}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>

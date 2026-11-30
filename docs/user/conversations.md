@@ -474,7 +474,10 @@ The row starts collapsed, and the client remembers whether you expand it.
 At narrow panel widths, **Thread actions** and the sidebar thread menu still
 offer **Reply view**.
 
-The main rail gives Model and Reasoning space alongside the send controls.
+The main rail shows the model name and the reasoning level with colored bars.
+As space runs out, it drops Tool access where it appears, followed by the
+reasoning label, the Reasoning control, and the Model control. **Thread actions**
+provides these settings at every width.
 On touch layouts, the Model sheet opens for browsing. Tap **Search models**
 to bring up the keyboard.
 
@@ -511,6 +514,8 @@ a turn. Choosing a mode saves the preference on the server for this thread
 without submitting the draft. Other clients, incoming thread notifications,
 and ordinary agent sends use the same preference. While a turn accepts
 follow-up input, the send arrow uses the mode shown in **Composer options**.
+During a run, the send arrow appears once you add draft content such as text,
+attachments, or references. **Stop** stays at the right edge.
 When Send is available during a retry delay, the arrow starts a new turn and
 the selector sets the preference for later follow-ups. The adjacent **Stop**
 button interrupts the active turn.

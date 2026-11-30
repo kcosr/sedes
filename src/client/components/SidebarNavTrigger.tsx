@@ -103,9 +103,6 @@ export function SidebarNavTrigger(): React.JSX.Element | null {
           <Menu size={20} strokeWidth={1.8} />
         )}
       </Button>
-      {controls.notifications ? (
-        <QuickSettings store={controls.notifications} />
-      ) : null}
       {controls.openDefaultThread ? (
         <Button
           variant="ghost"
@@ -117,6 +114,9 @@ export function SidebarNavTrigger(): React.JSX.Element | null {
         >
           <House size={20} strokeWidth={1.8} />
         </Button>
+      ) : null}
+      {controls.notifications ? (
+        <QuickSettings store={controls.notifications} />
       ) : null}
       <span className="sidebar-connection-status-slot">
         <ApplicationConnectionStatus connection={controls.connection} />

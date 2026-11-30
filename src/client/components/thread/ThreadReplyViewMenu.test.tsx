@@ -5,8 +5,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NormalizedApplicationThreadSummary } from "../../../shared/protocol/application.js";
 import type { ThreadReplyViewPreference } from "../../../shared/protocol/conversation.js";
+import { defaultNotificationDelivery } from "../../../shared/protocol/notification.js";
 import { ApiClient, ApiError } from "../../api/ApiClient.js";
+import { NotificationSettingsStore } from "../../stores/NotificationSettingsStore.js";
 import { ComposerReplyViewControl } from "./ThreadReplyViewMenu.js";
+import { TurnPresentationSettingsProvider } from "./turn-presentation-settings.js";
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class {
@@ -25,17 +28,29 @@ describe("Composer reply view", () => {
   it("waits for the revisioned change and follows a newer thread snapshot", async () => {
     const user = userEvent.setup();
     const store = { api: new ApiClient() };
+    vi.spyOn(store.api, "readNotificationSettings").mockResolvedValue({
+      enabled: false, silenced: false, recipientThreadId: null, allowRecipientVoice: false,
+      defaultReplyView: "summary", scriptPath: "", arguments: [], timeoutSeconds: 30,
+      assistantResultPhases: [], delivery: defaultNotificationDelivery(), revision: 0,
+    });
+    const settings = new NotificationSettingsStore(store.api);
+    await settings.refresh();
     let resolve!: (value: ThreadReplyViewPreference) => void;
     const result = new Promise<ThreadReplyViewPreference>(settle => { resolve = settle; });
     const save = vi.spyOn(store.api, "setThreadReplyViewPreference").mockReturnValue(result);
     const { rerender } = render(<ComposerReplyViewControl threadId="thread-1" store={store}
-      preference={{ view: "default", revision: 4 }} />);
+      preference={{ view: "default", revision: 4 }} />, {
+      wrapper: ({ children }) => <TurnPresentationSettingsProvider store={settings}>{children}</TurnPresentationSettingsProvider>,
+    });
 
     const trigger = screen.getByRole("button", { name: "Reply view" });
     expect(trigger).toHaveAccessibleDescription("Default");
     await user.click(trigger);
     const menu = within(await screen.findByRole("menu", { name: "Reply view" }));
-    expect(menu.getByRole("menuitemradio", { name: "Use default" })).toBeChecked();
+    const inherited = menu.getByRole("menuitemradio", { name: "Use default" });
+    expect(inherited).toBeChecked();
+    expect(inherited).toHaveAccessibleDescription("Summary");
+    expect(within(inherited).getByText("Summary", { exact: true })).toBeVisible();
     await user.click(menu.getByRole("menuitemradio", { name: "Summary" }));
     expect(save).toHaveBeenCalledWith("thread-1", { view: "summary", expectedRevision: 4 });
     expect(menu.getByRole("menuitemradio", { name: "Full" })).toHaveAttribute("aria-disabled", "true");

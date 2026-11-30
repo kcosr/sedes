@@ -22,7 +22,8 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-test("composer reasoning yields to active-turn controls and returns when space is available", async ({ page }, testInfo) => {
+test("composer settings yield in order as the available width changes", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1160, height: 760 });
   await page.emulateMedia({ colorScheme: "dark" });
   await openSedesWorkspace(page);
   await page.getByTestId("desktop-sidebar").getByTestId("new-thread-trigger").click();
@@ -33,55 +34,182 @@ test("composer reasoning yields to active-turn controls and returns when space i
   );
   await page.getByRole("button", { name: "Create thread" }).click();
   await created;
-  await page.setViewportSize({ width: 360, height: 844 });
-  const footer = page.getByTestId("composer").locator(".composer-footer");
+  const composer = page.getByTestId("composer");
+  const footer = composer.locator(".composer-footer");
   const model = footer.getByRole("combobox", { name: "Model", exact: true });
-  const reasoning = footer.locator('[data-setting-id="thinking_level"] [role="combobox"]');
+  const reasoning = footer.locator('[data-setting-id="thinking_level"] > button');
+  const label = reasoning.locator('[data-slot="composer-reasoning-label"]');
+  const bars = reasoning.locator(".reasoning-level-bars");
+  const filledBars = bars.locator("[data-filled]");
+  const message = page.getByRole("textbox", { name: "Message Codex" });
+
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(reasoning).toBeVisible();
+  await selectRadixOption(page, reasoning, "Extra High");
+  await expect(reasoning).toHaveAccessibleName("Reasoning Extra High");
+  await message.click();
+  await expect(footer).toHaveAttribute("data-settings-layout", "full");
+  await expect(label).toBeVisible();
+  await expect(filledBars).toHaveCount(4);
+  await expect(filledBars.first()).toHaveCSS("background-color", "rgb(206, 137, 27)");
   for (const control of [model, reasoning]) {
     await expect(control).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
     await expect(control.locator("svg")).toHaveCSS("opacity", "0.5");
   }
-  const value = await reasoning.innerText();
+  await capture(page, testInfo, "composer-reasoning-desktop.png");
+  await reasoning.click();
+  const reasoningMenu = page.getByRole("listbox");
+  await expect(reasoningMenu.getByRole("option")).toHaveCount(5);
+  await expect(reasoningMenu.getByRole("option", { name: "Extra High" })).toHaveAttribute("aria-selected", "true");
+  await expect(reasoningMenu.getByRole("option", { name: "Low" }).locator("[data-filled]")).toHaveCount(1);
+  await capture(page, testInfo, "composer-reasoning-picker.png");
+  await page.keyboard.press("Escape");
+  await message.click();
+
+  await page.setViewportSize({ width: 430, height: 844 });
+  await expect(footer).toHaveAttribute("data-settings-layout", "bars");
+  await expect(model).toBeVisible();
+  await expect(bars).toBeVisible();
+  await expect(label).toBeHidden();
+  await expect(reasoning).toHaveAccessibleName("Reasoning Extra High");
+  const attach = footer.getByRole("button", { name: "Attach files", exact: true });
+  await expect(attach).toHaveCSS("width", "36px");
+  await expect(footer).toHaveCSS("column-gap", "10px");
+  await expect(footer.locator(".send-group")).toHaveCSS("column-gap", "5px");
+  await capture(page, testInfo, "composer-reasoning-bars-mobile.png");
+
   expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
   try {
     await fillAndPersistDraft(page, "Keep running while I check the composer controls.", "Message Codex");
     await sendCurrentDraft(page);
-    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    const stop = footer.getByRole("button", { name: "Stop", exact: true });
+    const send = footer.getByRole("button", { name: /^Send as (Steer|Queue)$/u });
+    await expect(stop).toBeVisible();
+    await expect(send).toBeHidden();
+    await expect(footer).toHaveAttribute("data-settings-layout", "bars");
+    await expect(model).toBeDisabled();
+    await expect(reasoning).toBeDisabled();
+    const reasoningColor = await reasoning.evaluate((element) => getComputedStyle(element).color);
+    await reasoning.hover();
+    await reasoning.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((animation) => animation.finished));
+    });
+    await expect(reasoning).toHaveCSS("cursor", "default");
+    await expect(reasoning).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(reasoning).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    await expect(reasoning).toHaveCSS("color", reasoningColor);
+    await expect(reasoning).toHaveAttribute("title", "Reasoning Extra High");
+    const emptyStopBox = (await stop.boundingBox())!;
+    await capture(page, testInfo, "composer-empty-running.png");
+
+    await fillAndPersistDraft(page, "A follow-up draft.", "Message Codex");
+    await expect(send).toBeEnabled();
+    await expect(footer).toHaveAttribute("data-settings-layout", "model");
+    expect(Math.abs((await stop.boundingBox())!.x - emptyStopBox.x)).toBeLessThan(1);
+    await expect(model).toHaveText("GPT-5.6 Codex");
     await expect(reasoning).toBeHidden();
-    await expect(footer).toHaveAttribute("data-reasoning-collapsed", "");
-    const attach = footer.getByRole("button", { name: "Attach files", exact: true });
     const [modelBox, attachBox] = await Promise.all([model.boundingBox(), attach.boundingBox()]);
     expect(Math.abs(modelBox!.y + modelBox!.height / 2 - attachBox!.y - attachBox!.height / 2)).toBeLessThan(1);
     await expectNoPageOverflow(page);
-    await capture(page, testInfo, "reasoning-hidden-active-turn.png");
+    await capture(page, testInfo, "composer-model-only-running.png");
 
-    await page.setViewportSize({ width: 760, height: 844 });
-    await expect(reasoning).toBeVisible();
-    await expect(reasoning).toHaveText(value);
-    await page.setViewportSize({ width: 360, height: 844 });
+    await page.setViewportSize({ width: 470, height: 844 });
+    await expect(footer).toHaveAttribute("data-settings-layout", "bars");
+    await expect(bars).toBeVisible();
+    await expect(label).toBeHidden();
+    await capture(page, testInfo, "composer-reasoning-bars-running.png");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(footer).toHaveAttribute("data-settings-layout", "actions");
+    await expect(model).toBeHidden();
     await expect(reasoning).toBeHidden();
+    await expectNoPageOverflow(page);
+    await capture(page, testInfo, "composer-tight-running.png");
+    await fillAndPersistDraft(page, "", "Message Codex");
+    await expect(send).toBeHidden();
+    await expect(model).toBeVisible();
   } finally {
     expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
   }
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeHidden();
-  await expect(reasoning).toBeVisible();
-  await expect(reasoning).toHaveText(value);
-  await expect(footer).not.toHaveAttribute("data-reasoning-collapsed");
-  await capture(page, testInfo, "reasoning-restored-idle.png");
+  await expect(footer).toHaveAttribute("data-settings-layout", "model");
 
-  // Resizing must not remove an open picker's anchor or keyboard focus.
+  await page.setViewportSize({ width: 430, height: 844 });
+  await expect(reasoning).toBeVisible();
   await reasoning.click();
-  await expect(page.getByRole("listbox")).toBeVisible();
-  await page.setViewportSize({ width: 300, height: 844 });
-  await expect(reasoning).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(reasoningMenu).toBeVisible();
+  await page.setViewportSize({ width: 300, height: 420 });
+  // Select dismisses on window resize and returns focus to its anchor.
+  await expect(reasoningMenu).toBeHidden();
   await expect(reasoning).toBeFocused();
-  await page.getByRole("textbox", { name: "Message Codex" }).click();
-  await expect(reasoning).toBeHidden();
-  await page.setViewportSize({ width: 360, height: 844 });
-  await expect(reasoning).toBeVisible();
+  await expect(footer).toHaveAttribute("data-settings-overflow", "");
+  const viewport = page.getByRole("region", { name: "Messages", exact: true });
+  expect(await viewport.evaluate(element => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  })).toBeGreaterThan(0);
+  // A refit must leave the live edge in place while a focused control is held.
+  expect(await viewport.evaluate(element => {
+    window.dispatchEvent(new Event("resize"));
+    return element.scrollHeight - element.clientHeight - element.scrollTop;
+  })).toBeLessThanOrEqual(2);
+  await page.keyboard.press("Shift+Tab");
+  await expect(model).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  const mobileModelPicker = page.getByRole("dialog", { name: "Choose model" });
+  await expect(mobileModelPicker).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(model).toBeFocused();
+
+  await page.setViewportSize({ width: 430, height: 844 });
+  await reasoning.click();
+  await expect(reasoningMenu).toBeVisible();
+  await page.setViewportSize({ width: 330, height: 844 });
+  await expect(reasoningMenu).toBeHidden();
+  await expect(reasoning).toBeFocused();
+  // Simulate a browser that blurs the old button without focusing the clicked button.
+  await model.evaluate(trigger => trigger.addEventListener("mousedown", event => {
+    event.preventDefault();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }, { once: true }));
+  const modelTriggerBox = (await model.boundingBox())!;
+  await page.mouse.move(modelTriggerBox.x + modelTriggerBox.width / 2, modelTriggerBox.y + modelTriggerBox.height / 2);
+  await page.mouse.down();
+  try {
+    await page.evaluate(() => new Promise<void>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await expect(model).toBeVisible();
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(mobileModelPicker).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(model).toBeFocused();
+  await message.click();
+  await page.setViewportSize({ width: 330, height: 844 });
+  await expect(footer).toHaveAttribute("data-settings-layout", "actions");
+  await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+  const actions = page.getByTestId("thread-settings-sheet");
+  await expect(actions.getByRole("menuitem", { name: "Model", exact: true })).toBeVisible();
+  await expect(actions.getByRole("menuitem", { name: "Reasoning", exact: true })).toBeVisible();
+  await capture(page, testInfo, "composer-settings-thread-actions.png");
+  await actions.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(actions).toBeHidden();
+
+  await page.setViewportSize({ width: 1160, height: 760 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(footer).toHaveAttribute("data-settings-layout", "full");
+  await expect(label).toBeVisible();
+  await expect(filledBars.first()).toHaveCSS("background-color", "rgb(171, 112, 22)");
+  await model.click();
+  const modelSearch = page.getByRole("combobox", { name: "Search models", exact: true });
+  await expect(modelSearch).toBeVisible();
+  await page.setViewportSize({ width: 330, height: 844 });
+  await expect(modelSearch).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(model).toBeFocused();
+  await message.click();
+  await expect(model).toBeHidden();
 });
 
 test("active chat notes deliver the combined composer draft with Steer and Queue", async ({ page }, testInfo) => {
@@ -357,6 +485,8 @@ test.describe.serial("normalized composer state", () => {
     browserDiagnostics.allowNetworkFailures = false;
 
     await page.setViewportSize({ width: 390, height: 844 });
+    await expectNoPageOverflow(page);
+    await page.setViewportSize({ width: 460, height: 844 });
     const composerSettings = page.getByTestId("thread-configuration");
     const reasoning = composerSettings.locator('[data-setting-id="thinking_level"] [role="combobox"]');
     await expect(reasoning).toBeVisible();

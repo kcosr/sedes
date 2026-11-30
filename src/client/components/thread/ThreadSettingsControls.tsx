@@ -41,10 +41,28 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@client/components/ui/select";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 const MODEL_SETTING_ID = "model";
 const REASONING_SETTING_ID = "thinking_level";
+const REASONING_BAR_COUNTS = new Map([
+  ["low", 1],
+  ["medium", 2],
+  ["high", 3],
+  ["xhigh", 4],
+  ["max", 5],
+]);
+
+function ReasoningLevelBars({ level }: { level?: number }): React.JSX.Element | null {
+  if (level === undefined) return null;
+  return (
+    <span className="reasoning-level-bars" data-level={level} aria-hidden="true">
+      {[1, 2, 3, 4, 5].map((bar) => (
+        <span key={bar} data-filled={bar <= level || undefined} />
+      ))}
+    </span>
+  );
+}
 
 /** The composer pills' shared chrome: a bare pill that washes on hover. */
 const PILL_CLASS =
@@ -99,19 +117,43 @@ function ComposerModelPicker({
   model: { setting, value, selectedLabel, placeholder },
   disabled,
   mobile,
+  onPickerOpenChange,
 }: {
   readonly store: ThreadClientStore;
   readonly snapshot: NormalizedThreadSnapshot;
   readonly model: SettingState;
   readonly disabled: boolean;
   readonly mobile: boolean;
+  readonly onPickerOpenChange?: (open: boolean) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
+  const [pinnedMobile, setPinnedMobile] = useState<boolean>();
+  const pickerActive = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const label = selectedLabel ?? placeholder;
+  const mobilePicker = pinnedMobile ?? mobile;
   useEffect(() => {
-    if (disabled || !mobile) setOpen(false);
-  }, [disabled, mobile]);
+    if (disabled || !mobilePicker) setOpen(false);
+  }, [disabled, mobilePicker]);
+  useEffect(() => () => {
+    if (pickerActive.current) onPickerOpenChange?.(false);
+  }, [onPickerOpenChange]);
+
+  function setPickerActive(active: boolean) {
+    pickerActive.current = active;
+    if (active) {
+      setPinnedMobile(mobilePicker);
+    } else if (document.activeElement !== triggerRef.current) {
+      setPinnedMobile(undefined);
+    }
+    onPickerOpenChange?.(active);
+  }
+
+  function setSheetOpen(next: boolean) {
+    if (next) setPickerActive(true);
+    setOpen(next);
+  }
+
   const trigger = (
     <Button
       ref={triggerRef}
@@ -119,7 +161,11 @@ function ComposerModelPicker({
       variant="ghost"
       data-slot="model-picker-trigger"
       className={`h-6 max-w-56 justify-between ${PILL_CLASS}`}
-      {...(mobile ? {
+      onFocus={() => setPinnedMobile(mobilePicker)}
+      onBlur={() => {
+        if (!pickerActive.current) setPinnedMobile(undefined);
+      }}
+      {...(mobilePicker ? {
         role: "combobox",
         "aria-label": setting.label.text,
         title: label,
@@ -127,7 +173,7 @@ function ComposerModelPicker({
         onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
           if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
-            setOpen(true);
+            setSheetOpen(true);
           }
         },
       } : {})}
@@ -136,13 +182,14 @@ function ComposerModelPicker({
       <ChevronDown className="size-(--icon-md) opacity-50" aria-hidden="true" />
     </Button>
   );
-  return mobile ? (
+  return mobilePicker ? (
     <ThreadModelPickerDialog
       store={store}
       snapshot={snapshot}
       disabled={disabled}
       open={open && !disabled}
-      onOpenChange={setOpen}
+      onOpenChange={setSheetOpen}
+      onAfterClose={() => setPickerActive(false)}
       returnFocusRef={triggerRef}
       trigger={trigger}
     />
@@ -155,6 +202,7 @@ function ComposerModelPicker({
       selectedLabel={label}
       options={modelOptions(setting)}
       disabled={disabled}
+      onPickerActiveChange={setPickerActive}
       onValueChange={(next) => performSetting(store, setting.id, next)}
       trigger={trigger}
     />
@@ -170,15 +218,19 @@ export function ThreadSettingsControls({
   snapshot,
   disabled,
   mobile = false,
-  onReasoningPickerOpenChange,
+  onPickerOpenChange,
 }: {
   store: ThreadClientStore;
   snapshot: NormalizedThreadSnapshot;
   disabled: boolean;
   mobile?: boolean;
-  onReasoningPickerOpenChange?: (open: boolean) => void;
+  onPickerOpenChange?: (id: SettingDescriptor["id"], open: boolean) => void;
 }): React.JSX.Element {
   const reasoningTrigger = useRef<HTMLButtonElement>(null);
+  const toolAccessTrigger = useRef<HTMLButtonElement>(null);
+  const onModelPickerOpenChange = useCallback((open: boolean) => {
+    onPickerOpenChange?.(MODEL_SETTING_ID, open);
+  }, [onPickerOpenChange]);
   return (
     <div
       className="desktop-config"
@@ -190,6 +242,13 @@ export function ThreadSettingsControls({
           const { setting, value, selectedLabel, placeholder } = state;
           const settingDisabled = disabled || !setting.available;
           const isReasoning = setting.id === REASONING_SETTING_ID;
+          const selectTrigger = isReasoning ? reasoningTrigger : toolAccessTrigger;
+          const reasoningLevel = isReasoning && selectedLabel
+            ? REASONING_BAR_COUNTS.get(value)
+            : undefined;
+          const reasoningLabel = isReasoning
+            ? `${setting.label.text} ${selectedLabel ?? placeholder}`
+            : undefined;
           const control =
             setting.id === MODEL_SETTING_ID ? (
               <ComposerModelPicker
@@ -198,6 +257,7 @@ export function ThreadSettingsControls({
                 model={state}
                 disabled={settingDisabled}
                 mobile={mobile}
+                onPickerOpenChange={onModelPickerOpenChange}
               />
             ) : (
               <Select
@@ -207,28 +267,32 @@ export function ThreadSettingsControls({
                 onOpenChange={(open) => {
                   // Keep the trigger mounted through the close animation and
                   // focus restoration, not just while Select's open is true.
-                  if (isReasoning && open) {
-                    onReasoningPickerOpenChange?.(true);
-                  }
+                  if (open) onPickerOpenChange?.(setting.id, true);
                 }}
               >
                 <SelectTrigger
-                  ref={isReasoning ? reasoningTrigger : undefined}
+                  ref={selectTrigger}
                   size="sm"
-                  aria-label={setting.label.text}
+                  aria-label={reasoningLabel ?? setting.label.text}
+                  title={reasoningLabel}
                   className={`data-[size=sm]:h-6 ${PILL_CLASS}`}
                 >
                   <SelectValue placeholder={placeholder}>
-                    {value && selectedLabel ? selectedLabel : undefined}
+                    {isReasoning ? (
+                      <>
+                        <ReasoningLevelBars level={reasoningLevel} />
+                        <span data-slot="composer-reasoning-label">{selectedLabel ?? placeholder}</span>
+                      </>
+                    ) : selectedLabel}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent
                   side={isReasoning ? "top" : undefined}
                   onCloseAutoFocus={(event) => {
-                    if (!isReasoning || !onReasoningPickerOpenChange) return;
+                    if (!onPickerOpenChange) return;
                     event.preventDefault();
-                    reasoningTrigger.current?.focus({ preventScroll: true });
-                    onReasoningPickerOpenChange(false);
+                    selectTrigger.current?.focus({ preventScroll: true });
+                    onPickerOpenChange(setting.id, false);
                   }}
                 >
                   {setting.options.map((option) => (
@@ -237,7 +301,10 @@ export function ThreadSettingsControls({
                       value={option.value}
                       disabled={!option.available}
                     >
-                      {option.label.text}
+                      <span className="inline-flex items-baseline gap-2">
+                        {isReasoning && <ReasoningLevelBars level={REASONING_BAR_COUNTS.get(option.value)} />}
+                        {option.label.text}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -248,6 +315,7 @@ export function ThreadSettingsControls({
               key={setting.id}
               className="thread-setting-pill"
               data-setting-id={setting.id}
+              data-reasoning-bars={reasoningLevel !== undefined || undefined}
             >
               {control}
             </span>
@@ -362,6 +430,7 @@ export function ThreadModelPickerDialog({
   disabled,
   open,
   onOpenChange,
+  onAfterClose,
   returnFocusRef,
   trigger,
 }: {
@@ -370,6 +439,7 @@ export function ThreadModelPickerDialog({
   readonly disabled: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly onAfterClose?: () => void;
   readonly returnFocusRef: React.RefObject<HTMLElement | null>;
   readonly trigger?: React.ReactElement;
 }): React.JSX.Element | null {
@@ -383,6 +453,7 @@ export function ThreadModelPickerDialog({
       {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         size="md"
+        layout={trigger ? "sheet" : undefined}
         className="searchable-select-sheet"
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
@@ -391,6 +462,7 @@ export function ThreadModelPickerDialog({
           event.preventDefault();
           (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
         }}
+        onCloseAutoFocus={onAfterClose ? () => queueMicrotask(onAfterClose) : undefined}
         returnFocusRef={returnFocusRef}
       >
         <DialogHeader>

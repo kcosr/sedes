@@ -189,6 +189,13 @@
   --icon-md: 16px;
   --icon-lg: 20px;
 
+  /* Reasoning levels */
+  --reasoning-low: #7f8b9c;
+  --reasoning-medium: #3889e0;
+  --reasoning-high: #21896d;
+  --reasoning-extra-high: #ab7016;
+  --reasoning-maximum: #a657de;
+
   /* status pairs — mixes of the status colors, so the dark theme follows
      automatically. Mix in oklab, not oklch: --border is a tinted gray, and
      oklch interpolates the hue along the way (warning turns purple, success
@@ -279,6 +286,8 @@
   --accent-foreground: oklch(0.93 0.004 260);
   --destructive: oklch(0.66 0.17 25);
   --chat-question: #f091a2;
+  --reasoning-high: #26a783;
+  --reasoning-extra-high: #ce891b;
   /* --destructive is tuned as text on dark surfaces; as a fill it would
      leave white text under AA, so the solid fill steps darker. */
   --destructive-solid: oklch(0.56 0.19 25);
@@ -4865,8 +4874,7 @@ textarea:disabled {
   }
 }
 
-/* Thread settings pills live in the composer footer on desktop (Phase 4);
-   the container contributes no box of its own. */
+/* The composer lays out the settings controls as direct flex items. */
 .thread-setting-pill {
   display: contents;
 }
@@ -4880,6 +4888,36 @@ textarea:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.reasoning-level-bars {
+  display: inline-flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 16px;
+}
+
+.reasoning-level-bars > span {
+  width: 3px;
+  height: 4px;
+  border-radius: 1px 1px 0 0;
+  background: color-mix(in srgb, var(--muted-foreground) 37%, transparent);
+}
+
+.reasoning-level-bars > span:nth-child(2) { height: 7px; }
+.reasoning-level-bars > span:nth-child(3) { height: 10px; }
+.reasoning-level-bars > span:nth-child(4) { height: 13px; }
+.reasoning-level-bars > span:nth-child(5) { height: 16px; }
+
+.reasoning-level-bars[data-level="1"] { --reasoning-bar-color: var(--reasoning-low); }
+.reasoning-level-bars[data-level="2"] { --reasoning-bar-color: var(--reasoning-medium); }
+.reasoning-level-bars[data-level="3"] { --reasoning-bar-color: var(--reasoning-high); }
+.reasoning-level-bars[data-level="4"] { --reasoning-bar-color: var(--reasoning-extra-high); }
+.reasoning-level-bars[data-level="5"] { --reasoning-bar-color: var(--reasoning-maximum); }
+
+.reasoning-level-bars > [data-filled] {
+  background: var(--reasoning-bar-color);
 }
 
 .searchable-select-trigger {
@@ -8797,10 +8835,6 @@ tr.diff-hunk td {
   flex: none;
 }
 
-.composer-reply-view-icon {
-  margin-inline-end: 2px;
-}
-
 /* At narrow panel widths Reply view remains available in Thread actions. */
 @container composer-options (max-width: 15rem) {
   .composer-reply-view:not(:focus):not([data-state="open"]) {
@@ -8855,6 +8889,13 @@ tr.diff-hunk td {
   height: var(--icon-sm);
 }
 
+/* Preserve the disabled Reasoning tooltip without a hover treatment. */
+.composer-footer [data-setting-id="thinking_level"] > button:disabled {
+  background-color: transparent;
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
 .composer-tools {
   display: flex;
   min-width: 0;
@@ -8864,19 +8905,36 @@ tr.diff-hunk td {
   gap: 2px;
 }
 
-.composer-footer[data-reasoning-collapsed]:not([data-reasoning-measuring])
-  [data-setting-id="thinking_level"] {
+.composer-footer:not([data-settings-layout="bars"]) [data-reasoning-bars] [data-slot="select-value"] {
+  align-items: baseline;
+}
+
+.composer-footer[data-settings-layout]:not([data-settings-layout="full"]) [data-setting-id="tool_access"],
+.composer-footer[data-settings-layout="bars"] [data-reasoning-bars] [data-slot="composer-reasoning-label"],
+.composer-footer:is([data-settings-layout="model"], [data-settings-layout="actions"]) [data-setting-id="thinking_level"],
+.composer-footer[data-settings-layout="actions"] [data-setting-id="model"] {
   display: none;
 }
 
-.composer-footer[data-reasoning-measuring] .composer-tools {
+.composer-footer[data-settings-measuring] .composer-tools {
   flex-wrap: nowrap;
 }
 
-.composer-footer[data-reasoning-measuring]
+.composer-footer[data-settings-measuring]
   :is([data-setting-id="model"], [data-setting-id="thinking_level"]) > button {
   flex-shrink: 0;
   max-width: none;
+}
+
+.composer-footer[data-settings-overflow]:not([data-settings-measuring]) {
+  flex-wrap: wrap;
+}
+
+.composer-footer[data-settings-overflow]:not([data-settings-measuring]) .send-group {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
 }
 
 .send-group {
@@ -8886,51 +8944,9 @@ tr.diff-hunk td {
   gap: 5px;
 }
 
-.send-group > .send-button:last-child {
+.send-group > .send-button + .send-button.stop,
+.tui-dock .send-group > .send-button:last-child {
   margin-left: 7px;
-}
-
-@media (max-width: 819px), (pointer: coarse) {
-  .composer-footer {
-    gap: 3px;
-    padding-inline: 5px;
-  }
-
-  .composer-footer .send-group {
-    gap: 2px;
-  }
-
-  .composer-footer .send-group > .send-button:last-child {
-    margin-left: 0;
-  }
-
-  .composer-footer :is(.attachment-button, .context-usage-meter,
-    .composer-prompt-toolbar, .codex-fast-mode-toggle) {
-    width: var(--control-md);
-    min-width: var(--control-md);
-    height: var(--control-md);
-  }
-
-  .composer-footer .thread-setting-pill > :is(button, [role="combobox"]) {
-    gap: 3px;
-    padding-inline: 4px;
-  }
-}
-
-@media (max-width: 819px) {
-  .composer-footer:not([data-reasoning-measuring]) .composer-tools:not(:has(
-    [data-setting-id="thinking_level"] > button:is(:focus, [data-state="open"])
-  )) {
-    flex-wrap: nowrap;
-  }
-
-  .composer-footer:not([data-reasoning-measuring]) [data-setting-id="model"] > button {
-    flex-shrink: 1;
-  }
-
-  .composer-footer [data-setting-id="thinking_level"] > button {
-    flex-shrink: 0;
-  }
 }
 
 .pending-input-strip {

@@ -195,6 +195,94 @@ function ActionsSheetHarness({
 }
 
 describe("ThreadSettingsControls", () => {
+  it("shows the reasoning effort with its full name and matching bar count", () => {
+    const levels = [
+      ["low", "Low"],
+      ["medium", "Medium"],
+      ["high", "High"],
+      ["xhigh", "Extra High"],
+      ["max", "Maximum"],
+    ] as const;
+    const store = { perform: vi.fn().mockResolvedValue(undefined) } as unknown as ThreadClientStore;
+    const setting = thinkingSetting({
+      label: { text: "Reasoning" },
+      options: [...levels, ["ultra", "Ultra"]].map(([value, text]) => ({
+        value,
+        label: { text },
+        available: true,
+      })),
+    });
+    const controls = (level: string) => (
+      <ThreadSettingsControls
+        store={store}
+        snapshot={settingsSnapshot([setting], { thinking_level: level })}
+        disabled={false}
+      />
+    );
+    const { rerender } = render(controls("xhigh"));
+    const trigger = screen.getByRole("combobox", { name: "Reasoning Extra High" });
+    expect(trigger).toHaveTextContent("Extra High");
+    expect(trigger).toHaveAttribute("title", "Reasoning Extra High");
+    const bars = trigger.querySelector(".reasoning-level-bars");
+    expect(bars).toHaveAttribute("aria-hidden", "true");
+    expect(bars?.children).toHaveLength(5);
+    expect(bars?.querySelectorAll("[data-filled]")).toHaveLength(4);
+
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const options = within(screen.getByRole("listbox"));
+    for (const [index, [, name]] of levels.entries()) {
+      const option = options.getByRole("option", { name });
+      expect(option.querySelectorAll(".reasoning-level-bars [data-filled]")).toHaveLength(index + 1);
+    }
+    fireEvent.keyDown(options.getByRole("option", { name: "Ultra" }), { key: "Enter" });
+    expect(store.perform).toHaveBeenCalledWith({
+      action: "set_setting",
+      settingId: "thinking_level",
+      value: "ultra",
+    });
+    rerender(controls("ultra"));
+    const ultra = screen.getByRole("combobox", { name: "Reasoning Ultra" });
+    expect(ultra).toHaveTextContent("Ultra");
+    expect(ultra.closest("[data-setting-id]")).not.toHaveAttribute("data-reasoning-bars");
+  });
+
+  it("keeps the open model picker and its focus target across a density change", async () => {
+    const onPickerOpenChange = vi.fn();
+    const store = { perform: vi.fn() } as unknown as ThreadClientStore;
+    const snapshot = settingsSnapshot([modelSetting([["model-a", "Model A"]])], { model: "model-a" });
+    const controls = (mobile: boolean) => (
+      <>
+        <ThreadSettingsControls
+          store={store}
+          snapshot={snapshot}
+          disabled={false}
+          mobile={mobile}
+          onPickerOpenChange={onPickerOpenChange}
+        />
+        <button type="button">Other control</button>
+      </>
+    );
+    const { rerender } = render(controls(false));
+    const trigger = screen.getByRole("combobox", { name: "Model" });
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    const search = screen.getByRole("combobox", { name: "Search models" });
+    expect(search).toHaveFocus();
+    expect(onPickerOpenChange).toHaveBeenLastCalledWith("model", true);
+
+    stubTouchDensity();
+    rerender(controls(true));
+    expect(search).toHaveFocus();
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => {
+      expect(trigger).toHaveFocus();
+      expect(onPickerOpenChange).toHaveBeenLastCalledWith("model", false);
+    });
+
+    act(() => screen.getByRole("button", { name: "Other control" }).focus());
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Model" }), { key: "ArrowDown" });
+    expect(screen.getByRole("dialog", { name: "Choose model" })).toHaveFocus();
+  });
+
   it.each([false, true])(
     "opens the composer model sheet for browsing on touch (keyboard opening: %s)",
     async (keyboard) => {
@@ -898,7 +986,7 @@ describe("ThreadSettingsControls", () => {
     );
 
     expect(
-      screen.getByRole("combobox", { name: "Thinking" }),
+      screen.getByRole("combobox", { name: "Thinking Default" }),
     ).toBeDisabled();
   });
 });
