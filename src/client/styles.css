@@ -8932,7 +8932,9 @@ tr.diff-hunk td {
     gap: 3px;
     padding-inline: 4px;
   }
+}
 
+@media (max-width: 819px) {
   .composer-footer:not([data-reasoning-measuring]) .composer-tools:not(:has(
     [data-setting-id="thinking_level"] > button:is(:focus, [data-state="open"])
   )) {
