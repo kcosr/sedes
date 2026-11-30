@@ -376,6 +376,7 @@ User-facing changes are collected here before release. See the
 
 - Server delivery diagnostics identify which thread and operation used the
   archive timeout budget. See [archive diagnostics](docs/developer/diagnostics.md#native-archive-synchronization).
+  ([#196](https://github.com/kcosr/sedes/pull/196))
 
 - The **Reply view** and **Voice playback** submenus appear at the end of each
   thread menu’s settings group, with the current choices beneath their labels.
