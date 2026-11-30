@@ -616,14 +616,14 @@ describe("queued input actions", () => {
     ).toBe(false);
     expect(
       threadQueueMutationResultSchema.parse({
-        status: "queue_steer_pending_materialization",
+        status: "queue_steer_in_progress",
         queuedInputId: "queued-1",
         operationId: mutationId,
         threadRevision: 5,
         queue,
       }),
     ).toMatchObject({
-      status: "queue_steer_pending_materialization",
+      status: "queue_steer_in_progress",
       threadRevision: 5,
       queue: [{ state: "dispatching", deliveryMode: "steer" }],
     });
@@ -2523,7 +2523,7 @@ describe("application sidebar background-work wire contract", () => {
     }).success).toBe(false);
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(196);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(197);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

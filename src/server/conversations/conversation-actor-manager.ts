@@ -139,7 +139,7 @@ export type AuthoritativeCompletionObserver = (
   },
 ) => void | Promise<void>;
 
-export type AuthoritativeSubmissionObserver = (
+export type SubmissionCorrelationObserver = (
   scope: ExecutionScope,
   applicationThreadId: string,
   input: {
@@ -365,7 +365,8 @@ export class ConversationActorManager {
   readonly #captureResponseVoiceContext?: (scope: ExecutionScope, threadId: string, backendCorrelations: readonly string[]) => CapturedResponseVoiceContext;
   readonly #observeTurnSettlement?: TurnSettlementObserver;
   readonly #onControlChanged?: (backendInstanceId: string, threadId: string) => void;
-  readonly #onAuthoritativeSubmission?: AuthoritativeSubmissionObserver;
+  readonly #onAuthoritativeSubmission?: SubmissionCorrelationObserver;
+  readonly #onSteerStatusChanged?: SubmissionCorrelationObserver;
   readonly #onLiveProgress?: LiveProgressObserver;
   readonly #onLiveProgressSkipped?: LiveProgressSkippedObserver;
   readonly #onModelFeedback?: ModelFeedbackObserver;
@@ -390,7 +391,8 @@ export class ConversationActorManager {
     readonly observeTurnSettlement?: TurnSettlementObserver;
     readonly onParkAvailabilityChanged?: InputActivityListener;
     readonly onControlChanged?: (backendInstanceId: string, threadId: string) => void;
-    readonly onAuthoritativeSubmission?: AuthoritativeSubmissionObserver;
+    readonly onAuthoritativeSubmission?: SubmissionCorrelationObserver;
+    readonly onSteerStatusChanged?: SubmissionCorrelationObserver;
     readonly captureEarlyReply?: CaptureEarlyReplyObserver;
     readonly readProgressParkRevision?: (scope: ExecutionScope, threadId: string) => number | undefined;
     readonly onLiveProgress?: LiveProgressObserver;
@@ -409,6 +411,7 @@ export class ConversationActorManager {
     this.#observeTurnSettlement = input.observeTurnSettlement;
     this.#onControlChanged = input.onControlChanged;
     this.#onAuthoritativeSubmission = input.onAuthoritativeSubmission;
+    this.#onSteerStatusChanged = input.onSteerStatusChanged;
     this.#captureEarlyReply = input.captureEarlyReply;
     this.#readProgressParkRevision = input.readProgressParkRevision;
     this.#onLiveProgress = input.onLiveProgress;
@@ -1624,6 +1627,11 @@ export class ConversationActorManager {
               this.#publishInputActivity(entry);
             }
           }, { once: true });
+        },
+        onSteerStatusChanged: observation => {
+          // The wakeup asks the dispatcher to check its durable receipt. It
+          // remains relevant when the live control has just been lost.
+          if (!signal.aborted) this.#onSteerStatusChanged?.(input.scope, input.binding.applicationThreadId, observation);
         },
         onSubmissionObserved: observation => {
           const control = entry.control;

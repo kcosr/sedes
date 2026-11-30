@@ -1315,6 +1315,12 @@ export async function startProductionApplication(
         questions?.remember(eventScope, threadId, sourceItemId),
       onNonblockingQuestions: (eventScope, threadId, sourceItemId, payload) =>
         questions?.observe(eventScope, threadId, sourceItemId, payload),
+      onSteerStatusChanged: (eventScope, threadId, input) => {
+        // Publishing a queue transition may reacquire the actor.
+        threadRuntimeFollowUp.defer(async () => {
+          await queueDispatcher?.onSteerStatusChanged(eventScope, threadId, input.backendCorrelation);
+        });
+      },
       onAuthoritativeSubmission: (eventScope, applicationThreadId, input) =>
         mutations?.observeAuthoritativeSubmission(
           eventScope,

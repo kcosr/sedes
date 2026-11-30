@@ -1711,6 +1711,27 @@ export class QueuedInputRepository {
     })();
   }
 
+  resumeUncertainSteer(
+    scope: RequestScope,
+    applicationThreadId: string,
+    id: string,
+    steerOperationId: string,
+    now: number,
+  ): void {
+    this.database.transaction(() => {
+      const resumed = prepareCached(this.database, `
+        UPDATE queued_inputs SET state = 'dispatching', diagnostic = NULL
+        WHERE tenant_id = ? AND owner_principal_id = ?
+          AND application_thread_id = ? AND id = ?
+          AND state = 'uncertain' AND delivery_mode = 'steer' AND reconciliation_token = ?
+      `).run(scope.tenantId, scope.principalId, applicationThreadId, id, steerOperationId);
+      if (resumed.changes !== 1) {
+        throw new DomainError("invalid_transition", "The queued input is not awaiting Steer reconciliation.");
+      }
+      this.#touchThread(scope, applicationThreadId, now, false);
+    })();
+  }
+
   markSteerUncertain(
     scope: RequestScope,
     applicationThreadId: string,
@@ -2483,8 +2504,8 @@ export class QueuedInputRepository {
     return row ? this.#hydrate(scope, row) : undefined;
   }
 
-  /** Every queued Steer of one thread awaiting materialization, in queue order. */
-  listSteersAwaitingMaterialization(
+  /** Queued Steers awaiting an outcome, including writes still held by their owner. */
+  listDispatchingSteers(
     scope: RequestScope,
     applicationThreadId: string,
   ): QueuedInputRecord[] {
@@ -2494,7 +2515,7 @@ export class QueuedInputRepository {
           FROM queued_inputs AS q
           WHERE q.tenant_id = ? AND q.owner_principal_id = ?
             AND q.application_thread_id = ?
-            AND ${awaitingSteerMaterialization("q")}
+            AND q.state = 'dispatching' AND q.delivery_mode = 'steer'
           ORDER BY q.sequence
         `,
       )

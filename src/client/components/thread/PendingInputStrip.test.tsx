@@ -993,12 +993,12 @@ describe("PendingInputStrip", () => {
     expect(screen.getByText("Failed")).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: "Steer queued input into active turn: Prompt head",
+        name: "Steer queued input: Prompt head",
       }),
     ).toBeEnabled();
     expect(
       screen.queryByRole("button", {
-        name: "Steer queued input into active turn: Prompt later",
+        name: "Steer queued input: Prompt later",
       }),
     ).not.toBeInTheDocument();
     // Delete cancels unsent queued work only; the failed row offers Restore
@@ -1028,7 +1028,7 @@ describe("PendingInputStrip", () => {
     renderStrip(store);
 
     const steer = screen.getByRole("button", {
-      name: "Steer queued input into active turn: Prompt head",
+      name: "Steer queued input: Prompt head",
     });
     expect(steer).toBeDisabled();
     expect(steer).toHaveAttribute("title", "No active running turn.");

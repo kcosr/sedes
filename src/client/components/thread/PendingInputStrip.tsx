@@ -397,7 +397,7 @@ export function PendingInputStrip({
       } else if (action === "steer") {
         await store.steerQueuedInput(item.id);
         setAnnouncement(
-          `Steered queued input ${item.sequence} into the active turn: ${item.preview.text}`,
+          `Steering queued input ${item.sequence}: ${item.preview.text}`,
         );
       } else if (action === "copy") {
         if (!navigator.clipboard?.write || typeof ClipboardItem !== "function") throw new Error("Clipboard unavailable. The queued input is still saved.");
@@ -606,10 +606,10 @@ export function PendingInputStrip({
             <button
               type="button"
               className="pending-input-action pending-input-steer"
-              aria-label={`Steer queued input into active turn: ${item.preview.text}`}
+              aria-label={`Steer queued input: ${item.preview.text}`}
               title={
                 steerCapability.available
-                  ? "Send this queued input into the active turn"
+                  ? "Steer this queued input"
                   : steerUnavailableReason
               }
               disabled={

@@ -359,6 +359,8 @@ export interface AttachConversationInput {
    * The consumer serializes it with projected submission/completion evidence.
    */
   readonly onSubmissionObserved?: (input: { readonly backendCorrelation: string }) => void;
+  /** A tracked Steer changed or lost its owner. Wake exact reconciliation; the notification itself proves no delivery. */
+  readonly onSteerStatusChanged?: (input: { readonly backendCorrelation: string }) => void;
 }
 
 export interface ReadConversationInput {
@@ -479,6 +481,10 @@ export interface ReconcileSubmissionInput {
 }
 
 export type SubmissionReconciliation =
+  /** Steer only. The exact live owner retains the request, before native enqueue is proven. */
+  | { readonly status: "dispatched" }
+  /** Steer only. Native enqueue is established, but consumption is still pending. */
+  | { readonly status: "pending_materialization" }
   | {
       readonly status: "accepted";
       readonly backendTurn?: BackendTurn;
@@ -618,6 +624,11 @@ type SteerTurnResultBase = {
 };
 
 export type SteerTurnResult =
+  | (SteerTurnResultBase & {
+      /** The exact live owner holds the request. Later provider dispatch stays fenced until native enqueue or consumption. */
+      readonly status: "dispatched";
+      readonly backendTurnId?: never;
+    })
   | (SteerTurnResultBase & {
       /** The backend has authoritatively observed the steered user message. */
       readonly status: "accepted";

@@ -5462,10 +5462,11 @@ describe("inactive schema-10 repositories", () => {
         receipt.mutationId,
         { kind: "turn" as const, turnId: "active-turn-1" },
       );
-      operations.markSteerPendingMaterialization(
+      operations.markSteerInFlight(
         fixture.scope,
         receipt.mutationId,
         670,
+        "pending_materialization",
       );
       expect(
         operations.getSteer(fixture.scope, receipt.mutationId),
@@ -6344,10 +6345,11 @@ describe("inactive schema-10 repositories", () => {
       expect(operations.listPreparedDraftSteers(fixture.scope)).toEqual([]);
       const beforePendingRevision = threadRevision(fixture);
       expect(
-        operations.markSteerPendingMaterialization(
+        operations.markSteerInFlight(
           fixture.scope,
           receipt.mutationId,
           620,
+          "pending_materialization",
         ),
       ).toMatchObject({ state: "pending_materialization" });
       expect(threadRevision(fixture)).toBe(beforePendingRevision + 1);

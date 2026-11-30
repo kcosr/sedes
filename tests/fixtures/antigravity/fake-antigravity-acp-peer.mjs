@@ -109,7 +109,7 @@ try {
         const stored = message.params.prompt.find(block => block.type === "text")?.text ?? "";
         // Persist the exact ACP text so main must authenticate its correlation.
         const userText = stored.startsWith("<sedes-antigravity-") ? stored.slice(stored.indexOf(">\n") + 2) : stored;
-        if (userText === "steer into permission" && pendingPrompt?.permissionAfterSteer) {
+        if (pendingPrompt?.permissionAfterSteer) {
           queuedSteer = { id: message.id, stored };
           permissionPrompt = pendingPrompt;
           pendingPrompt = undefined;

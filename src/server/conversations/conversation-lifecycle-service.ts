@@ -1511,7 +1511,9 @@ export class ConversationLifecycleService {
     const safeDiagnostic =
       result.status === "unresolved" || result.status === "failed_unknown"
         ? result.diagnostic.text
-        : "The first submission was not accepted.";
+        : result.status === "not_accepted"
+          ? "The first submission was not accepted."
+          : "The backend could not confirm the first submission.";
     return {
       status: "recovery_required",
       attempt: this.#creation.refreshRecoveryRequired(

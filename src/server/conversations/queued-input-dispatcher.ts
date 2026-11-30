@@ -323,7 +323,7 @@ export class QueuedInputDispatcher {
         // Several Steers may await materialization at once. Each has its own
         // exact evidence, so reconcile every one, in queue order; one that
         // stays unresolved does not hold back the others' outcomes.
-        for (const row of this.#repository.listSteersAwaitingMaterialization(
+        for (const row of this.#repository.listDispatchingSteers(
           scope,
           applicationThreadId,
         )) {
@@ -332,7 +332,7 @@ export class QueuedInputDispatcher {
             : undefined;
           if (
             pending?.source === "queued_input" &&
-            pending.state === "pending_materialization" &&
+            (pending.state === "dispatched" || pending.state === "pending_materialization") &&
             pending.queuedInputId === row.id
           ) {
             await this.#reconcileQueuedSteer(scope, pending);
@@ -340,6 +340,21 @@ export class QueuedInputDispatcher {
         }
         await this.#dispatchThread(scope, applicationThreadId);
         this.#scheduleRequestedSteerHead(scope, applicationThreadId);
+      });
+    });
+  }
+
+  async onSteerStatusChanged(
+    scope: RequestScope,
+    applicationThreadId: string,
+    backendCorrelation: string,
+  ): Promise<void> {
+    return this.#track(async () => {
+      await this.#requireRecovery(scope);
+      await this.#serialize(scope, applicationThreadId, async () => {
+        const receipt = this.#operations.findAwaitingSteerSubmission(scope, applicationThreadId, backendCorrelation);
+        if (receipt?.source !== "queued_input" || receipt.state === "failed_unknown") return;
+        await this.#reconcileQueuedSteer(scope, receipt, { recoverIfUnresolved: true });
       });
     });
   }
@@ -474,7 +489,7 @@ export class QueuedInputDispatcher {
   ): Promise<
     (
       | { readonly status: "accepted" }
-      | { readonly status: "pending_materialization" }
+      | { readonly status: "dispatched" | "pending_materialization" }
       | { readonly status: "restored" }
       | { readonly status: "recovery_required"; readonly retryable: boolean }
     ) & {
@@ -538,9 +553,9 @@ export class QueuedInputDispatcher {
               };
             }
             const current = this.#operations.findSteer(scope, input.mutationId);
-            if (current?.state === "accepted") {
+            if (current?.state === "accepted" || current?.state === "dispatched" || current?.state === "pending_materialization") {
               return {
-                status: "accepted" as const,
+                status: current.state,
                 ...this.#captureQueueProjection(scope, applicationThreadId),
               };
             }
@@ -550,9 +565,9 @@ export class QueuedInputDispatcher {
               ...this.#captureQueueProjection(scope, applicationThreadId),
             };
           }
-          if (replay.state === "pending_materialization") {
+          if (replay.state === "dispatched" || replay.state === "pending_materialization") {
             return {
-              status: "pending_materialization" as const,
+              status: replay.state,
               ...this.#captureQueueProjection(scope, applicationThreadId),
             };
           }
@@ -726,19 +741,21 @@ export class QueuedInputDispatcher {
                 };
               }
               const acceptedAt = this.#clock.now();
-              if (accepted.status === "pending_materialization") {
-                this.#operations.markSteerPendingMaterialization(
+              if (accepted.status === "dispatched" || accepted.status === "pending_materialization") {
+                this.#operations.markSteerInFlight(
                   scope,
                   input.mutationId,
                   acceptedAt,
+                  accepted.status,
                 );
                 this.#publishQueueChanged(
                   scope,
                   applicationThreadId,
                   conversation.generation,
                 );
+                this.#scheduleCurrentHead(scope, applicationThreadId);
                 return {
-                  status: "pending_materialization" as const,
+                  status: accepted.status,
                   ...this.#captureQueueProjection(scope, applicationThreadId),
                 };
               }
@@ -903,23 +920,28 @@ export class QueuedInputDispatcher {
     backendCorrelation: string | undefined,
     diagnostic: string,
   ): QueuedInputRecord {
-    return this.#repository.markSteerUncertain(
-      scope,
-      receipt.threadId,
-      receipt.queuedInputId,
-      {
-        steerOperationId: receipt.mutationId,
-        ...(backendCorrelation ? { backendCorrelation } : {}),
-        diagnostic: safeDiagnostic(diagnostic),
-        now: this.#clock.now(),
-      },
-    );
+    const now = this.#clock.now();
+    return this.#repository.database.transaction(() => {
+      this.#operations.markSteerMaterializationUncertain(scope, receipt.mutationId, now);
+      return this.#repository.markSteerUncertain(
+        scope,
+        receipt.threadId,
+        receipt.queuedInputId,
+        {
+          steerOperationId: receipt.mutationId,
+          ...(backendCorrelation ? { backendCorrelation } : {}),
+          diagnostic: safeDiagnostic(diagnostic),
+          now,
+        },
+      );
+    }).immediate();
   }
 
   async #reconcileQueuedSteer(
     scope: RequestScope,
     receipt: QueuedInputSteerOperationRecord,
-  ): Promise<"accepted" | "not_accepted" | "not_sent" | "failed_unknown" | "unresolved"> {
+    options?: { readonly recoverIfUnresolved: true },
+  ): Promise<"accepted" | "dispatched" | "pending_materialization" | "not_accepted" | "not_sent" | "failed_unknown" | "unresolved"> {
     let reconciliation;
     try {
       reconciliation = await this.#gateway.reconcileSubmission(
@@ -935,9 +957,35 @@ export class QueuedInputDispatcher {
         },
       );
     } catch {
+      reconciliation = {
+        status: "unresolved" as const,
+        diagnostic: { text: "The backend could not confirm the status of this steering message." },
+      };
+    }
+    if (reconciliation.status === "unresolved") {
+      if (
+        receipt.state === "dispatched" ||
+        (options?.recoverIfUnresolved && receipt.state === "pending_materialization" && receipt.target?.kind === "conversation")
+      ) {
+        this.#markQueuedSteerUncertain(scope, receipt, undefined, reconciliation.diagnostic.text);
+        await this.#emitQueueChanged(scope, receipt.threadId);
+      }
       return "unresolved";
     }
-    if (reconciliation.status === "unresolved") return "unresolved";
+    if (reconciliation.status === "dispatched" || reconciliation.status === "pending_materialization") {
+      if (receipt.state === reconciliation.status || receipt.state === "pending_materialization") return receipt.state;
+      const now = this.#clock.now();
+      this.#repository.database.transaction(() => {
+        this.#operations.markSteerInFlight(scope, receipt.mutationId, now, reconciliation.status);
+        if (receipt.state === "uncertain") {
+          this.#repository.resumeUncertainSteer(scope, receipt.threadId, receipt.queuedInputId, receipt.mutationId, now);
+        }
+      }).immediate();
+      await this.#emitQueueChanged(scope, receipt.threadId);
+      this.#scheduleCurrentHead(scope, receipt.threadId);
+      return reconciliation.status;
+    }
+    const expectedState = receipt.state === "uncertain" ? "uncertain" : "dispatching";
     if (reconciliation.status === "failed_unknown") {
       if (receipt.target?.kind !== "conversation") return "unresolved";
       const diagnostic = safeDiagnostic(
@@ -948,7 +996,7 @@ export class QueuedInputDispatcher {
         this.#operations.failSteerUnknown(scope, receipt.mutationId, diagnostic, now);
         this.#repository.failSteerUnknown(scope, receipt.threadId, receipt.queuedInputId, {
           steerOperationId: receipt.mutationId,
-          expectedState: receipt.state === "pending_materialization" ? "dispatching" : "uncertain",
+          expectedState,
           diagnostic, now,
         });
       }).immediate();
@@ -966,7 +1014,7 @@ export class QueuedInputDispatcher {
         this.#operations.rejectSteerBeforeAcceptance(scope, receipt.mutationId);
         this.#repository.failSteerNotSent(scope, receipt.threadId, receipt.queuedInputId, {
           steerOperationId: receipt.mutationId,
-          expectedState: receipt.state === "pending_materialization" ? "dispatching" : "uncertain",
+          expectedState,
           diagnostic, now,
         });
       }).immediate();
@@ -977,9 +1025,7 @@ export class QueuedInputDispatcher {
       this.#restoreQueuedSteer(
         scope,
         receipt,
-        receipt.state === "pending_materialization"
-          ? "dispatching"
-          : "uncertain",
+        expectedState,
       );
       await this.#emitQueueChanged(scope, receipt.threadId);
       await this.#dispatchAfterDurableTransition(scope, receipt.threadId);
@@ -1001,10 +1047,7 @@ export class QueuedInputDispatcher {
           receipt.queuedInputId,
           {
             steerOperationId: receipt.mutationId,
-            expectedState:
-              receipt.state === "pending_materialization"
-                ? "dispatching"
-                : "uncertain",
+            expectedState,
             acceptedAt,
             backendCorrelation: receipt.applicationOperationId,
           },
@@ -1025,6 +1068,7 @@ export class QueuedInputDispatcher {
       .immediate();
     await this.#emitQueueChanged(scope, receipt.threadId, new Set([receipt.applicationOperationId]));
     this.#scheduleCurrentHead(scope, receipt.threadId);
+    this.schedulePendingDispatch(scope, receipt.threadId);
     return "accepted";
   }
 
@@ -1175,9 +1219,9 @@ export class QueuedInputDispatcher {
             expectedState:
               receipt.state === "failed_unknown"
                 ? "failed"
-                : receipt.state === "pending_materialization"
-                  ? "dispatching"
-                  : "uncertain",
+                : receipt.state === "uncertain"
+                  ? "uncertain"
+                  : "dispatching",
             acceptedAt,
             backendCorrelation,
           },
@@ -1245,30 +1289,16 @@ export class QueuedInputDispatcher {
           }
           if (
             receipt.state !== "uncertain" &&
+            receipt.state !== "dispatched" &&
             receipt.state !== "pending_materialization"
           ) {
             throw new Error("queued_input_steer_recovery_state_mismatch");
           }
-          if (receipt.state === "pending_materialization") {
+          if (receipt.state === "dispatched" || receipt.state === "pending_materialization") {
             if (current.state !== "dispatching") {
               throw new Error("queued_input_pending_steer_state_mismatch");
             }
-            const outcome = await this.#reconcileQueuedSteer(scope, receipt);
-            if (outcome === "unresolved" && receipt.target?.kind === "conversation") {
-              // Admission before restart does not prove native consumption.
-              // Preserve the exact operation for explicit recovery or a late
-              // authoritative echo; never automatically resend it.
-              this.#repository.database.transaction(() => {
-                this.#operations.markSteerMaterializationUncertain(
-                  scope, receipt.mutationId, this.#clock.now(),
-                );
-                this.#markQueuedSteerUncertain(
-                  scope, receipt, undefined,
-                  "The server restarted before Steer materialization was proven.",
-                );
-              }).immediate();
-              await this.#emitQueueChanged(scope, current.applicationThreadId);
-            }
+            await this.#reconcileQueuedSteer(scope, receipt, { recoverIfUnresolved: true });
             return;
           }
           if (current.state === "dispatching") {
@@ -1678,7 +1708,8 @@ export class QueuedInputDispatcher {
     }
     if (options?.acceptanceOnly && reconciliation.status !== "accepted" &&
         !(reconciliation.status === "not_accepted" && !reconciliation.retryable)) return;
-    if (reconciliation.status === "unresolved") return;
+    if (reconciliation.status === "unresolved" || reconciliation.status === "dispatched" ||
+        reconciliation.status === "pending_materialization") return;
     if (reconciliation.status === "failed_unknown") {
       // Tracking is terminal, so the head must not stay uncertain forever.
       // As with a terminal Steer, the user drops it or restores it for an

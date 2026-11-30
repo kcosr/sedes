@@ -22,7 +22,15 @@ export interface AntigravityHostAuthority { assertCurrent(): void; assertAdmissi
 const localAuthority: AntigravityHostAuthority = { assertCurrent() {}, assertAdmission() {} };
 type Permission = { request: RequestPermissionRequest; openedAt: string; resolve(value: RequestPermissionResponse): void };
 type SetterPostcondition = { kind: "config"; id: string; valueFingerprint: string; after: number } | { kind: "mode"; valueFingerprint: string; after: number };
-type Operation = { originOwner: string; archiveProof?: AntigravityArchiveOperation; sessionConfiguration: boolean; kind: AntigravityCommand["type"]; fingerprint: string; outcome: AntigravityOutcome; postcondition?: SetterPostcondition };
+type PromptBoundary = { textDigest: string; afterIndex: number };
+type SteerTarget = {
+  primary: PromptBoundary | undefined;
+  executionId: string | undefined;
+  minimumHead: number;
+  rejectionSequence?: number;
+  checkedRevision?: string;
+};
+type Operation = { primary?: PromptBoundary; steerTarget?: SteerTarget; originOwner: string; archiveProof?: AntigravityArchiveOperation; sessionConfiguration: boolean; kind: AntigravityCommand["type"]; fingerprint: string; outcome: AntigravityOutcome; postcondition?: SetterPostcondition };
 type CancellationResult = { settledOperationIds: readonly string[]; nativeRevision: string };
 type Cancellation = { captured: Set<string>; operations: Set<string>; result?: CancellationResult };
 type Creation = { fingerprint: string; result: Promise<AntigravityIdentity>; identity?: AntigravityIdentity; crossed: boolean };
@@ -37,6 +45,8 @@ type NativeEvidence = {
   readonly terminalToolIds: ReadonlySet<string>;
   readonly terminalExecutionIndex: number;
   readonly headIndex: number;
+  readonly userCancelledHeads: ReadonlyMap<string, number>;
+  readonly lastUserCancelledIndex: number;
 };
 type Session = {
   identity: AntigravityIdentity; handleId: string; generation: string; setup: AntigravitySetup;
@@ -394,8 +404,9 @@ export class AntigravityHost implements AntigravityPort {
     const { sessionId, cwd, knownRevision } = antigravityHistoryReadSchema.parse(input);
     const identity = { sessionId, cwd };
     const session = this.#find(identity), cancellationEpoch = session && !session.cancelDrain ? this.#cancellationReadEpoch(session) : undefined;
+    const readSequence = session?.sequence;
     const history = await this.#readNative(identity, signal); this.#current(authority, signal);
-    if (session) this.#applyNative(session, history, cancellationEpoch);
+    if (session) this.#applyNative(session, history, cancellationEpoch, readSequence);
     return knownRevision === history.native.revision ? null : history;
   }
   #readNative(identity: AntigravityIdentity, signal?: AbortSignal): Promise<AntigravityHistory> {
@@ -604,6 +615,13 @@ export class AntigravityHost implements AntigravityPort {
       kind: command.type, fingerprint, outcome: { status: "pending" },
       ...(command.type === "set_config" ? { postcondition: { kind: "config" as const, id: command.configId, valueFingerprint: digest(command.value), after: session.configurationObservation } } : {}),
       ...(command.type === "set_mode" ? { postcondition: { kind: "mode" as const, valueFingerprint: digest(command.modeId), after: session.modeObservation } } : {}) };
+    if (command.type === "prompt" && command.prompt[0]?.type === "text") {
+      operation.primary = { textDigest: digest(command.prompt[0].text), afterIndex: session.nativeHeadIndex };
+    } else if (command.type === "steer") {
+      const primary = [...session.activePrompts].map(id => session.operations.get(id)?.primary).find(value => value !== undefined);
+      operation.steerTarget = { primary, executionId: session.nativeEvidence?.activity.foregroundExecutionId,
+        minimumHead: Math.max(session.nativeHeadIndex, (session.nativeEvidence?.lastUserCancelledIndex ?? -1) + 1) };
+    }
     session.operations.set(input.operationId, operation); this.#revision++;
     if (command.type === "prompt" || command.type === "steer") {
       session.activePrompts.add(input.operationId);
@@ -650,9 +668,20 @@ export class AntigravityHost implements AntigravityPort {
             const permission = session.permissions.get(command.requestId);
             if (!permission) throw new AntigravityError("antigravity_permission_unknown", "rejected");
             const outcome = command.response.outcome;
-            if (outcome.outcome === "selected" && !permission.request.options.some(option => option.optionId === outcome.optionId))
-              throw new AntigravityError("antigravity_permission_option_invalid", "rejected");
-            permission.resolve(command.response); break;
+            const selected = outcome.outcome === "selected" ? permission.request.options.find(option => option.optionId === outcome.optionId) : undefined;
+            if (outcome.outcome === "selected" && !selected) throw new AntigravityError("antigravity_permission_option_invalid", "rejected");
+            permission.resolve(command.response);
+            if (outcome.outcome === "cancelled" || selected?.kind === "reject_once" || selected?.kind === "reject_always") {
+              for (const id of session.activePrompts) {
+                const target = session.operations.get(id)?.steerTarget;
+                if (!target || target.rejectionSequence !== undefined) continue;
+                target.rejectionSequence = session.sequence;
+                // A terminal step can be updated in place. Its cancellation receipt
+                // must still be new relative to admission and this permission decision.
+                target.minimumHead = Math.max(target.minimumHead, (session.nativeEvidence?.lastUserCancelledIndex ?? -1) + 1);
+              }
+            }
+            break;
           }
         }
         settle({ status: "completed", result });
@@ -857,7 +886,28 @@ export class AntigravityHost implements AntigravityPort {
       attempt.result = result; session.cancellation = undefined; session.canceling = false; session.cancellationFailed = false; this.#revision++;
     }
   }
-  #applyNative(session: Session, history: AntigravityHistory, cancellationEpoch?: number) {
+  #checkStrandedSteers(session: Session, history: AntigravityHistory, evidence: NativeEvidence, readSequence?: number) {
+    if (readSequence === undefined || session.canceling || session.closed || session.permissions.size ||
+        evidence.activity.active || evidence.activity.unknown || !evidence.userCancelledHeads.size) return;
+    for (const operationId of session.activePrompts) {
+      const operation = session.operations.get(operationId), target = operation?.steerTarget;
+      if (!operation || operation.outcome.status !== "pending" || operation.outcome.strandedAfterPermissionRejection ||
+          !target || target.rejectionSequence === undefined || readSequence < target.rejectionSequence ||
+          target.checkedRevision === evidence.revision || evidence.lastUserCancelledIndex < target.minimumHead) continue;
+      target.checkedRevision = evidence.revision;
+      // The primary's signed text may reach SQLite after the Steer was admitted.
+      // Bind to its exact row when present. Another execution's receipt cannot
+      // make a healthy outstanding prompt look stranded.
+      const primary = target.primary;
+      const executionId = primary ? history.native.steps.find(step => step.index > primary.afterIndex &&
+        step.user && digest(step.user.text) === primary.textDigest)?.executionId : target.executionId;
+      const cancelledAt = executionId && evidence.userCancelledHeads.get(executionId);
+      if (typeof cancelledAt !== "number" || cancelledAt < target.minimumHead) continue;
+      operation.outcome = { status: "pending", strandedAfterPermissionRejection: true };
+      this.#event(session, { kind: "operation", operationId, outcome: operation.outcome });
+    }
+  }
+  #applyNative(session: Session, history: AntigravityHistory, cancellationEpoch?: number, readSequence?: number) {
     let evidence = session.nativeEvidence;
     if (!evidence || evidence.revision !== history.native.revision) {
       const terminalToolIds = new Set<string>();
@@ -867,9 +917,17 @@ export class AntigravityHost implements AntigravityPort {
         if (step.response && antigravityNativeTerminalOutcome(step) !== undefined)
           terminalExecutionIndex = Math.max(terminalExecutionIndex, step.index);
       }
-      for (const { index } of antigravityTerminatedExecutionHeads(history.native).values()) terminalExecutionIndex = Math.max(terminalExecutionIndex, index);
+      const userCancelledHeads = new Map<string, number>();
+      let lastUserCancelledIndex = -1;
+      for (const [id, head] of antigravityTerminatedExecutionHeads(history.native)) {
+        terminalExecutionIndex = Math.max(terminalExecutionIndex, head.index);
+        if (head.terminationReason === 2 /* USER_CANCELED */) {
+          userCancelledHeads.set(id, head.index);
+          lastUserCancelledIndex = Math.max(lastUserCancelledIndex, head.index);
+        }
+      }
       evidence = { revision: history.native.revision, activity: antigravityNativeActivity(history.native), terminalToolIds,
-        terminalExecutionIndex, headIndex: history.native.steps.at(-1)?.index ?? -1 };
+        terminalExecutionIndex, userCancelledHeads, lastUserCancelledIndex, headIndex: history.native.steps.at(-1)?.index ?? -1 };
       session.nativeEvidence = evidence;
     }
     const state = evidence.activity;
@@ -883,16 +941,18 @@ export class AntigravityHost implements AntigravityPort {
         evidence.terminalExecutionIndex > session.reconcileToolsAfterIndex) {
       session.tools.clear(); session.reconcileToolsAfterIndex = undefined;
     }
+    this.#checkStrandedSteers(session, history, evidence, readSequence);
     this.#completeCancellation(session, cancellationEpoch);
   }
   async #refreshNative(session: Session, completeDrain = false, signal?: AbortSignal) {
     const epoch = !session.cancelDrain || completeDrain ? this.#cancellationReadEpoch(session) : undefined;
+    const readSequence = session.sequence;
     try {
       const history = await this.#readNative(session.identity, signal);
       signal?.throwIfAborted();
       if (history.sessionId !== session.identity.sessionId || history.cwd !== session.identity.cwd)
         throw new AntigravityError("antigravity_native_state_unavailable");
-      this.#applyNative(session, history, epoch); return history;
+      this.#applyNative(session, history, epoch, readSequence); return history;
     }
     catch { if (!session.nativeUnknown) this.#revision++; session.nativeUnknown = true; session.nativeReadable = false; }
   }

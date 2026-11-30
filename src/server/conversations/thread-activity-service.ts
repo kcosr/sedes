@@ -31,7 +31,8 @@ type DurableObservation = {
   workspaceRemovedAt: number | null;
   projectRemovedAt: number | null;
   pending: number;
-  recovery: number;
+  preparing: number;
+  inFlightSteer: number;
   manualRecovery: number;
 };
 type Captured = {
@@ -153,16 +154,16 @@ export class ThreadActivityService {
         AND q.owner_principal_id = thread.owner_principal_id AND q.application_thread_id = thread.id
         AND (q.state IN ('pending','retry_wait','dispatching','uncertain')
           OR (q.state = 'failed' AND q.failure_acknowledged_at IS NULL))) AS pending,
-      (EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
+      EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
         AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
-        AND receipt.result_code IN ('prepared','uncertain','pending_materialization'))
-        OR EXISTS (SELECT 1 FROM conversation_creation_attempts attempt WHERE attempt.tenant_id = thread.tenant_id
-          AND attempt.owner_principal_id = thread.owner_principal_id AND attempt.application_thread_id = thread.id
-          AND attempt.force_reset_at IS NULL AND attempt.phase NOT IN ('bound','aborted_unpersisted'))) AS recovery,
+        AND receipt.result_code = 'prepared') AS preparing,
+      EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
+        AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
+        AND receipt.result_code IN ('dispatched','pending_materialization')) AS inFlightSteer,
       (EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
         AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
         AND (receipt.result_code = 'uncertain' OR (receipt.operation_kind = 'conversation_steer'
-          AND receipt.result_code = 'pending_materialization' AND json_extract(receipt.result_json, '$.source') = 'draft')))
+          AND receipt.result_code IN ('dispatched','pending_materialization') AND json_extract(receipt.result_json, '$.source') = 'draft')))
         OR EXISTS (SELECT 1 FROM conversation_creation_attempts attempt WHERE attempt.tenant_id = thread.tenant_id
           AND attempt.owner_principal_id = thread.owner_principal_id AND attempt.application_thread_id = thread.id
           AND attempt.force_reset_at IS NULL AND attempt.phase NOT IN ('bound','aborted_unpersisted'))) AS manualRecovery
@@ -208,7 +209,8 @@ export class ThreadActivityService {
     const steerSupported = observation?.backendCapabilities.deliveryModes.includes("steer") === true;
     const steerKind = observation?.backendCapabilities.steerTarget;
     // Admission queues a Steer behind this same predicate, so never advertise one it would not admit.
-    const steerTarget = authority === "current" && targetAvailable && stored.recovery === 0 &&
+    const operationBlocksSteer = stored.preparing !== 0 || stored.manualRecovery !== 0;
+    const steerTarget = authority === "current" && targetAvailable && !operationBlocksSteer &&
       observation?.runState === "running" && steerSupported && !this.#queue.hasSteerBlockingInput(scope, threadId)
       ? steerKind === "conversation" ? { kind: "conversation" as const }
         : steerKind === "turn" && observation.activeTurnId ? { kind: "turn" as const, turnId: observation.activeTurnId } : undefined
@@ -236,7 +238,7 @@ export class ThreadActivityService {
         ...(observation?.sourceTurnId ? { sourceTurnId: observation.sourceTurnId } : {}),
         automaticListenEligible: !this.#closed && targetAvailable && authority === "current" &&
           observation!.settled && observation!.backendCapabilities.deliveryModes.includes("submit") && observation!.blockingInteractionIds.length === 0 &&
-          stored.pending === 0 && stored.recovery === 0,
+          stored.pending === 0 && !operationBlocksSteer && stored.inFlightSteer === 0,
         manualListenEligible: !this.#closed && stored.pending < MAXIMUM_ACTIVE_QUEUED_INPUTS &&
           (inputDelivery.submit || inputDelivery.queue) &&
           (dormant || observation?.authoritative === true && directInputRuntimeReady(observation)),

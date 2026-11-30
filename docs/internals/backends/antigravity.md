@@ -166,8 +166,7 @@ must return a complete history. The same contract applies locally and over SSH
 or outbound sidecars, avoiding unchanged payload transfer. No ACP event or quiet
 interval substitutes for a native change check. The handle coalesces ordinary
 refreshes to at most one per 250 ms, with fresh reads for initial projection,
-submission anchors, recovery, the first post-dispatch check, Steer permission
-wakeups and its final deadline check, and completed Stop. Idle polling
+submission anchors, recovery, the first post-dispatch check, and completed Stop. Idle polling
 continues. One deferred refresh flushes a coalesced final event at the end of
 the cooldown even if the next provider observation is still waiting; close or
 loss of control authority cancels it. An unchanged native revision skips transcript projection, item
@@ -283,11 +282,13 @@ completed child still requires its own completion message.
 Conversation-scoped steering uses concurrent ACP prompt requests. A native user
 row can be staged without consumption. Sedes requires native execution/start
 evidence before publishing it, and carries each signed operation correlation
-when several consumed inputs share one response. A short, one-second acceptance
-window accommodates asynchronous native enqueue, but a pending permission wakes
-and triggers a fresh evidence read before ending that wait so the actor can
-publish and answer it. Missing
-proof remains unconfirmed without replay; host dispatch is not acceptance.
+when several consumed inputs share one response. After writing the prompt, Sedes
+checks history once. While the host owns the exact pending callback, the queue
+tracks the Steer as `dispatched`. A signed, staged user row advances it to
+`pending_materialization` and allows the next Steer through. A consumed row
+confirms delivery. The handle observes changes in history, receipts and host
+authority and wakes reconciliation for the affected operation. Elapsed time
+alone never changes delivery state or triggers a resend.
 Stop fences new admission and
 drains its captured prompt set with repeated native cancellation until native
 quiescence is proved. Only then can a retained cancelled outcome plus a fresh
@@ -307,9 +308,9 @@ explicit application abandonment; loss of carrier authority preserves uncertaint
 Stock `agy` 1.5.14 and 1.5.18 can cancel the original execution after a permission rejection
 without replying to a queued concurrent prompt. Live qualification observed an
 exact `USER_CANCELED` executor receipt and no queued input row while that prompt
-remained pending. Sedes retains the unresolved operation: native quiescence does
-not prove that the provider withdrew the queued request, and Force Reset does
-not fabricate that proof. Live qualification recovered this case with an explicit
+remained pending. The host flags an exact pending operation stranded in this
+state. Sedes exposes recovery and keeps Stop available. A withdrawal still
+requires affirmative evidence for that operation. Live qualification recovered this case with an explicit
 Stop, verifying the queued callback's cancellation receipt and subsequent prompt
 admission. The application does not issue a hidden Stop to turn permission
 rejection into cancellation of all work.
@@ -365,7 +366,7 @@ of its normalized history prefix permits replay after later appends. Rewriting
 the captured facts invalidates that proof. An exact signed terminal turn and
 its durable result settle a lost prompt callback. Definitively rejected controls
 use the saved scoped application rejection, including its translated command.
-The private `antigravity_runtime` sidecar capability is version 7.
+The private `antigravity_runtime` sidecar capability is version 8.
 
 ## Cross-backend audit
 

@@ -406,7 +406,7 @@ export class ThreadForceResetRepository {
              )
            WHERE tenant_id = ? AND principal_id = ?
              AND thread_id IN (${placeholders})
-             AND result_code IN ('prepared', 'uncertain', 'pending_materialization')`,
+             AND result_code IN ('prepared', 'uncertain', 'dispatched', 'pending_materialization')`,
         )
         .run(input.mutationId, ...scoped);
 
@@ -734,7 +734,7 @@ export class ThreadForceResetRepository {
        FROM mutation_receipts
        WHERE tenant_id = ? AND principal_id = ?
          AND thread_id IN (${placeholders})
-         AND result_code IN ('prepared', 'uncertain', 'pending_materialization')`,
+         AND result_code IN ('prepared', 'uncertain', 'dispatched', 'pending_materialization')`,
       "conversation_operation",
       () => true,
     );

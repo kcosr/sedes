@@ -2589,6 +2589,108 @@ describe("QueuedInputDispatcher", () => {
       diagnostic: { text: "The turn ended before the backend used this steering message, so it was not sent." },
     };
 
+    it.each(["pending_materialization", "accepted"] as const)(
+      "holds later Steers behind an owned write until %s, and Submit until all are consumed", async (firstProof) => {
+        const fixture = createFixture();
+        const repository = new QueuedInputRepository(fixture.database);
+        const operations = new ConversationOperationRepository(fixture.database);
+        const gateway = new FakeGateway();
+        gateway.authoritativelySettled = false;
+        gateway.steerTargetKind = "conversation";
+        gateway.steerBehaviors.push({
+          status: "dispatched", completionCorrelation: "operation-first", reconciliationToken: "operation-first",
+        }, pending("operation-second"));
+        gateway.reconciliationByOperation.set("operation-first", { status: "dispatched" });
+        const scheduler = new ManualScheduler();
+        const now = { value: 900 };
+        const { dispatcher } = createDispatcher(repository, gateway, { now, scheduler });
+        const [threadId] = fixture.threadIds;
+        try {
+          await dispatcher.recover(fixture.scope);
+          await enqueueComposerSteer(dispatcher, fixture, threadId, "first", 810, { kind: "conversation" });
+          await vi.waitFor(() => expect(operations.getSteer(fixture.scope, "operation-first").state).toBe("dispatched"));
+          await enqueueComposerSteer(dispatcher, fixture, threadId, "second", 820, { kind: "conversation" });
+          await enqueueComposerSend(dispatcher, fixture, threadId, "after", 830);
+          now.value += 120_000;
+          await expect(dispatcher.steerUserInput(fixture.scope, threadId, "first", { mutationId: "operation-first" }))
+            .resolves.toMatchObject({ status: "dispatched" });
+          await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+          expect(gateway.steered.map(input => input.applicationOperationId)).toEqual(["operation-first"]);
+          expect(repository.list(fixture.scope, threadId).map(row => [row.id, row.state, row.diagnostic])).toEqual([
+            ["first", "dispatching", null], ["second", "pending", null], ["after", "pending", null],
+          ]);
+          expect(scheduler.scheduled).toEqual([]);
+          gateway.reconciliationByOperation.set("operation-first", { status: firstProof });
+          await Promise.all([1, 2].map(() => dispatcher.onSteerStatusChanged(fixture.scope, threadId, "operation-first")));
+          await vi.waitFor(() => expect(operations.getSteer(fixture.scope, "operation-second").state).toBe("pending_materialization"));
+          expect(operations.getSteer(fixture.scope, "operation-first").state).toBe(firstProof);
+          expect(gateway.steered.map(input => input.applicationOperationId)).toEqual(["operation-first", "operation-second"]);
+          expect(gateway.submitted).toEqual([]);
+          gateway.authoritativelySettled = true;
+          await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+          expect(gateway.submitted).toEqual([]);
+          if (firstProof === "pending_materialization") {
+            await dispatcher.observeAuthoritativeSubmission(fixture.scope, threadId, "operation-first");
+            await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+            expect(gateway.submitted).toEqual([]);
+          }
+          await dispatcher.observeAuthoritativeSubmission(fixture.scope, threadId, "operation-second");
+          await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+          expect(gateway.submitted.map(input => input.applicationOperationId)).toEqual(["operation-after"]);
+        } finally {
+          await dispatcher.close();
+          fixture.database.close();
+        }
+      },
+    );
+
+    it.each(["dispatched", "unresolved", "failed_unknown"] as const)(
+      "recovers a dispatched Steer after restart with %s evidence and never resends it",
+      async (status) => {
+        const fixture = createFixture();
+        const repository = new QueuedInputRepository(fixture.database);
+        const operations = new ConversationOperationRepository(fixture.database);
+        const gateway = new FakeGateway();
+        gateway.authoritativelySettled = false;
+        gateway.steerTargetKind = "conversation";
+        const id = "operation-original";
+        gateway.steerBehaviors.push({ status: "dispatched", completionCorrelation: id, reconciliationToken: id });
+        const [threadId] = fixture.threadIds;
+        const original = createDispatcher(repository, gateway, { now: { value: 900 } }).dispatcher;
+        const replacement = new FakeGateway();
+        replacement.authoritativelySettled = false;
+        replacement.steerTargetKind = "conversation";
+        const restarted = createDispatcher(repository, replacement, { now: { value: 950 } }).dispatcher;
+        try {
+          await original.recover(fixture.scope);
+          await enqueueComposerSteer(original, fixture, threadId, "original", 810, { kind: "conversation" });
+          await vi.waitFor(() => expect(operations.getSteer(fixture.scope, id).state).toBe("dispatched"));
+          await original.close();
+          replacement.reconciliationByOperation.set(id, status === "dispatched" ? { status }
+            : { status, diagnostic: { text: "The original request's owner could not confirm delivery." } });
+          await restarted.recover(fixture.scope);
+          expect(operations.getSteer(fixture.scope, id).state).toBe(status === "unresolved" ? "uncertain" : status);
+          expect(repository.get(fixture.scope, threadId, "original").state)
+            .toBe(status === "dispatched" ? "dispatching" : status === "unresolved" ? "uncertain" : "failed");
+          if (status === "unresolved") {
+            replacement.reconciliationByOperation.set(id, { status: "dispatched" });
+            await restarted.onSteerStatusChanged(fixture.scope, threadId, id);
+            expect(repository.get(fixture.scope, threadId, "original")).toMatchObject({ state: "dispatching", diagnostic: null });
+          }
+          expect(await restarted.observeAuthoritativeSubmission(fixture.scope, threadId, id)).toBe(true);
+          expect(await restarted.observeAuthoritativeSubmission(fixture.scope, threadId, id)).toBe(false);
+          expect(operations.getSteer(fixture.scope, id).state).toBe("accepted");
+          expect(gateway.steered).toHaveLength(1);
+          expect(replacement.steered).toEqual([]);
+          expect(replacement.submitted).toEqual([]);
+        } finally {
+          await original.close();
+          await restarted.close();
+          fixture.database.close();
+        }
+      },
+    );
+
     it.each([2, 3])(
       "delivers %i Steers serially while earlier ones await materialization and settles each on its own evidence",
       async (count) => {
@@ -5857,10 +5959,11 @@ describe("QueuedInputDispatcher", () => {
         "pending-steer-operation",
         kind === "turn" ? { kind, turnId: "active-turn-1" } : { kind },
       );
-      operations.markSteerPendingMaterialization(
+      operations.markSteerInFlight(
         fixture.scope,
         "pending-steer-operation",
         1_051,
+        "pending_materialization",
       );
       const gateway = new FakeGateway();
       gateway.authoritativelySettled = false;
@@ -5992,7 +6095,7 @@ describe("QueuedInputDispatcher", () => {
         priorDiagnostic: reservation.priorDiagnostic, now: 1_050,
       });
       operations.markSteerSubmissionStarted(fixture.scope, "withdrawn-steer-operation", { kind: "conversation" });
-      operations.markSteerPendingMaterialization(fixture.scope, "withdrawn-steer-operation", 1_051);
+      operations.markSteerInFlight(fixture.scope, "withdrawn-steer-operation", 1_051, "pending_materialization");
       enqueue(fixture, repository, threadId, "later-queue", 1_052);
       const diagnostic = "Claude withdrew this message before starting it, as it does on Stop, so it was not sent.";
       gateway.reconciliationBehaviors.push({ status: "not_accepted", retryable: false, diagnostic: { text: diagnostic } });
@@ -6049,7 +6152,7 @@ describe("QueuedInputDispatcher", () => {
         priorDiagnostic: reservation.priorDiagnostic, now: 1_050,
       });
       operations.markSteerSubmissionStarted(fixture.scope, "replayed-steer-operation", { kind: "conversation" });
-      operations.markSteerPendingMaterialization(fixture.scope, "replayed-steer-operation", 1_051);
+      operations.markSteerInFlight(fixture.scope, "replayed-steer-operation", 1_051, "pending_materialization");
       const gateway = new FakeGateway();
       gateway.authoritativelySettled = false;
       // A restart leaves it uncertain; the retained owner later proves withdrawal.

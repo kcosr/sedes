@@ -1428,7 +1428,7 @@ export class ThreadClientStore {
       }
       if (
         (result.status !== "queue_steer_accepted" &&
-          result.status !== "queue_steer_pending_materialization" &&
+          result.status !== "queue_steer_in_progress" &&
           result.status !== "queue_steer_recovery_required") ||
         result.queuedInputId !== queuedInputId ||
         result.operationId !== mutationId
@@ -2434,7 +2434,7 @@ export class ThreadClientStore {
       }
       if (
         result.status === "queue_steer_accepted" ||
-        result.status === "queue_steer_pending_materialization" ||
+        result.status === "queue_steer_in_progress" ||
         result.status === "queue_steer_recovery_required" ||
         result.status === "queue_steer_restored"
       ) {

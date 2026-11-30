@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **196**, native voice bridge **20** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **197**, native voice bridge **20** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
 
 - Remote Sedes tools require the server and sidecars to use the
@@ -57,7 +57,7 @@ User-facing changes are collected here before release. See the
 
 - Upgrade the server and browser/packaged clients together for client protocol
   **188**. Upgrade Claude, Antigravity, and Codex sidecars with the server
-  for `claude_persistent_runtime@8`, `antigravity_runtime@7`, and `codex_runtime@2`
+  for `claude_persistent_runtime@8`, `antigravity_runtime@8`, and `codex_runtime@2`
   to check an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
   and the early reply subscription for progress updates and final answers. See
   [early reply playback](docs/operator/clients/voice.md#early-reply-playback).
@@ -554,6 +554,11 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Fixed
+
+- Antigravity Steers stay **Steering** while the provider is busy, even across a
+  turn boundary. A long-running prompt no longer pauses the queue with a
+  reconciliation warning. Upgrade Antigravity sidecars with the server. See
+  [sending more than one Steer](docs/user/conversations.md#send-more-than-one-steer).
 
 - Mobile transcript selection actions wait one second after the selection settles, giving you more time to adjust the selection before the quote editor opens. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
   ([#195](https://github.com/kcosr/sedes/pull/195))

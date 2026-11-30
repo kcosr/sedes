@@ -16,7 +16,7 @@ import { unavailable, unsupported, type AntigravityDriver } from "./driver.js";
 import { antigravityHistoryPage, antigravityWindowSnapshot, locateAntigravityTurn, projectAntigravityHistory, type AntigravityProjection } from "./history.js";
 import { type AntigravityAttachment, type AntigravityCommand, type AntigravityEvent,
   type AntigravityHistory, type AntigravityOutcome, type AntigravitySetup } from "./port.js";
-import { buildAntigravityPrompt, inspectAntigravityInput } from "./submission.js";
+import { buildAntigravityPrompt } from "./submission.js";
 import { settleObservedAntigravityArchive } from "./archive-preparation.js";
 import { AntigravityUsage } from "./usage.js";
 import { antigravityFailureError, antigravityReadError, antigravityTransportError } from "./errors.js";
@@ -67,6 +67,7 @@ export class AntigravityHandle implements ConversationHandle {
   #streaming = false;
   #disconnected = false;
   #recovering = false;
+  #ownerUnavailable = false;
   // Background work confirmed before the first disconnect; unknown afterwards.
   #backgroundBeforeDisconnect?: BackendConversationSnapshot["backgroundActivity"];
   #serviceRetired = false;
@@ -108,7 +109,7 @@ export class AntigravityHandle implements ConversationHandle {
     await this.#refresh(false);
     for (const operationId of this.attachment.retainedOperationIds) {
       if (this.#receipts.has(operationId) || this.#acknowledgedOperations.has(operationId)) continue;
-      this.#receipts.set(operationId, await this.driver.input.port.outcome({ handleId: this.attachment.handleId, operationId }, this.#lifetime.signal)
+      this.#observeReceipt(operationId, await this.driver.input.port.outcome({ handleId: this.attachment.handleId, operationId }, this.#lifetime.signal)
         .catch(error => { throw antigravityReadError(error, this.#lifetime.signal); }));
     }
     this.#loop = this.#observe();
@@ -139,6 +140,22 @@ export class AntigravityHandle implements ConversationHandle {
       if (!this.#receipts.has(id)) this.#receipts.set(id, { status: "pending" });
     }
   }
+  #observeReceipt(operationId: string, outcome: AntigravityOutcome): void {
+    if (this.#acknowledgedOperations.has(operationId)) return;
+    const previous = this.#receipts.get(operationId);
+    this.#receipts.set(operationId, outcome);
+    if (!this.#controlOperations.has(operationId) && !isDeepStrictEqual(previous, outcome))
+      this.attached.onSteerStatusChanged?.({ backendCorrelation: operationId });
+  }
+  #setOwnerUnavailable(unavailable: boolean): void {
+    if (this.#ownerUnavailable === unavailable) return;
+    this.#ownerUnavailable = unavailable;
+    this.#notifySteerReceipts();
+  }
+  #notifySteerReceipts(): void {
+    for (const id of this.#receipts.keys()) if (!this.#controlOperations.has(id))
+      this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
+  }
   async #refresh(emit: boolean, force = false): Promise<void> {
     const previousUsage = this.#projection?.usage;
     await this.#acknowledgeAbandoned(this.#lifetime.signal, force)
@@ -162,6 +179,14 @@ export class AntigravityHandle implements ConversationHandle {
       checkedHistory = true;
       if (history && history.native.revision !== this.#native?.native.revision) {
         const projected = projectAntigravityHistory(history.native, this.scope);
+        for (const id of projected.stagedSteers) if (!this.#nativeProjection?.stagedSteers.has(id))
+          this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
+        // A callback can finish while its native execution is still writing.
+        // Recheck such receipts once the native inventory actually settles.
+        if (projected.quiescent && !this.#nativeProjection?.quiescent) {
+          for (const [id, receipt] of this.#receipts) if (receipt.status === "completed" && !this.#controlOperations.has(id))
+            this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
+        }
         this.#native = history; this.#nativeProjection = projected; changed = true;
       }
       if (!this.#nativeProjection) throw unavailable("Antigravity did not supply an initial history snapshot.");
@@ -304,13 +329,14 @@ export class AntigravityHandle implements ConversationHandle {
           this.#disconnected = observed.closed;
           await this.#refresh(true, this.#recovering || observed.closed);
           this.#recovering = false;
+          this.#setOwnerUnavailable(observed.closed);
         });
         if (observed.closed) { this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return; }
       } catch {
         if (this.#closed) return;
         // Store the emitted state as well: an unchanged native revision on
         // reconnect must still produce the restoring state transition.
-        await this.#serialize(async () => this.#markDisconnected());
+        await this.#serialize(async () => { this.#markDisconnected(); this.#setOwnerUnavailable(true); });
         // Reconnect only to retained authority; a missing owner cannot authorize
         // launching/replaying a prompt from this handle.
         const changed = new Set<string>();
@@ -320,7 +346,8 @@ export class AntigravityHandle implements ConversationHandle {
           await this.#serialize(async () => {
             if (this.#closed || this.#control.signal.aborted) return;
             if (!retained || retained.handleId !== this.attachment.handleId || retained.generation !== this.attachment.generation) {
-              this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return;
+              this.#control.abort(); this.#notifySteerReceipts();
+              this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return;
             }
             this.#applyRetainedSetup(retained);
             this.#observeActivePrompts(retained.activePromptIds);
@@ -333,7 +360,7 @@ export class AntigravityHandle implements ConversationHandle {
         if (this.driver.input.port.serviceReplaced) {
           // The retained owner retired with its service and can never return.
           // Stay disconnected until the backend is rebuilt; do not keep polling.
-          await this.#serialize(async () => this.#observeServiceRetired());
+          await this.#serialize(async () => { this.#observeServiceRetired(); this.#notifySteerReceipts(); });
           return;
         }
         await delay(500, undefined, { signal: this.#lifetime.signal }).catch(() => undefined);
@@ -372,7 +399,7 @@ export class AntigravityHandle implements ConversationHandle {
       this.#permissionSequence = event.sequence;
       this.#resolvePermission(event.requestId); this.#resolvedPermissions.delete(event.requestId);
     } else if (event.kind === "operation") {
-      if (!this.#acknowledgedOperations.has(event.operationId)) this.#receipts.set(event.operationId, event.outcome);
+      if (!this.#acknowledgedOperations.has(event.operationId)) this.#observeReceipt(event.operationId, event.outcome);
       for (const wake of this.#receiptWaiters) wake();
       if (event.operationId === this.#pendingSubmit && event.outcome.status !== "pending") this.#pendingSubmit = undefined;
     } else if (event.kind === "session_loaded") {
@@ -432,8 +459,9 @@ export class AntigravityHandle implements ConversationHandle {
     try {
       const outcome = await this.driver.input.port.request({ handleId: this.attachment.handleId, operationId, command }, this.#lifetime.signal);
       const observed = this.#receipts.get(operationId);
-      const retained = observed && observed.status !== "pending" && outcome.status !== "completed" ? observed : outcome;
-      this.#receipts.set(operationId, retained);
+      const retained = observed && (observed.status !== "pending" && outcome.status !== "completed" ||
+        observed.status === "pending" && observed.strandedAfterPermissionRejection && outcome.status === "pending") ? observed : outcome;
+      this.#observeReceipt(operationId, retained);
       if (retained.status === "pending" && (command.type === "prompt" || command.type === "steer")) this.#activePromptIds.add(operationId);
       return retained;
     } catch (error) {
@@ -468,7 +496,7 @@ export class AntigravityHandle implements ConversationHandle {
     this.#receiptPolledAt.set(operationId, Date.now());
     const outcome = await this.driver.input.port.outcome({ handleId: this.attachment.handleId, operationId }, this.#lifetime.signal)
       .catch(error => { throw antigravityReadError(error, this.#lifetime.signal); });
-    this.#receipts.set(operationId, outcome); return outcome;
+    this.#observeReceipt(operationId, outcome); return outcome;
   }
   #waitForReceipt(milliseconds: number): Promise<void> {
     this.#lifetime.signal.throwIfAborted();
@@ -488,7 +516,11 @@ export class AntigravityHandle implements ConversationHandle {
     this.#ackAttemptedAt.set(operationId, Date.now());
     try { await this.driver.input.port.acknowledgeOperation({ handleId: this.attachment.handleId, operationId }, this.#lifetime.signal); }
     catch { return; }
+    this.releaseOperationTracking(operationId);
+  }
+  releaseOperationTracking(operationId: string): void {
     this.#acknowledgedOperations.add(operationId);
+    this.#activePromptIds.delete(operationId);
     this.#receipts.delete(operationId);
     this.#receiptPolledAt.delete(operationId);
     this.#ackReady.delete(operationId); this.#controlOperations.delete(operationId);
@@ -621,25 +653,19 @@ export class AntigravityHandle implements ConversationHandle {
     const outcome = await this.#request(input.applicationOperationId, { type: "steer", prompt });
     if (outcome.status === "failed") { await this.#ackReceipt(input.applicationOperationId).catch(() => undefined); throw outcomeError(outcome); }
     this.#streaming = true;
-    return this.#afterSubmissionDispatch(async (): Promise<SteerTurnResult> => {
-      // Give asynchronous native enqueue a short evidence window, but release
-      // the actor mailbox immediately when its provider needs a permission.
-      // Host dispatch alone never proves native acceptance or authorizes replay.
-      const deadline = Date.now() + 1000;
-      let firstRead = true;
-      while (true) {
-        const finalRead = Date.now() >= deadline;
-        await this.#serialize(() => this.#refresh(true, firstRead || finalRead || this.#permissions.size > 0)); firstRead = false;
-        const turn = Object.values(this.#projection.snapshot.turnsById).find(value => value.completionCorrelations?.includes(input.applicationOperationId));
-        if (turn) return { status: "accepted", reconciliationToken: input.reconciliationToken, completionCorrelation: input.applicationOperationId, backendTurnId: turn.backendTurnId };
-        const staged = this.#native.native.steps.some(step => step.user && inspectAntigravityInput(this.scope, step.user.text).operationId === input.applicationOperationId);
-        if (staged) return { status: "pending_materialization", reconciliationToken: input.reconciliationToken, completionCorrelation: input.applicationOperationId };
-        const receipt = this.#receipts.get(input.applicationOperationId);
-        if (receipt?.status === "failed") { await this.#ackReceipt(input.applicationOperationId); throw outcomeError(receipt); }
-        if (this.#permissions.size || finalRead) throw unknown();
-        await this.#waitForReceipt(Math.min(50, deadline - Date.now()));
-      }
-    });
+    // Host admission proves the exact request is owned. Native input may
+    // materialize much later, while Antigravity is still working on the turn.
+    await this.#serialize(() => this.#refresh(true, true)).catch(() => undefined);
+    const evidence = { reconciliationToken: input.reconciliationToken, completionCorrelation: input.applicationOperationId };
+    const turn = Object.values(this.#projection.snapshot.turnsById).find(value => value.completionCorrelations?.includes(input.applicationOperationId));
+    if (turn) return { status: "accepted", ...evidence, backendTurnId: turn.backendTurnId };
+    const receipt = this.#receipts.get(input.applicationOperationId) ?? outcome;
+    if (receipt.status === "failed") { await this.#ackReceipt(input.applicationOperationId); throw outcomeError(receipt); }
+    if (this.#closed || this.#control.signal.aborted || this.#ownerUnavailable) throw unknown();
+    if (receipt.status === "pending" && receipt.strandedAfterPermissionRejection) throw unknown();
+    if (this.#nativeProjection.stagedSteers.has(input.applicationOperationId)) return { status: "pending_materialization", ...evidence };
+    if (receipt.status === "pending") return { status: "dispatched", ...evidence };
+    throw unknown();
   }
   async interrupt(input: InterruptConversationInput): Promise<void> {
     input.signal?.throwIfAborted();

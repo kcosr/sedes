@@ -865,6 +865,11 @@ inherit the principal's default reply view. The preference affects transcript
 presentation and is shared by every compiled backend. Provider history,
 summary generation, notifications, and voice policy keep their own contracts.
 
+Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
+that the backend host still tracks or the provider has staged. The client
+shows **Steering** until exact evidence resolves the input. A fresh composer
+Steer continues to return `delivery_queued` upon durable admission.
+
 Thread catch-up uses the runtime hub's incrementally maintained normalized
 projection, including already expanded older pages. Full snapshot composition
 and durable application-state capture must share the retained hub's publication
@@ -3344,17 +3349,17 @@ that supports only a next-turn queue continues to omit Steer; Sedes's durable
 provider-neutral Queue may still be derived from ordinary Submit and dispatches
 only after the active turn settles.
 
-**Several unconfirmed Steers.** A thread holds an ordered set of Steers the
-provider accepted but has not yet used (`pending_materialization`). They stay
-rows of the durable queue, in admission order, and none of them gates the
-composer: Steer and Queue stay available while a turn runs, and Send when it
+**Several unconfirmed Steers.** Each Steer keeps its own durable queue row in
+admission order. A backend may report a dispatched operation that its host
+continues to track while the provider has yet to show staging or consumption.
+Steer and Queue stay available while a turn runs, and Send is available when it
 is idle.
 
 - Provider calls stay serial and FIFO. The next resolved Steer crosses its
   provider boundary only after every earlier row is a Steer awaiting
-  materialization; an earlier Steer still in flight (`prepared`) or uncertain,
-  a failed entry awaiting the user's decision, or ordinary queue work blocks
-  it. Uncertainty blocks provider dispatch, not durable admission: the later
+  materialization (`pending_materialization`). A prepared, dispatched or
+  uncertain earlier Steer, a failed entry awaiting the user's decision, or
+  ordinary queue work blocks it. Uncertainty blocks provider dispatch, not durable admission: the later
   intent stays bound to its exact target and waits behind the earlier row.
 - Each Steer keeps its own exact evidence and resolves independently, out of
   queue order if its evidence arrives first: acceptance on its own
@@ -3385,7 +3390,7 @@ is idle.
 | Codex | Implemented. The handle keeps one record per operation; each resolves on the exact `userMessage` item carrying its client identity, or by its own absence once its target turn is terminal. |
 | Grok | Intentionally unsupported: no Steer, so active-turn input waits in Queue. |
 | OpenCode | Implemented. Each native inbox ID has scoped immutable private input evidence; exact user/Delivered evidence materializes that input, exact Cancelled or gap-qualified Revert withdraws it, and pending admission alone remains unresolved. |
-| Antigravity | Implemented. Each signed input needs its own native consumption evidence. An ACP prompt write or pending callback is not acceptance; retained outcomes and fresh native history reconcile each operation separately. |
+| Antigravity | Implemented. The exact host-owned ACP prompt can stay dispatched across a long turn. Signed staging admits the next Steer. Signed native consumption confirms the input. Receipt and history changes reconcile each operation separately. |
 | In-memory conformance | Its Steer is accepted at the provider boundary and never awaits materialization, so no unconfirmed set forms. |
 
 An uncertain queue entry must keep a persistent queue-paused explanation and

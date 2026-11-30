@@ -1214,7 +1214,7 @@ describe("ThreadClientStore normalized operations", () => {
     await vi.waitFor(() => expect(operateThread).toHaveBeenCalledOnce());
     const operationId = store.getSnapshot().pendingQueuedSteers[0]!.operationId;
     if (race !== "late recovery receipt") {
-      resolve({ status: "queue_steer_pending_materialization", queuedInputId: queued.id, operationId, threadRevision: 8,
+      resolve({ status: "queue_steer_in_progress", queuedInputId: queued.id, operationId, threadRevision: 8,
         queue: [{ ...queued, deliveryOperationId: operationId, state: "dispatching", resolvedDeliveryMode: "steer", deliveryMode: "steer" }] });
       await request;
     }
@@ -2742,7 +2742,7 @@ describe("ThreadClientStore normalized operations", () => {
 
   it("applies a pending queued Steer from recovery without gating the next Steer", async () => {
     const operateThread = vi.fn(async () => ({
-      status: "queue_steer_pending_materialization" as const,
+      status: "queue_steer_in_progress" as const,
       queuedInputId: "queued-1",
       operationId: "20000000-0000-4000-8000-000000000001",
       threadRevision: 8,
@@ -3181,7 +3181,7 @@ describe("ThreadClientStore normalized operations", () => {
   it("keeps a Queue-to-Steer notification until exact materialization", async () => {
     const operateThread = vi.fn(
       async (_threadId: string, operation: ThreadApplicationOperation) => ({
-        status: "queue_steer_pending_materialization" as const,
+        status: "queue_steer_in_progress" as const,
         queuedInputId:
           operation.kind === "steer_queued_input"
             ? operation.queuedInputId

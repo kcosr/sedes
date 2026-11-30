@@ -38,7 +38,7 @@ export type AntigravityCommand =
   | { readonly type: "permission"; readonly requestId: string; readonly response: RequestPermissionResponse };
 export type AntigravityFailure = { readonly code: string; readonly delivery: "not_sent" | "sent_outcome_unknown" | "rejected" };
 export type AntigravityOutcome =
-  | { readonly status: "pending" }
+  | { readonly status: "pending"; readonly strandedAfterPermissionRejection?: true }
   | { readonly status: "completed"; readonly result: unknown; readonly cancelledAtNativeRevision?: string }
   | { readonly status: "failed"; readonly failure: AntigravityFailure };
 export type AntigravityEvent = { readonly sequence: number } & (

@@ -1405,7 +1405,7 @@ export const threadQueueMutationResultSchema = z.discriminatedUnion("status", [
     queue: z.array(queuedInputSummarySchema).max(500),
   }),
   z.strictObject({
-    status: z.literal("queue_steer_pending_materialization"),
+    status: z.literal("queue_steer_in_progress"),
     queuedInputId: z.string().min(1).max(160),
     operationId: mutationIdSchema,
     threadRevision: z.number().int().nonnegative(),

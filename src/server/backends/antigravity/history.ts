@@ -26,13 +26,20 @@ export function antigravityStepStatus(status: number): BackendItem["status"] {
   if (status === 7) return "failed";
   return "streaming";
 }
-export interface AntigravityProjection { snapshot: BackendConversationSnapshot; usage: UsageSnapshot; stepTurns: ReadonlyMap<number, string> }
+export interface AntigravityProjection {
+  snapshot: BackendConversationSnapshot;
+  usage: UsageSnapshot;
+  stepTurns: ReadonlyMap<number, string>;
+  stagedSteers: ReadonlySet<string>;
+  quiescent: boolean;
+}
 // A native step can acquire optional reasoning/text after later items have
 // appeared. Reserve immutable slots so that growth never renumbers an item.
 const itemSlots = { continuation: 0, user: 1, thinking: 2, assistant: 3, command: 4, tool: 4, error: 5 } as const;
 export function projectAntigravityHistory(native: AntigravityNativeHistory, scope: AntigravitySubmissionScope): AntigravityProjection {
   const snapshot: BackendConversationSnapshot = { orderedBackendTurnIds: [], turnsById: {}, itemsById: {}, runState: "idle" };
   const stepTurns = new Map<number, string>();
+  const stagedSteers = new Set<string>();
   let turn: BackendTurn | undefined;
   let lastResponse: AntigravityNativeStep | undefined;
   let lastStep: AntigravityNativeStep | undefined;
@@ -96,7 +103,10 @@ export function projectAntigravityHistory(native: AntigravityNativeHistory, scop
       const input = inspectAntigravityInput(scope, step.user.text);
       // ACP can persist an enqueued steer, then cancel it without consuming it.
       // Publication requires native start/execution evidence, not row existence.
-      if (input.delivery === "steer" && !antigravitySteerConsumed(native, step.index)) continue;
+      if (input.delivery === "steer" && !antigravitySteerConsumed(native, step.index)) {
+        if (input.operationId) stagedSteers.add(input.operationId);
+        continue;
+      }
       settle();
       // Several consumed steers can share one native response. Preserve every
       // operation correlation on that response's turn rather than leaving an
@@ -162,7 +172,7 @@ export function projectAntigravityHistory(native: AntigravityNativeHistory, scop
   // each entity here; enforce the aggregate boundary on the requested page.
   for (const [id, item] of Object.entries(snapshot.itemsById)) snapshot.itemsById[id] = backendItemSchema.parse(item);
   for (const [id, value] of Object.entries(snapshot.turnsById)) snapshot.turnsById[id] = backendTurnSchema.parse(value);
-  return { snapshot, usage, stepTurns };
+  return { snapshot, usage, stepTurns, stagedSteers, quiescent: !active.length && !activity.active && !activity.unknown };
 }
 
 /** Cursors identify a native turn boundary and are private to one acquisition. */
