@@ -5046,6 +5046,43 @@ describe("Transcript seek-on-submit", () => {
     expect(rafCallbacks.size).toBe(0);
   });
 
+  it.each([
+    { movement: "stays at the app-written offset", readerTop: undefined, expectedTop: 1_000 },
+    { movement: "scrolls to an earlier reply", readerTop: 550, expectedTop: 550 },
+  ])("handles a queued bottom scroll after idle text grows when the reader $movement", ({
+    readerTop, expectedTop,
+  }) => {
+    const { fake, viewport, resize, setScrollHeight } = mountLiveEdgeFollower("idle");
+    // Establish the viewport height before isolating a content-only resize.
+    fireEvent.scroll(viewport);
+    act(flushRaf);
+    setScrollHeight(1_100);
+    act(resize);
+    expect(viewport.scrollTop).toBe(800);
+
+    // The browser has moved to the old bottom. New text lays out before it
+    // dispatches the scroll event or delivers the next ResizeObserver entry.
+    const snapshot = makeSnapshot(["turn-1"], false);
+    snapshot.itemsById["turn-1-message"] = {
+      id: "turn-1-message",
+      turnId: "turn-1",
+      kind: "assistant_message",
+      status: "completed",
+      revision: 2,
+      markdown: { text: "The rest of the reply arrived." },
+    };
+    setScrollHeight(1_300);
+    act(() => fake.replaceSnapshot(snapshot));
+    expect(screen.getByText("The rest of the reply arrived.")).toBeVisible();
+    if (readerTop !== undefined) viewport.scrollTop = readerTop;
+    fireEvent.scroll(viewport);
+    act(resize);
+
+    expect(viewport.scrollTop).toBe(expectedTop);
+    const jump = screen.queryByRole("button", { name: "Jump to latest" });
+    expect(Boolean(jump)).toBe(readerTop !== undefined);
+  });
+
   it("eases content growth toward a moving live-edge target", () => {
     const { viewport, resize, setScrollHeight } = mountLiveEdgeFollower();
 

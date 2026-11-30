@@ -239,11 +239,23 @@ export const Transcript = memo(function Transcript({
   }
   const opened = useRef(false);
   const wasAtLiveEdge = useRef(true);
+  // A native scroll event can arrive after more content has moved the bottom.
+  // Remember the offset the browser applied, including any pixel rounding.
+  const pendingBottomScrollTop = useRef<number | undefined>(undefined);
+  const writeBottomScrollTop = (
+    element: HTMLElement,
+    top = Math.max(0, element.scrollHeight - element.clientHeight),
+  ) => {
+    element.scrollTop = top;
+    pendingBottomScrollTop.current = element.scrollTop;
+  };
   const attachViewport = useCallback((element: HTMLDivElement | null) => {
     viewport.current = element;
+    pendingBottomScrollTop.current = undefined;
     if (element) element.style.overflowAnchor = wasAtLiveEdge.current ? "none" : "";
   }, [viewport]);
   const setLiveEdgeIntent = useCallback((live: boolean) => {
+    if (!live) pendingBottomScrollTop.current = undefined;
     if (wasAtLiveEdge.current === live) return;
     wasAtLiveEdge.current = live;
     // While following, Transcript keeps the bottom in view. Give the browser
@@ -807,7 +819,7 @@ export const Transcript = memo(function Transcript({
       element.scrollHeight - element.clientHeight,
     );
     if (Math.abs(initialTarget - element.scrollTop) <= 0.5) {
-      element.scrollTop = initialTarget;
+      writeBottomScrollTop(element, initialTarget);
       return;
     }
 
@@ -823,7 +835,7 @@ export const Transcript = memo(function Transcript({
       const top = element.scrollTop;
       const distance = target - top;
       if (Math.abs(distance) <= 0.5) {
-        element.scrollTop = target;
+        writeBottomScrollTop(element, target);
         cancelLiveEdgeFollow();
         return;
       }
@@ -836,7 +848,7 @@ export const Transcript = memo(function Transcript({
         // A browser can round the eased step to the current scroll offset.
         // Finish at the target so the follower can release ownership.
         if (element.scrollTop === top) {
-          element.scrollTop = target;
+          writeBottomScrollTop(element, target);
           cancelLiveEdgeFollow();
           return;
         }
@@ -1307,10 +1319,7 @@ export const Transcript = memo(function Transcript({
           !hasActiveTextSelection()
         ) {
           cancelLiveEdgeFollow();
-          activeViewport.scrollTop = Math.max(
-            0,
-            activeViewport.scrollHeight - activeViewport.clientHeight,
-          );
+          writeBottomScrollTop(activeViewport);
           updateLiveEdge(true);
         }
         viewportResizeFollowIntent.current = false;
@@ -1353,6 +1362,7 @@ export const Transcript = memo(function Transcript({
       top: element.scrollHeight,
       behavior,
     });
+    pendingBottomScrollTop.current = behavior === "smooth" ? undefined : element.scrollTop;
     traceSeek("scroll_to_latest_applied", {
       behavior,
       reason,
@@ -1601,10 +1611,7 @@ export const Transcript = memo(function Transcript({
       // A successfully resolved anchor owns that opening and suppresses the
       // ordinary first-open jump that would overwrite the restoration.
       opened.current = true;
-      element.scrollTop = Math.max(
-        0,
-        element.scrollHeight - element.clientHeight,
-      );
+      writeBottomScrollTop(element);
       updateLiveEdge(true);
       return;
     }
@@ -1634,6 +1641,7 @@ export const Transcript = memo(function Transcript({
       return;
     opened.current = true;
     requestAnimationFrame(() => {
+      if (viewport.current !== element) return;
       // A seek pin from the thread's very first send takes precedence over
       // the default open-at-latest-anchor positioning.
       if (seekPin.current) {
@@ -1642,7 +1650,7 @@ export const Transcript = memo(function Transcript({
       }
       // Open at the bottom so a reloaded thread lands on the live edge and
       // follow stays engaged for running threads.
-      element.scrollTop = element.scrollHeight;
+      writeBottomScrollTop(element, element.scrollHeight);
       updateLiveEdge(measureLiveEdge());
     });
   }, [focusTurnId, presentationItemIds.length, viewTurnsById]);
@@ -1890,7 +1898,7 @@ export const Transcript = memo(function Transcript({
           // can leave the viewport on a surviving older turn.
           cancelLiveEdgeFollow();
           cancelDeferredFollow();
-          element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+          writeBottomScrollTop(element);
           syncHistoryRailActive();
         }
       }
@@ -2105,13 +2113,16 @@ export const Transcript = memo(function Transcript({
           aria-label="Messages"
           data-workspace-primary-focus="fallback"
           tabIndex={0}
-          onScroll={() => {
+          onScroll={(event) => {
+            const matchesBottomWrite =
+              event.currentTarget.scrollTop === pendingBottomScrollTop.current;
+            pendingBottomScrollTop.current = undefined;
             traceSeek("viewport_scrolled");
             syncHistoryRailActive();
             if (scheduleViewportResizeReconciliation()) return;
             if (hasActiveTextSelection()) return;
             if (releaseSeekAtNaturalBottom()) return;
-            if (liveEdgeFollowOwned.current) return;
+            if (liveEdgeFollowOwned.current || matchesBottomWrite) return;
             updateLiveEdge(measureLiveEdge());
           }}
           onWheel={(event) => {

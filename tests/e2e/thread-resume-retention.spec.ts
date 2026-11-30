@@ -211,7 +211,7 @@ test("inactive thread streams retain visible history and catch up accumulated ou
 function scrollFixtureWindow(
   base: NormalizedThreadSnapshot,
   firstTurn: number,
-  summaryRevision?: number,
+  { summaryRevision, finalReply }: { summaryRevision?: number; finalReply?: string } = {},
 ): NormalizedThreadSnapshot {
   const orderedTurnIds = Array.from({ length: 10 }, (_, index) =>
     `scroll-turn-${firstTurn + index}`,
@@ -256,7 +256,9 @@ function scrollFixtureWindow(
       kind: "assistant_message",
       status: "completed",
       revision: 1,
-      markdown: { text: "The fixtures are isolated.\n\nThe test covers the current behavior.\n\nThe final checks are ready." },
+      markdown: { text: turnId === orderedTurnIds.at(-1) && finalReply
+        ? finalReply
+        : "The fixtures are isolated.\n\nThe test covers the current behavior.\n\nThe final checks are ready." },
     };
     snapshot.forksByTurnId[turnId] = {
       sourceTurnId: turnId,
@@ -277,7 +279,7 @@ function scrollFixtureWindow(
   return snapshot;
 }
 
-test("warm catch-up follows equal-height replacements and late summaries until the reader scrolls away", async ({ page }, testInfo) => {
+test("reopened threads follow replacements, late summaries and diagram growth until the reader scrolls away", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 780 });
   await openSedesWorkspace(page);
   const source = await createNamedDraftThread(page, "Scroll catch-up source");
@@ -327,6 +329,7 @@ test("warm catch-up follows equal-height replacements and late summaries until t
   }, `${api}/events`);
   const epoch = randomUUID();
   let connections = 0;
+  let checkpoints = 0;
   let latestEventId: string | undefined;
   async function openSource(retainedTail?: string) {
     connections++;
@@ -342,7 +345,7 @@ test("warm catch-up follows equal-height replacements and late summaries until t
     }
   }
   async function confirm(snapshot: NormalizedThreadSnapshot) {
-    latestEventId = `${epoch}.${connections}`;
+    latestEventId = `${epoch}.${++checkpoints}`;
     const checkpoint = threadCheckpointSchema.parse({
       eventId: latestEventId,
       projectionGeneration: epoch,
@@ -396,7 +399,7 @@ test("warm catch-up follows equal-height replacements and late summaries until t
     pendingBodies.set(revision, new Promise<void>(resolve => { release = resolve; }));
     releaseBodies.push(release);
     const request = page.waitForRequest(candidate => new URL(candidate.url()).pathname === bodiesPath);
-    await confirm(scrollFixtureWindow(base, 3, revision));
+    await confirm(scrollFixtureWindow(base, 3, { summaryRevision: revision }));
     const { turns } = readTurnSummaryBodiesRequestSchema.parse((await request).postDataJSON());
     expect(turns).toEqual([10, 11, 12].map(number => ({ turnId: `scroll-turn-${number}`, revision })));
     await expect(summary(revision)).toHaveCount(0);
@@ -430,4 +433,27 @@ test("warm catch-up follows equal-height replacements and late summaries until t
   } finally {
     for (const release of releaseBodies) release();
   }
+
+  await confirm(scrollFixtureWindow(base, 4, {
+    finalReply: "```mermaid\nflowchart TD\nA-->B-->C-->D-->E-->F-->G-->H\n```",
+  }));
+  const diagram = viewport.getByRole("img", { name: "Mermaid diagram" });
+  await expect(diagram).toBeAttached();
+  await leaveSource();
+
+  // Hold the real diagram at its placeholder height on reopen. Let one resize
+  // trigger the transcript's bottom scroll, then reveal the final height just
+  // before the browser delivers that scroll to the transcript.
+  const heightLimit = await page.addStyleTag({ content: ".markdown .mermaid-diagram { max-height: 96px; overflow: clip; }" });
+  await openSource("scroll-turn-13");
+  await expect(diagram).toBeAttached();
+  const gapAtScroll = await viewport.evaluate((element, limit) => new Promise<number>(resolve => {
+    element.addEventListener("scroll", () => {
+      limit.remove();
+      resolve(element.scrollHeight - element.clientHeight - element.scrollTop);
+    }, { capture: true, once: true });
+    (limit.sheet!.cssRules[0] as CSSStyleRule).style.maxHeight = "160px";
+  }), heightLimit);
+  expect(gapAtScroll).toBeGreaterThan(96);
+  await expectAtBottom();
 });
