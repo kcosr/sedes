@@ -945,6 +945,22 @@ describe("Antigravity driver authority and projection", () => {
     expect(await f.driver.reconcileSubmission(request)).toEqual({ status: "dispatched" });
     expect(f.port.request).not.toHaveBeenCalled();
   });
+  it("rechecks a staged pending steer when its original reconciliation read failed", async () => {
+    const f = fixture(), changed = vi.fn();
+    const prompt = await buildAntigravityPrompt({ binding: f.driver.nativeBinding(identity.sessionId, identity.cwd), key: Buffer.alloc(32, 7) }, submit, "", "steer");
+    if (prompt[0]?.type !== "text") throw new Error("Expected steer");
+    f.native.steps.push({ index: 0, type: 14, status: 3, hasSubtrajectory: false, user: { text: prompt[0].text } });
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, retainedOperationIds: ["send"], activePromptIds: ["send"] });
+    await f.driver.attach({ ...f.attached, onSteerStatusChanged: changed });
+    expect(changed.mock.calls).toEqual([[{ backendCorrelation: "send" }]]);
+    const request = { ...f.attached, applicationOperationId: "send", steerTarget: { kind: "conversation" as const } };
+    vi.mocked(f.port.readHistory).mockRejectedValueOnce(new Error("history temporarily unavailable"));
+    expect(await f.driver.reconcileSubmission(request)).toEqual({ status: "dispatched" });
+    changed.mockClear();
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ backendCorrelation: "send" }));
+    expect(await f.driver.reconcileSubmission(request)).toEqual({ status: "pending_materialization" });
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
   it.each(["settled", "cancelling", "failed"] as const)("keeps the exact %s steer receipt held while native evidence cannot be read", async kind => {
     const f = fixture(), changed = vi.fn();
     const read = vi.mocked(f.port.readHistory).getMockImplementation()!;

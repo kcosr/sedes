@@ -201,8 +201,8 @@ export class AntigravityHandle implements ConversationHandle {
         this.#native = history; this.#nativeProjection = projected; changed = true;
       }
       if (!this.#nativeProjection) throw unavailable("Antigravity did not supply an initial history snapshot.");
-      // A terminal receipt may have arrived while its exact history read
-      // failed. Even an unchanged, now-readable revision can settle it.
+      // A stage or receipt wake may have encountered a failed history read.
+      // Even an unchanged, now-readable revision can supply the missing proof.
       for (const id of [...this.#steersAwaitingHistoryRead]) {
         this.#steersAwaitingHistoryRead.delete(id);
         this.attached.onSteerStatusChanged?.({ backendCorrelation: id });

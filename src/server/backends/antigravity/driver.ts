@@ -265,6 +265,9 @@ export class AntigravityDriver implements ConversationBackendDriver {
         return trackingLost;
       }
       if (!retained || retained.closed || !receipt) return unresolved;
+      if (!history) {
+        for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId) handle.recheckSteerAfterHistoryRead(operationId);
+      }
       if (receipt.status === "pending") {
         if (receipt.strandedAfterPermissionRejection)
           return { status: "unresolved", diagnostic: boundDisplayText("Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.") };
@@ -279,9 +282,6 @@ export class AntigravityDriver implements ConversationBackendDriver {
       if (ended && history && projectAntigravityHistory(history.native, scope).quiescent) {
         await acknowledge();
         return trackingLost;
-      }
-      if (!history) {
-        for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId) handle.recheckSteerAfterHistoryRead(operationId);
       }
       return { status: "dispatched" };
     } catch { /* Keep the receipt recoverable if its terminal acknowledgement fails. */ }
