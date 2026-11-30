@@ -444,10 +444,13 @@ test("reopened threads follow replacements, late summaries and diagram growth un
   // Hold the real diagram at its placeholder height on reopen. Let one resize
   // trigger the transcript's bottom scroll, then reveal the final height just
   // before the browser delivers that scroll to the transcript.
-  const heightLimit = await page.addStyleTag({ content: ".markdown .mermaid-diagram { max-height: 96px; overflow: clip; }" });
+  const heightLimit = await page.addStyleTag({
+    content: ".markdown .mermaid-diagram { max-height: 96px; overflow: clip; }",
+  });
   await openSource("scroll-turn-13");
   await expect(diagram).toBeAttached();
   const gapAtScroll = await viewport.evaluate((element, limit) => new Promise<number>(resolve => {
+    if (!(limit instanceof HTMLStyleElement)) throw new Error("Expected the diagram height stylesheet");
     element.addEventListener("scroll", () => {
       limit.remove();
       resolve(element.scrollHeight - element.clientHeight - element.scrollTop);
