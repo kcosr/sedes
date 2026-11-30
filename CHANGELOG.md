@@ -559,6 +559,7 @@ User-facing changes are collected here before release. See the
   turn boundary. A long-running prompt no longer pauses the queue with a
   reconciliation warning. Upgrade Antigravity sidecars with the server. See
   [sending more than one Steer](docs/user/conversations.md#send-more-than-one-steer).
+  ([#198](https://github.com/kcosr/sedes/pull/198))
 
 - Mobile transcript selection actions wait one second after the selection settles, giving you more time to adjust the selection before the quote editor opens. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
   ([#195](https://github.com/kcosr/sedes/pull/195))
