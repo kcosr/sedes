@@ -54,6 +54,9 @@ if (
   throw new Error("E2E_BASE_URL must be a canonical loopback HTTP origin.");
 }
 
+const captureTrace = process.env.SEDES_E2E_TRACE !== "0";
+const captureVideo = process.env.SEDES_E2E_VIDEO === "1";
+
 export default defineConfig({
   testDir: process.env.SEDES_BROWSER_BENCHMARK === "1" ? "tests/performance" : "tests/e2e",
   testMatch: configuredJobFile ? [configuredJobFile] : undefined,
@@ -81,9 +84,9 @@ export default defineConfig({
         ],
   use: {
     baseURL: parsedBaseUrl.origin,
-    trace: "retain-on-failure",
+    trace: captureTrace ? "retain-on-failure" : "off",
     screenshot: "only-on-failure",
-    video: "retain-on-failure",
+    video: captureVideo ? "retain-on-failure" : "off",
   },
   projects: [
     {

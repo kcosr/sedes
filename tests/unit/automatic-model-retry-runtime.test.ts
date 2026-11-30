@@ -27,10 +27,11 @@ import { ThreadCompletionCallbackRepository } from "../../src/server/db/reposito
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 import type { BackendCapabilityDocument } from "../../src/shared/protocol/backend.js";
 import { insertPreProjectWorkspace, savedAgentDatabase } from "../support/saved-agent-fixture.js";
+import { databaseSnapshotFixture } from "../support/database-snapshot.js";
 
 const fixtures: { close(): Promise<void> }[] = [];
 
-function fixture(options: { source?: "user" | "automation" | "agent_control" | "thread_notification"; firstSend?: boolean; callback?: boolean } = {}) {
+const retryRuntimeDatabase = databaseSnapshotFixture(() => {
   const current = savedAgentDatabase(125);
   const inventory = new InventoryRepository(current.database);
   const environment = inventory.getLocalEnvironment(current.scope);
@@ -40,6 +41,13 @@ function fixture(options: { source?: "user" | "automation" | "agent_control" | "
   });
   applyDatabaseMigrations(current.database, backendNormalizedMigrations);
   const profile = current.database.prepare("SELECT id FROM agent_connection_profiles LIMIT 1").get() as { id: string };
+  return { database: current.database, data: { scope: current.scope, workspaceId: workspace.id, profileId: profile.id } };
+});
+
+function fixture(options: { source?: "user" | "automation" | "agent_control" | "thread_notification"; firstSend?: boolean; callback?: boolean } = {}) {
+  const { database, data: { scope, workspaceId, profileId } } = retryRuntimeDatabase();
+  const current = { database, scope };
+  const inventory = new InventoryRepository(current.database);
   const bindings = new ConversationBindingRepository(current.database);
   const queue = new QueuedInputRepository(current.database);
   const completions = new SubmissionCompletionRepository(current.database);
@@ -48,7 +56,7 @@ function fixture(options: { source?: "user" | "automation" | "agent_control" | "
   const states = new Map<string, { timeline: ProjectedConversationTimeline; owner: string; readOnly: boolean }>();
   const revision = (threadId: string) => inventory.getThread(current.scope, threadId).thread.revision;
   const createThread = () => bindings.createUnboundThread(current.scope, {
-    workspaceId: workspace.id, connectionProfileId: profile.id, title: "Original failed request", initialText: "Unsent draft", now: Date.now(),
+    workspaceId, connectionProfileId: profileId, title: "Original failed request", initialText: "Unsent draft", now: Date.now(),
   }).id;
 
   function automationSource(threadId: string, mutationId: string) {

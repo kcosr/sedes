@@ -139,7 +139,8 @@ server job. Output always stays beneath the printed
 `test-results/e2e-runs/run-*` directory; parallel jobs live under
 `jobs/NNN-of-NNN`, while a single job writes directly beneath its run
 directory. Failure
-screenshots/traces/video, explicit review screenshots, logs, and the final
+screenshots and traces (plus opt-in failure video with `SEDES_E2E_VIDEO=1`),
+explicit review screenshots, logs, and the final
 report remain within that invocation.
 
 Use `test:e2e:serial` to diagnose ordering, `test:e2e:prebuilt` for one-lane

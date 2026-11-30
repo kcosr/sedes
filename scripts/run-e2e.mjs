@@ -24,6 +24,11 @@ import {
 } from "./e2e-runner-contract.mjs";
 import { loadTimingBaseline } from "./e2e-timing-baseline.mjs";
 import { requestE2EChildShutdown, stopE2EChild } from "./e2e-child-cleanup.mjs";
+import {
+  bundleE2ETestServer,
+  createFreshNormalizedDatabaseImage,
+  seedE2EStateDatabase,
+} from "./e2e-server-preparation.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const runRoot = path.join(repositoryRoot, "test-results", "e2e-runs");
@@ -175,10 +180,12 @@ async function allocateInvocationRoot() {
     ...context,
     blobReportDirectory: path.join(runDirectory, "blob-report"),
     jobsDirectory: path.join(runDirectory, "jobs"),
+    nodeCompileCacheDirectory: path.join(runDirectory, "node-compile-cache"),
   };
   await Promise.all([
     mkdir(invocation.blobReportDirectory, { recursive: true }),
     mkdir(invocation.jobsDirectory, { recursive: true }),
+    mkdir(invocation.nodeCompileCacheDirectory, { recursive: true }),
   ]);
   return invocation;
 }
@@ -226,12 +233,21 @@ async function writeJson(filename, value) {
   });
 }
 
-function basePlaywrightEnvironment(runDirectory, jobTotal, baseUrl, jobFile) {
+function basePlaywrightEnvironment(
+  runDirectory,
+  jobTotal,
+  baseUrl,
+  jobFile,
+  nodeCompileCacheDirectory,
+) {
   return cleanEnvironment({
     E2E_BASE_URL: baseUrl,
     E2E_RUN_DIR: runDirectory,
     E2E_JOB_TOTAL: String(jobTotal),
     ...(jobFile ? { E2E_JOB_FILE: jobFile } : {}),
+    ...(nodeCompileCacheDirectory
+      ? { NODE_COMPILE_CACHE: nodeCompileCacheDirectory }
+      : {}),
   });
 }
 
@@ -252,6 +268,8 @@ async function discoverJobs(invocation) {
         invocation.runDirectory,
         1,
         "http://127.0.0.1:1",
+        undefined,
+        invocation.nodeCompileCacheDirectory,
       ),
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -375,8 +393,16 @@ function waitForReadiness(child, childExit) {
   ]);
 }
 
-async function startServer(job, laneNumber, onInfrastructureFailure) {
+async function startServer(
+  job,
+  laneNumber,
+  serverBundlePath,
+  databaseImage,
+  nodeCompileCacheDirectory,
+  onInfrastructureFailure,
+) {
   const startedAt = performance.now();
+  await seedE2EStateDatabase(job.stateDirectory, databaseImage);
   const stdoutLog = createWriteStream(
     path.join(job.logsDirectory, "server.stdout.log"),
     { flags: "wx" },
@@ -385,28 +411,25 @@ async function startServer(job, laneNumber, onInfrastructureFailure) {
     path.join(job.logsDirectory, "server.stderr.log"),
     { flags: "wx" },
   );
-  const child = fork(
-    path.join(repositoryRoot, "tests/e2e/test-server.ts"),
-    [],
-    {
-      cwd: repositoryRoot,
-      detached: process.platform !== "win32",
-      env: cleanEnvironment({
-        E2E_RUN_DIR: job.runDirectory,
-        E2E_LISTEN_PORT: "0",
-        APP_STATE_DIR: job.stateDirectory,
-        SEDES_CONFIG_FILE: path.join(
-          repositoryRoot,
-          "config",
-          "server.example.json",
-        ),
-        SEDES_BIND_HOST: "127.0.0.1",
-        PORT: "4784",
-      }),
-      execArgv: ["--import", "tsx"],
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
-  );
+  const child = fork(serverBundlePath, [], {
+    cwd: repositoryRoot,
+    detached: process.platform !== "win32",
+    env: cleanEnvironment({
+      E2E_RUN_DIR: job.runDirectory,
+      E2E_LISTEN_PORT: "0",
+      APP_STATE_DIR: job.stateDirectory,
+      SEDES_CONFIG_FILE: path.join(
+        repositoryRoot,
+        "config",
+        "server.example.json",
+      ),
+      SEDES_BIND_HOST: "127.0.0.1",
+      PORT: "4784",
+      NODE_COMPILE_CACHE: nodeCompileCacheDirectory,
+    }),
+    execArgv: [],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
   const childExit = exitPromise(child);
   teeStream(child.stdout, process.stdout, stdoutLog);
   teeStream(child.stderr, process.stderr, stderrLog);
@@ -435,7 +458,7 @@ async function startServer(job, laneNumber, onInfrastructureFailure) {
   }
 }
 
-function startPlaywright(job, origin) {
+function startPlaywright(job, origin, nodeCompileCacheDirectory) {
   const stdoutLog = createWriteStream(
     path.join(job.logsDirectory, "playwright.stdout.log"),
     { flags: "wx" },
@@ -455,6 +478,7 @@ function startPlaywright(job, origin) {
         job.jobTotal,
         origin,
         job.file,
+        nodeCompileCacheDirectory,
       ),
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -483,7 +507,14 @@ function gracefulShutdownFailure(result) {
   if (result?.code !== 0) return `exit:${result?.code ?? "unknown"}`;
 }
 
-async function runJob(job, laneNumber, onInfrastructureFailure) {
+async function runJob(
+  job,
+  laneNumber,
+  serverBundlePath,
+  databaseImage,
+  nodeCompileCacheDirectory,
+  onInfrastructureFailure,
+) {
   const startedAt = performance.now();
   const result = {
     label: job.label,
@@ -504,12 +535,19 @@ async function runJob(job, laneNumber, onInfrastructureFailure) {
     process.stdout.write(
       `[e2e] lane ${laneNumber} starting ${job.file ?? "serial suite"}\n`,
     );
-    server = await startServer(job, laneNumber, onInfrastructureFailure);
+    server = await startServer(
+      job,
+      laneNumber,
+      serverBundlePath,
+      databaseImage,
+      nodeCompileCacheDirectory,
+      onInfrastructureFailure,
+    );
     if (receivedSignal) {
       result.exitCode = signalExitCode(receivedSignal);
       return result;
     }
-    playwright = startPlaywright(job, server.origin);
+    playwright = startPlaywright(job, server.origin, nodeCompileCacheDirectory);
     result.playwrightStarted = true;
     const observed = await Promise.race([
       playwright.childExit.then((outcome) => ({
@@ -574,7 +612,13 @@ async function runJob(job, laneNumber, onInfrastructureFailure) {
   }
 }
 
-async function runJobPool(jobs, laneCount) {
+async function runJobPool(
+  jobs,
+  laneCount,
+  serverBundlePath,
+  databaseImage,
+  nodeCompileCacheDirectory,
+) {
   const results = new Array(jobs.length);
   let nextJobIndex = 0;
   let infrastructureAbort;
@@ -593,6 +637,9 @@ async function runJobPool(jobs, laneCount) {
       results[jobOffset] = await runJob(
         job,
         laneOffset + 1,
+        serverBundlePath,
+        databaseImage,
+        nodeCompileCacheDirectory,
         abortInfrastructure,
       );
     }
@@ -710,11 +757,30 @@ async function runInvocation() {
   let jobs = [];
   let jobResults = [];
   try {
-    matchingJobs = await discoverJobs(invocation);
+    const preparationStartedAt = performance.now();
+    const serverBundlePath = path.join(
+      invocation.runDirectory,
+      "test-server.mjs",
+    );
+    const discoveryPromise = discoverJobs(invocation);
+    const serverBundlePromise = bundleE2ETestServer(
+      repositoryRoot,
+      serverBundlePath,
+    );
+    // Avoid unhandled rejection warnings while synchronous template creation runs.
+    discoveryPromise.catch(() => {});
+    serverBundlePromise.catch(() => {});
+    const databaseImage =
+      await createFreshNormalizedDatabaseImage(repositoryRoot);
+    [matchingJobs] = await Promise.all([discoveryPromise, serverBundlePromise]);
     if (receivedSignal) {
       exitCode = signalExitCode(receivedSignal);
       return exitCode;
     }
+    process.stdout.write(
+      `[e2e] prepared server bundle and database template ` +
+        `${(performance.now() - preparationStartedAt).toFixed(0)}ms\n`,
+    );
     effectiveLaneCount = calculateEffectiveLaneCount(
       requestedLaneCount,
       matchingJobs,
@@ -745,7 +811,13 @@ async function runInvocation() {
         `${timingObservationCount} local timing observations, ` +
         `${timingBaseline.jobs.length} committed timing estimates\n`,
     );
-    jobResults = await runJobPool(jobs, effectiveLaneCount);
+    jobResults = await runJobPool(
+      jobs,
+      effectiveLaneCount,
+      serverBundlePath,
+      databaseImage,
+      invocation.nodeCompileCacheDirectory,
+    );
     exitCode = jobResults.some((result) => result.exitCode !== 0) ? 1 : 0;
 
     if (!receivedSignal && jobs.length > 1) {

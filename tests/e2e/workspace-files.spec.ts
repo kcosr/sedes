@@ -880,6 +880,9 @@ test.describe.serial("workspace file browser and editor", () => {
     const savedSupplemental =
       'export const workspace = "alpha supplemental saved";\n';
     await replaceEditorContent(page, editable, savedSupplemental);
+    await expect(
+      panel.getByRole("button", { name: "Save", exact: true }),
+    ).toBeEnabled();
     const saved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&

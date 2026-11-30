@@ -56,8 +56,12 @@ requirements; the timing numbers guide engineering judgment.
 In parallel mode, every `tests/e2e/*.spec.ts` file is one indivisible job with
 its own server, browser, operating-system-selected loopback port, application
 state, workspace fixtures, screenshots, logs, and Playwright output. The
-coordinator uses one lane per four logical processors by default, from four
-lanes up to eight, and schedules longer known jobs first.
+coordinator prepares one bundled E2E server and one pre-migrated SQLite schema
+template per invocation, uses one lane per four logical processors by
+default (from four lanes up to eight), and schedules longer known jobs first.
+Failure screenshots and Playwright traces are retained by default; set
+`SEDES_E2E_VIDEO=1` to also retain failure video recordings (or
+`SEDES_E2E_TRACE=0` to disable traces for a diagnostic run).
 Focused discovery caps the effective count to the number of matching jobs;
 `--lanes=N` accepts an explicit value from 1 through 16 when a host or
 diagnostic run calls for a different level of parallelism. Its estimate

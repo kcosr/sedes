@@ -645,6 +645,7 @@ test("large backend inventories stay compact and filterable on mobile in dark ap
             ] } : runtime) });
     await route.fulfill({ response, json: presented });
   });
+  try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
   const settings = await openSettings(page, "Backends");
@@ -779,6 +780,9 @@ test("large backend inventories stay compact and filterable on mobile in dark ap
   await showList(page, "environments");
   await selectSettingsCategory(page, "backends");
   await expect(names).toHaveCount(26);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
 });
 
 

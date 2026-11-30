@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { configureOverlayDatabaseConnection, openOverlayDatabaseConnection } from "../../src/server/db/database.js";
@@ -78,14 +79,44 @@ export function openDatabaseCopyAsFile(copy: Database.Database, filename: string
 
 let freshNormalizedImage: Buffer | undefined;
 
-/** The current schema as a first production start creates it, built once per test file. */
+function buildFreshNormalizedDatabaseImage(): Buffer {
+  const database = new Database(":memory:");
+  configureOverlayDatabaseConnection(database);
+  initializeEmptyBackendNormalizedDatabase(database);
+  return serializeAndClose(database);
+}
+
+/**
+ * The current schema as a first production start creates it, built once per
+ * Vitest invocation when a shared cache directory is configured (or once per
+ * test file otherwise).
+ */
 function freshNormalizedDatabaseImage(): Buffer {
-  if (!freshNormalizedImage) {
-    const database = new Database(":memory:");
-    configureOverlayDatabaseConnection(database);
-    initializeEmptyBackendNormalizedDatabase(database);
-    freshNormalizedImage = serializeAndClose(database);
+  if (freshNormalizedImage) return freshNormalizedImage;
+  const cacheDirectory = process.env.SEDES_VITEST_FRESH_DB_DIR;
+  if (cacheDirectory) {
+    const cachePath = path.join(cacheDirectory, "fresh-normalized.sqlite");
+    try {
+      freshNormalizedImage = readFileSync(cachePath);
+      return freshNormalizedImage;
+    } catch {
+      // Cache not populated yet; build once and publish atomically.
+    }
+    const image = buildFreshNormalizedDatabaseImage();
+    const tempPath = path.join(
+      cacheDirectory,
+      `fresh-normalized.${process.pid}.${randomUUID()}.tmp`,
+    );
+    try {
+      writeFileSync(tempPath, image, { mode: 0o600, flag: "wx" });
+      renameSync(tempPath, cachePath);
+    } catch {
+      rmSync(tempPath, { force: true });
+    }
+    freshNormalizedImage = image;
+    return freshNormalizedImage;
   }
+  freshNormalizedImage = buildFreshNormalizedDatabaseImage();
   return freshNormalizedImage;
 }
 
