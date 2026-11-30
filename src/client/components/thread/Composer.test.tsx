@@ -1703,7 +1703,7 @@ describe("task references", () => {
 });
 
 describe("Composer delivery guards", () => {
-  it("configures future busy input while the thread is idle", async () => {
+  it("uses the same delivery selector while idle and during a turn", async () => {
     const store = new FakeComposerStore(snapshot(), "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
     expect(openComposerOptions()).toHaveAttribute("aria-expanded", "true");
@@ -1714,6 +1714,22 @@ describe("Composer delivery guards", () => {
     expect(store.updateDeliveryPreference).toHaveBeenCalledWith("queue", 0);
     expect(screen.getByRole("button", {name: "Send message"})).toBeEnabled();
     expect(store.deliver).not.toHaveBeenCalled();
+
+    const running = snapshot("running", false);
+    running.capabilities.deliveryModes.push(
+      { id: "steer", steerTarget: "turn", label: { text: "Steer" }, available: true },
+      { id: "queue", steerTarget: null, label: { text: "Queue" }, available: true },
+    );
+    act(() => store.replace({
+      snapshot: {
+        ...store.state.snapshot!,
+        runState: running.runState,
+        capabilities: running.capabilities,
+      },
+    }));
+    expect(screen.getByRole("button", { name: "Delivery mode" })).toBe(trigger);
+    expect(trigger).toHaveTextContent("Queue");
+    expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
   });
 
   it.each(["click", "Enter"] as const)("sends through %s during a retry delay without changing the busy delivery preference", async action => {
@@ -1723,7 +1739,8 @@ describe("Composer delivery guards", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /^Stop$/ })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Delivery mode" })).not.toBeInTheDocument();
+    openComposerOptions();
+    expect(screen.getByRole("button", { name: "Delivery mode" })).toHaveTextContent("Queue");
     expect(screen.queryByRole("button", { name: /^Queue$/ })).not.toBeInTheDocument();
     if (action === "click") fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     else pressEnter(store);
@@ -1744,6 +1761,7 @@ describe("Composer delivery guards", () => {
       const view = render(
         <Composer store={store as unknown as ThreadClientStore} />,
       );
+      openComposerOptions();
       fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
         key: "ArrowDown",
       });
@@ -1779,6 +1797,7 @@ describe("Composer delivery guards", () => {
     ];
     const store = new FakeComposerStore(active, "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
+    openComposerOptions();
     const trigger = screen.getByRole("button", { name: "Delivery mode" });
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
 
@@ -1810,6 +1829,7 @@ describe("Composer delivery guards", () => {
     const store = new FakeComposerStore(active, "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
     expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    openComposerOptions();
     fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
       key: "ArrowDown",
     });
@@ -1896,6 +1916,7 @@ describe("Composer delivery guards", () => {
 
     expect(screen.getAllByText("Steering")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    openComposerOptions();
     fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
       key: "ArrowDown",
     });
@@ -1967,12 +1988,15 @@ describe("Composer delivery guards", () => {
       <Composer store={store as unknown as ThreadClientStore} />,
     );
     expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
+    openComposerOptions();
+    const trigger = screen.getByRole("button", { name: "Delivery mode" });
+    expect(trigger).toHaveTextContent("Queue");
+    fireEvent.keyDown(trigger, {
       key: "ArrowDown",
     });
     expect(
       await screen.findByRole("menuitemradio", { name: "Queue" }),
-    ).toBeInTheDocument();
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.queryByRole("menuitemradio", { name: "Steer" }),
     ).not.toBeInTheDocument();

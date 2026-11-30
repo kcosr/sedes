@@ -247,8 +247,8 @@ export async function openComposerOptions(page: Page): Promise<void> {
 }
 
 export async function selectDeliveryMode(page: Page, mode: "Steer" | "Queue"): Promise<void> {
+  await openComposerOptions(page);
   const delivery = page.getByRole("button", { name: "Delivery mode", exact: true });
-  if (!(await delivery.isVisible())) await openComposerOptions(page);
   await delivery.click();
   await page.getByRole("menuitemradio", { name: mode, exact: true }).click();
 }

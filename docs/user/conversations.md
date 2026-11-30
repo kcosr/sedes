@@ -469,10 +469,10 @@ and choose **Add to message** or **Add note**. See
 ## Send, Steer, Queue, and Stop
 
 **Composer options** is the chevron beside **Prompts**. It opens a row with
-Skills, Codex Goal when available, Reply view, and the idle Steer/Queue
-preference. The row starts collapsed.
-The client remembers your choice. At narrow panel widths, **Thread actions**
-and the sidebar thread menu still offer **Reply view**.
+Skills, Codex Goal when available, Reply view, and the Steer/Queue selector.
+The row starts collapsed, and the client remembers whether you expand it.
+At narrow panel widths, **Thread actions** and the sidebar thread menu still
+offer **Reply view**.
 
 The main rail gives Model and Reasoning space alongside the send controls.
 On touch layouts, the Model sheet opens for browsing. Tap **Search models**
@@ -500,19 +500,18 @@ confirm consumption: Sedes waits for exact native input evidence, and an
 unconfirmed outcome stays in recovery rather than being resent.
 Grok has no Steer, so active-turn input waits in Queue.
 
-The selector shows only modes the current backend supports; temporarily
-unavailable modes remain visible but disabled. A temporary change in thread
-state does not replace your selected Steer mode with Queue. You can select
-Queue whenever it is available. For a backend without Steer, the composer uses
-Queue without overwriting the thread’s saved preference.
+During a turn, the selector shows only modes the current backend supports.
+Temporarily unavailable modes appear disabled. If Steer is temporarily
+unavailable, it stays selected and you can switch to Queue when available.
+For a backend without Steer, active-turn input uses Queue and the thread
+keeps its saved preference.
 
-While a turn is active, the split submit button shows merge arrows for Steer
-or stacked layers for Queue. The main button submits with the remembered mode.
-The chevron opens **Steer** and **Queue**: choosing either changes and remembers
-the mode on the server for this thread without submitting the draft. Open
-**Composer options** to set the preference while idle. Other clients,
-incoming thread notifications, and ordinary agent sends use the same preference.
-Tap the main button to submit. The adjacent Stop button interrupts the active turn.
+Open **Composer options** to choose **Steer** or **Queue** while idle or during
+a turn. Choosing a mode saves the preference on the server for this thread
+without submitting the draft. Other clients, incoming thread notifications,
+and ordinary agent sends use the same preference. During a turn, the send arrow
+submits in the mode shown in **Composer options**. The adjacent **Stop**
+button interrupts the active turn.
 
 Sedes checks the current server state when it admits an action. If a turn
 finishes between clicking and admission, an ordinary delivery intent becomes

@@ -5,6 +5,7 @@ import {
   createDraftThread,
   expectNoPageOverflow,
   fillAndPersistDraft,
+  openComposerOptions,
   openSedesWorkspace,
   selectRadixOption,
   selectDeliveryMode,
@@ -398,7 +399,7 @@ test.afterEach(async ({ page, request }) => {
 async function expectDeliveryMenuAboveTrigger(page: Page): Promise<void> {
   const gap = () => page.evaluate(() => {
     const menu = document.querySelector('[role="menu"]')!.getBoundingClientRect();
-    const trigger = document.querySelector('.delivery-split-menu')!.getBoundingClientRect();
+    const trigger = document.querySelector('.composer-delivery-mode')!.getBoundingClientRect();
     return trigger.top - menu.bottom;
   });
   await expect.poll(gap).toBeLessThanOrEqual(8);
@@ -711,6 +712,9 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSedesWorkspace(page);
   await createCodexDraftThread(page);
+  await openComposerOptions(page);
+  const delivery = page.getByRole("button", { name: "Delivery mode", exact: true });
+  await expect(delivery).toHaveText("Steer");
   const completionArmed = await page.request.post(
     "/__e2e/codex/turn-completion/arm",
   );
@@ -722,21 +726,22 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   );
   await sendCurrentDraft(page);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await expect(delivery).toHaveText("Steer");
 
   // A tall draft must not lift the delivery menu away from its button.
   const composer = page.getByRole("textbox", { name: "Message Codex" });
   const menuDraft = "Keep the menu close to its button.\nThe draft may be several lines tall.\nIt can overlap this text while choosing a mode.";
   await fillAndPersistDraft(page, menuDraft, "Message Codex");
-  await page.getByRole("button", { name: "Delivery mode", exact: true }).click();
+  await delivery.click();
   await expect(page.getByRole("menu")).toBeVisible();
   await expectDeliveryMenuAboveTrigger(page);
   await capture(page, testInfo, "delivery-menu-over-composer-desktop.png");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toBeHidden();
-  await expect(page.getByRole("button", { name: "Delivery mode", exact: true })).toBeFocused();
+  await expect(delivery).toBeFocused();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Delivery mode", exact: true }).click();
+  await delivery.click();
   await expect(page.getByRole("menu")).toBeVisible();
   await expectDeliveryMenuAboveTrigger(page);
   await capture(page, testInfo, "delivery-menu-over-composer-mobile.png");
@@ -745,6 +750,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await page.setViewportSize({ width: 1280, height: 800 });
 
   await selectDeliveryMode(page, "Queue");
+  await expect(delivery).toHaveText("Queue");
   const queueText = "Stage this Queue row before the request begins";
   await fillAndPersistDraft(page, queueText, "Message Codex");
   const heldQueue = await holdNextDeliverRequest(page);
@@ -774,6 +780,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await expect(durableQueueRow).toHaveCount(0);
 
   await selectDeliveryMode(page, "Steer");
+  await expect(delivery).toHaveText("Steer");
   const steerText = "Keep exactly one unconfirmed Steer after response loss";
   await fillAndPersistDraft(page, steerText, "Message Codex");
   const threadId = new URL(page.url()).pathname.split("/").at(-1);
@@ -833,7 +840,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await expect(steerRow.getByRole("button")).toHaveCount(0);
 
   // Removing a pending Steer row preserves the menu's gap from its button.
-  await page.getByRole("button", { name: "Delivery mode", exact: true }).click();
+  await delivery.click();
   await expect(page.getByRole("menu")).toBeVisible();
   await expectDeliveryMenuAboveTrigger(page);
   const materializationReleased = await page.request.post(
@@ -1058,14 +1065,13 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   await expect(composer).toHaveText(queuedMessages[1]);
 
   await capture(page, testInfo, "pending-input-strip-streaming-desktop.png");
-  const deliveryButton = page.getByTestId("composer").locator(".queue-button");
-  await expect(deliveryButton).toHaveText("");
-  await expect(deliveryButton.locator("svg")).toHaveCount(1);
+  const deliveryButton = page.getByTestId("composer").getByRole("button", { name: "Queue", exact: true });
+  await expect(deliveryButton).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoPageOverflow(page);
   await expect(composer).toBeVisible();
   await expect(composer).toHaveText(queuedMessages[1]);
-  await expect(deliveryButton).toHaveText("");
+  await expect(deliveryButton).toBeVisible();
   await expect(page.getByTestId("composer").getByRole("combobox", { name: "Model", exact: true })).toBeVisible();
   const mobileRestore = rows.nth(0).getByRole("button", {
     name: `Restore queued input to composer: ${queuedMessages[2]}`,
@@ -1289,13 +1295,12 @@ test("Codex sends several Steers serially while earlier ones are unconfirmed and
 
   const submitSteer = async (text: string): Promise<string> => {
     await fillAndPersistDraft(page, text, "Message Codex");
-    await expect(
-      page.getByTestId("composer").locator(".delivery-split-submit"),
-    ).toBeEnabled();
+    const steer = page.getByRole("button", { name: "Steer", exact: true });
+    await expect(steer).toBeEnabled();
     const responsePromise = page.waitForResponse(
       (response) => operationKind(response) === "deliver" && response.ok(),
     );
-    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await steer.click();
     const response = await responsePromise;
     expect(await response.json()).toMatchObject({
       status: "delivery_queued",
