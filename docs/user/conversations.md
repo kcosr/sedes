@@ -583,6 +583,11 @@ shows **Steering** until its own message appears in history, and then
 disappears, independently of the others. Several steers the provider takes
 together appear in the order you sent them.
 
+On Antigravity, **Steering** can last through a long tool call or the remainder
+of the turn. The message appears when Antigravity uses it, which can be in the
+next turn. You can keep queuing messages, answer a permission request, or use
+**Stop** while you wait.
+
 On Claude, the message appears as soon as Claude takes it, at that point in
 the running turn rather than after Claude's final answer, and it stays there
 after a reload.

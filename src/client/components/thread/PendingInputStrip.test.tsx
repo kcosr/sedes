@@ -375,12 +375,13 @@ describe("PendingInputStrip", () => {
   });
 
   it("shows recovery even when the uncertain input already appears in history", () => {
-    const value = snapshot([queued("head", 1, "uncertain")]);
+    const guidance = "Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.";
+    const value = snapshot([queued("head", 1, "uncertain", { deliveryMode: "steer", diagnostic: { text: guidance } })]);
     const store = new FakeStripStore({ ...value, itemsById: {
       message: { kind: "user_message", deliveryOperationId: "operation-head" },
     } } as unknown as NormalizedThreadSnapshot);
     renderStrip(store);
-    expect(screen.getByTestId("queue-paused")).toBeTruthy();
+    expect(screen.getByTestId("queue-paused")).toHaveTextContent(guidance);
     expect(screen.queryByText("Prompt head")).toBeNull();
   });
 
@@ -993,12 +994,12 @@ describe("PendingInputStrip", () => {
     expect(screen.getByText("Failed")).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: "Steer queued input into active turn: Prompt head",
+        name: "Steer queued input: Prompt head",
       }),
     ).toBeEnabled();
     expect(
       screen.queryByRole("button", {
-        name: "Steer queued input into active turn: Prompt later",
+        name: "Steer queued input: Prompt later",
       }),
     ).not.toBeInTheDocument();
     // Delete cancels unsent queued work only; the failed row offers Restore
@@ -1028,7 +1029,7 @@ describe("PendingInputStrip", () => {
     renderStrip(store);
 
     const steer = screen.getByRole("button", {
-      name: "Steer queued input into active turn: Prompt head",
+      name: "Steer queued input: Prompt head",
     });
     expect(steer).toBeDisabled();
     expect(steer).toHaveAttribute("title", "No active running turn.");

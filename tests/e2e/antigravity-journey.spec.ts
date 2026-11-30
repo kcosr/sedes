@@ -96,45 +96,49 @@ test("Antigravity production connection streams, stops, requests permission and 
 
   // A steer can be dispatched while the provider is about to ask permission,
   // without reaching native history until that permission is answered.
-  await fillAndPersistDraft(page, "permission after steer", "Message Antigravity");
-  await sendCurrentDraft(page);
-  await expect(page.getByText("Waiting for a steer before requesting permission.", { exact: true })).toBeVisible();
-  const steerText = "steer into permission";
-  await fillAndPersistDraft(page, steerText, "Message Antigravity");
-  await selectDeliveryMode(page, "Steer");
-  await page.getByRole("button", { name: "Steer", exact: true }).click();
-  await expect(permission).toBeVisible();
   const snapshot = async () => normalizedThreadSnapshotSchema.parse(
     await (await page.request.get(`${fixture.origin}/api/threads/${creation.threadId}?activityDetail=full`)).json());
+  const steerBeforePermission = async (text: string) => {
+    await fillAndPersistDraft(page, "permission after steer", "Message Antigravity");
+    await sendCurrentDraft(page);
+    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    await expect(page.getByText("Waiting for a steer before requesting permission.", { exact: true }).last()).toBeVisible();
+    await fillAndPersistDraft(page, text, "Message Antigravity");
+    await selectDeliveryMode(page, "Steer");
+    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await expect(permission).toBeVisible();
+  };
+  const steerText = "steer into permission";
+  await steerBeforePermission(steerText);
+  const pendingSteer = page.getByRole("region", { name: "Pending inputs" })
+    .getByRole("listitem").filter({ hasText: steerText });
+  const reconcile = page.getByRole("button", { name: /Reconcile (operation|delivery)/ });
   await expect.poll(async () => {
     const value = await snapshot();
     return {
-      recovery: value.recovery?.kind,
+      recovery: value.recovery ?? null,
       canInterrupt: value.capabilities.operations.find(({ id }) => id === "interrupt")?.available,
+      queue: value.queue.map(({ state, resolvedDeliveryMode, preview }) => ({ state, resolvedDeliveryMode, text: preview.text })),
     };
-  }).toEqual({ recovery: "operation_uncertain", canInterrupt: true });
-  await expect(composer).toBeDisabled();
+  }).toEqual({
+    recovery: null,
+    canInterrupt: true,
+    queue: [{ state: "dispatching", resolvedDeliveryMode: "steer", text: steerText }],
+  });
+  const [queuedSteer] = (await snapshot()).queue;
+  await expect(composer).toBeEnabled();
+  await expect(reconcile).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
   await expect(permission.getByRole("button", { name: "Reject", exact: true })).toBeEnabled();
-  await capture(page, testInfo, "antigravity-uncertain-steer-permission.png");
-
-  const [queuedSteer] = (await snapshot()).queue;
-  expect(queuedSteer).toMatchObject({ state: "uncertain", resolvedDeliveryMode: "steer", preview: { text: steerText } });
-  const reconcile = page.getByRole("button", { name: "Reconcile operation", exact: true });
-  const reconciled = page.waitForResponse(response =>
-    response.url().endsWith(`/api/threads/${creation.threadId}/operations`) &&
-    response.request().method() === "POST" &&
-    response.request().postDataJSON().kind === "recover_uncertain");
-  await expect(reconcile).toBeEnabled();
-  await reconcile.click();
-  const recoveryResponse = await reconciled;
-  expect(recoveryResponse.ok()).toBe(true);
-  expect(await recoveryResponse.json()).toMatchObject({
-    status: "queue_steer_recovery_required",
-    queuedInputId: queuedSteer!.id,
-    operationId: queuedSteer!.deliveryOperationId,
-  });
-  await expect(composer).toBeDisabled();
+  await page.reload();
+  await expect(permission).toBeVisible();
+  // The permission panel owns the space normally occupied by the pending list.
+  expect((await snapshot()).queue).toMatchObject([{
+    id: queuedSteer!.id, deliveryOperationId: queuedSteer!.deliveryOperationId, state: "dispatching",
+  }]);
+  await expect(composer).toBeEnabled();
+  await expect(reconcile).toHaveCount(0);
+  await capture(page, testInfo, "antigravity-steering-permission.png");
   await permission.getByRole("button", { name: "Reject", exact: true }).click();
   await expect(permission).toBeHidden();
 
@@ -162,8 +166,6 @@ test("Antigravity production connection streams, stops, requests permission and 
     }],
   });
   await expect(reconcile).toBeHidden();
-  const pendingSteer = page.getByRole("region", { name: "Pending inputs" })
-    .getByRole("listitem").filter({ hasText: steerText });
   await expect(pendingSteer).toContainText("Not sent");
   await expect(pendingSteer).toContainText("Antigravity withdrew this input when the execution was cancelled.");
   await pendingSteer.getByRole("button", { name: `Restore queued input to composer: ${steerText}` }).click();
@@ -182,6 +184,27 @@ test("Antigravity production connection streams, stops, requests permission and 
   await expect(page.getByText("Fixture response.", { exact: true })).toBeVisible();
   await expect(page.getByText(steerText, { exact: true })).toHaveCount(1);
   await capture(page, testInfo, "antigravity-reconciled.png");
+
+  const nextTurnSteer = "steer consumed after permission";
+  await steerBeforePermission(nextTurnSteer);
+  const dispatched = (await snapshot()).queue.find(({ preview }) => preview.text === nextTurnSteer);
+  expect(dispatched).toMatchObject({ state: "dispatching", resolvedDeliveryMode: "steer" });
+  await permission.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(page.getByText("Queued steer consumed.", { exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const value = await snapshot();
+    const matchingItems = Object.values(value.itemsById).filter(
+      item => item.kind === "user_message" && item.deliveryOperationId === dispatched!.deliveryOperationId,
+    );
+    return {
+      runState: value.runState,
+      queuedCount: value.queue.length,
+      turnCount: value.orderedTurnIds.length,
+      matchedTurns: matchingItems.map(item => value.orderedTurnIds.indexOf(item.turnId)),
+    };
+  }).toEqual({ runState: "idle", queuedCount: 0, turnCount: 6, matchedTurns: [5] });
+  await page.reload();
+  await expect(page.getByText(nextTurnSteer, { exact: true })).toHaveCount(1);
 });
 
 

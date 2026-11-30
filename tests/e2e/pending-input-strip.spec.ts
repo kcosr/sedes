@@ -895,12 +895,12 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   }
   await expect(
     rows.nth(0).getByRole("button", {
-      name: `Steer queued input into active turn: ${queuedMessages[0]}`,
+      name: `Steer queued input: ${queuedMessages[0]}`,
     }),
   ).toBeVisible();
   await expect(
     rows.nth(1).getByRole("button", {
-      name: /^Steer queued input into active turn:/,
+      name: /^Steer queued input:/,
     }),
   ).toHaveCount(0);
   for (const [index, message] of queuedMessages.entries()) {
@@ -947,7 +947,7 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   await rows
     .nth(0)
     .getByRole("button", {
-      name: `Steer queued input into active turn: ${queuedMessages[0]}`,
+      name: `Steer queued input: ${queuedMessages[0]}`,
     })
     .click();
   await steered;
@@ -1052,7 +1052,7 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   await expect(rows.nth(0)).toContainText(queuedMessages[2]);
   await expect(
     rows.nth(0).getByRole("button", {
-      name: `Steer queued input into active turn: ${queuedMessages[2]}`,
+      name: `Steer queued input: ${queuedMessages[2]}`,
     }),
   ).toBeVisible();
   await expect(composer).toHaveText(queuedMessages[1]);
@@ -1071,7 +1071,7 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
     name: `Restore queued input to composer: ${queuedMessages[2]}`,
   });
   const mobileForward = rows.nth(0).getByRole("button", {
-    name: `Steer queued input into active turn: ${queuedMessages[2]}`,
+    name: `Steer queued input: ${queuedMessages[2]}`,
   });
   await expect(mobileRestore).toBeDisabled();
   await expect(mobileRestore.locator("svg")).toHaveCount(1);
@@ -1270,7 +1270,7 @@ test("Codex sends several Steers serially while earlier ones are unconfirmed and
   );
   await queuedRow
     .getByRole("button", {
-      name: `Steer queued input into active turn: ${queueToSteerText}`,
+      name: `Steer queued input: ${queueToSteerText}`,
     })
     .click();
   const queueSteerCard = strip

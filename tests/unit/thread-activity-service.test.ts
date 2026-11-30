@@ -387,20 +387,39 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
   });
 
   it.each([
+    { result: "prepared", source: "queued_input", eligible: true },
     { result: "uncertain", source: "queued_input", eligible: false },
+    { result: "dispatched", source: "draft", eligible: false },
+    { result: "dispatched", source: "queued_input", eligible: true },
+    { result: "pending_materialization", source: undefined, eligible: false },
     { result: "pending_materialization", source: "draft", eligible: false },
     { result: "pending_materialization", source: "queued_input", eligible: true },
   ])("distinguishes $source $result from new-input admission recovery", async ({ result, source, eligible }) => {
-    const { activity } = service(() => ({ ...settled, runState: "running", settled: false }));
+    let observation = settled;
+    const { activity } = service(() => observation);
     const mutationId = randomUUID();
+    h.database.exec("SAVEPOINT steer_activity");
     try {
+      if (source === "queued_input") {
+        const queue = new QueuedInputRepository(h.database);
+        const item = queue.enqueue(h.scope, threadId, { mutationId, text: "Steer", contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          source: { kind: "direct_input", expectedThreadRevision: queue.getThreadRevision(h.scope, threadId),
+            resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" } }, now: Date.now() }).item;
+        queue.reserveHeadForSteer(h.scope, threadId, item.id, { steerOperationId: mutationId,
+          expectedThreadRevision: queue.getThreadRevision(h.scope, threadId), now: Date.now() });
+      }
       h.database.prepare(`INSERT INTO mutation_receipts
         (tenant_id, principal_id, thread_id, mutation_id, operation_kind, request_fingerprint, result_code, result_json, replayable, created_at)
         VALUES (?, ?, ?, ?, 'conversation_steer', ?, ?, ?, 0, ?)`)
         .run(h.scope.tenantId, h.scope.principalId, threadId, mutationId, "a".repeat(64), result, JSON.stringify({ source }), Date.now());
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: eligible });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: eligible, automaticListenEligible: false });
+      observation = { ...settled, runState: "running", settled: false,
+        backendCapabilities: { ...settled.backendCapabilities, deliveryModes: ["submit", "steer"], steerTarget: "conversation" } };
+      expect((await activity.capture(h.scope, threadId)).steer).toEqual(eligible && result !== "prepared"
+        ? { availability: "available", target: { kind: "conversation" } }
+        : { availability: "unavailable" });
     } finally {
-      h.database.prepare("DELETE FROM mutation_receipts WHERE mutation_id = ?").run(mutationId);
+      h.database.exec("ROLLBACK TO steer_activity; RELEASE steer_activity");
       activity.close();
     }
   });

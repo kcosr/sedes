@@ -592,6 +592,7 @@ describe("ThreadMutationGateway pending Steer restart recovery", () => {
   it.each([
     ["turn", "unresolved"], ["conversation", "unresolved"],
     ["turn", "failed_unknown"], ["conversation", "failed_unknown"],
+    ["turn", "pending_materialization"], ["conversation", "pending_materialization"],
   ] as const)(
     "recovers %s draft materialization with %s outcome without replaying delivery",
     async (kind, outcome) => {
@@ -613,7 +614,9 @@ describe("ThreadMutationGateway pending Steer restart recovery", () => {
       Object.assign(subject.gateway.input.queueGateway, { reconcileSubmission });
       await subject.gateway.recoverUncertain(scope);
       expect(reconcileSubmission).toHaveBeenCalledOnce();
-      expect(receipt.state).toBe(kind === "conversation" ? outcome === "failed_unknown" ? "failed_unknown" : "uncertain" : "pending_materialization");
+      expect(receipt.state).toBe(kind === "conversation" && outcome !== "pending_materialization"
+        ? outcome === "failed_unknown" ? "failed_unknown" : "uncertain"
+        : "pending_materialization");
       expect(markSteerMaterializationUncertain).toHaveBeenCalledTimes(kind === "conversation" && outcome === "unresolved" ? 1 : 0);
       expect(failSteerUnknown).toHaveBeenCalledTimes(kind === "conversation" && outcome === "failed_unknown" ? 1 : 0);
       expect(subject.enqueue).not.toHaveBeenCalled();
@@ -1639,8 +1642,25 @@ describe("ThreadMutationGateway creation recovery", () => {
   });
 });
 
-describe("ThreadMutationGateway several uncertain Steers", () => {
-  it("reconciles each uncertain queued Steer in order until one stays uncertain", async () => {
+describe("ThreadMutationGateway queued Steers", () => {
+  it.each(["dispatched", "pending_materialization"] as const)(
+    "returns an in-progress receipt for a %s queued-input Steer", async status => {
+      const subject = fixture({ deliveryMode: "steer", steerTargetKind: "conversation" });
+      const steerUserInput = vi.fn(async () => ({ status, threadRevision: 8, queue: [] }));
+      Object.assign(subject.gateway.input.queue, { steerUserInput });
+      try {
+        const result = await subject.gateway.mutate(scope, "thread-1", {
+          kind: "steer_queued_input", mutationId: "steer-1", queuedInputId: "queued-1", expectedThreadRevision: 7,
+        });
+        expect(result).toEqual({
+          status: "queue_steer_in_progress", queuedInputId: "queued-1", operationId: "steer-1", threadRevision: 8, queue: [],
+        });
+        expect(steerUserInput).toHaveBeenCalledOnce();
+      } finally { await subject.gateway.close(); }
+    },
+  );
+
+  it.each(["accepted", "dispatched", "pending_materialization"] as const)("continues to the next uncertain queued Steer after %s", async (firstOutcome) => {
     const database = {};
     const receipts = ["steer-a", "steer-b", "steer-c"].map((mutationId, index) => ({
       threadId: "thread-1",
@@ -1659,7 +1679,7 @@ describe("ThreadMutationGateway several uncertain Steers", () => {
       }
       uncertain.splice(index, 1);
       return {
-        status: queuedInputId === "queued-0" ? "accepted" as const : "restored" as const,
+        status: queuedInputId === "queued-0" ? firstOutcome : "restored" as const,
         threadRevision: 8,
         queue: [],
       };
@@ -3222,7 +3242,7 @@ describe("ThreadMutationGateway incremental publication", () => {
           state = "uncertain";
           return receipt();
         }),
-        markSteerPendingMaterialization: vi.fn(() => {
+        markSteerInFlight: vi.fn(() => {
           state = "pending_materialization";
           return receipt();
         }),

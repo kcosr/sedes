@@ -31,7 +31,7 @@ import {
 import type { ComposerAttachmentDeliveryService } from "../../src/server/composer-attachments/composer-attachment-delivery-service.js";
 import type {
   AuthoritativeCompletionObserver,
-  AuthoritativeSubmissionObserver,
+  SubmissionCorrelationObserver,
   LiveProgressObserver,
   ModelFeedbackObserver,
 } from "../../src/server/conversations/conversation-actor-manager.js";
@@ -324,7 +324,7 @@ function withModelFeedbackUser(base: BackendConversationSnapshot): BackendConver
 
 function fixture(
   onAuthoritativeCompletion?: AuthoritativeCompletionObserver,
-  onAuthoritativeSubmission?: AuthoritativeSubmissionObserver,
+  onAuthoritativeSubmission?: SubmissionCorrelationObserver,
   retentionMilliseconds = 10,
   deliveryInputSnapshots?: DeliveryInputSnapshotRepository,
   runtimeBudget = 8,
@@ -4689,7 +4689,7 @@ describe("ConversationActorManager", () => {
     const order: string[] = [];
     let releaseObservation!: () => void;
     const observationGate = new Promise<void>(resolve => { releaseObservation = resolve; });
-    const submission = vi.fn<AuthoritativeSubmissionObserver>(async (_scope, _thread, observation) => {
+    const submission = vi.fn<SubmissionCorrelationObserver>(async (_scope, _thread, observation) => {
       order.push(`submission:${observation.backendCorrelation}`);
       if (submission.mock.calls.length === 1) await observationGate;
     });
@@ -4732,7 +4732,7 @@ describe("ConversationActorManager", () => {
     "fences queued native observations when their exact control is %s", async disposition => {
       let releaseObservation!: () => void;
       const gate = new Promise<void>(resolve => { releaseObservation = resolve; });
-      const submission = vi.fn<AuthoritativeSubmissionObserver>(async () => { await gate; });
+      const submission = vi.fn<SubmissionCorrelationObserver>(async () => { await gate; });
       const { driver, handle, manager } = fixture(undefined, submission);
       let callbacks!: Parameters<ConversationBackendDriver["attach"]>[0];
       const lifetime = new AbortController();
@@ -5983,7 +5983,7 @@ describe("ConversationActorManager", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     const waiting = new Promise<void>(resolve => { entered = resolve; });
     const order: string[] = [];
-    const submission = vi.fn<AuthoritativeSubmissionObserver>(async () => { entered(); await gate; });
+    const submission = vi.fn<SubmissionCorrelationObserver>(async () => { entered(); await gate; });
     const feedback = vi.fn<ModelFeedbackObserver>(() => { order.push("feedback"); throw new Error("passive-observer-failure"); });
     const completion = vi.fn<AuthoritativeCompletionObserver>(() => { order.push("completion"); });
     const { driver, handle, manager } = fixture(completion, submission, 10, undefined, 8, undefined, undefined, undefined, feedback);
@@ -6015,7 +6015,7 @@ describe("ConversationActorManager", () => {
     async (end) => {
       let release!: () => void;
       const admission = new Promise<void>(resolve => { release = resolve; });
-      const submission = vi.fn<AuthoritativeSubmissionObserver>(() => admission);
+      const submission = vi.fn<SubmissionCorrelationObserver>(() => admission);
       const observation = { observe: vi.fn(), finish: vi.fn() };
       const capture = vi.fn(() => observation);
       const { driver, handle, manager } = fixture(undefined, submission, 10, undefined, 8,
@@ -6325,7 +6325,7 @@ describe("ConversationActorManager", () => {
       backendItemId: id, backendTurnId: "turn-1", sourceOrder: order, semanticKind: "assistant_message" as const,
       responsePhase: phase, status: "streaming" as const, markdown: { text: id + " opening. " },
     });
-    async function setup(submission?: AuthoritativeSubmissionObserver, provisional = true) {
+    async function setup(submission?: SubmissionCorrelationObserver, provisional = true) {
       const captures: Array<{source: EarlyReplySource, observe: ReturnType<typeof vi.fn>, finish: ReturnType<typeof vi.fn>}> = [];
       const progress = vi.fn<LiveProgressObserver>();
       const skipped = vi.fn();
@@ -6635,7 +6635,7 @@ describe("ConversationActorManager", () => {
     let release!: () => void, entered!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const waiting = new Promise<void>(resolve => { entered = resolve; });
-    const submission = vi.fn<AuthoritativeSubmissionObserver>(async () => { entered(); await gate; });
+    const submission = vi.fn<SubmissionCorrelationObserver>(async () => { entered(); await gate; });
     const progress = vi.fn<LiveProgressObserver>();
     let userInputRevision = 1;
     const capture = vi.fn(() => ({ userInputRevision, superseded: false, subscriberWatermark: 10 }));
@@ -7731,7 +7731,7 @@ describe("ConversationActorManager", () => {
     const completion = vi.fn<AuthoritativeCompletionObserver>(() => {
       order.push("completion");
     });
-    const submission = vi.fn<AuthoritativeSubmissionObserver>(async () => {
+    const submission = vi.fn<SubmissionCorrelationObserver>(async () => {
       order.push("submission-started");
       await submissionMayFinish;
       order.push("submission-finished");
@@ -7780,7 +7780,7 @@ describe("ConversationActorManager", () => {
     const submissionMayFinish = new Promise<void>((resolve) => {
       releaseSubmission = resolve;
     });
-    const submission = vi.fn<AuthoritativeSubmissionObserver>(async () => {
+    const submission = vi.fn<SubmissionCorrelationObserver>(async () => {
       runState = "active";
       await submissionMayFinish;
     });
@@ -7867,7 +7867,7 @@ describe("ConversationActorManager", () => {
     const submissionMayFinish = new Promise<void>((resolve) => {
       releaseSubmission = resolve;
     });
-    const submission = vi.fn<AuthoritativeSubmissionObserver>(async () => {
+    const submission = vi.fn<SubmissionCorrelationObserver>(async () => {
       runState = "active";
       await submissionMayFinish;
     });
@@ -7970,7 +7970,7 @@ describe("ConversationActorManager", () => {
   });
 
   it("publishes newly correlated active turn updates as submissions", async () => {
-    const submission = vi.fn<AuthoritativeSubmissionObserver>();
+    const submission = vi.fn<SubmissionCorrelationObserver>();
     const { driver, handle, manager } = fixture(undefined, submission);
     handle.establishmentSnapshots[0] = snapshot("running", "a");
     const acquired = await manager.acquire({

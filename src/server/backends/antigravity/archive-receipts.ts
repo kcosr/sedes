@@ -85,13 +85,13 @@ export class AntigravityArchiveReceipts {
       if (operation.kind === "steer") {
         const steer = this.#operations.findSteer(scope, id);
         if (!steer || steer.threadId !== threadId || steer.applicationOperationId !== id ||
-            (steer.state !== "uncertain" && steer.state !== "pending_materialization")) return false;
+            (steer.state !== "uncertain" && steer.state !== "dispatched" && steer.state !== "pending_materialization")) return false;
         if (steer.source === "queued_input") {
           this.#operations.rejectSteerBeforeAcceptance(scope, id);
           this.#queue.failSteerNotSent(scope, threadId, steer.queuedInputId, { steerOperationId: id,
-            expectedState: steer.state === "pending_materialization" ? "dispatching" : "uncertain", diagnostic: notDelivered, now: Date.now() });
-        } else if (steer.state === "pending_materialization") this.#operations.rejectPendingMaterializationSteer(scope, id, Date.now());
-        else this.#operations.rejectSteerBeforeAcceptance(scope, id);
+            expectedState: steer.state === "uncertain" ? "uncertain" : "dispatching", diagnostic: notDelivered, now: Date.now() });
+        } else if (steer.state === "uncertain") this.#operations.rejectSteerBeforeAcceptance(scope, id);
+        else this.#operations.rejectPendingMaterializationSteer(scope, id, Date.now());
         return true;
       }
       const queued = this.#queue.findByMutationId(scope, threadId, id);

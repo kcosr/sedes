@@ -218,6 +218,49 @@ describe("Antigravity persistence", () => {
     } finally { await driver.close(); await host.close(); channels.close(); f.database.close(); await rm(cwd, { recursive: true, force: true }); }
   });
 
+  it.each(["draft", "queued_input"] as const)("keeps a dispatched %s Steer until exact archive rejection", source => {
+    const f = renameGatewayFixture("bound");
+    try {
+      const { scope, thread, operations, inventory } = f;
+      const queue = new QueuedInputRepository(f.database);
+      const id = randomUUID(), text = "Revise the current answer";
+      const content = { text, contextExcerpts: [], attachmentIds: [], taskReferences: [] };
+      let queuedId: string | undefined;
+      if (source === "draft") {
+        const draft = inventory.saveDraft(scope, thread.id, { ...content, taskReferenceIds: [], expectedRevision: 0, now: 300 });
+        operations.prepareSteer(scope, thread.id, { ...content, mutationId: id, expectedThreadRevision: queue.getThreadRevision(scope, thread.id),
+          expectedDraftRevision: draft.revision, now: 301 });
+      } else {
+        const queued = queue.enqueue(scope, thread.id, { ...content, mutationId: id, source: { kind: "direct_input",
+          resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "conversation" }, expectedThreadRevision: f.revision }, now: 300 });
+        queuedId = queued.item.id;
+        const expectedThreadRevision = queue.getThreadRevision(scope, thread.id);
+        const reservation = queue.reserveHeadForSteer(scope, thread.id, queuedId, { steerOperationId: id, expectedThreadRevision, now: 301 });
+        operations.prepareQueuedInputSteer(scope, thread.id, { ...content, mutationId: id, queuedInputId: queuedId, taskContexts: [],
+          expectedThreadRevision, priorQueueState: reservation.priorState, priorDiagnostic: reservation.priorDiagnostic,
+          priorNextAttemptAt: reservation.priorNextAttemptAt, now: 302 });
+      }
+      operations.markSteerSubmissionStarted(scope, id, { kind: "conversation" });
+      operations.markSteerInFlight(scope, id, 303, "dispatched");
+      expect(inventory.findArchiveDurablyBlockedThreadIds(scope, [thread.id])).toEqual(new Set([thread.id]));
+
+      const binding = new ConversationBindingRepository(f.database).getBinding(scope, thread.id)!;
+      const target = { scope, binding: { ...binding, createdAt: new Date(binding.createdAt).toISOString() }, opaqueBindingDetail: "bound detail" };
+      const store = new AntigravityArchiveReceipts(f.database, f.action);
+      const retained = { operationId: id, kind: "steer" as const, originOwner: "original", setterConfirmed: false, sessionConfiguration: false,
+        commandFingerprint: createHash("sha256").update(JSON.stringify({ type: "steer", prompt: [] })).digest("hex") };
+      const setup: AntigravitySetup = { initialize: { protocolVersion: 1 }, session: {} };
+      expect(store.apply(target, retained, { status: "completed", result: {} }, false, setup)).toBe(false);
+      expect(operations.getSteer(scope, id).state).toBe("dispatched");
+      const rejected = { status: "failed" as const, failure: { code: "antigravity_request_rejected", delivery: "rejected" as const } };
+      expect(store.apply(target, retained, rejected, false, setup)).toBe(true);
+      expect(operations.findSteer(scope, id)).toBeUndefined();
+      if (queuedId) expect(queue.get(scope, thread.id, queuedId)).toMatchObject({ state: "failed", failureReason: "not_sent" });
+      else expect(inventory.findArchiveDurablyBlockedThreadIds(scope, [thread.id])).toEqual(new Set());
+      expect(store.apply(target, retained, rejected, false, setup)).toBe(true);
+    } finally { f.database.close(); }
+  });
+
   it("requires exact durable dispositions for all six retained archive receipt kinds and replays committed results", () => {
     const f = renameGatewayFixture("bound");
     try {

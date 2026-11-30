@@ -96,7 +96,7 @@ it("recovers a rejected permission and queued steer using exact native dispositi
     expect(quiescent(history)).toBe(true);
     expect(history.native.steps.filter(step => step.command).every(step => step.command?.output === "")).toBe(true);
     if (pendingProviderSteer) {
-      expect(resolved.outcome).toEqual({ status: "pending" });
+      expect(resolved.outcome).toEqual({ status: "pending", strandedAfterPermissionRejection: true });
       expect(resolved.outcome).not.toHaveProperty("cancelledAtNativeRevision");
       expect(resolved.consumed).toBe(false);
       expect(turns.some(turn => turn.completionCorrelations?.includes(steerId))).toBe(false);

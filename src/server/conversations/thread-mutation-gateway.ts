@@ -20,6 +20,7 @@ import type {
   ThreadDeliveryMutationResult,
   ThreadApplicationMutationResult,
   ThreadApplicationOperation,
+  ThreadQueueMutationResult,
 } from "../../shared/protocol/api.js";
 import { hasDeliverableComposerInput } from "../../shared/protocol/conversation.js";
 import {
@@ -85,6 +86,23 @@ type PerformRequest = Extract<ThreadApplicationOperation, { readonly kind: "perf
 type RenameRequest = Extract<ThreadApplicationOperation, { readonly kind: "rename" }>;
 export type ThreadPerformAction = PerformRequest["operation"] | { readonly action: "rename"; readonly title: string };
 type BackendActionRequest = Omit<PerformRequest, "kind" | "operation"> & { readonly operation: ThreadPerformAction };
+
+function queuedSteerMutationResult(
+  result: Awaited<ReturnType<QueuedInputDispatcher["steerUserInput"]>>,
+  queuedInputId: string,
+  operationId: string,
+): ThreadQueueMutationResult {
+  const receipt = { queuedInputId, operationId, threadRevision: result.threadRevision, queue: [...result.queue] };
+  switch (result.status) {
+    case "accepted": return { ...receipt, status: "queue_steer_accepted" };
+    case "restored": return { ...receipt, status: "queue_steer_restored" };
+    case "dispatched":
+    case "pending_materialization":
+      return { ...receipt, status: "queue_steer_in_progress" };
+    case "recovery_required":
+      return { ...receipt, status: "queue_steer_recovery_required", retryable: result.retryable };
+  }
+}
 
 function clearedDeliveryDraft(revision: number, updatedAt: number) {
   return {
@@ -960,20 +978,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     )) {
       if (operation.source !== "draft") continue;
       try {
-        await this.#reconcileSteer(scope, operation.mutationId);
+        await this.#reconcileSteer(scope, operation.mutationId, true);
       } catch {
         // The durable pending receipt remains the startup recovery authority.
-      }
-      const current = this.input.operations.findSteer(scope, operation.mutationId);
-      if (
-        current?.state === "pending_materialization" &&
-        current.target?.kind === "conversation"
-      ) {
-        this.input.operations.markSteerMaterializationUncertain(
-          scope, current.mutationId, this.#now(),
-        );
-        await this.#publishThreadSnapshot(scope, current.threadId);
-        await this.#changed(scope, current.threadId);
       }
     }
     for (const operation of this.input.operations.listUncertainInterrupts(
@@ -1282,30 +1289,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         "The backend proved that queued-input Steer was not accepted.",
       );
     }
-    return result.status === "accepted"
-      ? {
-          status: "queue_steer_accepted",
-          queuedInputId: operation.queuedInputId,
-          operationId: operation.mutationId,
-          threadRevision: result.threadRevision,
-          queue: [...result.queue],
-        }
-      : result.status === "pending_materialization"
-        ? {
-            status: "queue_steer_pending_materialization",
-            queuedInputId: operation.queuedInputId,
-            operationId: operation.mutationId,
-            threadRevision: result.threadRevision,
-            queue: [...result.queue],
-          }
-        : {
-            status: "queue_steer_recovery_required",
-            queuedInputId: operation.queuedInputId,
-            operationId: operation.mutationId,
-            retryable: result.retryable,
-            threadRevision: result.threadRevision,
-            queue: [...result.queue],
-          };
+    return queuedSteerMutationResult(result, operation.queuedInputId, operation.mutationId);
   }
 
   async #restoreQueuedInput(
@@ -1678,7 +1662,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             expectedThreadRevision: steer.expectedThreadRevision,
           },
         );
-        if (result.status === "accepted" || result.status === "restored") {
+        if (result.status !== "recovery_required") {
           // Several Steers can be uncertain at once, for example after a
           // restart. Explicit recovery reconciles each, oldest first, until
           // one stays uncertain; earlier outcomes reach clients through the
@@ -1696,41 +1680,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             return this.#recoverCurrent(scope, applicationThreadId);
           }
         }
-        if (result.status === "accepted") {
-          return {
-            status: "queue_steer_accepted",
-            queuedInputId: steer.queuedInputId,
-            operationId: steer.applicationOperationId,
-            threadRevision: result.threadRevision,
-            queue: [...result.queue],
-          };
-        }
-        if (result.status === "restored") {
-          return {
-            status: "queue_steer_restored",
-            queuedInputId: steer.queuedInputId,
-            operationId: steer.applicationOperationId,
-            threadRevision: result.threadRevision,
-            queue: [...result.queue],
-          };
-        }
-        if (result.status === "pending_materialization") {
-          return {
-            status: "queue_steer_pending_materialization",
-            queuedInputId: steer.queuedInputId,
-            operationId: steer.applicationOperationId,
-            threadRevision: result.threadRevision,
-            queue: [...result.queue],
-          };
-        }
-        return {
-          status: "queue_steer_recovery_required",
-          queuedInputId: steer.queuedInputId,
-          operationId: steer.applicationOperationId,
-          retryable: result.retryable,
-          threadRevision: result.threadRevision,
-          queue: [...result.queue],
-        };
+        return queuedSteerMutationResult(result, steer.queuedInputId, steer.applicationOperationId);
       }
       return this.#reconcileSteer(scope, unresolved.mutationId);
     }
@@ -2350,23 +2300,11 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (receipt.state === "failed_unknown") {
       throw new DomainError("invalid_transition", receipt.failureDiagnostic!);
     }
-    if (receipt.state === "uncertain") {
+    if (receipt.state === "uncertain" || receipt.state === "dispatched") {
       return this.#reconcileSteer(scope, operation.mutationId);
     }
     if (receipt.state === "pending_materialization") {
-      const thread = this.input.inventory.getThread(
-        scope,
-        applicationThreadId,
-      ).thread;
-      return {
-        status: "delivery_pending_materialization",
-        operationId: receipt.applicationOperationId,
-        resolvedDeliveryMode: "steer",
-        threadRevision: thread.revision,
-        draft: authoritativeDeliveryDraft(
-          this.input.inventory.getDraft(scope, applicationThreadId),
-        ),
-      };
+      return this.#pendingDraftSteer(scope, applicationThreadId, receipt.applicationOperationId);
     }
     let runtime;
     try {
@@ -2449,28 +2387,23 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         return this.#deliveryRecovery(scope, applicationThreadId, false);
       }
       const acceptedAtNow = this.#now();
+      if (accepted.status === "dispatched") {
+        // This legacy path only submits exact-turn Steers. Host-only dispatch
+        // is implemented for conversation targets and cannot prove acceptance.
+        return this.#deliveryRecovery(scope, applicationThreadId, false);
+      }
       if (accepted.status === "pending_materialization") {
-        this.input.operations.markSteerPendingMaterialization(
+        this.input.operations.markSteerInFlight(
           scope,
           operation.mutationId,
           acceptedAtNow,
+          accepted.status,
         );
         this.#ownDetachedPublication(async () => {
           await this.#publishThreadSnapshot(scope, applicationThreadId);
           await this.#changed(scope, applicationThreadId);
         });
-        return {
-          status: "delivery_pending_materialization",
-          operationId: receipt.applicationOperationId,
-          resolvedDeliveryMode: "steer",
-          threadRevision: this.input.inventory.getThread(
-            scope,
-            applicationThreadId,
-          ).thread.revision,
-          draft: authoritativeDeliveryDraft(
-            this.input.inventory.getDraft(scope, applicationThreadId),
-          ),
-        };
+        return this.#pendingDraftSteer(scope, applicationThreadId, receipt.applicationOperationId);
       }
       acceptedAt = acceptedAtNow;
       this.input.operations.database.transaction(() => {
@@ -2536,9 +2469,20 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     };
   }
 
+  #pendingDraftSteer(scope: RequestScope, threadId: string, operationId: string): ThreadDeliveryMutationResult {
+    return {
+      status: "delivery_pending_materialization",
+      operationId,
+      resolvedDeliveryMode: "steer",
+      threadRevision: this.input.inventory.getThread(scope, threadId).thread.revision,
+      draft: authoritativeDeliveryDraft(this.input.inventory.getDraft(scope, threadId)),
+    };
+  }
+
   async #reconcileSteer(
     scope: RequestScope,
     mutationId: string,
+    afterRestart = false,
   ): Promise<ThreadDeliveryMutationResult> {
     const receipt = this.input.operations.getSteer(scope, mutationId);
     if (receipt.source !== "draft") {
@@ -2559,22 +2503,26 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         },
       );
     } catch {
-      return this.#deliveryRecovery(scope, receipt.threadId, false);
+      if (!afterRestart) return this.#deliveryRecovery(scope, receipt.threadId, false);
+      reconciliation = { status: "unresolved" } as const;
     }
-    if (reconciliation.status === "unresolved") {
+    if (reconciliation.status === "pending_materialization") {
+      if (receipt.state !== "pending_materialization") {
+        this.input.operations.markSteerInFlight(scope, mutationId, this.#now(), reconciliation.status);
+        await this.#publishThreadSnapshot(scope, receipt.threadId);
+        await this.#changed(scope, receipt.threadId);
+      }
+      return this.#pendingDraftSteer(scope, receipt.threadId, receipt.applicationOperationId);
+    }
+    if (reconciliation.status === "unresolved" || reconciliation.status === "dispatched") {
       if (receipt.state === "pending_materialization") {
-        return {
-          status: "delivery_pending_materialization",
-          operationId: receipt.applicationOperationId,
-          resolvedDeliveryMode: "steer",
-          threadRevision: this.input.inventory.getThread(
-            scope,
-            receipt.threadId,
-          ).thread.revision,
-          draft: authoritativeDeliveryDraft(
-            this.input.inventory.getDraft(scope, receipt.threadId),
-          ),
-        };
+        if (afterRestart && receipt.target?.kind === "conversation") {
+          this.input.operations.markSteerMaterializationUncertain(scope, mutationId, this.#now());
+          await this.#publishThreadSnapshot(scope, receipt.threadId);
+          await this.#changed(scope, receipt.threadId);
+        } else {
+          return this.#pendingDraftSteer(scope, receipt.threadId, receipt.applicationOperationId);
+        }
       }
       return this.#deliveryRecovery(scope, receipt.threadId, false);
     }

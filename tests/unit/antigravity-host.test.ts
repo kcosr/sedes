@@ -604,6 +604,79 @@ describe("Antigravity execution host", () => {
     await f.host.acknowledgeCreation({ ...identity, operationId: "creation" }); await drain(f.host, handleId);
     expect(await f.host.retireSession(identity)).toBe("retired");
   });
+  it.each(["allow_once", "reject_once", "cancelled"] as const)("requires a rejected permission, fresh matching USER_CANCELED and quiescence for a pending steer (%s)", async decision => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity), replies: (() => void)[] = [];
+    vi.spyOn(AntigravityAcpConnection.prototype, "prompt").mockImplementation(async (_id, _prompt, settle) => new Promise(resolve => {
+      replies.push(() => { const result = { stopReason: "cancelled" as const }; settle(result); resolve(result); });
+    }));
+    for (const operationId of ["primary", "steer"]) await f.host.request({ handleId, operationId,
+      command: { type: operationId === "primary" ? "prompt" : "steer", prompt: [{ type: "text", text: operationId }] } });
+    const native: AntigravityHistory["native"] = { revision: "b".repeat(64), executions: [], steps: [
+      { index: 0, type: 14, status: 3, hasSubtrajectory: false, executionId: "original", user: { text: "primary" } },
+      { index: 1, type: 15, status: 3, hasSubtrajectory: false, executionId: "original", response: { text: "", thinking: "", stopReason: 2, toolCalls: [] } },
+    ] };
+    f.readHistory.mockResolvedValue({ ...identity, native });
+    const answer = f.permission({ sessionId: identity.sessionId, toolCall: { toolCallId: "tool" },
+      options: [{ optionId: "answer", name: "Answer", kind: decision === "cancelled" ? "reject_once" : decision }] });
+    const requestId = (await f.host.attachExisting(identity))!.pendingPermissions[0]!.requestId;
+    await f.host.request({ handleId, operationId: "answer", command: { type: "permission", requestId, response: {
+      outcome: decision === "cancelled" ? { outcome: "cancelled" } : { outcome: "selected", optionId: "answer" },
+    } } });
+    await answer;
+    const outcome = () => f.host.outcome({ handleId, operationId: "steer" });
+    await f.host.readHistory(identity);
+    expect(await outcome()).toEqual({ status: "pending" }); // A final planner step alone is insufficient.
+    native.steps.push({ index: 2, type: 14, status: 3, hasSubtrajectory: false, executionId: "other", user: { text: "unrelated" } });
+    native.executions.push({ executionId: "other", lastStepIndex: 2, terminationReason: 2, proceededWithAutoContinue: false });
+    native.revision = "c".repeat(64);
+    await f.host.readHistory(identity);
+    expect(await outcome()).toEqual({ status: "pending" });
+    native.executions.push({ executionId: "original", lastStepIndex: 1, terminationReason: 2, proceededWithAutoContinue: false });
+    native.steps.push({ index: 3, type: 132, status: 2, hasSubtrajectory: false, tool: { id: "build", name: "run_command", argumentsJson: "{}" } });
+    native.revision = "d".repeat(64);
+    await f.host.readHistory(identity);
+    expect(await outcome()).toEqual({ status: "pending" }); // Native work is still active.
+    native.steps[3]!.status = 3; native.revision = "e".repeat(64);
+    await f.host.readHistory(identity); await f.host.readHistory(identity);
+    const flagged = { status: "pending", strandedAfterPermissionRejection: true };
+    expect(await outcome()).toEqual(decision === "allow_once" ? { status: "pending" } : flagged);
+    expect((await f.host.attachExisting(identity))?.activePromptIds).toContain("steer");
+    await expect(f.host.acknowledgeOperation({ handleId, operationId: "steer" })).rejects.toMatchObject({ code: "antigravity_operation_pending" });
+    const markers = (await drain(f.host, handleId)).filter(event => event.kind === "operation" && event.outcome.status === "pending");
+    expect(markers).toEqual(decision === "allow_once" ? [] : [expect.objectContaining({ operationId: "steer", outcome: flagged })]);
+    for (const reply of replies) reply();
+    expect((await outcome()).status).toBe("completed");
+  });
+  it("binds an autonomous Steer to the active native executor when another execution has the newest row", async () => {
+    const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" });
+    const { handleId } = await f.host.attach(identity);
+    let reply!: () => void;
+    vi.spyOn(AntigravityAcpConnection.prototype, "prompt").mockImplementationOnce(async (_id, _prompt, settle) => new Promise(resolve => {
+      reply = () => { const result = { stopReason: "cancelled" as const }; settle(result); resolve(result); };
+    }));
+    const native: AntigravityHistory["native"] = { revision: "b".repeat(64), executions: [], steps: [
+      { index: 0, type: 15, status: 2, hasSubtrajectory: false, executionId: "active", response: { text: "working", thinking: "", stopReason: 0, toolCalls: [] } },
+      { index: 1, type: 14, status: 3, hasSubtrajectory: false, executionId: "other", user: { text: "unrelated" } },
+    ] };
+    f.readHistory.mockResolvedValue({ ...identity, native });
+    await f.host.request({ handleId, operationId: "steer", command: { type: "steer", prompt: [{ type: "text", text: "steer" }] } });
+    const answer = f.permission({ sessionId: identity.sessionId, toolCall: { toolCallId: "request" }, options: [] });
+    const requestId = (await f.host.attachExisting(identity))!.pendingPermissions[0]!.requestId;
+    await f.host.request({ handleId, operationId: "deny", command: { type: "permission", requestId, response: { outcome: { outcome: "cancelled" } } } });
+    await answer;
+    native.steps[0]!.status = 3;
+    native.executions.push({ executionId: "other", lastStepIndex: 1, terminationReason: 2, proceededWithAutoContinue: false });
+    native.revision = "c".repeat(64);
+    await f.host.readHistory(identity);
+    expect(await f.host.outcome({ handleId, operationId: "steer" })).toEqual({ status: "pending" });
+    native.steps.push({ index: 2, type: 132, status: 6, hasSubtrajectory: false, executionId: "active", tool: { id: "tool", name: "run_command", argumentsJson: "{}" } });
+    native.executions.push({ executionId: "active", lastStepIndex: 2, terminationReason: 2, proceededWithAutoContinue: false });
+    native.revision = "d".repeat(64);
+    await f.host.readHistory(identity);
+    expect(await f.host.outcome({ handleId, operationId: "steer" })).toEqual({ status: "pending", strandedAfterPermissionRejection: true });
+    reply();
+  });
   it("requires a native read begun after cancelled callback settlement even without explicit Stop", async () => {
     const f = await fixture(), identity = await f.host.create({ cwd: f.cwd, operationId: "creation" }); const { handleId } = await f.host.attach(identity);
     let reply!: () => void;

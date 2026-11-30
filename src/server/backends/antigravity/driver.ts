@@ -15,7 +15,7 @@ import { parseAntigravityBinding, serializeAntigravityBinding, type AntigravityB
 import { antigravityCapabilities, antigravityCatalog } from "./catalog.js";
 import { AntigravityHandle } from "./handle.js";
 import { antigravityHistoryPage, antigravityWindowSnapshot, antigravitySteerConsumed, locateAntigravityTurn, projectAntigravityHistory } from "./history.js";
-import { AntigravityError, type AntigravityHistory, type AntigravityPort, type AntigravitySetup } from "./port.js";
+import { AntigravityError, type AntigravityOutcome, type AntigravityHistory, type AntigravityPort, type AntigravitySetup } from "./port.js";
 import { antigravityReconciliationTag, inspectAntigravityInput } from "./submission.js";
 import type { AntigravityThreadRepository } from "./thread-repository.js";
 import type { AntigravityAgentToolService, AntigravityToolSource } from "./agent-tools.js";
@@ -203,43 +203,97 @@ export class AntigravityDriver implements ConversationBackendDriver {
     this.assertScope(input.scope);
     if (!input.binding || !input.opaqueBindingDetail) return { status: "unresolved", diagnostic: boundDisplayText("The native session identity is not yet known.") };
     const detail = this.validate({ ...input, binding: input.binding, opaqueBindingDetail: input.opaqueBindingDetail });
-    let history = await this.input.port.readHistory({ sessionId: detail.sessionId, cwd: detail.canonicalWorkspacePath }).then(requireHistory)
-      .catch(error => { throw antigravityReadError(error); });
+    const identity = { sessionId: detail.sessionId, cwd: detail.canonicalWorkspacePath };
     const scope = { binding: detail, key: this.input.correlationKey };
-    const findInput = () => history.native.steps.find(value => {
-      if (!value.user) return false;
-      const marker = inspectAntigravityInput(scope, value.user.text);
-      return marker.operationId === input.applicationOperationId && (!input.reconciliationToken ||
-        marker.reconciliation === antigravityReconciliationTag(scope, input.applicationOperationId, input.reconciliationToken));
-    });
-    const accepted = (): SubmissionReconciliation | undefined => {
-      const step = findInput();
-      if (!step || inspectAntigravityInput(scope, step.user!.text).delivery === "steer" && !antigravitySteerConsumed(history.native, step.index)) return undefined;
-      const projection = projectAntigravityHistory(history.native, scope);
-      return { status: "accepted", backendTurn: Object.values(projection.snapshot.turnsById).find(turn =>
-        turn.completionCorrelations?.includes(input.applicationOperationId)), completionIdentity: input.applicationOperationId };
+    const operationId = input.applicationOperationId;
+    const steer = input.steerTarget?.kind === "conversation";
+    const unresolved = { status: "unresolved" as const, diagnostic: boundDisplayText("Antigravity has not yet provided exact durable acceptance evidence. The message has not been resent.") };
+    const trackingLost = { status: "failed_unknown" as const, diagnostic: boundDisplayText("Antigravity can no longer confirm whether this steer was used. Review the conversation before sending it again.") };
+    const read = () => this.input.port.readHistory(identity).then(requireHistory);
+    const tag = input.reconciliationToken && antigravityReconciliationTag(scope, operationId, input.reconciliationToken);
+    const evidence = (history: AntigravityHistory): SubmissionReconciliation | undefined => {
+      for (const step of history.native.steps) {
+        if (!step.user) continue;
+        const marker = inspectAntigravityInput(scope, step.user.text);
+        if (marker.operationId !== operationId || tag && marker.reconciliation !== tag) continue;
+        if (marker.delivery === "steer" && !antigravitySteerConsumed(history.native, step.index))
+          return steer ? { status: "pending_materialization" } : undefined;
+        const projection = projectAntigravityHistory(history.native, scope);
+        return { status: "accepted", backendTurn: Object.values(projection.snapshot.turnsById).find(turn =>
+          turn.completionCorrelations?.includes(operationId)), completionIdentity: operationId };
+      }
     };
-    const observed = accepted(); if (observed) return observed;
+    // An ordinary submission can be proven directly from history, independently
+    // of host availability. For a steer, read the native cut *after* looking up
+    // the callback so a pre-settlement cut cannot be used as terminal evidence.
+    if (!steer) {
+      const observed = evidence(await read().catch(error => { throw antigravityReadError(error); }));
+      if (observed) return observed;
+    }
+    let retained: Awaited<ReturnType<AntigravityPort["attachExisting"]>> | undefined;
+    let receipt: AntigravityOutcome | undefined;
+    let operationMissing = false;
     try {
-      const retained = await this.input.port.attachExisting({ sessionId: detail.sessionId, cwd: detail.canonicalWorkspacePath });
-      if (retained) {
-        const receipt = await this.input.port.outcome({ handleId: retained.handleId, operationId: input.applicationOperationId });
-        if (receipt.status === "completed" && receipt.cancelledAtNativeRevision && (receipt.result as { stopReason?: string })?.stopReason === "cancelled") {
-          // A prompt callback alone can precede the native write or describe a
-          // different queued request. Require host drain proof, then reread the
-          // durable transcript; consumption always wins over cancellation.
-          history = await this.input.port.readHistory({ sessionId: detail.sessionId, cwd: detail.canonicalWorkspacePath }).then(requireHistory);
-          const consumed = accepted(); if (consumed) return consumed;
-          await this.input.port.acknowledgeOperation({ handleId: retained.handleId, operationId: input.applicationOperationId });
-          return { status: "not_accepted", retryable: false, diagnostic: boundDisplayText("Antigravity withdrew this input when the execution was cancelled.") };
-        }
-        if (receipt.status === "failed" && receipt.failure.delivery !== "sent_outcome_unknown") {
-          await this.input.port.acknowledgeOperation({ handleId: retained.handleId, operationId: input.applicationOperationId });
-          return { status: "not_accepted", retryable: receipt.failure.delivery === "not_sent" };
+      retained = await this.input.port.attachExisting(identity);
+      if (retained) receipt = await this.input.port.outcome({ handleId: retained.handleId, operationId });
+    } catch (error) { operationMissing = error instanceof AntigravityError && error.code === "antigravity_operation_unknown"; }
+    const cancelled = receipt?.status === "completed" && !!receipt.cancelledAtNativeRevision && (receipt.result as { stopReason?: string })?.stopReason === "cancelled";
+    const history = steer || cancelled ? await read().catch(() => undefined) : undefined;
+    const observed = history && evidence(history);
+    if (observed?.status === "accepted") return observed;
+    const acknowledge = async () => {
+      if (!retained) return;
+      await this.input.port.acknowledgeOperation({ handleId: retained.handleId, operationId });
+      for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId) handle.releaseOperationTracking(operationId);
+    };
+    try {
+      if (receipt?.status === "failed" && receipt.failure.delivery !== "sent_outcome_unknown") {
+        await acknowledge();
+        return { status: "not_accepted", retryable: receipt.failure.delivery === "not_sent" };
+      }
+      if (cancelled && history) {
+        await acknowledge();
+        return { status: "not_accepted", retryable: false, diagnostic: boundDisplayText("Antigravity withdrew this input when the execution was cancelled.") };
+      }
+      if (!steer) return unresolved;
+      // A pinned sidecar cannot read history through its successor. Explicit
+      // service replacement nevertheless proves that every old tracker ended.
+      if (this.input.port.serviceReplaced || history && (retained === null || operationMissing || retained?.closed && receipt && receipt.status !== "pending")) {
+        if (receipt) await acknowledge();
+        else for (const handle of this.handles) if (handle.binding.applicationThreadId === input.binding.applicationThreadId)
+          handle.releaseOperationTracking(operationId);
+        return trackingLost;
+      }
+      if (retained === null || retained?.closed || operationMissing) return unresolved;
+      // A reconciliation RPC can fail without disturbing the live observation
+      // channel. Let its next healthy read retry this exact operation.
+      if (!receipt || !history) {
+        for (const handle of this.handles) {
+          if (handle.binding.applicationThreadId !== input.binding.applicationThreadId || handle.detail.sessionId !== detail.sessionId ||
+            handle.detail.canonicalWorkspacePath !== detail.canonicalWorkspacePath) continue;
+          if (!retained || handle.attachment.handleId === retained.handleId && handle.attachment.generation === retained.generation)
+            handle.recheckSteerAfterHistoryRead(operationId);
         }
       }
-    } catch { /* Lost authority is uncertainty, never permission to resend. */ }
-    return { status: "unresolved", diagnostic: boundDisplayText("Antigravity has not yet provided exact durable acceptance evidence. The message has not been resent.") };
+      if (!retained || !receipt) return unresolved;
+      if (receipt.status === "pending") {
+        if (receipt.strandedAfterPermissionRejection)
+          return { status: "unresolved", diagnostic: boundDisplayText("Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.") };
+        return observed ?? { status: "dispatched" };
+      }
+      // A durable queued input can still materialize across a turn boundary.
+      if (observed) return observed;
+      // A failed or completed callback can precede a native commit. The
+      // tracker is exhausted only once the independent inventory is quiet.
+      // A cancellation without exact drain proof remains recoverable.
+      const ended = receipt.status === "failed" || (receipt.result as { stopReason?: string })?.stopReason !== "cancelled";
+      if (ended && history && projectAntigravityHistory(history.native, scope).quiescent) {
+        await acknowledge();
+        return trackingLost;
+      }
+      return { status: "dispatched" };
+    } catch { /* Keep the receipt recoverable if its terminal acknowledgement fails. */ }
+    return unresolved;
   }
   prepareArchive(input: PrepareConversationArchiveInput) { return prepareAntigravityArchive(this, input); }
   async releaseConversationResidency(input: ReleaseConversationResidencyInput) {

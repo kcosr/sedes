@@ -58,7 +58,7 @@ type SteerOperationRecordBase = {
   readonly taskContexts: MaterializedTaskContext[];
   readonly target: SteerTarget | null;
   readonly state:
-    "prepared" | "uncertain" | "pending_materialization" | "accepted" | "failed_unknown";
+    "prepared" | "uncertain" | "dispatched" | "pending_materialization" | "accepted" | "failed_unknown";
   readonly failureDiagnostic?: string;
   readonly createdAt: number;
 };
@@ -261,6 +261,7 @@ function parseSteer(
     row.operationKind !== "conversation_steer" ||
     (row.resultCode !== "prepared" &&
       row.resultCode !== "uncertain" &&
+      row.resultCode !== "dispatched" &&
       row.resultCode !== "pending_materialization" &&
       row.resultCode !== "failed_unknown" &&
       row.resultCode !== "accepted")
@@ -1779,15 +1780,17 @@ export class ConversationOperationRepository {
     })();
   }
 
-  markSteerPendingMaterialization(
+  /** Native staging remains proven even if a later observation can only confirm ownership. */
+  markSteerInFlight(
     scope: RequestScope,
     mutationId: string,
     now: number,
+    state: "dispatched" | "pending_materialization",
   ): SteerOperationRecord {
     return this.database.transaction(() => {
       const current = this.getSteer(scope, mutationId);
-      if (current.state === "pending_materialization") return current;
-      if (current.state !== "uncertain") {
+      if (current.state === state || current.state === "pending_materialization") return current;
+      if (current.state !== "uncertain" && current.state !== "dispatched") {
         throw new DomainError(
           "invalid_transition",
           "The steering operation cannot await materialization from its current state.",
@@ -1796,13 +1799,13 @@ export class ConversationOperationRepository {
       const changed = prepareCached(this.database,
           `
             UPDATE mutation_receipts
-            SET result_code = 'pending_materialization', replayable = 1
+            SET result_code = ?, replayable = 1
             WHERE tenant_id = ? AND principal_id = ? AND mutation_id = ?
               AND operation_kind = 'conversation_steer'
-              AND result_code = 'uncertain'
+              AND result_code IN ('uncertain', 'dispatched')
           `,
         )
-        .run(scope.tenantId, scope.principalId, mutationId);
+        .run(state, scope.tenantId, scope.principalId, mutationId);
       if (changed.changes !== 1) {
         throw new DomainError(
           "conflict",
@@ -1831,7 +1834,7 @@ export class ConversationOperationRepository {
     return this.database.transaction(() => {
       const current = this.getSteer(scope, mutationId);
       if (current.state === "uncertain") return current;
-      if (current.state !== "pending_materialization") {
+      if (current.state !== "dispatched" && current.state !== "pending_materialization") {
         throw new DomainError(
           "invalid_transition",
           "Only a pending steering operation can require materialization recovery.",
@@ -1842,7 +1845,7 @@ export class ConversationOperationRepository {
         SET result_code = 'uncertain', replayable = 0
         WHERE tenant_id = ? AND principal_id = ? AND mutation_id = ?
           AND operation_kind = 'conversation_steer'
-          AND result_code = 'pending_materialization'
+          AND result_code IN ('dispatched', 'pending_materialization')
       `).run(scope.tenantId, scope.principalId, mutationId);
       if (current.source === "draft") {
         prepareCached(this.database, `
@@ -1864,7 +1867,7 @@ export class ConversationOperationRepository {
       const current = this.getSteer(scope, mutationId);
       if (current.state === "failed_unknown") return current;
       if (current.target?.kind !== "conversation" ||
-          (current.state !== "pending_materialization" && current.state !== "uncertain") ||
+          (current.state !== "pending_materialization" && current.state !== "dispatched" && current.state !== "uncertain") ||
           diagnostic.length < 1 || diagnostic.length > 500) {
         throw new DomainError("invalid_transition", "This steering operation cannot close with an unknown outcome.");
       }
@@ -1874,7 +1877,7 @@ export class ConversationOperationRepository {
           result_json = json_set(result_json, '$.failureDiagnostic', ?)
         WHERE tenant_id = ? AND principal_id = ? AND mutation_id = ?
           AND operation_kind = 'conversation_steer'
-          AND result_code IN ('pending_materialization', 'uncertain')
+          AND result_code IN ('dispatched', 'pending_materialization', 'uncertain')
       `).run(diagnostic, scope.tenantId, scope.principalId, mutationId);
       if (current.source === "draft") {
         prepareCached(this.database, `
@@ -1904,7 +1907,7 @@ export class ConversationOperationRepository {
               result_json = json_remove(result_json, '$.failureDiagnostic')
             WHERE tenant_id = ? AND principal_id = ? AND mutation_id = ?
               AND operation_kind = 'conversation_steer'
-              AND result_code IN ('prepared', 'uncertain', 'pending_materialization', 'failed_unknown')
+              AND result_code IN ('prepared', 'uncertain', 'dispatched', 'pending_materialization', 'failed_unknown')
           `,
         )
         .run(scope.tenantId, scope.principalId, mutationId);
@@ -1978,7 +1981,7 @@ export class ConversationOperationRepository {
   ): void {
     this.database.transaction(() => {
       const current = this.getSteer(scope, mutationId);
-      if (current.state !== "pending_materialization") {
+      if (current.state !== "dispatched" && current.state !== "pending_materialization") {
         throw new DomainError(
           "invalid_transition",
           "Only a pending steering operation can be closed as not materialized.",
@@ -1989,7 +1992,7 @@ export class ConversationOperationRepository {
             DELETE FROM mutation_receipts
             WHERE tenant_id = ? AND principal_id = ? AND mutation_id = ?
               AND operation_kind = 'conversation_steer'
-              AND result_code = 'pending_materialization'
+              AND result_code IN ('dispatched', 'pending_materialization')
           `,
         )
         .run(scope.tenantId, scope.principalId, mutationId);
@@ -2070,7 +2073,7 @@ export class ConversationOperationRepository {
           FROM mutation_receipts
           WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
             AND operation_kind = 'conversation_steer'
-            AND result_code = 'pending_materialization'
+            AND result_code IN ('dispatched', 'pending_materialization')
           ORDER BY created_at, mutation_id
           LIMIT 1
         `,
@@ -2092,7 +2095,7 @@ export class ConversationOperationRepository {
           WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
             AND mutation_id = ?
             AND operation_kind = 'conversation_steer'
-            AND result_code IN ('uncertain', 'pending_materialization', 'failed_unknown')
+            AND result_code IN ('uncertain', 'dispatched', 'pending_materialization', 'failed_unknown')
           LIMIT 1
         `,
       )
@@ -2126,7 +2129,8 @@ export class ConversationOperationRepository {
    * A steering operation that blocks provider dispatch for the thread. For
    * `steer` dispatch, a queued Steer awaiting materialization does not block:
    * several may be unconfirmed at once, ordered by the durable queue. It still
-   * blocks ordinary Submit dispatch, which must never race ahead of it.
+   * blocks ordinary Submit dispatch, which must never race ahead of it. A
+   * dispatched write with only host ownership evidence blocks both kinds.
    */
   hasBlockingSteer(
     scope: RequestScope,
@@ -2140,7 +2144,7 @@ export class ConversationOperationRepository {
           WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
             AND operation_kind = 'conversation_steer'
             AND (
-              result_code IN ('prepared', 'uncertain')
+              result_code IN ('prepared', 'uncertain', 'dispatched')
               OR (
                 result_code = 'pending_materialization'
                 AND (
@@ -2179,7 +2183,7 @@ export class ConversationOperationRepository {
             FROM mutation_receipts
             WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
               AND operation_kind = 'conversation_steer'
-              AND result_code = 'pending_materialization'
+              AND result_code IN ('dispatched', 'pending_materialization')
               AND json_extract(result_json, '$.source') = 'draft'
             LIMIT 1
           `,
@@ -2198,7 +2202,7 @@ export class ConversationOperationRepository {
             FROM mutation_receipts
             WHERE tenant_id = ? AND principal_id = ?
               AND operation_kind = 'conversation_steer'
-              AND result_code = 'pending_materialization'
+              AND result_code IN ('dispatched', 'pending_materialization')
             ORDER BY created_at, mutation_id
           `,
         )

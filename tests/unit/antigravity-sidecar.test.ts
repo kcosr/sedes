@@ -16,7 +16,7 @@ import { AntigravityHostRegistry } from "../../src/server/backends/antigravity/h
 import { AntigravityRemotePort, inspectRetainedAntigravityOwner } from "../../src/server/backends/antigravity/sidecar/remote-port.js";
 import { registerAntigravityHost } from "../../src/server/backends/antigravity/sidecar/register-host.js";
 import { AntigravityAcpConnection } from "../../src/server/backends/antigravity/acp-connection.js";
-import { antigravityHistorySchema, antigravityRuntimeCapability } from "../../src/server/backends/antigravity/sidecar/wire.js";
+import { antigravityHistorySchema, antigravityOutcomeSchema, antigravityRuntimeCapability } from "../../src/server/backends/antigravity/sidecar/wire.js";
 import type { AntigravityHistory, AntigravityIdentity, AntigravityRuntimeConfiguration } from "../../src/server/backends/antigravity/port.js";
 
 const scope = { tenantId: "tenant", principalId: "principal" };
@@ -263,8 +263,10 @@ describe("Antigravity persistent sidecar", () => {
     await expect(port.readHistory({ sessionId: "native-session", cwd: f.cwd }))
       .rejects.toMatchObject({ code: "antigravity_history_revision_unproven" });
   });
-  it("requires executor evidence inventory in its versioned private history contract", () => {
-    expect(antigravityRuntimeCapability.majorVersion).toBe(7);
+  it("carries stranded pending receipts and requires native executor evidence in its versioned contract", () => {
+    expect(antigravityRuntimeCapability.majorVersion).toBe(8);
+    const stranded = { status: "pending", strandedAfterPermissionRejection: true };
+    expect(antigravityOutcomeSchema.parse(stranded)).toEqual(stranded);
     const history = { sessionId: "session", cwd: "/workspace", native: { steps: [], revision: "a".repeat(64) } };
     expect(antigravityHistorySchema.safeParse(history).success).toBe(false);
     expect(antigravityHistorySchema.safeParse({ ...history, native: { ...history.native, executions: [] } }).success).toBe(true);
@@ -399,8 +401,8 @@ describe("Antigravity persistent sidecar", () => {
     await expect(f.hosts.lookup(changed, connected.epoch)).resolves.toBe(host);
     expect(f.createHost).toHaveBeenCalledOnce();
   });
-  it("denies wrong scope and incompatible capability 5 before execution", async () => {
-    const f = await fixture(), connected = await attachment(f, "normal", 6);
+  it("denies wrong scope and the previous capability before execution", async () => {
+    const f = await fixture(), connected = await attachment(f, "normal", 7);
     await expect(f.hosts.ensure({ ...f.configuration, principalId: "wrong" }, connected.epoch)).rejects.toMatchObject({ code: "antigravity_configuration_scope_denied" });
     const { port } = proxy(f, () => connected.lease);
     await expect(port.create({ cwd: f.cwd, operationId: "create" })).rejects.toMatchObject({ code: "antigravity_remote_unsupported" });

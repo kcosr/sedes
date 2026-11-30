@@ -2757,7 +2757,7 @@ export class InventoryRepository {
          WHERE tenant_id = ? AND principal_id = ?
            AND thread_id IN (${placeholders})
            AND operation_kind <> 'conversation_native_archive'
-           AND result_code IN ('prepared', 'uncertain', 'pending_materialization')`,
+           AND result_code IN ('prepared', 'uncertain', 'dispatched', 'pending_materialization')`,
         "threadId",
       );
       add(

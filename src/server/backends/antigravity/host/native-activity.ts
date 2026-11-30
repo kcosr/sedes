@@ -4,8 +4,9 @@ import { antigravityExecutionEvidence, antigravityNativeTerminalOutcome } from "
 const activeStatuses = new Set([1, 2, 8, 9, 11]);
 const terminalStatuses = new Set([3, 4, 5, 6, 7, 12]);
 /** Inventory and terminal receipts are independent. No quiet-period idle guess. */
-export function antigravityNativeActivity(history: AntigravityNativeHistory): { readonly active: boolean; readonly unknown: boolean; readonly foregroundActive: boolean; readonly pendingContinuations: boolean; readonly agents: number; readonly commands: number; readonly other: number } {
-  let active = false, unknown = false, foregroundActive = false, pendingContinuations = false;
+export function antigravityNativeActivity(history: AntigravityNativeHistory): { readonly active: boolean; readonly unknown: boolean; readonly foregroundActive: boolean; readonly foregroundExecutionId?: string; readonly pendingContinuations: boolean; readonly agents: number; readonly commands: number; readonly other: number } {
+  let active = false, unknown = false, pendingContinuations = false;
+  const foregroundExecutions = new Set<string | undefined>();
   const agents = new Set<string>(), commands = new Set<string>(), other = new Set<string>();
   const commandTerminals = new Set(history.steps.flatMap(step => step.commandStatus && terminalStatuses.has(step.commandStatus.status) ? [step.commandStatus.commandId] : []));
   const { terminated, settledHeads, unstarted } = antigravityExecutionEvidence(history);
@@ -41,9 +42,12 @@ export function antigravityNativeActivity(history: AntigravityNativeHistory): { 
     return false;
   };
   const wakes = history.steps.flatMap(step => step.continuation
-    ? [{ sender: step.continuation.sender, index: step.index, settled: executionSettledAfter(step.index) }]
+    ? [{ sender: step.continuation.sender, index: step.index, executionId: step.executionId, settled: executionSettledAfter(step.index) }]
     : []);
-  if (wakes.some(wake => !wake.settled)) { pendingContinuations = true; foregroundActive = true; }
+  for (const wake of wakes) if (!wake.settled) {
+    pendingContinuations = true;
+    foregroundExecutions.add(wake.executionId);
+  }
   const awaitingContinuation = (sender: string, afterIndex: number, expectDelivery = true) => {
     const delivered = wakes.filter(wake => wake.sender === sender && wake.index > afterIndex);
     return delivered.length ? delivered.some(wake => !wake.settled) : expectDelivery;
@@ -51,7 +55,7 @@ export function antigravityNativeActivity(history: AntigravityNativeHistory): { 
   for (const step of history.steps) {
     if (activeStatuses.has(step.status)) active = true;
     else if (!terminalStatuses.has(step.status)) unknown = true;
-    if (step.response && activeStatuses.has(step.status)) foregroundActive = true;
+    if (step.response && activeStatuses.has(step.status)) foregroundExecutions.add(step.executionId);
     if (step.hasSubtrajectory && step.subtrajectoryState !== "terminal") {
       if (step.subtrajectoryState === "active") active = true; else unknown = true;
     }
@@ -87,6 +91,8 @@ export function antigravityNativeActivity(history: AntigravityNativeHistory): { 
       else if (step.tool) other.add(step.tool.id);
     }
   }
-  return { active: active || pendingContinuations, unknown, foregroundActive, pendingContinuations,
+  const foregroundExecutionId = foregroundExecutions.size === 1 ? foregroundExecutions.values().next().value : undefined;
+  return { active: active || pendingContinuations, unknown, foregroundActive: foregroundExecutions.size > 0,
+    ...(foregroundExecutionId && { foregroundExecutionId }), pendingContinuations,
     agents: agents.size, commands: commands.size, other: other.size };
 }

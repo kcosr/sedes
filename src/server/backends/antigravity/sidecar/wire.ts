@@ -82,7 +82,7 @@ export const antigravityHostCommandSchema = z.discriminatedUnion("action", [
 export type AntigravityHostCommand = z.infer<typeof antigravityHostCommandSchema>;
 export type AntigravityHostCommandInput = AntigravityHostCommand extends infer Command
   ? Command extends AntigravityHostCommand ? Omit<Command, "controllerEpoch" | "serviceIncarnation"> : never : never;
-const capability = { capabilityId: "antigravity_runtime", majorVersion: 7 } as const;
+const capability = { capabilityId: "antigravity_runtime", majorVersion: 8 } as const;
 export const antigravityExecuteOperation = { ...capability, operation: "runtime.execute", requestSchema: sidecarRuntimeBodySchema,
   responseSchema: sidecarRuntimeBodySchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
 } satisfies SidecarOperationDefinition<z.infer<typeof sidecarRuntimeBodySchema>, z.infer<typeof sidecarRuntimeBodySchema>>;
@@ -97,7 +97,7 @@ export function antigravityHostCommandLane(value: AntigravityHostCommand | Antig
 }
 export const antigravityFailureSchema = z.strictObject({ code: z.string().regex(/^antigravity_[a-z0-9_]{1,100}$/u), delivery: z.enum(["not_sent", "sent_outcome_unknown", "rejected"]) });
 export const antigravityOutcomeSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("pending") }), z.strictObject({ status: z.literal("completed"), result: z.unknown(), cancelledAtNativeRevision: z.string().regex(/^[a-f0-9]{64}$/u).optional() }),
+  z.strictObject({ status: z.literal("pending"), strandedAfterPermissionRejection: z.literal(true).optional() }), z.strictObject({ status: z.literal("completed"), result: z.unknown(), cancelledAtNativeRevision: z.string().regex(/^[a-f0-9]{64}$/u).optional() }),
   z.strictObject({ status: z.literal("failed"), failure: antigravityFailureSchema }),
 ]);
 export const antigravityHostResponseSchema = z.discriminatedUnion("status", [

@@ -116,7 +116,7 @@ lists the thread as blocking the upgrade, review the impact and confirm
 **Upgrade and restart** to install the fix.
 
 Remote instances require an execution sidecar advertising
-`antigravity_runtime` capability 7. Upgrade main and the sidecar together before
+`antigravity_runtime` capability 8. Upgrade main and the sidecar together before
 enabling this backend. There is no local fallback when a remote host is offline.
 Reconnect restores exact retained session authority; it does not replay an
 uncertain submission or silently create another session.
