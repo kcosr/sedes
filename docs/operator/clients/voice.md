@@ -349,7 +349,12 @@ finished turn's footer shows **Play response aloud**, a speaker after **Copy
 response**. It is absent while voice is Off or speech setup is incomplete, and
 in browser clients. Read-only and archived threads show it too.
 
-The footer captures the version displayed when you tap the speaker. Full uses the same reply as **Copy response**. For replies over 64 KiB of UTF-8, it sends the prefix through the last complete character that fits and announces the truncation. Summary plays the published plain text. The agent tool `client.replay_turn` still uses the server’s stored reply and its configured completion phases.
+The footer captures the version displayed when you tap the speaker. Both
+views use the same text as **Copy response** and apply the same speech-text
+cleanup when enabled. For full replies over 64 KiB of UTF-8, it sends the
+prefix through the last complete character that fits and announces the
+truncation. The agent tool `client.replay_turn` uses the server’s stored reply
+and its configured completion phases.
 
 A replay joins the voice queue behind current speech or recording, and starts at
 once when voice is idle. The card then shows **Speaking · Replay**. It plays in

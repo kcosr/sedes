@@ -11,9 +11,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import { useLayoutEffect } from "react";
+import { getHighlightQuestions, setHighlightQuestions } from "../app/settings.js";
 import { MarkdownContent } from "../components/conversation/MarkdownContent.js";
 import { rehypeAssistantQuestions } from "../components/conversation/assistant-questions.js";
-import type { ContextExcerptStagingTarget } from "./coordinator.js";
+import { TurnSummaryRow } from "../components/thread/TurnSummaryRow.js";
+import { ComposerDraftProvider, useComposerDraftCoordinator, type ContextExcerptStagingTarget } from "./coordinator.js";
 import {
   ConversationMessageSelectionSurface,
   conversationMessageSelectableTextProps,
@@ -26,38 +29,58 @@ afterEach(() => {
 });
 
 describe("ConversationMessageSelectionSurface", () => {
-  it("captures multiline summary text across a question and retires a pending note when the summary changes", async () => {
+  it("captures multiline summary text across a question and retires a pending note when the summary changes", async ({ onTestFinished }) => {
+    const highlightQuestions = getHighlightQuestions();
+    setHighlightQuestions(true);
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    onTestFinished(() => {
+      act(() => setHighlightQuestions(highlightQuestions));
+      vi.unstubAllGlobals();
+    });
+
     const target = stagingTarget();
-    const source = { kind: "turn_summary" as const, threadId: crypto.randomUUID(), turnId: "first-turn", summaryRevision: 1 };
-    const body = (revision: number) => (
-      <ConversationMessageSelectionSurface enabled source={{ ...source, summaryRevision: revision }}
-        selectionKind="plain_text" questionNotes selectionDebounceMilliseconds={0} stagingTarget={target}>
-        <span {...conversationMessageSelectableTextProps}>{"Before.\n\n"}<span data-assistant-question="1">
-          <span data-assistant-question-text="">Which region?</span>
-          <button data-assistant-question-note="" aria-label="Add note" />
-        </span>{"\nAfter."}</span>
-      </ConversationMessageSelectionSurface>
+    const source = { kind: "turn_summary", threadId: crypto.randomUUID(), turnId: "first-turn" } as const;
+    function StagingConsumer() {
+      const coordinator = useComposerDraftCoordinator();
+      useLayoutEffect(() => coordinator?.registerConsumer({
+        ...target,
+        stageTaskReference: () => ({ ok: true }),
+      }), [coordinator]);
+      return null;
+    }
+    const body = (revision: number, ending: string) => (
+      <ComposerDraftProvider threadId={source.threadId}>
+        <StagingConsumer />
+        <TurnSummaryRow
+          threadId={source.threadId}
+          turnId={source.turnId}
+          revision={revision}
+          text={`# Deployment\n\n**Before.**\n\nWhich region?\n\n${ending}`}
+        />
+      </ComposerDraftProvider>
     );
-    const { rerender } = render(body(1));
+    const { rerender } = render(body(1, "After."));
     const question = screen.getByText("Which region?");
     fireEvent.click(question);
     const editor = await screen.findByRole("toolbar");
     expect(within(editor).getByRole("blockquote").textContent).toBe("Which region?");
     fireEvent.change(within(editor).getByRole("textbox"), { target: { value: "Stale note" } });
-    rerender(body(2));
+    rerender(body(2, "After the update."));
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(target.stage).not.toHaveBeenCalled();
 
-    const text = document.querySelector("[data-conversation-message-text]")!;
-    const range = document.createRange();
-    range.selectNodeContents(text);
-    document.getSelection()!.removeAllRanges();
-    document.getSelection()!.addRange(range);
+    selectAcross(screen.getByText("Before.").firstChild!, screen.getByText("After the update.").firstChild!);
     fireEvent(document, new Event("selectionchange"));
     fireEvent.click(await screen.findByRole("button", { name: "Add" }));
     expect(target.stage).toHaveBeenCalledWith(expect.objectContaining({
-      excerpt: "Before.\n\nWhich region?\nAfter.",
+      excerpt: "Before.\nWhich region?\nAfter the update.",
       source: { ...source, summaryRevision: 2 },
+      locator: {
+        kind: "text_quote",
+        headingTrail: ["Deployment"],
+        sourceStartLine: 3,
+        sourceEndLine: 7,
+      },
     }));
   });
 
