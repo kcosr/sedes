@@ -2687,6 +2687,7 @@ describe("QueuedInputDispatcher", () => {
             replacement.reconciliationByOperation.set(id, { status: "dispatched" });
             await restarted.onSteerStatusChanged(fixture.scope, threadId, id);
             expect(repository.get(fixture.scope, threadId, "original")).toMatchObject({ state: "dispatching", diagnostic: null });
+            expect(events.at(-1)?.event.items).toMatchObject([{ id: "original", state: "dispatching", deliveryMode: "steer" }]);
           }
           expect(await restarted.observeAuthoritativeSubmission(fixture.scope, threadId, id)).toBe(true);
           expect(await restarted.observeAuthoritativeSubmission(fixture.scope, threadId, id)).toBe(false);
@@ -2794,6 +2795,49 @@ describe("QueuedInputDispatcher", () => {
         expect(gateway.submitted.map(({ applicationOperationId }) => applicationOperationId))
           .toEqual(["operation-send"]);
         expect(gateway.steered).toHaveLength(2);
+      } finally {
+        await dispatcher.close();
+        fixture.database.close();
+      }
+    });
+
+    it("keeps an unstaged Steer dispatching during Stop until withdrawal is proven", async () => {
+      const fixture = createFixture();
+      const repository = new QueuedInputRepository(fixture.database);
+      const operations = new ConversationOperationRepository(fixture.database);
+      const gateway = new FakeGateway();
+      gateway.authoritativelySettled = false;
+      gateway.steerTargetKind = "conversation";
+      const operationId = "operation-stopping";
+      gateway.steerBehaviors.push({ status: "dispatched", reconciliationToken: operationId, completionCorrelation: operationId });
+      const { dispatcher, events } = createDispatcher(repository, gateway, { now: { value: 900 } });
+      const [threadId] = fixture.threadIds;
+      try {
+        await dispatcher.recover(fixture.scope);
+        await enqueueComposerSteer(dispatcher, fixture, threadId, "stopping", 810, { kind: "conversation" });
+        await vi.waitFor(() => expect(operations.getSteer(fixture.scope, operationId).state).toBe("dispatched"));
+        const ownedRevision = revision(fixture, threadId);
+        const ownedEventCount = events.length;
+
+        // The host has the exact cancelled callback, while native output is still draining.
+        gateway.reconciliationByOperation.set(operationId, { status: "dispatched" });
+        await dispatcher.onSteerStatusChanged(fixture.scope, threadId, operationId);
+        expect(repository.get(fixture.scope, threadId, "stopping")).toMatchObject({ state: "dispatching", diagnostic: null });
+        expect(revision(fixture, threadId)).toBe(ownedRevision);
+        expect(events).toHaveLength(ownedEventCount);
+
+        gateway.authoritativelySettled = true;
+        gateway.reconciliationByOperation.set(operationId, notSent);
+        await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+        await dispatcher.onSteerStatusChanged(fixture.scope, threadId, operationId);
+        expect(operations.findSteer(fixture.scope, operationId)).toBeUndefined();
+        expect(repository.get(fixture.scope, threadId, "stopping")).toMatchObject({ state: "failed", failureReason: "not_sent" });
+        expect(events.slice(ownedEventCount).map(({ event }) => event.items)).toMatchObject([
+          [{ id: "stopping", state: "failed", failureReason: "not_sent" }],
+        ]);
+        expect(gateway.reconciled.map(input => input.applicationOperationId)).toEqual([operationId, operationId]);
+        expect(gateway.steered.map(input => input.applicationOperationId)).toEqual([operationId]);
+        expect(gateway.submitted).toEqual([]);
       } finally {
         await dispatcher.close();
         fixture.database.close();

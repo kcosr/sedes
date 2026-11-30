@@ -256,11 +256,6 @@ export class AntigravityDriver implements ConversationBackendDriver {
         return { status: "not_accepted", retryable: false, diagnostic: boundDisplayText("Antigravity withdrew this input when the execution was cancelled.") };
       }
       if (!steer) return unresolved;
-      if (retained && !retained.closed && receipt?.status === "pending") {
-        if (receipt.strandedAfterPermissionRejection)
-          return { status: "unresolved", diagnostic: boundDisplayText("Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.") };
-        return observed ?? { status: "dispatched" };
-      }
       // A pinned sidecar cannot read history through its successor. Explicit
       // service replacement nevertheless proves that every old tracker ended.
       if (this.input.port.serviceReplaced || history && (retained === null || operationMissing || retained?.closed && receipt && receipt.status !== "pending")) {
@@ -269,18 +264,26 @@ export class AntigravityDriver implements ConversationBackendDriver {
           handle.releaseOperationTracking(operationId);
         return trackingLost;
       }
-      if (history && retained && !retained.closed && receipt && receipt.status !== "pending") {
-        // A durable queued input can still materialize across a turn boundary.
-        if (observed) return observed;
-        // A failed or completed callback can precede a native commit. The
-        // tracker is exhausted only once the independent inventory is quiet.
-        // A cancellation without exact drain proof remains recoverable.
-        const ended = receipt.status === "failed" || (receipt.result as { stopReason?: string })?.stopReason !== "cancelled";
-        if (ended && projectAntigravityHistory(history.native, scope).quiescent) {
-          await acknowledge();
-          return trackingLost;
-        }
+      if (!retained || retained.closed || !receipt) return unresolved;
+      if (receipt.status === "pending") {
+        if (receipt.strandedAfterPermissionRejection)
+          return { status: "unresolved", diagnostic: boundDisplayText("Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.") };
+        return observed ?? { status: "dispatched" };
       }
+      // A durable queued input can still materialize across a turn boundary.
+      if (observed) return observed;
+      // A failed or completed callback can precede a native commit. The
+      // tracker is exhausted only once the independent inventory is quiet.
+      // A cancellation without exact drain proof remains recoverable.
+      const ended = receipt.status === "failed" || (receipt.result as { stopReason?: string })?.stopReason !== "cancelled";
+      if (ended && history && projectAntigravityHistory(history.native, scope).quiescent) {
+        await acknowledge();
+        return trackingLost;
+      }
+      if (!history) {
+        for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId) handle.recheckSteerAfterHistoryRead(operationId);
+      }
+      return { status: "dispatched" };
     } catch { /* Keep the receipt recoverable if its terminal acknowledgement fails. */ }
     return unresolved;
   }

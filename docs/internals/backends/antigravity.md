@@ -283,11 +283,12 @@ Conversation-scoped steering uses concurrent ACP prompt requests. A native user
 row can be staged without consumption. Sedes requires native execution/start
 evidence before publishing it, and carries each signed operation correlation
 when several consumed inputs share one response. After writing the prompt, Sedes
-checks history once. While the host owns the exact pending callback, the queue
-tracks the Steer as `dispatched`. A signed, staged user row advances it to
+checks history once. The queue tracks the Steer as `dispatched` while its host
+owns the pending callback or retains its outcome awaiting native proof. A signed, staged user row advances it to
 `pending_materialization` and allows the next Steer through. A consumed row
 confirms delivery. The handle observes changes in history, receipts and host
-authority and wakes reconciliation for the affected operation. Elapsed time
+authority and wakes reconciliation for the affected operation. Reattaching to
+the retained host also rechecks tracked operations. Elapsed time
 alone never changes delivery state or triggers a resend.
 Stop fences new admission and
 drains its captured prompt set with repeated native cancellation until native
