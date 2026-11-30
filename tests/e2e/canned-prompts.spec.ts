@@ -333,7 +333,7 @@ test("saved prompts flow from principal settings through desktop and mobile deli
   await expect(promptTab).toHaveClass(/composer-prompt-toolbar/u);
   await expect(promptTab).toHaveText("");
   await expect(promptTab.locator("svg")).toHaveCount(1);
-  await expect(page.locator(".composer-prompt-rail")).toHaveCount(0);
+  await expect(page.locator(".composer-prompt-rail").getByRole("button", { name: "Composer options", exact: true })).toBeVisible();
   expect(
     await promptTab.evaluate((element) =>
       element.nextElementSibling?.getAttribute("aria-label"),

@@ -241,7 +241,6 @@ export const ThreadHeader = memo(function ThreadHeader({
   };
   const [actionsOpen, setActionsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelSearchFirst, setModelSearchFirst] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [forceResetOpen, setForceResetOpen] = useState(false);
   const [parkImpact, setParkImpact] = useState<ThreadArchiveImpact>();
@@ -750,11 +749,8 @@ export const ThreadHeader = memo(function ThreadHeader({
                         store={store}
                         snapshot={snapshot}
                         disabled={disabled}
-                        onChooseModel={(viaKeyboard) =>
-                          closeActionsBefore(() => {
-                            setModelSearchFirst(viaKeyboard);
-                            setModelPickerOpen(true);
-                          })
+                        onChooseModel={() =>
+                          closeActionsBefore(() => setModelPickerOpen(true))
                         }
                       />
                       <DropdownMenuSeparator />
@@ -1150,7 +1146,6 @@ export const ThreadHeader = memo(function ThreadHeader({
         snapshot={snapshot}
         disabled={disabled}
         open={active && modelPickerOpen}
-        searchFirst={modelSearchFirst}
         onOpenChange={setModelPickerOpen}
         returnFocusRef={actionsTrigger}
       />

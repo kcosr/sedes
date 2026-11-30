@@ -8183,6 +8183,7 @@ tr.diff-hunk td {
   width: 100%;
   height: var(--composer-prompt-tab-height);
   justify-content: flex-end;
+  gap: 4px;
   margin-bottom: -1px;
   padding-right: 12px;
 }
@@ -8214,6 +8215,17 @@ tr.diff-hunk td {
   border-radius: var(--radius-ctl) var(--radius-ctl) 0 0;
   background: var(--secondary);
   touch-action: none;
+}
+
+.composer-options-tab {
+  width: var(--control-lg);
+  min-width: 0;
+  padding-inline: 0;
+  touch-action: manipulation;
+}
+
+.composer-options-tab[aria-expanded="true"] {
+  color: var(--foreground);
 }
 
 .composer-prompt-toolbar {
@@ -8731,6 +8743,71 @@ tr.diff-hunk td {
   box-shadow: var(--elevation-2);
 }
 
+.composer-options-row:not([hidden]) {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-inline: 8px;
+  border-bottom: 1px solid var(--border);
+  container: composer-options / inline-size;
+}
+
+.composer-options-actions,
+.composer-options-settings {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-options-actions {
+  flex: 0 0 auto;
+}
+
+.composer-options-settings {
+  justify-content: flex-end;
+}
+
+.composer-options-row :is(.composer-reply-view, .composer-delivery-mode) {
+  display: inline-flex;
+  min-height: var(--control-md);
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.composer-options-row :is(.composer-reply-view, .composer-delivery-mode):is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.composer-options-row :is(.composer-reply-view, .composer-delivery-mode):disabled {
+  opacity: 0.5;
+}
+
+.composer-options-settings svg {
+  flex: none;
+}
+
+.composer-reply-view-icon {
+  margin-inline-end: 2px;
+}
+
+/* At narrow panel widths Reply view remains available in Thread actions. */
+@container composer-options (max-width: 15rem) {
+  .composer-reply-view:not(:focus):not([data-state="open"]) {
+    display: none;
+  }
+}
+
 .composer-footer {
   display: flex;
   min-height: 52px;
@@ -8746,9 +8823,9 @@ tr.diff-hunk td {
 }
 
 /* Roomier composer actions and setting selectors. */
-.composer-footer :is(.skill-button, .attachment-button, .stash-button,
-  .context-usage-meter, .composer-prompt-toolbar, .codex-goal-indicator,
-  .codex-fast-mode-toggle) {
+.composer-options-actions :is(.skill-button, .codex-goal-indicator),
+.composer-footer :is(.attachment-button, .stash-button,
+  .context-usage-meter, .composer-prompt-toolbar, .codex-fast-mode-toggle) {
   width: var(--control-lg);
   min-width: var(--control-lg);
   height: var(--control-lg);
@@ -8759,8 +8836,9 @@ tr.diff-hunk td {
   height: 40px;
 }
 
-.composer-footer :is(.skill-button, .attachment-button, .stash-button,
-  .composer-prompt-toolbar, .codex-goal-indicator, .codex-fast-mode-toggle) svg {
+.composer-options-actions :is(.skill-button, .codex-goal-indicator) svg,
+.composer-footer :is(.attachment-button, .stash-button,
+  .composer-prompt-toolbar, .codex-fast-mode-toggle) svg {
   width: 18px;
   height: 18px;
 }
@@ -8813,7 +8891,7 @@ tr.diff-hunk td {
 }
 
 .composer-footer[data-reasoning-measuring]
-  [data-setting-id="thinking_level"] > button {
+  :is([data-setting-id="model"], [data-setting-id="thinking_level"]) > button {
   flex-shrink: 0;
   max-width: none;
 }
@@ -8827,6 +8905,49 @@ tr.diff-hunk td {
 
 .send-group > .send-button:last-child {
   margin-left: 7px;
+}
+
+@media (max-width: 819px), (pointer: coarse) {
+  .composer-footer {
+    gap: 3px;
+    padding-inline: 5px;
+  }
+
+  .composer-footer .send-group {
+    gap: 2px;
+  }
+
+  .composer-footer .send-group > .send-button:last-child {
+    margin-left: 0;
+  }
+
+  .composer-footer :is(.attachment-button, .context-usage-meter,
+    .composer-prompt-toolbar, .codex-fast-mode-toggle) {
+    width: var(--control-md);
+    min-width: var(--control-md);
+    height: var(--control-md);
+  }
+
+  .composer-footer .thread-setting-pill > :is(button, [role="combobox"]) {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+}
+
+@media (max-width: 819px) {
+  .composer-footer:not([data-reasoning-measuring]) .composer-tools:not(:has(
+    [data-setting-id="thinking_level"] > button:is(:focus, [data-state="open"])
+  )) {
+    flex-wrap: nowrap;
+  }
+
+  .composer-footer:not([data-reasoning-measuring]) [data-setting-id="model"] > button {
+    flex-shrink: 1;
+  }
+
+  .composer-footer [data-setting-id="thinking_level"] > button {
+    flex-shrink: 0;
+  }
 }
 
 .pending-input-strip {
@@ -10768,9 +10889,8 @@ tr.diff-hunk td {
     height: 18px;
   }
 
-  /* Keep the existing reasoning shortcut on mobile; other settings remain
-     reachable through the thread actions menu. */
-  .desktop-config > :not([data-setting-id="thinking_level"]) {
+  /* Other settings remain accessible through Thread actions on narrow screens. */
+  .desktop-config > :not([data-setting-id="model"], [data-setting-id="thinking_level"]) {
     display: none;
   }
 

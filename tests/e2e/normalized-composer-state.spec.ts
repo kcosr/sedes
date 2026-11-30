@@ -23,6 +23,7 @@ function escapeRegExp(value: string): string {
 }
 
 test("composer reasoning yields to active-turn controls and returns when space is available", async ({ page }, testInfo) => {
+  await page.emulateMedia({ colorScheme: "dark" });
   await openSedesWorkspace(page);
   await page.getByTestId("desktop-sidebar").getByTestId("new-thread-trigger").click();
   await selectCustomNewThreadTarget(page, "Codex TCP external · Codex TCP");
@@ -34,8 +35,14 @@ test("composer reasoning yields to active-turn controls and returns when space i
   await created;
   await page.setViewportSize({ width: 360, height: 844 });
   const footer = page.getByTestId("composer").locator(".composer-footer");
+  const model = footer.getByRole("combobox", { name: "Model", exact: true });
   const reasoning = footer.locator('[data-setting-id="thinking_level"] [role="combobox"]');
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(reasoning).toBeVisible();
+  for (const control of [model, reasoning]) {
+    await expect(control).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    await expect(control.locator("svg")).toHaveCSS("opacity", "0.5");
+  }
   const value = await reasoning.innerText();
   expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
   try {
@@ -44,6 +51,9 @@ test("composer reasoning yields to active-turn controls and returns when space i
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await expect(reasoning).toBeHidden();
     await expect(footer).toHaveAttribute("data-reasoning-collapsed", "");
+    const attach = footer.getByRole("button", { name: "Attach files", exact: true });
+    const [modelBox, attachBox] = await Promise.all([model.boundingBox(), attach.boundingBox()]);
+    expect(Math.abs(modelBox!.y + modelBox!.height / 2 - attachBox!.y - attachBox!.height / 2)).toBeLessThan(1);
     await expectNoPageOverflow(page);
     await capture(page, testInfo, "reasoning-hidden-active-turn.png");
 
@@ -350,7 +360,16 @@ test.describe.serial("normalized composer state", () => {
     const composerSettings = page.getByTestId("thread-configuration");
     const reasoning = composerSettings.locator('[data-setting-id="thinking_level"] [role="combobox"]');
     await expect(reasoning).toBeVisible();
-    await expect(composerSettings.locator('[data-setting-id="model"]')).toBeHidden();
+    const model = composerSettings.getByRole("combobox", { name: "Model", exact: true });
+    await model.click();
+    const modelSheet = page.getByRole("dialog", { name: "Choose model", exact: true });
+    const modelSearch = modelSheet.getByRole("combobox", { name: "Search models", exact: true });
+    await expect(modelSheet).toBeFocused();
+    await expect(modelSearch).not.toBeFocused();
+    await modelSearch.click();
+    await expect(modelSearch).toBeFocused();
+    await modelSheet.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(model).toBeFocused();
     await reasoning.click();
     await page.getByRole("option", { name: "High", exact: true }).click();
     await expect(reasoning).toHaveText("High");

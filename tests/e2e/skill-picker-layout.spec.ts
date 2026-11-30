@@ -1,9 +1,10 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { capture, createDraftThread, openSedesWorkspace } from "./helpers";
+import { capture, createDraftThread, openComposerOptions, openSedesWorkspace } from "./helpers";
 
 async function expectNearFullComposerWidth(page: Page): Promise<void> {
   const composer = page.getByTestId("composer");
+  await openComposerOptions(page);
   await page.getByRole("button", { name: "Choose skill" }).click();
   const picker = page.getByRole("dialog", { name: "Choose a skill" });
   await expect(picker).toBeVisible();
@@ -28,6 +29,8 @@ test("skill picker nearly spans the composer on desktop and mobile", async ({
   await page.setViewportSize({ width: 1280, height: 800 });
   await openSedesWorkspace(page);
   const threadPath = await createDraftThread(page);
+  const options = page.getByRole("button", { name: "Composer options", exact: true });
+  await expect(options).toHaveAttribute("aria-expanded", "false");
 
   await expectNearFullComposerWidth(page);
   await capture(page, testInfo, "skill-picker-wide-desktop.png");
@@ -45,6 +48,7 @@ test("skill picker nearly spans the composer on desktop and mobile", async ({
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(threadPath);
+  await expect(options).toHaveAttribute("aria-expanded", "true");
   await expectNearFullComposerWidth(page);
   await capture(page, testInfo, "skill-picker-wide-mobile.png");
   await page.keyboard.press("Escape");
@@ -54,4 +58,9 @@ test("skill picker nearly spans the composer on desktop and mobile", async ({
   await page.getByText("This thread is ready", { exact: true }).click();
   await expect(references).toBeHidden();
   await expect(page.getByTestId("composer").getByRole("textbox")).not.toBeFocused();
+  await page.reload();
+  await expect(options).toHaveAttribute("aria-expanded", "true");
+  await options.click();
+  await page.reload();
+  await expect(options).toHaveAttribute("aria-expanded", "false");
 });

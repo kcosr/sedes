@@ -426,8 +426,8 @@ in the attachment picker.
 
 ### Use a skill
 
-Choose **Choose skill**, or type `/skill` by itself, to search skills available
-for the current project and backend. One selected skill follows the draft
+Open **Composer options** and choose **Choose skill**, or type `/skill` by
+itself, to search skills for the current project and backend. The selected skill follows the draft
 through stash, queue, retry, first send, or Steer. A skill may be sent without
 additional text.
 
@@ -468,6 +468,16 @@ and choose **Add to message** or **Add note**. See
 
 ## Send, Steer, Queue, and Stop
 
+**Composer options** is the chevron beside **Prompts**. It opens a row with
+Skills, Codex Goal when available, Reply view, and the idle Steer/Queue
+preference. The row starts collapsed.
+The client remembers your choice. At narrow panel widths, **Thread actions**
+and the sidebar thread menu still offer **Reply view**.
+
+The main rail gives Model and Reasoning space alongside the send controls.
+On touch layouts, the Model sheet opens for browsing. Tap **Search models**
+to bring up the keyboard.
+
 The composer action changes with thread state and provider capability.
 
 | Action | What it means |
@@ -499,7 +509,10 @@ Queue without overwriting the thread’s saved preference.
 While a turn is active, the split submit button shows merge arrows for Steer
 or stacked layers for Queue. The main button submits with the remembered mode.
 The chevron opens **Steer** and **Queue**: choosing either changes and remembers
-the mode on the server for this thread without submitting the draft. The selector is available while idle, and your other clients, incoming thread notifications and ordinary agent sends use the same preference. Tap the main button to submit. The adjacent Stop button interrupts the active turn.
+the mode on the server for this thread without submitting the draft. Open
+**Composer options** to set the preference while idle. Other clients,
+incoming thread notifications, and ordinary agent sends use the same preference.
+Tap the main button to submit. The adjacent Stop button interrupts the active turn.
 
 Sedes checks the current server state when it admits an action. If a turn
 finishes between clicking and admission, an ordinary delivery intent becomes
@@ -766,11 +779,15 @@ eligible only after confirmed provider history replaces it.
 
 After choosing a recipient in Notifications, use **Notify** in an ended turn’s footer to send that turn, including one from history. You can send it with automatic notifications off or silenced. The recipient’s own turns are excluded. The recipient can publish a summary, keep the original wording, or do other work.
 
-In the thread header or the sidebar menu, open **Reply view** and choose **Use default**, **Full**, or **Summary when available**. **Use default** follows your account setting in Quick settings and Notifications. The choice is saved per thread across clients. Ordinary new threads and forks start with **Use default**. **New with same settings** copies the source thread’s choice, including **Use default** when it follows the account setting.
+Open **Reply view** in **Composer options**, **Thread actions**, or the sidebar
+thread menu. Choose **Use default**, **Full**, or **Summary**. **Use default**
+follows your account setting in Quick settings and Notifications. The choice
+is saved per thread across clients. Ordinary new threads and forks start with
+**Use default**. **New with same settings** copies the source thread’s choice.
 
-Automatic summaries switch the displayed reply when the thread uses **Summary when available**. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. On mobile, the selection actions open after a one-second pause so you have time to adjust the handles. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
+Automatic summaries switch the displayed reply when the thread uses **Summary**. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. On mobile, the selection actions open after a one-second pause so you have time to adjust the handles. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
 
-When you open a thread in **Summary when available**, turns without a saved summary show their original reply immediately. A turn with a saved summary reserves its place until the current revision is confirmed. If reconnecting stalls, the original becomes readable. While the summary text loads, **Show full reply** lets you switch back immediately.
+In **Summary** view, turns without a saved summary show their original reply immediately. A turn with a saved summary reserves its place until the current revision is confirmed. If reconnecting stalls, the original becomes readable. While the summary text loads, **Show full reply** lets you switch back immediately.
 
 ## Bookmark important turns
 

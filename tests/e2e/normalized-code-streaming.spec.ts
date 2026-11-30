@@ -9,6 +9,7 @@ import {
   capture,
   createDraftThread,
   fillAndPersistDraft,
+  openComposerOptions,
   openSedesWorkspace,
   openSettingsPage,
   returnFromSettings,
@@ -319,13 +320,21 @@ test.describe("turn summary text", () => {
     const inherited = header.getByRole("menuitemradio", { name: /^Use default\b/u });
     await expect(inherited).toBeChecked();
     await expect(inherited).toContainText("Currently Full");
-    const summaryOption = header.getByRole("menuitemradio", { name: "Summary when available", exact: true });
+    const summaryOption = header.getByRole("menuitemradio", { name: "Summary", exact: true });
     await summaryOption.tap();
     await expect(summaryOption).toBeChecked();
     await capture(page, testInfo, "reply-view-preference-mobile.png");
     await header.getByRole("button", { name: "Close", exact: true }).tap();
     await expect(header).toBeHidden();
     await expect(summary).toHaveText(summaryText);
+    await openComposerOptions(page);
+    const replyView = page.getByTestId("composer").getByRole("button", { name: "Reply view", exact: true });
+    await expect(replyView).toHaveAccessibleDescription("Summary");
+    await replyView.tap();
+    const replyMenu = page.getByRole("menu", { name: "Reply view", exact: true });
+    await expect(replyMenu).toHaveAttribute("data-side", "top");
+    await expect(replyMenu.getByRole("menuitemradio", { name: "Summary", exact: true })).toBeChecked();
+    await page.keyboard.press("Escape");
 
     await page.reload();
     await expect(summary).toHaveText(summaryText);
@@ -335,7 +344,7 @@ test.describe("turn summary text", () => {
     await row.dispatchEvent("pointerdown", { pointerType: "touch", button: 0, clientX: 8, clientY: 8 });
     const sidebar = page.getByTestId("thread-actions-sheet");
     await sidebar.getByRole("menuitem", { name: "Reply view", exact: true }).tap();
-    await expect(sidebar.getByRole("menuitemradio", { name: "Summary when available", exact: true })).toBeChecked();
+    await expect(sidebar.getByRole("menuitemradio", { name: "Summary", exact: true })).toBeChecked();
     const reset = sidebar.getByRole("menuitemradio", { name: /^Use default\b/u });
     await reset.tap();
     await expect(reset).toBeChecked();

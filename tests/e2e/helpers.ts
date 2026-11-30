@@ -240,8 +240,16 @@ export async function expectNoPageOverflow(page: Page): Promise<void> {
   expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth);
 }
 
+export async function openComposerOptions(page: Page): Promise<void> {
+  const tab = page.getByRole("button", { name: "Composer options", exact: true });
+  if (await tab.getAttribute("aria-expanded") === "false") await tab.click();
+  await expect(tab).toHaveAttribute("aria-expanded", "true");
+}
+
 export async function selectDeliveryMode(page: Page, mode: "Steer" | "Queue"): Promise<void> {
-  await page.getByRole("button", { name: "Delivery mode", exact: true }).click();
+  const delivery = page.getByRole("button", { name: "Delivery mode", exact: true });
+  if (!(await delivery.isVisible())) await openComposerOptions(page);
+  await delivery.click();
   await page.getByRole("menuitemradio", { name: mode, exact: true }).click();
 }
 

@@ -131,6 +131,7 @@ function renderGoal(
       snapshot={value}
       disabled={disabled}
       mobile={mobile}
+      slot="options"
     />,
   );
 }

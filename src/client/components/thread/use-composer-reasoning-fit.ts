@@ -40,7 +40,12 @@ export function useComposerReasoningFit() {
       footer.setAttribute("data-reasoning-measuring", "");
       let overflow: boolean;
       try {
-        overflow = tools.scrollWidth > tools.clientWidth + 1;
+        const modelValue = tools.querySelector<HTMLElement>('[data-slot="model-picker-value"]');
+        // A clipped model label can fit inside its button without increasing
+        // the rail's scroll width. Give it the room Reasoning would take.
+        overflow = tools.scrollWidth > tools.clientWidth + 1 || Boolean(
+          modelValue && modelValue.scrollWidth > modelValue.clientWidth + 1,
+        );
       } finally {
         footer.removeAttribute("data-reasoning-measuring");
       }

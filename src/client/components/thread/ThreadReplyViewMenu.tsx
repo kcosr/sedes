@@ -1,31 +1,38 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { AlignLeft } from "lucide-react";
+import { ChevronDown, MessageSquareText } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@client/components/ui/dropdown-menu";
 import {
   initialThreadReplyViewPreference,
   type ThreadReplyViewPreference,
 } from "../../../shared/protocol/conversation.js";
 import { ApiError } from "../../api/ApiClient.js";
 import type { ApplicationClientStore } from "../../stores/ApplicationClientStore.js";
-import type { MenuParts } from "./menu-parts.js";
+import { dropdownMenuParts, type MenuParts } from "./menu-parts.js";
 import { useTurnPresentationSettings } from "./turn-presentation-settings.js";
+
+type ReplyView = ThreadReplyViewPreference["view"];
 
 const labels = {
   default: "Use default",
   full: "Full",
-  summary: "Summary when available",
-} satisfies Record<ThreadReplyViewPreference["view"], string>;
+  summary: "Summary",
+} satisfies Record<ReplyView, string>;
 
-export function ThreadReplyViewMenu({ menu, threadId, preference = initialThreadReplyViewPreference, store, refreshOnMount = false }: {
-  menu: MenuParts;
+interface ReplyViewProps {
   threadId: string;
   preference?: ThreadReplyViewPreference;
   store: Pick<ApplicationClientStore, "api">;
-  /** A separately paged sidebar row may be outside the live inventory. */
-  refreshOnMount?: boolean;
-}) {
-  const { Sub, SubTrigger, SubContent, Item, ItemDescription, RadioGroup, RadioItem, Empty } = menu;
-  const descriptionId = useId();
-  const accountView = useTurnPresentationSettings()?.defaultReplyView;
+}
+
+function useReplyViewPreference({
+  threadId,
+  preference = initialThreadReplyViewPreference,
+  store,
+}: ReplyViewProps, refreshOnMount = false) {
   const [saved, setSaved] = useState<ThreadReplyViewPreference>();
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState<string>();
@@ -48,7 +55,7 @@ export function ThreadReplyViewMenu({ menu, threadId, preference = initialThread
     return () => controller.abort();
   }, [loadAttempt, refreshOnMount, remember, store.api, threadId]);
 
-  async function save(view: ThreadReplyViewPreference["view"]) {
+  async function save(view: ReplyView) {
     if (view === current.view || pending) return;
     setPending(true);
     setError(undefined);
@@ -65,9 +72,47 @@ export function ThreadReplyViewMenu({ menu, threadId, preference = initialThread
     }
   }
 
+  const retry = () => {
+    setLoadError(undefined);
+    setLoadAttempt(attempt => attempt + 1);
+  };
+  return { current, needsRead, loadError, pending, error, save, retry };
+}
+
+function ReplyViewChoices({ menu, view, pending, save }: {
+  menu: MenuParts;
+  view: ReplyView;
+  pending: boolean;
+  save: (view: ReplyView) => Promise<void>;
+}) {
+  const { ItemDescription, RadioGroup, RadioItem } = menu;
+  const accountView = useTurnPresentationSettings()?.defaultReplyView;
+  return <RadioGroup aria-label="Reply view" value={view}>
+    {(["default", "full", "summary"] as const).map(option => <RadioItem key={option} value={option} aria-disabled={pending || undefined}
+      onSelect={event => {
+        event.preventDefault();
+        if (!pending) void save(option);
+      }}>
+      <span className="min-w-0 flex-1">
+        {labels[option]}
+        {option === "default" && accountView && <ItemDescription>Currently {labels[accountView]}</ItemDescription>}
+      </span>
+    </RadioItem>)}
+  </RadioGroup>;
+}
+
+export function ThreadReplyViewMenu({ menu, refreshOnMount, ...props }: ReplyViewProps & {
+  menu: MenuParts;
+  /** A separately paged sidebar row may be outside the live inventory. */
+  refreshOnMount?: boolean;
+}) {
+  const { Sub, SubTrigger, SubContent, Item, ItemDescription, Empty } = menu;
+  const descriptionId = useId();
+  const { current, needsRead, loadError, pending, error, save, retry } = useReplyViewPreference(props, refreshOnMount);
+
   return <Sub>
     <SubTrigger aria-label="Reply view" aria-describedby={needsRead ? undefined : descriptionId} textValue="Reply view">
-      <AlignLeft aria-hidden="true" />
+      <MessageSquareText aria-hidden="true" />
       <span className="min-w-0 flex-1">
         Reply view
         {!needsRead && <ItemDescription id={descriptionId}>{labels[current.view]}</ItemDescription>}
@@ -78,19 +123,32 @@ export function ThreadReplyViewMenu({ menu, threadId, preference = initialThread
         <Empty role="alert" className="text-destructive">{loadError}</Empty>
         <Item onSelect={event => {
           event.preventDefault();
-          setLoadError(undefined);
-          setLoadAttempt(attempt => attempt + 1);
+          retry();
         }}>Retry</Item>
-      </> : <Empty loading>Loading reply view…</Empty> : <RadioGroup aria-label="Reply view" value={current.view}>
-        {(["default", "full", "summary"] as const).map(view => <RadioItem key={view} value={view} aria-disabled={pending || undefined}
-          onSelect={event => { event.preventDefault(); void save(view); }}>
-          <span className="min-w-0 flex-1">
-            {labels[view]}
-            {view === "default" && accountView && <ItemDescription>Currently {labels[accountView]}</ItemDescription>}
-          </span>
-        </RadioItem>)}
-      </RadioGroup>}
+      </> : <Empty loading>Loading reply view…</Empty> : <ReplyViewChoices menu={menu} view={current.view} pending={pending} save={save} />}
       {error && <Empty role="alert" className="text-destructive">{error}</Empty>}
     </SubContent>
   </Sub>;
+}
+
+export function ComposerReplyViewControl({ disabled = false, ...props }: ReplyViewProps & { disabled?: boolean }) {
+  const descriptionId = useId();
+  const { current, pending, error, save } = useReplyViewPreference(props);
+  const label = current.view === "default" ? "Default" : labels[current.view];
+  const { Empty } = dropdownMenuParts;
+
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <button type="button" className="composer-reply-view" aria-label="Reply view" aria-describedby={descriptionId}
+        title="Reply view" disabled={disabled}>
+        <MessageSquareText className="composer-reply-view-icon" size={15} aria-hidden="true" />
+        <span id={descriptionId}>{label}</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent aria-label="Reply view" side="top" align="end">
+      <ReplyViewChoices menu={dropdownMenuParts} view={current.view} pending={pending || disabled} save={save} />
+      {error && <Empty role="alert" className="text-destructive">{error}</Empty>}
+    </DropdownMenuContent>
+  </DropdownMenu>;
 }

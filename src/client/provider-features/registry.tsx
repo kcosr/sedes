@@ -19,6 +19,8 @@ import { codexGoalClientFeature } from "./codex-goal.js";
 import { claudePermissionsClientFeature } from "./claude-permissions.js";
 import { antigravityModeClientFeature } from "./antigravity-mode.js";
 
+type ComposerActionSlot = "primary" | "options";
+
 export interface ClientProviderFeatureModule {
   readonly ref: ProviderFeatureRef;
   /** Rows for the Thread actions menu, built from the DropdownMenu parts. */
@@ -30,6 +32,8 @@ export interface ClientProviderFeatureModule {
     readonly disabled: boolean;
     readonly mobile: boolean;
   }): React.ReactNode;
+  /** Composer row for the action. Defaults to the primary row. */
+  readonly composerActionSlot?: ComposerActionSlot;
   /**
    * Optional compact composer-action presentation. Generic layout hosts
    * call this; modules that only use thread_details omit it.
@@ -207,11 +211,13 @@ export function ProviderFeatureComposerActions({
   snapshot,
   disabled,
   mobile,
+  slot = "primary",
 }: {
   readonly store: ThreadClientStore;
   readonly snapshot: NormalizedThreadSnapshot;
   readonly disabled: boolean;
   readonly mobile: boolean;
+  readonly slot?: ComposerActionSlot;
 }): React.JSX.Element {
   return (
     <>
@@ -221,13 +227,16 @@ export function ProviderFeatureComposerActions({
         )
         .map((capability) => {
           const key = featureKey(capability.ref);
+          const module = clientProviderFeatures.module(capability.ref);
+          if (
+            !module?.renderComposerAction ||
+            (module.composerActionSlot ?? "primary") !== slot
+          ) {
+            return null;
+          }
           const featureState = snapshot.providerFeatures.find(
             ({ ref }) => featureKey(ref) === key,
           );
-          const module = clientProviderFeatures.module(capability.ref);
-          if (!module?.renderComposerAction) {
-            return null;
-          }
           return (
             <div className="provider-feature-composer-slot" key={key}>
               {module.renderComposerAction({

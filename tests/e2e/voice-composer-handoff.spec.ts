@@ -6,7 +6,7 @@ import { normalizedThreadSnapshotSchema } from "../../src/shared/index.js";
 import { formatInlineThreadReferenceText, formatThreadReferenceText } from "../../src/shared/thread-references.js";
 import type { NativeVoiceComposerHandoff } from "../../src/client/voice/native-voice-plugin.js";
 import { expect, test } from "./fixtures.js";
-import { capture, createDraftThread, fillAndPersistDraft, openWorkspaceDirectory, selectCustomNewThreadTarget, sendCurrentDraft,
+import { capture, createDraftThread, fillAndPersistDraft, openComposerOptions, openWorkspaceDirectory, selectCustomNewThreadTarget, sendCurrentDraft,
   openPanelFromMenu, openSettingsPage, returnFromSettings } from "./helpers.js";
 import { loadE2ERunContext } from "./run-context.js";
 import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
@@ -282,6 +282,7 @@ test("foreground dictation sends the live full draft as one composer input witho
   await sendCurrentDraft(page);
   await expect(page.locator(".conversation-turn").last()).toHaveAttribute("data-turn-status", "completed");
   await uploadNotes(page, "voice-supplement.txt");
+  await openComposerOptions(page);
   const skillSaved = page.waitForResponse(response => response.request().method() === "PUT" &&
     response.url().endsWith("/draft") && response.ok() && typeof response.request().postDataJSON().selectedSkillId === "string");
   await page.getByRole("button", { name: "Choose skill", exact: true }).click();
