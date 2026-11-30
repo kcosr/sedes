@@ -565,7 +565,7 @@ User-facing changes are collected here before release. See the
 - Keep reopened threads at the latest reply as history catches up, summaries
   load, or diagrams and other reply content finish rendering. Scrolling away
   keeps your reading position.
-  ([#200](https://github.com/kcosr/sedes/pull/200))
+  ([#200](https://github.com/kcosr/sedes/pull/200), [#203](https://github.com/kcosr/sedes/pull/203))
 
 - Antigravity Steers stay **Steering** while the provider is busy, even across a
   turn boundary. A long-running prompt no longer pauses the queue with a
