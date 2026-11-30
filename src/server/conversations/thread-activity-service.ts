@@ -32,7 +32,6 @@ type DurableObservation = {
   projectRemovedAt: number | null;
   pending: number;
   preparing: number;
-  inFlightSteer: number;
   manualRecovery: number;
 };
 type Captured = {
@@ -157,13 +156,10 @@ export class ThreadActivityService {
       EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
         AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
         AND receipt.result_code = 'prepared') AS preparing,
-      EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
-        AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
-        AND receipt.result_code IN ('dispatched','pending_materialization')) AS inFlightSteer,
       (EXISTS (SELECT 1 FROM mutation_receipts receipt WHERE receipt.tenant_id = thread.tenant_id
         AND receipt.principal_id = thread.owner_principal_id AND receipt.thread_id = thread.id
         AND (receipt.result_code = 'uncertain' OR (receipt.operation_kind = 'conversation_steer'
-          AND receipt.result_code IN ('dispatched','pending_materialization') AND json_extract(receipt.result_json, '$.source') = 'draft')))
+          AND receipt.result_code IN ('dispatched','pending_materialization') AND json_extract(receipt.result_json, '$.source') IS NOT 'queued_input')))
         OR EXISTS (SELECT 1 FROM conversation_creation_attempts attempt WHERE attempt.tenant_id = thread.tenant_id
           AND attempt.owner_principal_id = thread.owner_principal_id AND attempt.application_thread_id = thread.id
           AND attempt.force_reset_at IS NULL AND attempt.phase NOT IN ('bound','aborted_unpersisted'))) AS manualRecovery
@@ -238,7 +234,7 @@ export class ThreadActivityService {
         ...(observation?.sourceTurnId ? { sourceTurnId: observation.sourceTurnId } : {}),
         automaticListenEligible: !this.#closed && targetAvailable && authority === "current" &&
           observation!.settled && observation!.backendCapabilities.deliveryModes.includes("submit") && observation!.blockingInteractionIds.length === 0 &&
-          stored.pending === 0 && !operationBlocksSteer && stored.inFlightSteer === 0,
+          stored.pending === 0 && !operationBlocksSteer,
         manualListenEligible: !this.#closed && stored.pending < MAXIMUM_ACTIVE_QUEUED_INPUTS &&
           (inputDelivery.submit || inputDelivery.queue) &&
           (dormant || observation?.authoritative === true && directInputRuntimeReady(observation)),
