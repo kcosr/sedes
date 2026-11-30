@@ -114,7 +114,10 @@ function buildFreshNormalizedDatabaseImage(): Buffer {
  */
 function freshNormalizedDatabaseImage(): Buffer {
   if (freshNormalizedImage) return freshNormalizedImage;
-  const cacheDirectory = process.env.SEDES_VITEST_FRESH_DB_DIR;
+  const cacheDirectory =
+    process.env.VITEST_MODE === "WATCH"
+      ? undefined
+      : process.env.SEDES_VITEST_FRESH_DB_DIR;
   if (cacheDirectory) {
     const digest = freshNormalizedSchemaDigest();
     const cachePath = path.join(cacheDirectory, `fresh-normalized.${digest}.sqlite`);

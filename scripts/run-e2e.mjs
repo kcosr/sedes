@@ -43,6 +43,7 @@ const playwrightCli = path.join(
 const readinessTimeoutMilliseconds = 120_000;
 const gracefulShutdownTimeoutMilliseconds = 20_000;
 const forcedShutdownTimeoutMilliseconds = 2_000;
+const enableServerSourceMaps = process.env.SEDES_E2E_SOURCE_MAPS === "1";
 const {
   prebuilt,
   laneCount: requestedLaneCount,
@@ -428,7 +429,7 @@ async function startServer(
       PORT: "4784",
       NODE_COMPILE_CACHE: nodeCompileCacheDirectory,
     }),
-    execArgv: ["--enable-source-maps"],
+    execArgv: enableServerSourceMaps ? ["--enable-source-maps"] : [],
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const childExit = exitPromise(child);
@@ -767,6 +768,7 @@ async function runInvocation() {
     const serverBundlePromise = bundleE2ETestServer(
       repositoryRoot,
       serverBundlePath,
+      { enableSourceMaps: enableServerSourceMaps },
     );
     // Avoid unhandled rejection warnings while template creation runs.
     discoveryPromise.catch(() => {});
@@ -840,11 +842,18 @@ async function runInvocation() {
     exitCode = receivedSignal ? signalExitCode(receivedSignal) : 1;
     return exitCode;
   } finally {
-    await Promise.all([
+    const cleanup = [
       rm(invocation.nodeCompileCacheDirectory, { recursive: true, force: true }),
-      rm(serverBundlePath, { force: true }),
-      rm(`${serverBundlePath}.map`, { force: true }),
-    ]);
+    ];
+    // Retain the server bundle (and map if enabled) on failed runs for post-hoc
+    // stack inspection, and prune them on clean passes.
+    if (exitCode === 0) {
+      cleanup.push(
+        rm(serverBundlePath, { force: true }),
+        rm(`${serverBundlePath}.map`, { force: true }),
+      );
+    }
+    await Promise.all(cleanup);
     await writeJson(path.join(invocation.runDirectory, "result.json"), {
       format: "sedes-e2e-result-v1",
       exitCode,

@@ -43,4 +43,25 @@ describe("freshNormalizedDatabase shared cache", () => {
       rmSync(cacheDirectory, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("skips the shared cache directory in watch mode", async () => {
+    const cacheDirectory = mkdtempSync(path.join(tmpdir(), "sedes-db-snapshot-watch-"));
+    const previousDirectory = process.env.SEDES_VITEST_FRESH_DB_DIR;
+    const previousMode = process.env.VITEST_MODE;
+    process.env.SEDES_VITEST_FRESH_DB_DIR = cacheDirectory;
+    process.env.VITEST_MODE = "WATCH";
+    try {
+      vi.resetModules();
+      const snapshotModule = await import("../support/database-snapshot.js");
+      const database = snapshotModule.freshNormalizedDatabase();
+      database.close();
+      expect(readdirSync(cacheDirectory)).toEqual([]);
+    } finally {
+      if (previousDirectory === undefined) delete process.env.SEDES_VITEST_FRESH_DB_DIR;
+      else process.env.SEDES_VITEST_FRESH_DB_DIR = previousDirectory;
+      if (previousMode === undefined) delete process.env.VITEST_MODE;
+      else process.env.VITEST_MODE = previousMode;
+      rmSync(cacheDirectory, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

@@ -5,9 +5,11 @@ import {
   notificationSettingsSchema,
   type NotificationPayload,
 } from "../../src/shared/protocol/notification.js";
-import { expect } from "./fixtures";
+import { expect, test } from "./fixtures";
 import { openSettingsPage } from "./helpers";
 import { loadE2ERunContext } from "./run-context.js";
+
+const notificationSettingsRestores = new WeakMap<Page, () => Promise<void>>();
 
 export async function openNotifications(page: Page) {
   await openSettingsPage(page, "notifications");
@@ -15,13 +17,25 @@ export async function openNotifications(page: Page) {
 }
 
 /**
- * Captures the principal's current notification settings and returns a cleanup
- * callback that restores them, keeping split specs order-independent in
- * single-lane (`--lanes=1`) runs where multiple spec files share one server.
+ * Registers an `afterEach` hook that restores any captured notification
+ * settings without masking a failure thrown from the test body.
+ */
+export function registerNotificationSettingsCleanup(): void {
+  test.afterEach(async ({ page }) => {
+    const restore = notificationSettingsRestores.get(page);
+    notificationSettingsRestores.delete(page);
+    if (restore) await restore();
+  });
+}
+
+/**
+ * Captures the principal's current notification settings for restoration in
+ * `afterEach`, keeping split specs order-independent in single-lane
+ * (`--lanes=1`) runs where multiple spec files share one server.
  */
 export async function captureNotificationSettingsRestore(
   page: Page,
-): Promise<() => Promise<void>> {
+): Promise<void> {
   const [initialResponse, sessionResponse] = await Promise.all([
     page.request.get("/api/application/notifications"),
     page.request.get("/api/application/session"),
@@ -32,7 +46,7 @@ export async function captureNotificationSettingsRestore(
   const session = (await sessionResponse.json()) as { csrfToken: string };
   const headers = { "X-CSRF-Token": session.csrfToken };
 
-  return async () => {
+  notificationSettingsRestores.set(page, async () => {
     const latestResponse = await page.request.get("/api/application/notifications");
     if (!latestResponse.ok()) return;
     const latest = notificationSettingsSchema.parse(await latestResponse.json());
@@ -49,7 +63,7 @@ export async function captureNotificationSettingsRestore(
       );
       expect(silenceRestored.ok(), await silenceRestored.text()).toBe(true);
     }
-  };
+  });
 }
 
 export async function createNotificationScriptWorkspace(directoryName: string) {

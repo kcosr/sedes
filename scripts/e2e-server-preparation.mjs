@@ -7,6 +7,8 @@ import { build, transform } from "esbuild";
 
 const IMPORT_META_PROPERTIES = new Set(["url", "dirname", "filename"]);
 const TSX_COMPILER_OPTIONS = { compilerOptions: { jsx: "react-jsx" } };
+const SAFE_IMPORT_META_RESOLVE_AT =
+  /^import\.meta\.resolve\(\s*(?:"([^"\\]+)"|'([^'\\]+)')\s*\)/u;
 
 function loaderForFile(filePath) {
   const extension = path.extname(filePath).toLowerCase();
@@ -96,11 +98,29 @@ function collectImportMetaReplacements(ast, filePath) {
 }
 
 /**
+ * Fast pre-screen: returns true when every literal `import.meta` substring in
+ * `code` is an allowed `import.meta.resolve("<bare-package>")` call, avoiding a
+ * multi-second full-bundle AST parse on the happy path while still falling back
+ * to full AST verification if anything unexpected appears.
+ */
+function onlyAllowedImportMetaResolveText(code) {
+  let index = code.indexOf("import.meta");
+  while (index !== -1) {
+    const match = SAFE_IMPORT_META_RESOLVE_AT.exec(code.slice(index, index + 256));
+    const specifier = match?.[1] ?? match?.[2];
+    if (!specifier || !isBarePackageSpecifier(specifier)) return false;
+    index = code.indexOf("import.meta", index + match[0].length);
+  }
+  return true;
+}
+
+/**
  * Verifies that bundled server output contains no unrewritten `import.meta`
  * references other than `import.meta.resolve("<bare-package>")`.
  */
 export function assertNoUnsupportedImportMeta(code, label = "test-server.mjs") {
   if (!code.includes("import.meta")) return;
+  if (onlyAllowedImportMetaResolveText(code)) return;
   const ast = parseJavaScript(code, {
     ecmaVersion: "latest",
     sourceType: "module",
@@ -190,21 +210,35 @@ function preserveImportMetaPlugin(repositoryRoot) {
   };
 }
 
-/**
- * Bundles `tests/e2e/test-server.ts` once per E2E invocation for plain Node
- * execution with linked source maps for TypeScript stack traces.
- */
-export async function bundleE2ETestServer(repositoryRoot, outputPath) {
-  await build({
-    entryPoints: [path.join(repositoryRoot, "tests", "e2e", "test-server.ts")],
+function sharedBundleOptions(repositoryRoot, outputPath, sourcemap) {
+  return {
     outfile: outputPath,
     bundle: true,
     platform: "node",
     format: "esm",
     packages: "external",
     target: "node22",
-    sourcemap: "linked",
+    sourcemap,
     plugins: [preserveImportMetaPlugin(repositoryRoot)],
+  };
+}
+
+/**
+ * Bundles `tests/e2e/test-server.ts` once per E2E invocation for plain Node
+ * execution. Linked source maps are emitted when `enableSourceMaps` is true.
+ */
+export async function bundleE2ETestServer(
+  repositoryRoot,
+  outputPath,
+  { enableSourceMaps = false } = {},
+) {
+  await build({
+    entryPoints: [path.join(repositoryRoot, "tests", "e2e", "test-server.ts")],
+    ...sharedBundleOptions(
+      repositoryRoot,
+      outputPath,
+      enableSourceMaps ? "linked" : false,
+    ),
   });
   const bundledCode = await readFile(outputPath, "utf8");
   assertNoUnsupportedImportMeta(bundledCode, path.basename(outputPath));
@@ -230,14 +264,10 @@ export async function createFreshNormalizedDatabaseImage(
         resolveDir: repositoryRoot,
         loader: "ts",
       },
-      outfile: builderPath,
-      bundle: true,
-      platform: "node",
-      format: "esm",
-      packages: "external",
-      target: "node22",
-      sourcemap: false,
+      ...sharedBundleOptions(repositoryRoot, builderPath, false),
     });
+    const builderCode = await readFile(builderPath, "utf8");
+    assertNoUnsupportedImportMeta(builderCode, path.basename(builderPath));
     const {
       configureOverlayDatabaseConnection,
       initializeEmptyBackendNormalizedDatabase,
