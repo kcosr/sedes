@@ -1,6 +1,6 @@
 import { usePickerFocus } from "../../lib/use-picker-focus.js";
 import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
-import { useComposerReasoningFit } from "./use-composer-reasoning-fit.js";
+import { useComposerSettingsFit } from "./use-composer-settings-fit.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 import { VoiceComposerTargetContext } from "../../voice/voice-composer-target.js";
 import type { VoiceComposerAdoption } from "../../voice/NativeVoiceStore.js";
@@ -433,8 +433,8 @@ export function Composer({
   const state = useThreadStore(store);
   const voice = useNativeVoice();
   const [voiceComposerInstance] = useState(() => ++nextVoiceComposerInstance);
-  const { footerRef: composerFooterRef, onReasoningPickerOpenChange } =
-    useComposerReasoningFit();
+  const { footerRef: composerFooterRef, onModelPickerOpenChange, onReasoningPickerOpenChange } =
+    useComposerSettingsFit();
   const chatViewVisible = useContext(ChatViewVisibilityContext);
   const voiceTargetActive = useContext(VoiceComposerTargetContext);
   const voiceDiagnosticPresentation = useRef({ active, chatVisible: chatViewVisible });
@@ -3936,6 +3936,7 @@ export function Composer({
                       snapshot={snapshot}
                       disabled={effectiveDisabled || !active}
                       mobile={mobileComposerLayout}
+                      onModelPickerOpenChange={onModelPickerOpenChange}
                       onReasoningPickerOpenChange={onReasoningPickerOpenChange}
                     />
                   </div>

@@ -374,12 +374,15 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
-- The composer keeps Model and Reasoning on the main rail when space allows,
-  with matching borderless controls.
+- The composer shows reasoning bars and the selected level alongside Model.
+  As space runs out, the reasoning label yields first, then Reasoning, then
+  Model. Both settings are available under **Thread actions**. The bottom row
+  uses the wider button spacing on touch and desktop layouts.
   **Composer options** starts collapsed and remembers your choice. It holds
   Skills, Codex Goal, Reply view, and a single Steer/Queue selector for idle
-  and running threads. Quick menus open near their buttons, and the mobile
-  model picker opens for browsing without bringing up the keyboard.
+  and running threads. In **Reply view**, **Use default** shows the inherited
+  view. Quick menus open near their buttons, and the mobile model picker opens
+  for browsing without bringing up the keyboard.
   See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199))
 

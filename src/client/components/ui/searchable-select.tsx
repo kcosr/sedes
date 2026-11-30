@@ -84,6 +84,8 @@ interface SearchableSelectProps {
   readonly contentClassName?: string;
   /** "dialog" presents the choices as the shared bottom sheet. */
   readonly presentation?: "popover" | "dialog";
+  /** Whether the picker needs its trigger through opening and focus restoration. */
+  readonly onPickerActiveChange?: (active: boolean) => void;
   readonly onValueChange: (value: string) => void;
 }
 
@@ -139,6 +141,7 @@ export function SearchableSelect({
   footer,
   contentClassName,
   presentation = "popover",
+  onPickerActiveChange,
   onValueChange,
 }: SearchableSelectProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
@@ -153,9 +156,14 @@ export function SearchableSelect({
   const displayLabel = selectedLabel ?? selected?.label ?? placeholder;
   const updateOpen = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (!nextOpen) {
+    if (nextOpen) {
+      onPickerActiveChange?.(true);
+    } else {
       openingDirection.current = "first";
     }
+  };
+  const finishClose = () => {
+    if (onPickerActiveChange) queueMicrotask(() => onPickerActiveChange(false));
   };
 
   useEffect(() => {
@@ -190,7 +198,7 @@ export function SearchableSelect({
       event.preventDefault();
       openingDirection.current =
         event.key === "ArrowUp" ? "last" : "first";
-      setOpen(true);
+      updateOpen(true);
     },
   };
   const trigger = customTrigger ? (
@@ -259,6 +267,7 @@ export function SearchableSelect({
           className={cn("searchable-select-sheet", contentClassName)}
           aria-describedby={undefined}
           onOpenAutoFocus={pickerFocus.onOpenAutoFocus}
+          onCloseAutoFocus={finishClose}
           onEscapeKeyDown={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -291,6 +300,7 @@ export function SearchableSelect({
             focusAdjacentTo(triggerRef.current, tabDirection.current);
             tabDirection.current = undefined;
           }
+          finishClose();
         }}
         onEscapeKeyDown={(event) => {
           event.preventDefault();

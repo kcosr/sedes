@@ -317,9 +317,9 @@ test.describe("turn summary text", () => {
     const header = page.getByTestId("thread-settings-sheet");
     await page.getByRole("button", { name: "Thread actions", exact: true }).tap();
     await header.getByRole("menuitem", { name: "Reply view", exact: true }).tap();
-    const inherited = header.getByRole("menuitemradio", { name: /^Use default\b/u });
+    const inherited = header.getByRole("menuitemradio", { name: "Use default", exact: true });
     await expect(inherited).toBeChecked();
-    await expect(inherited).toContainText("Currently Full");
+    await expect(inherited).toHaveAccessibleDescription("Full");
     const summaryOption = header.getByRole("menuitemradio", { name: "Summary", exact: true });
     await summaryOption.tap();
     await expect(summaryOption).toBeChecked();
@@ -334,6 +334,8 @@ test.describe("turn summary text", () => {
     const replyMenu = page.getByRole("menu", { name: "Reply view", exact: true });
     await expect(replyMenu).toHaveAttribute("data-side", "top");
     await expect(replyMenu.getByRole("menuitemradio", { name: "Summary", exact: true })).toBeChecked();
+    await expect(replyMenu.getByRole("menuitemradio", { name: "Use default", exact: true })).toHaveAccessibleDescription("Full");
+    await capture(page, testInfo, "composer-reply-view-menu.png");
     await page.keyboard.press("Escape");
 
     await page.reload();
@@ -345,9 +347,11 @@ test.describe("turn summary text", () => {
     const sidebar = page.getByTestId("thread-actions-sheet");
     await sidebar.getByRole("menuitem", { name: "Reply view", exact: true }).tap();
     await expect(sidebar.getByRole("menuitemradio", { name: "Summary", exact: true })).toBeChecked();
-    const reset = sidebar.getByRole("menuitemradio", { name: /^Use default\b/u });
+    const reset = sidebar.getByRole("menuitemradio", { name: "Use default", exact: true });
+    await expect(reset).toHaveAccessibleDescription("Full");
     await reset.tap();
     await expect(reset).toBeChecked();
+    await capture(page, testInfo, "sidebar-reply-view-menu.png");
     await sidebar.getByRole("button", { name: "Close", exact: true }).tap();
     await expect(sidebar).toBeHidden();
     await page.getByRole("button", { name: "Close thread navigation", exact: true }).tap();

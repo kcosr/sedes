@@ -2976,6 +2976,22 @@ class CodexE2eRpcFixture {
                 reasoningEffort: "low",
                 description: "Low reasoning",
               },
+              {
+                reasoningEffort: "medium",
+                description: "Medium reasoning",
+              },
+              {
+                reasoningEffort: "high",
+                description: "High reasoning",
+              },
+              {
+                reasoningEffort: "xhigh",
+                description: "Extra high reasoning",
+              },
+              {
+                reasoningEffort: "max",
+                description: "Maximum reasoning",
+              },
             ],
             defaultReasoningEffort: "low",
             inputModalities: ["text"],

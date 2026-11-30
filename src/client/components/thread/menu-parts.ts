@@ -63,6 +63,8 @@ export interface MenuParts {
     readonly children?: ReactNode;
     readonly disabled?: boolean;
     readonly "aria-disabled"?: boolean;
+    readonly "aria-label"?: string;
+    readonly "aria-describedby"?: string;
     readonly value: string;
     readonly onSelect?: (event: Event) => void;
   }>;

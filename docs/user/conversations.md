@@ -474,7 +474,9 @@ The row starts collapsed, and the client remembers whether you expand it.
 At narrow panel widths, **Thread actions** and the sidebar thread menu still
 offer **Reply view**.
 
-The main rail gives Model and Reasoning space alongside the send controls.
+The main rail shows the model name and the reasoning level with colored bars.
+As space runs out, it drops the reasoning label, then the Reasoning control,
+then the Model control. **Thread actions** provides both settings at every width.
 On touch layouts, the Model sheet opens for browsing. Tap **Search models**
 to bring up the keyboard.
 
