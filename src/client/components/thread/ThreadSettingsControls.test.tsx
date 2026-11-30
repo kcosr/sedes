@@ -117,11 +117,9 @@ function settingsSnapshot(
 function ModelSheetHarness({
   snapshot,
   perform,
-  searchFirst = false,
 }: {
   readonly snapshot: NormalizedThreadSnapshot;
   readonly perform: ReturnType<typeof vi.fn>;
-  readonly searchFirst?: boolean;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const returnFocusRef = useRef<HTMLButtonElement>(null);
@@ -135,7 +133,6 @@ function ModelSheetHarness({
         snapshot={snapshot}
         disabled={false}
         open={open}
-        searchFirst={searchFirst}
         onOpenChange={setOpen}
         returnFocusRef={returnFocusRef}
       />
@@ -198,27 +195,9 @@ function ActionsSheetHarness({
 }
 
 describe("ThreadSettingsControls", () => {
-  it("focuses the touch model sheet's search when the model row was chosen from the keyboard", () => {
-    stubTouchDensity();
-    render(
-      <ModelSheetHarness
-        perform={vi.fn().mockResolvedValue(undefined)}
-        searchFirst
-        snapshot={settingsSnapshot(
-          [modelSetting([["model-a", "Model A"]])],
-          { model: "model-a" },
-        )}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
-    expect(
-      screen.getByRole("combobox", { name: "Search models" }),
-    ).toHaveFocus();
-  });
-
   it.each([false, true])(
-    "opens the model pill for browsing on touch, with keyboard search override %s",
-    (keyboard) => {
+    "opens the composer model sheet for browsing on touch (keyboard opening: %s)",
+    async (keyboard) => {
       stubTouchDensity();
       const perform = vi.fn().mockResolvedValue(undefined);
       render(
@@ -229,6 +208,7 @@ describe("ThreadSettingsControls", () => {
             { model: "model-a" },
           )}
           disabled={false}
+          mobile
         />,
       );
       const trigger = screen.getByRole("combobox", { name: "Model" });
@@ -238,11 +218,10 @@ describe("ThreadSettingsControls", () => {
         fireEvent.pointerDown(trigger, { pointerType: "touch" });
         fireEvent.click(trigger);
       }
-      const search = screen.getByRole("combobox", { name: "Search models" });
-      // Touch opens for browsing (no soft keyboard); the keyboard types.
-      expect(
-        keyboard ? search : screen.getByRole("dialog", { name: "Choose model" }),
-      ).toHaveFocus();
+      const sheet = screen.getByRole("dialog", { name: "Choose model" });
+      expect(sheet).toHaveAttribute("data-layout", "sheet");
+      expect(sheet).toHaveFocus();
+      const search = within(sheet).getByRole("combobox", { name: "Search models" });
       search.focus();
       fireEvent.change(search, { target: { value: "Model B" } });
       fireEvent.keyDown(search, { key: "Enter" });
@@ -251,6 +230,7 @@ describe("ThreadSettingsControls", () => {
         settingId: "model",
         value: "model-b",
       });
+      await waitFor(() => expect(trigger).toHaveFocus());
     },
   );
 
@@ -618,7 +598,7 @@ describe("ThreadSettingsControls", () => {
     ).toHaveValue("");
   });
 
-  it("hands the Thread actions sheet's model row to the model sheet and back", async () => {
+  it.each([false, true])("opens the model sheet from Thread actions and returns focus (keyboard opening: %s)", async (keyboard) => {
     stubTouchDensity();
     const user = userEvent.setup();
     const perform = vi.fn().mockResolvedValue(undefined);
@@ -645,10 +625,16 @@ describe("ThreadSettingsControls", () => {
     // The row shows the current model and opens a dialog, not a submenu.
     expect(model).toHaveAttribute("aria-haspopup", "dialog");
     expect(model).toHaveTextContent("OpenAI / GPT-5.6");
-    await user.click(model);
+    if (keyboard) {
+      model.focus();
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(model);
+    }
     expect(actions).not.toBeInTheDocument();
 
     const sheet = await screen.findByRole("dialog", { name: "Choose model" });
+    expect(sheet).toHaveFocus();
     await user.type(
       within(sheet).getByRole("combobox", { name: "Search models" }),
       "claude",

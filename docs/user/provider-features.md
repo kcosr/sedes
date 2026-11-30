@@ -420,8 +420,8 @@ the saved preference remains intact.
 
 While idle, the lightning button toggles Standard and Fast when those are the
 two available choices. With Ultrafast available, it opens the Speed menu.
-During an eligible active turn, both modes open the menu, including on mobile
-as a bottom sheet, so you can select the saved Speed again. Standard uses an
+During an eligible active turn, both modes open a menu above the button, so
+you can select the saved Speed again. Standard uses an
 outline lightning bolt, Fast a filled lightning bolt, and Ultrafast a rocket.
 The composer icon and menu checkmark show the saved preference. On desktop,
 the tooltip reads “Applies from the next model step. Saved for future turns.”
@@ -446,7 +446,7 @@ resume after synchronization.
 ### Goal
 
 Goal stores one bounded objective with a provider-observed status such as
-active, paused, blocked, limited, or complete. Use the Goal control to create,
+active, paused, blocked, limited, or complete. Open Goal from **Composer options** to create,
 pause, resume, clear, or inspect it. Goal is provider state, not a Sedes Task or
 automation.
 

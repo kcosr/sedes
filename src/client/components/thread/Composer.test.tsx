@@ -97,6 +97,17 @@ beforeEach(() => {
   );
 });
 
+function openComposerOptions() {
+  const options = screen.getByRole("button", { name: "Composer options" });
+  if (options.getAttribute("aria-expanded") === "false") fireEvent.click(options);
+  return options;
+}
+
+function getSkillTrigger() {
+  openComposerOptions();
+  return screen.getByRole("button", { name: "Choose skill" });
+}
+
 class FakeComposerStore {
   readonly threadId = "thread-1";
   state: ThreadClientState;
@@ -1695,7 +1706,10 @@ describe("Composer delivery guards", () => {
   it("configures future busy input while the thread is idle", async () => {
     const store = new FakeComposerStore(snapshot(), "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
-    fireEvent.keyDown(screen.getByRole("button", {name: "Delivery mode"}), {key: "ArrowDown"});
+    expect(openComposerOptions()).toHaveAttribute("aria-expanded", "true");
+    const trigger = screen.getByRole("button", { name: "Delivery mode" });
+    expect(trigger).toHaveTextContent("Steer");
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("menuitemradio", {name: "Queue"}));
     expect(store.updateDeliveryPreference).toHaveBeenCalledWith("queue", 0);
     expect(screen.getByRole("button", {name: "Send message"})).toBeEnabled();
@@ -1777,9 +1791,7 @@ describe("Composer delivery guards", () => {
       "data-slot",
       "dropdown-menu-item-value",
     );
-    expect(steer!.querySelector(".lucide-merge")).not.toBeNull();
     expect(queue).toHaveAttribute("aria-checked", "false");
-    expect(queue!.querySelector(".lucide-layers")).not.toBeNull();
 
     fireEvent.click(queue!);
     expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe("queue");
@@ -2363,7 +2375,7 @@ describe("Composer delivery guards", () => {
     const { container } = render(
       <Composer store={store as unknown as ThreadClientStore} />,
     );
-    const skillButton = screen.getByRole("button", { name: "Choose skill" });
+    const skillButton = getSkillTrigger();
     const attachmentButton = screen.getByRole("button", {
       name: "Attach files",
     });
@@ -3774,7 +3786,7 @@ describe("Composer delivery guards", () => {
     })));
     const store = new FakeComposerStore(snapshot(), "");
     render(<Composer store={store as unknown as ThreadClientStore} />);
-    const trigger = screen.getByRole("button", { name: "Choose skill" });
+    const trigger = getSkillTrigger();
     if (keyboard) fireEvent.keyDown(trigger, { key: "Enter" });
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Choose a skill" });
@@ -3790,7 +3802,7 @@ describe("Composer delivery guards", () => {
     const store = new FakeComposerStore(snapshot(), "");
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose skill" }));
+    fireEvent.click(getSkillTrigger());
     fireEvent.click(
       await screen.findByRole("button", { name: /Review Changes/u }),
     );
@@ -3842,7 +3854,7 @@ describe("Composer delivery guards", () => {
     const store = new FakeComposerStore(snapshot(), "");
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose skill" }));
+    fireEvent.click(getSkillTrigger());
     fireEvent.click(
       await screen.findByRole("button", { name: /Review Changes/u }),
     );
@@ -3886,7 +3898,7 @@ describe("Composer delivery guards", () => {
       const store = new FakeComposerStore(active, "");
       render(<Composer store={store as unknown as ThreadClientStore} />);
 
-      fireEvent.click(screen.getByRole("button", { name: "Choose skill" }));
+      fireEvent.click(getSkillTrigger());
       fireEvent.click(
         await screen.findByRole("button", { name: /Review Changes/u }),
       );
@@ -3980,7 +3992,7 @@ describe("Composer delivery guards", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
     await waitFor(() => expect(store.listSkills).toHaveBeenCalledExactlyOnceWith({ refresh: false }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose skill" }));
+    fireEvent.click(getSkillTrigger());
     const dialog = await screen.findByRole("dialog", { name: "Choose a skill" });
     const tests = await within(dialog).findByRole("button", { name: /^tests/u });
     expect(store.listSkills).toHaveBeenNthCalledWith(2, { refresh: true });
@@ -4004,7 +4016,7 @@ describe("Composer delivery guards", () => {
     };
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose skill" }));
+    fireEvent.click(getSkillTrigger());
     const dialog = await screen.findByRole("dialog", { name: "Choose a skill" });
     const review = await within(dialog).findByRole("button", {
       name: /Review Changes/u,
@@ -4046,7 +4058,7 @@ describe("Composer delivery guards", () => {
     );
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Choose skill" }));
+    fireEvent.click(getSkillTrigger());
     const dialog = await screen.findByRole("dialog", { name: "Choose a skill" });
     expect(await within(dialog).findByRole("status")).toHaveTextContent(
       "Loading skills…",
@@ -5493,6 +5505,7 @@ describe("Composer delivery guards", () => {
       <Composer store={store as unknown as ThreadClientStore} />,
     );
 
+    openComposerOptions();
     const indicator = screen.getByRole("button", {
       name: "Goal, Active: Ship it",
     });
@@ -5502,23 +5515,16 @@ describe("Composer delivery guards", () => {
       screen.queryByText(/Execution is unavailable in this client version/),
     ).not.toBeInTheDocument();
 
-    // Placement: the indicator lives in the composer footer send-group,
-    // immediately to the left of the context usage meter.
+    expect(within(screen.getByRole("group", { name: "Composer options" })).getByRole("button", {
+      name: "Goal, Active: Ship it",
+    })).toBe(indicator);
     const sendGroup = container.querySelector(".send-group");
     expect(sendGroup).not.toBeNull();
     const meter = sendGroup!.querySelector(".context-usage-meter");
     expect(meter).not.toBeNull();
-    expect(sendGroup!.contains(indicator)).toBe(true);
     const fastMode = screen.getByRole("button", { name: "Speed, Standard saved" });
     expect(sendGroup!.contains(fastMode)).toBe(true);
-    expect(
-      indicator.compareDocumentPosition(meter!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    // Feature registry order is Goal, Speed, then the meter.
-    const goalSlot = indicator.closest(".provider-feature-composer-slot");
     const fastModeSlot = fastMode.closest(".provider-feature-composer-slot");
-    expect(goalSlot?.nextElementSibling).toBe(fastModeSlot);
     expect(fastModeSlot?.nextElementSibling).toBe(meter);
 
     // Composer passes its canonical narrow/coarse layout result to provider
@@ -5533,6 +5539,7 @@ describe("Composer delivery guards", () => {
   it("updates the goal indicator when a fresh feature-state envelope arrives without a message send", () => {
     const store = new FakeComposerStore(goalSnapshot("active", 3), "");
     render(<Composer store={store as unknown as ThreadClientStore} />);
+    openComposerOptions();
 
     const before = screen.getByRole("button", {
       name: "Goal, Active: Ship it",
@@ -5682,7 +5689,7 @@ describe("saved prompt composer integration", () => {
     expect(trigger.compareDocumentPosition(send)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
-    expect(document.querySelector(".composer-prompt-rail")).toBeNull();
+    expect(screen.getByRole("button", { name: "Composer options" })).toBeVisible();
   });
 
   it("keeps the mobile prompt rail above a connected pending-input stack", () => {
@@ -5733,7 +5740,7 @@ describe("saved prompt composer integration", () => {
     expect(trigger.nextElementSibling).toBe(
       screen.getByRole("button", { name: "Stash prompt" }),
     );
-    expect(document.querySelector(".composer-prompt-rail")).toBeNull();
+    expect(screen.getByRole("button", { name: "Composer options" })).toBeVisible();
   });
 
   it("sends a prompt from a pristine idle composer", async () => {

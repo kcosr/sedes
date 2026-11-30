@@ -622,7 +622,7 @@ test.describe.serial("normalized Codex thread state", () => {
       serviceTier: "ultrafast",
     });
 
-    // Under the touch density the same choices open as a bottom sheet.
+    // Under touch density the same choices stay anchored to the trigger.
     await page.setViewportSize({ width: 390, height: 844 });
     const mobileTrigger = page.getByRole("button", {
       name: "Speed, Ultrafast saved",
@@ -630,23 +630,24 @@ test.describe.serial("normalized Codex thread state", () => {
     });
     await expect(mobileTrigger).toBeVisible();
     await mobileTrigger.click();
-    const speedSheet = page.getByRole("dialog", { name: "Speed", exact: true });
-    await expect(speedSheet).toBeVisible();
-    await overlaySettled(speedSheet);
-    const sheetBounds = await speedSheet.boundingBox();
-    expect(sheetBounds).not.toBeNull();
-    expect(sheetBounds!.width).toBeCloseTo(390, 0);
-    expect(sheetBounds!.y + sheetBounds!.height).toBeCloseTo(844, 0);
-    const sheetChoices = speedSheet
-      .getByRole("menu", { name: "Speed", exact: true })
-      .getByRole("menuitemradio");
-    await expect(sheetChoices).toHaveCount(3);
-    await expect(sheetChoices.nth(2)).toHaveAttribute("aria-checked", "true");
-    await expect(sheetChoices.nth(2)).toContainText(ultrafastDescription);
+    await expect(speedMenu).toBeVisible();
+    await expect(speedMenu).toHaveAttribute("data-side", "top");
+    await overlaySettled(speedMenu);
+    const menuBounds = (await speedMenu.boundingBox())!;
+    const triggerBounds = (await mobileTrigger.boundingBox())!;
+    const gap = triggerBounds.y - (menuBounds.y + menuBounds.height);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(8);
+    const expectedLeft = Math.max(8, triggerBounds.x + triggerBounds.width - menuBounds.width);
+    expect(menuBounds.x).toBeCloseTo(expectedLeft, 0);
+    const mobileChoices = speedMenu.getByRole("menuitemradio");
+    await expect(mobileChoices).toHaveCount(3);
+    await expect(mobileChoices.nth(2)).toHaveAttribute("aria-checked", "true");
+    await expect(mobileChoices.nth(2)).toContainText(ultrafastDescription);
     await expectNoPageOverflow(page);
     await capture(page, testInfo, "codex-speed-menu-mobile.png");
     await page.keyboard.press("Escape");
-    await expect(speedSheet).toHaveCount(0);
+    await expect(speedMenu).toHaveCount(0);
     await page.setViewportSize(desktopViewport);
 
     // A model without Ultrafast falls back to Standard for the next turn.
@@ -713,10 +714,10 @@ test.describe.serial("normalized Codex thread state", () => {
       await capture(page, testInfo, "codex-speed-active-desktop.png");
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByRole("button", { name: "Speed, Fast saved", exact: true }).click();
-      const sheet = page.getByRole("dialog", { name: "Speed", exact: true });
-      await expect(sheet).toBeVisible();
+      const mobileSpeedMenu = page.getByRole("menu", { name: /^Speed\b/ });
+      await expect(mobileSpeedMenu).toBeVisible();
       await capture(page, testInfo, "codex-speed-active-mobile.png");
-      await sheet.getByRole("menuitemradio", { name: /^Standard/ }).click();
+      await mobileSpeedMenu.getByRole("menuitemradio", { name: /^Standard/ }).click();
       await expect(second.getByRole("button", { name: "Speed, Standard saved", exact: true })).toBeVisible();
       expect(await updateCount()).toBe(before + 2);
       const outcomes = [
@@ -729,13 +730,13 @@ test.describe.serial("normalized Codex thread state", () => {
         visualOutcome = outcome;
         const selection = index % 2 === 0 ? "Fast" : "Standard";
         await page.getByRole("button", { name: /^Speed, .* saved$/ }).click();
-        await sheet.getByRole("menuitemradio", { name: new RegExp(`^${selection}`) }).click();
+        await mobileSpeedMenu.getByRole("menuitemradio", { name: new RegExp(`^${selection}`) }).click();
         await expect(second.getByRole("button", { name: `Speed, ${selection} saved`, exact: true })).toBeVisible();
         await expect(page.getByRole("button", { name: `Speed, ${selection} saved`, exact: true })).toHaveAttribute("aria-disabled", "false");
         await expect(page.locator(".codex-speed-result, .codex-speed-recheck")).toHaveCount(0);
         await page.getByRole("button", { name: `Speed, ${selection} saved`, exact: true }).click();
-        await expect(sheet.getByRole("menuitemradio", { name: new RegExp(`^${selection}`) })).toHaveAttribute("aria-checked", "true");
-        await expect(sheet.locator(".codex-speed-sheet-status, details")).toHaveCount(0);
+        await expect(mobileSpeedMenu.getByRole("menuitemradio", { name: new RegExp(`^${selection}`) })).toHaveAttribute("aria-checked", "true");
+        await expect(mobileSpeedMenu.locator(".codex-speed-sheet-status, details")).toHaveCount(0);
         await page.keyboard.press("Escape");
       }
       visualOutcome = undefined;

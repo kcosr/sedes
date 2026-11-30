@@ -350,7 +350,16 @@ test.describe.serial("normalized composer state", () => {
     const composerSettings = page.getByTestId("thread-configuration");
     const reasoning = composerSettings.locator('[data-setting-id="thinking_level"] [role="combobox"]');
     await expect(reasoning).toBeVisible();
-    await expect(composerSettings.locator('[data-setting-id="model"]')).toBeHidden();
+    const model = composerSettings.getByRole("combobox", { name: "Model", exact: true });
+    await model.click();
+    const modelSheet = page.getByRole("dialog", { name: "Choose model", exact: true });
+    const modelSearch = modelSheet.getByRole("searchbox", { name: "Search models", exact: true });
+    await expect(modelSheet).toBeFocused();
+    await expect(modelSearch).not.toBeFocused();
+    await modelSearch.click();
+    await expect(modelSearch).toBeFocused();
+    await modelSheet.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(model).toBeFocused();
     await reasoning.click();
     await page.getByRole("option", { name: "High", exact: true }).click();
     await expect(reasoning).toHaveText("High");

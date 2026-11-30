@@ -10,6 +10,7 @@ import type {
   NormalizedThreadSnapshot,
   SettingDescriptor,
 } from "../../../shared/index.js";
+import { matchesTouchDensity } from "../../app/use-touch-density.js";
 import type { ThreadClientStore } from "../../stores/ThreadClientStore.js";
 import { Button } from "@client/components/ui/button";
 import {
@@ -17,6 +18,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@client/components/ui/dialog";
 import {
   DropdownMenuItem,
@@ -39,10 +41,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@client/components/ui/select";
-import { usePickerFocus } from "../../lib/use-picker-focus.js";
-import { useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 const MODEL_SETTING_ID = "model";
+const REASONING_SETTING_ID = "thinking_level";
 
 /** The composer pills' shared chrome: a bare pill that washes on hover. */
 const PILL_CLASS =
@@ -91,55 +93,118 @@ function modelOptions(setting: SettingDescriptor): SearchableSelectOption[] {
   }));
 }
 
+function ComposerModelPicker({
+  store,
+  snapshot,
+  model: { setting, value, selectedLabel, placeholder },
+  disabled,
+  mobile,
+}: {
+  readonly store: ThreadClientStore;
+  readonly snapshot: NormalizedThreadSnapshot;
+  readonly model: SettingState;
+  readonly disabled: boolean;
+  readonly mobile: boolean;
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const label = selectedLabel ?? placeholder;
+  useEffect(() => {
+    if (disabled || !mobile) setOpen(false);
+  }, [disabled, mobile]);
+  const trigger = (
+    <Button
+      ref={triggerRef}
+      type="button"
+      variant="outline"
+      data-slot="model-picker-trigger"
+      className={`h-6 max-w-56 justify-between ${PILL_CLASS}`}
+      {...(mobile ? {
+        role: "combobox",
+        "aria-label": setting.label.text,
+        title: label,
+        disabled,
+        onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        },
+      } : {})}
+    >
+      <span data-slot="model-picker-value">{label}</span>
+      <ChevronDown aria-hidden="true" />
+    </Button>
+  );
+  return mobile ? (
+    <ThreadModelPickerDialog
+      store={store}
+      snapshot={snapshot}
+      disabled={disabled}
+      open={open && !disabled}
+      onOpenChange={setOpen}
+      returnFocusRef={triggerRef}
+      trigger={trigger}
+    />
+  ) : (
+    <SearchableSelect
+      label={setting.label.text}
+      searchLabel="Search models"
+      emptyLabel="No matching models"
+      value={value}
+      selectedLabel={label}
+      options={modelOptions(setting)}
+      disabled={disabled}
+      onValueChange={(next) => performSetting(store, setting.id, next)}
+      trigger={trigger}
+    />
+  );
+}
+
 /**
- * The composer's setting pills (desktop): the model opens the shared
- * searchable picker, every other setting a select. Pills show the bare
- * value ("Low", "Read only"); the accessible name carries the setting name.
+ * The composer's setting pills show the current value and expose the setting
+ * name to assistive technology. Touch layouts keep model and reasoning on
+ * the composer, with the remaining settings in Thread actions.
  */
 export function ThreadSettingsControls({
   store,
   snapshot,
   disabled,
+  mobile = false,
   onReasoningPickerOpenChange,
 }: {
   store: ThreadClientStore;
   snapshot: NormalizedThreadSnapshot;
   disabled: boolean;
+  mobile?: boolean;
   onReasoningPickerOpenChange?: (open: boolean) => void;
 }): React.JSX.Element {
   const reasoningTrigger = useRef<HTMLButtonElement>(null);
+  const settings = settingStates(snapshot);
+  const visibleSettings = mobile
+    ? settings.filter(({ setting }) =>
+        setting.id === MODEL_SETTING_ID || setting.id === REASONING_SETTING_ID,
+      )
+    : settings;
   return (
     <div
       className="desktop-config"
       data-testid="thread-configuration"
       aria-label="Thread configuration"
     >
-      {settingStates(snapshot).map(
-        ({ setting, value, selectedLabel, placeholder }) => {
+      {visibleSettings.map(
+        (state) => {
+          const { setting, value, selectedLabel, placeholder } = state;
           const settingDisabled = disabled || !setting.available;
+          const isReasoning = setting.id === REASONING_SETTING_ID;
           const control =
             setting.id === MODEL_SETTING_ID ? (
-              <SearchableSelect
-                label={setting.label.text}
-                searchLabel="Search models"
-                emptyLabel="No matching models"
-                value={value}
-                selectedLabel={selectedLabel ?? placeholder}
-                options={modelOptions(setting)}
+              <ComposerModelPicker
+                store={store}
+                snapshot={snapshot}
+                model={state}
                 disabled={settingDisabled}
-                onValueChange={(next) => performSetting(store, setting.id, next)}
-                trigger={
-                  <Button
-                    variant="outline"
-                    data-slot="model-picker-trigger"
-                    className={`h-6 max-w-56 justify-between ${PILL_CLASS}`}
-                  >
-                    <span data-slot="model-picker-value">
-                      {selectedLabel ?? placeholder}
-                    </span>
-                    <ChevronDown aria-hidden="true" />
-                  </Button>
-                }
+                mobile={mobile}
               />
             ) : (
               <Select
@@ -149,15 +214,13 @@ export function ThreadSettingsControls({
                 onOpenChange={(open) => {
                   // Keep the trigger mounted through the close animation and
                   // focus restoration, not just while Select's open is true.
-                  if (setting.id === "thinking_level" && open) {
+                  if (isReasoning && open) {
                     onReasoningPickerOpenChange?.(true);
                   }
                 }}
               >
                 <SelectTrigger
-                  ref={
-                    setting.id === "thinking_level" ? reasoningTrigger : undefined
-                  }
+                  ref={isReasoning ? reasoningTrigger : undefined}
                   size="sm"
                   aria-label={setting.label.text}
                   className={`data-[size=sm]:h-6 ${PILL_CLASS}`}
@@ -167,8 +230,9 @@ export function ThreadSettingsControls({
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent
+                  side={isReasoning ? "top" : undefined}
                   onCloseAutoFocus={(event) => {
-                    if (setting.id !== "thinking_level" || !onReasoningPickerOpenChange) return;
+                    if (!isReasoning || !onReasoningPickerOpenChange) return;
                     event.preventDefault();
                     reasoningTrigger.current?.focus({ preventScroll: true });
                     onReasoningPickerOpenChange(false);
@@ -207,15 +271,14 @@ function SettingIcon({
   readonly id: SettingDescriptor["id"];
 }): React.JSX.Element {
   if (id === MODEL_SETTING_ID) return <Box aria-hidden="true" />;
-  if (id === "thinking_level") return <Brain aria-hidden="true" />;
+  if (id === REASONING_SETTING_ID) return <Brain aria-hidden="true" />;
   if (id === "tool_access") return <ShieldCheck aria-hidden="true" />;
   return <SlidersHorizontal aria-hidden="true" />;
 }
 
 /**
- * The thread settings as rows of the Thread actions sheet (touch), where the
- * composer shows no setting pills: each setting drills into its choices as
- * radio rows, and the model hands off to the searchable model sheet.
+ * The settings in Thread actions. Each drills into its choices as radio rows,
+ * and the model hands off to the searchable model picker.
  */
 export function ThreadSettingsMenuItems({
   store,
@@ -226,10 +289,8 @@ export function ThreadSettingsMenuItems({
   readonly store: ThreadClientStore;
   readonly snapshot: NormalizedThreadSnapshot;
   readonly disabled: boolean;
-  /** Hands off to the model picker; `viaKeyboard` asks it to focus search. */
-  readonly onChooseModel: (viaKeyboard: boolean) => void;
+  readonly onChooseModel: () => void;
 }): React.JSX.Element {
-  const keyboardChoice = useRef(false);
   const idPrefix = useId();
   return (
     <>
@@ -251,14 +312,7 @@ export function ThreadSettingsMenuItems({
                 aria-haspopup="dialog"
                 aria-describedby={valueId}
                 title={setting.unavailableReason?.text}
-                onPointerDown={() => {
-                  keyboardChoice.current = false;
-                }}
-                onKeyDown={(event) => {
-                  keyboardChoice.current =
-                    event.key === "Enter" || event.key === " ";
-                }}
-                onSelect={() => onChooseModel(keyboardChoice.current)}
+                onSelect={onChooseModel}
               >
                 <SettingIcon id={setting.id} />
                 {setting.label.text}
@@ -306,30 +360,26 @@ export function ThreadSettingsMenuItems({
 }
 
 /**
- * The searchable model picker, opened from Thread actions once that menu has
- * closed: a dialog on desktop and a sheet on touch. Focus returns to
- * `returnFocusRef`.
+ * The searchable model picker for the composer's touch layout and after
+ * Thread actions has closed. Focus returns to the control that opened it.
  */
 export function ThreadModelPickerDialog({
   store,
   snapshot,
   disabled,
   open,
-  searchFirst = false,
   onOpenChange,
   returnFocusRef,
+  trigger,
 }: {
   readonly store: ThreadClientStore;
   readonly snapshot: NormalizedThreadSnapshot;
   readonly disabled: boolean;
   readonly open: boolean;
-  /** Opened from the keyboard: focus the search even on touch density. */
-  readonly searchFirst?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly returnFocusRef: React.RefObject<HTMLElement | null>;
+  readonly trigger?: React.ReactElement;
 }): React.JSX.Element | null {
-  const searchRef = useRef<HTMLInputElement>(null);
-  const pickerFocus = usePickerFocus(searchRef);
   const model = settingStates(snapshot).find(
     ({ setting }) => setting.id === MODEL_SETTING_ID,
   );
@@ -337,13 +387,16 @@ export function ThreadModelPickerDialog({
   const { setting, value } = model;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
+      {trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>}
       <DialogContent
         size="md"
         className="searchable-select-sheet"
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
-          if (searchFirst) pickerFocus.requestSearchFocus();
-          pickerFocus.onOpenAutoFocus(event);
+          if (!matchesTouchDensity()) return;
+          // Open the sheet for browsing. Focusing the search opens the OS keyboard.
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
         }}
         returnFocusRef={returnFocusRef}
       >
@@ -357,7 +410,6 @@ export function ThreadModelPickerDialog({
           value={value}
           options={modelOptions(setting)}
           disabled={disabled || !setting.available}
-          searchInputRef={searchRef}
           onValueChange={(next) => {
             performSetting(store, setting.id, next);
             onOpenChange(false);

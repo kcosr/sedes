@@ -42,6 +42,7 @@ const diffLineWrapKey = "sedes-diff-line-wrap";
 const activityDetailKey = "sedes-activity-detail";
 const showPromptsTabKey = "sedes-show-prompts-tab";
 const promptsPlacementKey = "sedes-prompts-placement";
+const composerOptionsExpandedKey = "sedes-composer-options-expanded";
 // Keep this preference’s storage identity when extending it to environments.
 const clickNamesToFilterKey = "sedes-filter-by-project-name";
 
@@ -341,6 +342,20 @@ export function subscribePromptsPlacement(
   return subscribeSettingChange(promptsPlacementKey, () =>
     listener(getPromptsPlacement()),
   );
+}
+
+export function getComposerOptionsExpanded(): boolean | undefined {
+  const value = readStorage(composerOptionsExpandedKey);
+  return value === "true" ? true : value === "false" ? false : undefined;
+}
+
+export function setComposerOptionsExpanded(expanded: boolean): void {
+  writeStorage(composerOptionsExpandedKey, String(expanded));
+  announceSettingChange(composerOptionsExpandedKey);
+}
+
+export function subscribeComposerOptionsExpanded(listener: () => void): () => void {
+  return subscribeSettingChange(composerOptionsExpandedKey, listener);
 }
 
 /**

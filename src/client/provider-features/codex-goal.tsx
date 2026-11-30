@@ -58,6 +58,7 @@ const statusLabels: Readonly<Record<GoalStatus, string>> = Object.freeze({
 
 export const codexGoalClientFeature: ClientProviderFeatureModule = {
   ref,
+  composerActionSlot: "options",
   renderThreadDetails() {
     return null;
   },

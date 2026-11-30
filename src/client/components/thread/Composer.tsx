@@ -48,6 +48,7 @@ import {
   Merge,
   Layers,
   ChevronDown,
+  ChevronUp,
   Check,
   ArchiveRestore,
   Paperclip,
@@ -99,6 +100,7 @@ import { TerminalBottomControls } from "../../terminals/TerminalBottomControls.j
 import { ContextUsageMeter } from "./ContextUsageMeter.js";
 import { AccountUsageLine, accountUsageForTarget } from "./AccountUsageLine.js";
 import { ThreadSettingsControls } from "./ThreadSettingsControls.js";
+import { ComposerReplyViewControl } from "./ThreadReplyViewMenu.js";
 import {
   clearRetainedComposerDeliveryState,
   getRetainedComposerDeliveryState,
@@ -113,10 +115,13 @@ import {
   contextExcerptArraysEqual,
 } from "../../context-excerpts/ContextExcerptCard.js";
 import {
+  getComposerOptionsExpanded,
   getPromptsPlacement,
   getMobileComposerRefocusAfterSend,
   getRightOptionFocusesComposer,
   getShowPromptsTab,
+  setComposerOptionsExpanded,
+  subscribeComposerOptionsExpanded,
   subscribePromptsPlacement,
   subscribeShowPromptsTab,
 } from "../../app/settings.js";
@@ -474,6 +479,7 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const attachmentPickerAdmitted = useRef(false);
   const composerId = useId();
+  const composerOptionsId = useId();
   const stashButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const [stashOpen, setStashOpen] = useState(false);
   // The stash clears the whole stack, including the Prompts tab.
@@ -487,6 +493,9 @@ export function Composer({
   const snapshotPreference = snapshot?.thread.deliveryPreference ?? initialThreadDeliveryPreference;
   const deliveryPreference = visibleSummary?.deliveryPreference && visibleSummary.deliveryPreference.revision > snapshotPreference.revision
     ? visibleSummary.deliveryPreference : snapshotPreference;
+  const snapshotReplyView = snapshot?.thread.replyViewPreference;
+  const replyView = visibleSummary?.replyViewPreference && visibleSummary.replyViewPreference.revision > (snapshotReplyView?.revision ?? 0)
+    ? visibleSummary.replyViewPreference : snapshotReplyView;
   const preferredDeliveryMode = deliveryPreference.mode;
   const [savingDeliveryMode, setSavingDeliveryMode] = useState(false);
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
@@ -495,7 +504,6 @@ export function Composer({
   const skillSearchRef = useRef<HTMLInputElement>(null);
   const skillPickerFocus = usePickerFocus(skillSearchRef);
   const skillList = useRef<HTMLDivElement>(null);
-  const composerTools = useRef<HTMLDivElement>(null);
   const [skillQuery, setSkillQuery] = useState("");
   const [skills, setSkills] = useState<readonly ComposerSkillDescriptor[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
@@ -506,6 +514,9 @@ export function Composer({
   const threadDrag = useThreadDrag();
   const mobileTerminalLayout = useMediaQuery(MOBILE_TUI_MEDIA_QUERY);
   const mobileComposerLayout = useTouchDensity();
+  const [rememberedOptions, setRememberedOptions] = useState(getComposerOptionsExpanded);
+  const optionsExpanded = rememberedOptions ?? !mobileComposerLayout;
+  const showComposerOptions = optionsExpanded || skillPickerOpen;
   const [tuiSubmissionError, setTuiSubmissionError] = useState<string>();
   const [attachmentInputError, setAttachmentInputError] = useState<string>();
   const [promptInputError, setPromptInputError] = useState<string>();
@@ -709,6 +720,9 @@ export function Composer({
   const attachmentUploadsRef = useRef(attachmentUploads.uploads);
   attachmentUploadsRef.current = attachmentUploads.uploads;
   const tuiActive = terminalControl?.active === true;
+  useEffect(() => subscribeComposerOptionsExpanded(() => {
+    setRememberedOptions(getComposerOptionsExpanded());
+  }), []);
   useEffect(() => subscribeShowPromptsTab(setShowPromptsTab), []);
   useEffect(() => subscribePromptsPlacement(setPromptsPlacementState), []);
   useEffect(() => {
@@ -3042,12 +3056,14 @@ export function Composer({
   const promptsAboveComposer = promptsPlacement === "above_composer";
   const promptsInToolbar = promptsPlacement === "toolbar";
 
-  const deliveryMenu = (
+  const renderDeliveryMenu = (compact: boolean) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
-          className="delivery-split-menu"
+          type="button"
+          className={compact ? "delivery-split-menu" : "composer-delivery-mode"}
           aria-label="Delivery mode"
+          aria-describedby={compact ? undefined : `${composerId}-delivery-mode`}
           title="Delivery mode"
           disabled={
             savingDeliveryMode || effectiveDisabled ||
@@ -3055,12 +3071,16 @@ export function Composer({
             draftMutationPending
           }
         >
+          {!compact && (
+            <span id={`${composerId}-delivery-mode`}>{preferredDeliveryMode === "steer" ? "Steer" : "Queue"}</span>
+          )}
           <ChevronDown size={12} aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="top"
         align="end"
+        aria-label="Delivery mode"
       >
         <DropdownMenuRadioGroup
           aria-label="Delivery mode"
@@ -3089,11 +3109,6 @@ export function Composer({
                   : ("unavailableReason" in mode ? mode.unavailableReason?.text : undefined)
               }
             >
-              {mode.id === "steer" ? (
-                <Merge aria-hidden="true" />
-              ) : (
-                <Layers aria-hidden="true" />
-              )}
               {mode.id === "steer" ? "Steer" : "Queue"}
               {!mode.available && (
                 <DropdownMenuValue>
@@ -3190,15 +3205,29 @@ export function Composer({
           }
         }}
       >
-        {!tuiActive &&
-          !promptsInToolbar &&
-          (state.questionRequests.length > 0 ||
-            (promptsAboveComposer && showPromptsTab && promptStore)) && (
-            <div className="composer-prompt-rail">
-              {!promptsInToolbar && <QuestionInboxButton />}
-              {promptsAboveComposer && renderPromptPicker("tab")}
-            </div>
-          )}
+        <div className="composer-prompt-rail">
+          {!tuiActive && !promptsInToolbar && <QuestionInboxButton />}
+          <button
+            type="button"
+            className="composer-prompt-trigger composer-prompt-tab composer-options-tab"
+            aria-label="Composer options"
+            title="Composer options"
+            aria-expanded={showComposerOptions}
+            aria-controls={composerOptionsId}
+            onClick={() => {
+              if (skillPickerOpen) {
+                setSkillPickerOpen(false);
+                setSkillQuery("");
+              }
+              const next = !showComposerOptions;
+              setComposerOptionsExpanded(next);
+              setRememberedOptions(next);
+            }}
+          >
+            {showComposerOptions ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+          </button>
+          {promptsAboveComposer && renderPromptPicker("tab")}
+        </div>
         <QuestionInboxPanel />
         <Popover open={active && stashOpen} onOpenChange={setStashOpen}>
           <PopoverAnchor asChild>
@@ -3657,17 +3686,14 @@ export function Composer({
                     ))}
                   </div>
                 )}
-                <div className="composer-footer" ref={composerFooterRef}>
-                  <div className="composer-tools" ref={composerTools}>
-                    <ComposerThreadPicker
-                      anchor={composerInput}
-                      open={active && threadPickerOpen}
-                      onOpenChange={(open) => { if (!open) closeThreadPicker(); }}
-                      menu={threadMenu}
-                      locations={referenceLocations}
-                      backgroundWorkCurrent={application.authoritative && application.connection === "connected"}
-                      listId={threadListId}
-                    />
+                <div
+                  id={composerOptionsId}
+                  className="composer-options-row"
+                  role="group"
+                  aria-label="Composer options"
+                  hidden={!showComposerOptions}
+                >
+                  <div className="composer-options-actions">
                     <Popover
                       open={active && skillPickerOpen}
                       onOpenChange={(open) => {
@@ -3675,7 +3701,6 @@ export function Composer({
                         if (!open) setSkillQuery("");
                       }}
                     >
-                      <PopoverAnchor virtualRef={composerTools} />
                       <PopoverTrigger asChild>
                         <button
                           type="button"
@@ -3695,6 +3720,13 @@ export function Composer({
                       </PopoverTrigger>
                       <PopoverContent
                         onOpenAutoFocus={skillPickerFocus.onOpenAutoFocus}
+                        onCloseAutoFocus={(event) => {
+                          if (optionsExpanded) return;
+                          event.preventDefault();
+                          if (active && document.activeElement === document.body) {
+                            composerInput.current?.focus({ preventScroll: true });
+                          }
+                        }}
                         className="skill-popover max-h-[min(var(--radix-popover-content-available-height),440px,70dvh)] gap-0 overflow-hidden p-0"
                         role="dialog"
                         aria-label="Choose a skill"
@@ -3818,6 +3850,37 @@ export function Composer({
                         </div>
                       </PopoverContent>
                     </Popover>
+                    <ProviderFeatureComposerActions
+                      store={store}
+                      snapshot={snapshot}
+                      disabled={effectiveDisabled}
+                      mobile={mobileComposerLayout}
+                      slot="options"
+                    />
+                  </div>
+                  <div className="composer-options-settings">
+                    {!tuiActive && applicationStore && (
+                      <ComposerReplyViewControl
+                        threadId={store.threadId}
+                        preference={replyView}
+                        store={applicationStore}
+                        disabled={effectiveDisabled}
+                      />
+                    )}
+                    {!tuiActive && !busy && renderDeliveryMenu(false)}
+                  </div>
+                </div>
+                <div className="composer-footer" ref={composerFooterRef}>
+                  <div className="composer-tools">
+                    <ComposerThreadPicker
+                      anchor={composerInput}
+                      open={active && threadPickerOpen}
+                      onOpenChange={(open) => { if (!open) closeThreadPicker(); }}
+                      menu={threadMenu}
+                      locations={referenceLocations}
+                      backgroundWorkCurrent={application.authoritative && application.connection === "connected"}
+                      listId={threadListId}
+                    />
                     <input
                       ref={fileInput}
                       className="sr-only"
@@ -3867,7 +3930,8 @@ export function Composer({
                     <ThreadSettingsControls
                       store={store}
                       snapshot={snapshot}
-                      disabled={effectiveDisabled}
+                      disabled={effectiveDisabled || !active}
+                      mobile={mobileComposerLayout}
                       onReasoningPickerOpenChange={onReasoningPickerOpenChange}
                     />
                   </div>
@@ -4095,7 +4159,7 @@ export function Composer({
                                 <Layers size={16} aria-hidden="true" />
                               )}
                             </button>
-                            {deliveryMenu}
+                            {renderDeliveryMenu(true)}
                           </div>
                         )}
                         <button
@@ -4134,7 +4198,6 @@ export function Composer({
                         >
                           <ArrowUp size={15} strokeWidth={1.8} />
                         </button>
-                        {deliveryMenu}
                       </>
                     )}
                   </div>

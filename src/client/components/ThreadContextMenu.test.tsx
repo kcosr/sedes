@@ -1205,7 +1205,7 @@ describe("ThreadContextMenu content per thread state", () => {
     expect(within(pane).getByRole("status")).toHaveTextContent("Loading reply view");
     expect(store.api.readThreadSummary).toHaveBeenCalledWith(thread.id, expect.any(AbortSignal));
     await act(async () => read.resolve({ ...thread, replyViewPreference: { view: "summary", revision: 4 } }));
-    expect(within(pane).getByRole("menuitemradio", { name: "Summary when available" })).toBeChecked();
+    expect(within(pane).getByRole("menuitemradio", { name: "Summary" })).toBeChecked();
     await userEvent.click(within(pane).getByRole("menuitemradio", { name: "Use default" }));
     expect(save).toHaveBeenCalledWith(thread.id, { view: "default", expectedRevision: 4 });
     await waitFor(() => expect(within(pane).getByRole("menuitemradio", { name: "Use default" })).toBeChecked());

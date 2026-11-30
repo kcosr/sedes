@@ -101,9 +101,9 @@ function CodexSpeedComposerControl({ store, capability, featureState, disabled, 
         aria-label={`Speed, ${LABELS[selection]} saved`} aria-pressed={accelerated}
         aria-disabled={unavailable}
         onClick={() => { if (!unavailable) choose(accelerated ? "standard" : acceleratedChoices[0]!.selection); }}>{icon}</button>
-    </SpeedTooltip> : <DropdownMenu open={menuOpen && !unavailable} onOpenChange={setMenuOpen} presentation={mobile ? "sheet" : "menu"}>
+    </SpeedTooltip> : <DropdownMenu open={menuOpen && !unavailable} onOpenChange={setMenuOpen}>
       <SpeedTooltip text={tooltip} disabled={mobile}><DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger></SpeedTooltip>
-      <DropdownMenuContent side="top" align="end" aria-label="Speed" sheetTitle="Speed">
+      <DropdownMenuContent side="top" align="end" aria-label="Speed">
         <DropdownMenuRadioGroup aria-label="Speed" value={selection}>
           {state.offered.map(choice => <DropdownMenuRadioItem key={choice.selection} value={choice.selection}
             onSelect={() => { if (choice.selection !== selection || reapply) choose(choice.selection); }}>
