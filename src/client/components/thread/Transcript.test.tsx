@@ -5046,6 +5046,74 @@ describe("Transcript seek-on-submit", () => {
     expect(rafCallbacks.size).toBe(0);
   });
 
+  it("keeps following after the first-open scroll is clamped and content grows before its event", ({ onTestFinished }) => {
+    const resize = captureResize();
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    onTestFinished(() => height.mockRestore());
+    const fake = new FakeTranscriptStore(makeSnapshot(["turn-1"], false));
+    render(<Transcript store={fake as unknown as ThreadClientStore} />);
+    const viewport = screen.getByRole("region", { name: "Messages" });
+    // CSSOM rounds scrollHeight, but the applied scrollTop can be fractional.
+    let contentHeight = 899.75;
+    let scrollTop = 0;
+    Object.defineProperties(viewport, {
+      scrollHeight: { get: () => Math.round(contentHeight) },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (top: number) => {
+          scrollTop = Math.min(contentHeight - viewport.clientHeight, Math.max(0, top));
+        },
+      },
+    });
+    mockNativeScroll(viewport);
+
+    act(stepRaf);
+    expect(viewport.scrollTop).toBe(599.75);
+    contentHeight += 200;
+    fireEvent.scroll(viewport);
+    act(resize);
+
+    expect(viewport.scrollTop).toBe(799.75);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it.each([
+    { movement: "stays at the app-written offset", readerTop: undefined, expectedTop: 1_000 },
+    { movement: "scrolls to an earlier reply", readerTop: 550, expectedTop: 550 },
+  ])("handles a queued bottom scroll after idle text grows when the reader $movement", ({
+    readerTop, expectedTop,
+  }) => {
+    const { fake, viewport, resize, setScrollHeight } = mountLiveEdgeFollower("idle");
+    // Establish the viewport height before isolating a content-only resize.
+    fireEvent.scroll(viewport);
+    act(flushRaf);
+    setScrollHeight(1_100);
+    act(resize);
+    expect(viewport.scrollTop).toBe(800);
+
+    // The browser has moved to the old bottom. New text lays out before it
+    // dispatches the scroll event or delivers the next ResizeObserver entry.
+    const snapshot = makeSnapshot(["turn-1"], false);
+    snapshot.itemsById["turn-1-message"] = {
+      id: "turn-1-message",
+      turnId: "turn-1",
+      kind: "assistant_message",
+      status: "completed",
+      revision: 2,
+      markdown: { text: "The rest of the reply arrived." },
+    };
+    setScrollHeight(1_300);
+    act(() => fake.replaceSnapshot(snapshot));
+    expect(screen.getByText("The rest of the reply arrived.")).toBeVisible();
+    if (readerTop !== undefined) viewport.scrollTop = readerTop;
+    fireEvent.scroll(viewport);
+    act(resize);
+
+    expect(viewport.scrollTop).toBe(expectedTop);
+    const jump = screen.queryByRole("button", { name: "Jump to latest" });
+    expect(Boolean(jump)).toBe(readerTop !== undefined);
+  });
+
   it("eases content growth toward a moving live-edge target", () => {
     const { viewport, resize, setScrollHeight } = mountLiveEdgeFollower();
 

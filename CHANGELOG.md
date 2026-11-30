@@ -562,9 +562,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
-- Keep the transcript at the latest reply when reopening a thread as history
-  catches up or turn summaries load. Scrolling away keeps your reading position.
-  ([#200](https://github.com/kcosr/sedes/pull/200))
+- Keep reopened threads at the latest reply as history catches up, summaries
+  load, or diagrams and other reply content finish rendering. Scrolling away
+  keeps your reading position.
+  ([#200](https://github.com/kcosr/sedes/pull/200), [#203](https://github.com/kcosr/sedes/pull/203))
 
 - Antigravity Steers stay **Steering** while the provider is busy, even across a
   turn boundary. A long-running prompt no longer pauses the queue with a
