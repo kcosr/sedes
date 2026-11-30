@@ -1776,6 +1776,27 @@ export class QueuedInputRepository {
     })();
   }
 
+  updateUncertainSteerDiagnostic(
+    scope: RequestScope,
+    applicationThreadId: string,
+    id: string,
+    steerOperationId: string,
+    diagnostic: string,
+    now: number,
+  ): boolean {
+    return this.database.transaction(() => {
+      const updated = prepareCached(this.database, `
+        UPDATE queued_inputs SET diagnostic = ?
+        WHERE tenant_id = ? AND owner_principal_id = ?
+          AND application_thread_id = ? AND id = ? AND reconciliation_token = ?
+          AND state = 'uncertain' AND delivery_mode = 'steer' AND diagnostic IS NOT ?
+      `).run(diagnostic, scope.tenantId, scope.principalId, applicationThreadId, id, steerOperationId, diagnostic);
+      if (!updated.changes) return false;
+      this.#touchThread(scope, applicationThreadId, now, false);
+      return true;
+    })();
+  }
+
   failPendingRequestedSteer(
     scope: RequestScope,
     applicationThreadId: string,

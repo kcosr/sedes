@@ -957,6 +957,8 @@ export class QueuedInputDispatcher {
         },
       );
     } catch {
+      // A failed read provides no new detail about an already uncertain operation.
+      if (receipt.state === "uncertain") return "unresolved";
       reconciliation = {
         status: "unresolved" as const,
         diagnostic: { text: "The backend could not confirm the status of this steering message." },
@@ -968,6 +970,11 @@ export class QueuedInputDispatcher {
         (options?.recoverIfUnresolved && receipt.state === "pending_materialization" && receipt.target?.kind === "conversation")
       ) {
         this.#markQueuedSteerUncertain(scope, receipt, undefined, reconciliation.diagnostic.text);
+        await this.#emitQueueChanged(scope, receipt.threadId);
+      } else if (receipt.state === "uncertain" && this.#repository.updateUncertainSteerDiagnostic(
+        scope, receipt.threadId, receipt.queuedInputId, receipt.mutationId,
+        safeDiagnostic(reconciliation.diagnostic.text), this.#clock.now(),
+      )) {
         await this.#emitQueueChanged(scope, receipt.threadId);
       }
       return "unresolved";

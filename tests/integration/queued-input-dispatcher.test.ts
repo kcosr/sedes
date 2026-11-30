@@ -2660,7 +2660,7 @@ describe("QueuedInputDispatcher", () => {
         const replacement = new FakeGateway();
         replacement.authoritativelySettled = false;
         replacement.steerTargetKind = "conversation";
-        const restarted = createDispatcher(repository, replacement, { now: { value: 950 } }).dispatcher;
+        const { dispatcher: restarted, events } = createDispatcher(repository, replacement, { now: { value: 950 } });
         try {
           await original.recover(fixture.scope);
           await enqueueComposerSteer(original, fixture, threadId, "original", 810, { kind: "conversation" });
@@ -2673,6 +2673,17 @@ describe("QueuedInputDispatcher", () => {
           expect(repository.get(fixture.scope, threadId, "original").state)
             .toBe(status === "dispatched" ? "dispatching" : status === "unresolved" ? "uncertain" : "failed");
           if (status === "unresolved") {
+            const count = events.length;
+            const text = "Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.";
+            replacement.reconciliationByOperation.set(id, { status: "unresolved", diagnostic: { text } });
+            await restarted.onSteerStatusChanged(fixture.scope, threadId, id);
+            expect(repository.get(fixture.scope, threadId, "original")).toMatchObject({ state: "uncertain", diagnostic: text });
+            expect(events.at(-1)?.event).toMatchObject({ items: [{ id: "original", state: "uncertain", diagnostic: { text } }] });
+            const revised = revision(fixture, threadId);
+            await restarted.onSteerStatusChanged(fixture.scope, threadId, id);
+            expect(events).toHaveLength(count + 1);
+            expect(revision(fixture, threadId)).toBe(revised);
+
             replacement.reconciliationByOperation.set(id, { status: "dispatched" });
             await restarted.onSteerStatusChanged(fixture.scope, threadId, id);
             expect(repository.get(fixture.scope, threadId, "original")).toMatchObject({ state: "dispatching", diagnostic: null });
