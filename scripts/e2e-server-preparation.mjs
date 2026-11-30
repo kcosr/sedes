@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse as parseJavaScript } from "acorn";
@@ -6,6 +6,7 @@ import Database from "better-sqlite3";
 import { build, transform } from "esbuild";
 
 const IMPORT_META_PROPERTIES = new Set(["url", "dirname", "filename"]);
+const TSX_COMPILER_OPTIONS = { compilerOptions: { jsx: "react-jsx" } };
 
 function loaderForFile(filePath) {
   const extension = path.extname(filePath).toLowerCase();
@@ -14,6 +15,35 @@ function loaderForFile(filePath) {
     return "ts";
   }
   return "js";
+}
+
+function isBarePackageSpecifier(specifier) {
+  return (
+    typeof specifier === "string" &&
+    specifier.length > 0 &&
+    !specifier.startsWith(".") &&
+    !specifier.startsWith("/") &&
+    !specifier.startsWith("\\") &&
+    !/^[a-zA-Z][a-zA-Z\d+.-]*:/u.test(specifier)
+  );
+}
+
+function isAllowedImportMetaResolveCall(node) {
+  return (
+    node?.type === "CallExpression" &&
+    !node.optional &&
+    node.callee?.type === "MemberExpression" &&
+    !node.callee.computed &&
+    !node.callee.optional &&
+    node.callee.object?.type === "MetaProperty" &&
+    node.callee.object.meta?.name === "import" &&
+    node.callee.object.property?.name === "meta" &&
+    node.callee.property?.type === "Identifier" &&
+    node.callee.property.name === "resolve" &&
+    node.arguments?.length === 1 &&
+    node.arguments[0]?.type === "Literal" &&
+    isBarePackageSpecifier(node.arguments[0].value)
+  );
 }
 
 function collectImportMetaReplacements(ast, filePath) {
@@ -28,9 +58,11 @@ function collectImportMetaReplacements(ast, filePath) {
       for (const item of node) visit(item);
       return;
     }
+    if (isAllowedImportMetaResolveCall(node)) return;
     if (
       node.type === "MemberExpression" &&
       !node.computed &&
+      !node.optional &&
       node.object?.type === "MetaProperty" &&
       node.object.meta?.name === "import" &&
       node.object.property?.name === "meta" &&
@@ -46,6 +78,13 @@ function collectImportMetaReplacements(ast, filePath) {
       replacements.push({ start: node.start, end: node.end, value });
       return;
     }
+    if (
+      node.type === "MetaProperty" &&
+      node.meta?.name === "import" &&
+      node.property?.name === "meta"
+    ) {
+      throw new Error(`e2e_server_unsupported_import_meta:${filePath}`);
+    }
     for (const [key, value] of Object.entries(node)) {
       if (key === "start" || key === "end" || key === "loc") continue;
       if (value && typeof value === "object") visit(value);
@@ -57,20 +96,55 @@ function collectImportMetaReplacements(ast, filePath) {
 }
 
 /**
+ * Verifies that bundled server output contains no unrewritten `import.meta`
+ * references other than `import.meta.resolve("<bare-package>")`.
+ */
+export function assertNoUnsupportedImportMeta(code, label = "test-server.mjs") {
+  if (!code.includes("import.meta")) return;
+  const ast = parseJavaScript(code, {
+    ecmaVersion: "latest",
+    sourceType: "module",
+  });
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (isAllowedImportMetaResolveCall(node)) return;
+    if (
+      node.type === "MetaProperty" &&
+      node.meta?.name === "import" &&
+      node.property?.name === "meta"
+    ) {
+      throw new Error(`e2e_server_unsupported_import_meta:${label}`);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "start" || key === "end" || key === "loc") continue;
+      if (value && typeof value === "object") visit(value);
+    }
+  };
+  visit(ast);
+}
+
+/**
  * Rewrites `import.meta.url`, `import.meta.dirname`, and `import.meta.filename`
  * in a bundled repository module so relative asset/artifact paths continue to
  * resolve from the module's original source location rather than the temporary
- * bundle output directory.
+ * bundle output directory. Rejects unsupported `import.meta` forms that would
+ * otherwise silently bind to the temporary bundle location.
  */
 export async function rewriteImportMetaProperties(source, filePath) {
-  if (!source.includes("import.meta.")) return undefined;
+  if (!source.includes("import.meta")) return undefined;
+  const loader = loaderForFile(filePath);
   const transformed = await transform(source, {
-    loader: loaderForFile(filePath),
+    loader,
     format: "esm",
     target: "node22",
     sourcefile: filePath,
+    ...(loader === "tsx" ? { tsconfigRaw: TSX_COMPILER_OPTIONS } : {}),
   });
-  if (!transformed.code.includes("import.meta.")) {
+  if (!transformed.code.includes("import.meta")) {
     return { contents: transformed.code, loader: "js" };
   }
   const ast = parseJavaScript(transformed.code, {
@@ -116,7 +190,10 @@ function preserveImportMetaPlugin(repositoryRoot) {
   };
 }
 
-/** Bundles `tests/e2e/test-server.ts` once per E2E invocation for plain Node execution. */
+/**
+ * Bundles `tests/e2e/test-server.ts` once per E2E invocation for plain Node
+ * execution with linked source maps for TypeScript stack traces.
+ */
 export async function bundleE2ETestServer(repositoryRoot, outputPath) {
   await build({
     entryPoints: [path.join(repositoryRoot, "tests", "e2e", "test-server.ts")],
@@ -126,32 +203,55 @@ export async function bundleE2ETestServer(repositoryRoot, outputPath) {
     format: "esm",
     packages: "external",
     target: "node22",
-    sourcemap: false,
+    sourcemap: "linked",
     plugins: [preserveImportMetaPlugin(repositoryRoot)],
   });
+  const bundledCode = await readFile(outputPath, "utf8");
+  assertNoUnsupportedImportMeta(bundledCode, path.basename(outputPath));
 }
 
 /**
  * Builds one pre-migrated empty normalized overlay database image from the
- * compiled server artifacts so each E2E job starts from the current schema
- * without replaying the full migration chain.
+ * current repository source (matching the bundled test server) so each E2E job
+ * starts from the current schema without replaying the full migration chain.
  */
-export async function createFreshNormalizedDatabaseImage(repositoryRoot) {
-  const databaseModuleUrl = pathToFileURL(
-    path.join(repositoryRoot, "dist", "server", "db", "database.js"),
-  ).href;
-  const migrateModuleUrl = pathToFileURL(
-    path.join(repositoryRoot, "dist", "server", "db", "migrate.js"),
-  ).href;
-  const [{ configureOverlayDatabaseConnection }, { initializeEmptyBackendNormalizedDatabase }] =
-    await Promise.all([import(databaseModuleUrl), import(migrateModuleUrl)]);
-  const database = new Database(":memory:");
+export async function createFreshNormalizedDatabaseImage(
+  repositoryRoot,
+  workingDirectory,
+) {
+  const builderPath = path.join(workingDirectory, "db-template-builder.mjs");
   try {
-    configureOverlayDatabaseConnection(database);
-    initializeEmptyBackendNormalizedDatabase(database);
-    return database.serialize();
+    await build({
+      stdin: {
+        contents: [
+          'export { configureOverlayDatabaseConnection } from "./src/server/db/database.js";',
+          'export { initializeEmptyBackendNormalizedDatabase } from "./src/server/db/migrate.js";',
+        ].join("\n"),
+        resolveDir: repositoryRoot,
+        loader: "ts",
+      },
+      outfile: builderPath,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      target: "node22",
+      sourcemap: false,
+    });
+    const {
+      configureOverlayDatabaseConnection,
+      initializeEmptyBackendNormalizedDatabase,
+    } = await import(pathToFileURL(builderPath).href);
+    const database = new Database(":memory:");
+    try {
+      configureOverlayDatabaseConnection(database);
+      initializeEmptyBackendNormalizedDatabase(database);
+      return database.serialize();
+    } finally {
+      database.close();
+    }
   } finally {
-    database.close();
+    await rm(builderPath, { force: true });
   }
 }
 

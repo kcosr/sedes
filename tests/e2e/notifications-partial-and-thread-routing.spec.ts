@@ -11,6 +11,7 @@ import {
   sendCurrentDraft,
 } from "./helpers";
 import {
+  captureNotificationSettingsRestore,
   createNotificationScriptWorkspace,
   openNotifications,
 } from "./notification-helpers";
@@ -24,6 +25,8 @@ test("partial notifications stay separate from progress, Park until done wakes o
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await openWorkspaceDirectory(page, workspace);
+  const restoreNotificationSettings = await captureNotificationSettingsRestore(page);
+  try {
   const threadPath = await createDraftThread(page);
 
   let settings = await openNotifications(page);
@@ -170,4 +173,7 @@ test("partial notifications stay separate from progress, Park until done wakes o
   await expect(incoming.locator("summary")).not.toContainText("deliveryId");
   await expect(incoming).not.toHaveAttribute("open");
   await expect(page.getByRole("button", { name: "Notify Partial notification" })).toHaveCount(0);
+  } finally {
+    await restoreNotificationSettings();
+  }
 });

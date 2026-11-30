@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
@@ -427,7 +428,7 @@ async function startServer(
       PORT: "4784",
       NODE_COMPILE_CACHE: nodeCompileCacheDirectory,
     }),
-    execArgv: [],
+    execArgv: ["--enable-source-maps"],
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   const childExit = exitPromise(child);
@@ -756,22 +757,24 @@ async function runInvocation() {
   let effectiveLaneCount;
   let jobs = [];
   let jobResults = [];
+  const serverBundlePath = path.join(
+    invocation.runDirectory,
+    "test-server.mjs",
+  );
   try {
     const preparationStartedAt = performance.now();
-    const serverBundlePath = path.join(
-      invocation.runDirectory,
-      "test-server.mjs",
-    );
     const discoveryPromise = discoverJobs(invocation);
     const serverBundlePromise = bundleE2ETestServer(
       repositoryRoot,
       serverBundlePath,
     );
-    // Avoid unhandled rejection warnings while synchronous template creation runs.
+    // Avoid unhandled rejection warnings while template creation runs.
     discoveryPromise.catch(() => {});
     serverBundlePromise.catch(() => {});
-    const databaseImage =
-      await createFreshNormalizedDatabaseImage(repositoryRoot);
+    const databaseImage = await createFreshNormalizedDatabaseImage(
+      repositoryRoot,
+      invocation.runDirectory,
+    );
     [matchingJobs] = await Promise.all([discoveryPromise, serverBundlePromise]);
     if (receivedSignal) {
       exitCode = signalExitCode(receivedSignal);
@@ -837,6 +840,11 @@ async function runInvocation() {
     exitCode = receivedSignal ? signalExitCode(receivedSignal) : 1;
     return exitCode;
   } finally {
+    await Promise.all([
+      rm(invocation.nodeCompileCacheDirectory, { recursive: true, force: true }),
+      rm(serverBundlePath, { force: true }),
+      rm(`${serverBundlePath}.map`, { force: true }),
+    ]);
     await writeJson(path.join(invocation.runDirectory, "result.json"), {
       format: "sedes-e2e-result-v1",
       exitCode,

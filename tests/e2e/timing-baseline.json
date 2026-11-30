@@ -7,15 +7,15 @@
     },
     {
       "file": "agent-completion-callbacks.spec.ts",
-      "estimatedMilliseconds": 43000
+      "estimatedMilliseconds": 46000
     },
     {
       "file": "agent-tool-policy.spec.ts",
-      "estimatedMilliseconds": 79000
+      "estimatedMilliseconds": 90000
     },
     {
       "file": "antigravity-journey.spec.ts",
-      "estimatedMilliseconds": 78000
+      "estimatedMilliseconds": 99000
     },
     {
       "file": "automatic-model-retry-controls.spec.ts",
@@ -23,11 +23,11 @@
     },
     {
       "file": "automatic-model-retry.spec.ts",
-      "estimatedMilliseconds": 50000
+      "estimatedMilliseconds": 52000
     },
     {
       "file": "automation-once-lifecycle.spec.ts",
-      "estimatedMilliseconds": 49000
+      "estimatedMilliseconds": 55000
     },
     {
       "file": "automations-list.spec.ts",
@@ -35,7 +35,7 @@
     },
     {
       "file": "blocking-interactions.spec.ts",
-      "estimatedMilliseconds": 56000
+      "estimatedMilliseconds": 63000
     },
     {
       "file": "canned-prompts.spec.ts",
@@ -43,15 +43,15 @@
     },
     {
       "file": "claude-journey.spec.ts",
-      "estimatedMilliseconds": 42000
+      "estimatedMilliseconds": 49000
     },
     {
       "file": "codex-tui-journeys.spec.ts",
-      "estimatedMilliseconds": 45000
+      "estimatedMilliseconds": 54000
     },
     {
       "file": "composer-reference-limits.spec.ts",
-      "estimatedMilliseconds": 52000
+      "estimatedMilliseconds": 57000
     },
     {
       "file": "default-thread-home.spec.ts",
@@ -59,7 +59,7 @@
     },
     {
       "file": "direct-input-submission.spec.ts",
-      "estimatedMilliseconds": 32000
+      "estimatedMilliseconds": 38000
     },
     {
       "file": "electron-voice-audio.spec.ts",
@@ -67,31 +67,31 @@
     },
     {
       "file": "execution-settings.spec.ts",
-      "estimatedMilliseconds": 66000
+      "estimatedMilliseconds": 78000
     },
     {
       "file": "generative-ui-sizing-and-touch.spec.ts",
-      "estimatedMilliseconds": 53000
+      "estimatedMilliseconds": 58000
     },
     {
       "file": "generative-ui.spec.ts",
-      "estimatedMilliseconds": 44000
+      "estimatedMilliseconds": 58000
     },
     {
       "file": "lineage-journeys.spec.ts",
-      "estimatedMilliseconds": 73000
+      "estimatedMilliseconds": 76000
     },
     {
       "file": "mobile-search-pickers.spec.ts",
-      "estimatedMilliseconds": 11000
+      "estimatedMilliseconds": 10000
     },
     {
       "file": "multiple-thread-automations.spec.ts",
-      "estimatedMilliseconds": 34000
+      "estimatedMilliseconds": 37000
     },
     {
       "file": "normalized-code-streaming.spec.ts",
-      "estimatedMilliseconds": 67000
+      "estimatedMilliseconds": 77000
     },
     {
       "file": "normalized-codex-creation.spec.ts",
@@ -103,59 +103,59 @@
     },
     {
       "file": "normalized-codex-thread.spec.ts",
-      "estimatedMilliseconds": 102000
+      "estimatedMilliseconds": 117000
     },
     {
       "file": "normalized-composer-state.spec.ts",
-      "estimatedMilliseconds": 143000
+      "estimatedMilliseconds": 153000
     },
     {
       "file": "normalized-navigation.spec.ts",
-      "estimatedMilliseconds": 73000
+      "estimatedMilliseconds": 78000
     },
     {
       "file": "normalized-streaming-state.spec.ts",
-      "estimatedMilliseconds": 106000
+      "estimatedMilliseconds": 111000
     },
     {
       "file": "notifications-partial-and-thread-routing.spec.ts",
-      "estimatedMilliseconds": 33000
+      "estimatedMilliseconds": 39000
     },
     {
       "file": "notifications.spec.ts",
-      "estimatedMilliseconds": 56000
+      "estimatedMilliseconds": 58000
     },
     {
       "file": "opencode-settings.spec.ts",
-      "estimatedMilliseconds": 41000
+      "estimatedMilliseconds": 48000
     },
     {
       "file": "page-responses.spec.ts",
-      "estimatedMilliseconds": 43000
+      "estimatedMilliseconds": 48000
     },
     {
       "file": "pending-input-queue-controls.spec.ts",
-      "estimatedMilliseconds": 46000
+      "estimatedMilliseconds": 53000
     },
     {
       "file": "pending-input-steer-lifecycle.spec.ts",
-      "estimatedMilliseconds": 52000
+      "estimatedMilliseconds": 59000
     },
     {
       "file": "pending-input-strip.spec.ts",
-      "estimatedMilliseconds": 47000
+      "estimatedMilliseconds": 50000
     },
     {
       "file": "pi-native-settings.spec.ts",
-      "estimatedMilliseconds": 8000
+      "estimatedMilliseconds": 9000
     },
     {
       "file": "production-primary.spec.ts",
-      "estimatedMilliseconds": 15000
+      "estimatedMilliseconds": 16000
     },
     {
       "file": "question-inbox.spec.ts",
-      "estimatedMilliseconds": 31000
+      "estimatedMilliseconds": 36000
     },
     {
       "file": "response-compression.spec.ts",
@@ -163,31 +163,31 @@
     },
     {
       "file": "runtime-notices.spec.ts",
-      "estimatedMilliseconds": 25000
+      "estimatedMilliseconds": 27000
     },
     {
       "file": "saved-agents.spec.ts",
-      "estimatedMilliseconds": 32000
+      "estimatedMilliseconds": 42000
     },
     {
       "file": "settings-navigation.spec.ts",
-      "estimatedMilliseconds": 62000
+      "estimatedMilliseconds": 72000
     },
     {
       "file": "shown-images.spec.ts",
-      "estimatedMilliseconds": 29000
+      "estimatedMilliseconds": 37000
     },
     {
       "file": "sidebar-background-work.spec.ts",
-      "estimatedMilliseconds": 29000
+      "estimatedMilliseconds": 39000
     },
     {
       "file": "sidebar-execution-scope.spec.ts",
-      "estimatedMilliseconds": 45000
+      "estimatedMilliseconds": 54000
     },
     {
       "file": "sidebar-thread-groups.spec.ts",
-      "estimatedMilliseconds": 80000
+      "estimatedMilliseconds": 93000
     },
     {
       "file": "skill-picker-layout.spec.ts",
@@ -195,15 +195,15 @@
     },
     {
       "file": "tasks-panel.spec.ts",
-      "estimatedMilliseconds": 66000
+      "estimatedMilliseconds": 75000
     },
     {
       "file": "terminal-panes-mobile.spec.ts",
-      "estimatedMilliseconds": 21000
+      "estimatedMilliseconds": 22000
     },
     {
       "file": "terminal-panes.spec.ts",
-      "estimatedMilliseconds": 38000
+      "estimatedMilliseconds": 40000
     },
     {
       "file": "terminal-reconciliation.spec.ts",
@@ -211,11 +211,11 @@
     },
     {
       "file": "thread-history-thumbstick.spec.ts",
-      "estimatedMilliseconds": 51000
+      "estimatedMilliseconds": 53000
     },
     {
       "file": "thread-resume-retention.spec.ts",
-      "estimatedMilliseconds": 40000
+      "estimatedMilliseconds": 41000
     },
     {
       "file": "thread-templates.spec.ts",
@@ -223,63 +223,63 @@
     },
     {
       "file": "tool-policies.spec.ts",
-      "estimatedMilliseconds": 27000
+      "estimatedMilliseconds": 35000
     },
     {
       "file": "turn-bookmarks.spec.ts",
-      "estimatedMilliseconds": 45000
-    },
-    {
-      "file": "usage-analytics.spec.ts",
-      "estimatedMilliseconds": 33000
-    },
-    {
-      "file": "voice-composer-handoff.spec.ts",
-      "estimatedMilliseconds": 82000
-    },
-    {
-      "file": "voice-composer-navigation.spec.ts",
-      "estimatedMilliseconds": 68000
-    },
-    {
-      "file": "voice-controls.spec.ts",
-      "estimatedMilliseconds": 73000
-    },
-    {
-      "file": "voice-playback-controls.spec.ts",
       "estimatedMilliseconds": 50000
     },
     {
+      "file": "usage-analytics.spec.ts",
+      "estimatedMilliseconds": 36000
+    },
+    {
+      "file": "voice-composer-handoff.spec.ts",
+      "estimatedMilliseconds": 89000
+    },
+    {
+      "file": "voice-composer-navigation.spec.ts",
+      "estimatedMilliseconds": 72000
+    },
+    {
+      "file": "voice-controls.spec.ts",
+      "estimatedMilliseconds": 83000
+    },
+    {
+      "file": "voice-playback-controls.spec.ts",
+      "estimatedMilliseconds": 62000
+    },
+    {
       "file": "voice-settings.spec.ts",
-      "estimatedMilliseconds": 53000
+      "estimatedMilliseconds": 73000
     },
     {
       "file": "workpad-checklists.spec.ts",
-      "estimatedMilliseconds": 17000
+      "estimatedMilliseconds": 18000
     },
     {
       "file": "workpads.spec.ts",
-      "estimatedMilliseconds": 59000
+      "estimatedMilliseconds": 64000
     },
     {
       "file": "workspace-files-compare.spec.ts",
-      "estimatedMilliseconds": 27000
+      "estimatedMilliseconds": 34000
     },
     {
       "file": "workspace-files-mobile-sheet.spec.ts",
-      "estimatedMilliseconds": 39000
+      "estimatedMilliseconds": 41000
     },
     {
       "file": "workspace-files.spec.ts",
-      "estimatedMilliseconds": 71000
+      "estimatedMilliseconds": 78000
     },
     {
       "file": "workspace-panel-regions.spec.ts",
-      "estimatedMilliseconds": 46000
+      "estimatedMilliseconds": 54000
     },
     {
       "file": "workspace-panels.spec.ts",
-      "estimatedMilliseconds": 49000
+      "estimatedMilliseconds": 57000
     }
   ]
 }

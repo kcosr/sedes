@@ -11,6 +11,7 @@ import {
   sendCurrentDraft,
 } from "./helpers";
 import {
+  captureNotificationSettingsRestore,
   createNotificationScriptWorkspace,
   openNotifications,
 } from "./notification-helpers";
@@ -23,6 +24,8 @@ test("notification settings persist and passive server scripts follow selected l
 
   await page.setViewportSize({ width: 1440, height: 1000 });
   await openWorkspaceDirectory(page, workspace);
+  const restoreNotificationSettings = await captureNotificationSettingsRestore(page);
+  try {
   const threadPath = await createDraftThread(page);
   const threadId = threadPath.split("/").at(-1)!;
   let settings = await openNotifications(page);
@@ -285,4 +288,7 @@ test("notification settings persist and passive server scripts follow selected l
         payload.event === "turn.completed" && payload.thread?.id === threadId,
     ),
   ).toHaveLength(1);
+  } finally {
+    await restoreNotificationSettings();
+  }
 });

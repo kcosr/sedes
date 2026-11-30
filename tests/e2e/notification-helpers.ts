@@ -1,13 +1,55 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "@playwright/test";
-import type { NotificationPayload } from "../../src/shared/protocol/notification.js";
+import {
+  notificationSettingsSchema,
+  type NotificationPayload,
+} from "../../src/shared/protocol/notification.js";
+import { expect } from "./fixtures";
 import { openSettingsPage } from "./helpers";
 import { loadE2ERunContext } from "./run-context.js";
 
 export async function openNotifications(page: Page) {
   await openSettingsPage(page, "notifications");
   return page.getByTestId("settings-view");
+}
+
+/**
+ * Captures the principal's current notification settings and returns a cleanup
+ * callback that restores them, keeping split specs order-independent in
+ * single-lane (`--lanes=1`) runs where multiple spec files share one server.
+ */
+export async function captureNotificationSettingsRestore(
+  page: Page,
+): Promise<() => Promise<void>> {
+  const [initialResponse, sessionResponse] = await Promise.all([
+    page.request.get("/api/application/notifications"),
+    page.request.get("/api/application/session"),
+  ]);
+  expect(initialResponse.ok()).toBe(true);
+  expect(sessionResponse.ok()).toBe(true);
+  const initial = notificationSettingsSchema.parse(await initialResponse.json());
+  const session = (await sessionResponse.json()) as { csrfToken: string };
+  const headers = { "X-CSRF-Token": session.csrfToken };
+
+  return async () => {
+    const latestResponse = await page.request.get("/api/application/notifications");
+    if (!latestResponse.ok()) return;
+    const latest = notificationSettingsSchema.parse(await latestResponse.json());
+    const { silenced, revision: _ignored, ...config } = initial;
+    const restored = await page.request.put("/api/application/notifications", {
+      headers,
+      data: { ...config, expectedRevision: latest.revision },
+    });
+    expect(restored.ok(), await restored.text()).toBe(true);
+    if (latest.silenced !== silenced) {
+      const silenceRestored = await page.request.put(
+        "/api/application/notifications/silence",
+        { headers, data: { silenced } },
+      );
+      expect(silenceRestored.ok(), await silenceRestored.text()).toBe(true);
+    }
+  };
 }
 
 export async function createNotificationScriptWorkspace(directoryName: string) {

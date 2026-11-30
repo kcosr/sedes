@@ -1,9 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { configureOverlayDatabaseConnection, openOverlayDatabaseConnection } from "../../src/server/db/database.js";
-import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
+import {
+  backendNormalizedMigrations,
+  deployedMigrations,
+  initializeEmptyBackendNormalizedDatabase,
+  type DatabaseMigration,
+} from "../../src/server/db/migrate.js";
 
 export type DatabaseSnapshotFixture<Arguments extends readonly unknown[], Data> = (
   ...args: Arguments
@@ -79,6 +84,22 @@ export function openDatabaseCopyAsFile(copy: Database.Database, filename: string
 
 let freshNormalizedImage: Buffer | undefined;
 
+function freshNormalizedSchemaDigest(): string {
+  const hash = createHash("sha256");
+  const migrations: readonly DatabaseMigration[] = [
+    ...deployedMigrations,
+    ...backendNormalizedMigrations,
+  ];
+  for (const migration of migrations) {
+    hash.update(`${migration.version}\0${migration.name}\0${migration.sql}\0`);
+    if (migration.convertRows) hash.update(migration.convertRows.toString());
+    if (migration.preflight) hash.update(migration.preflight.toString());
+    hash.update("\0");
+  }
+  hash.update(initializeEmptyBackendNormalizedDatabase.toString());
+  return hash.digest("hex").slice(0, 16);
+}
+
 function buildFreshNormalizedDatabaseImage(): Buffer {
   const database = new Database(":memory:");
   configureOverlayDatabaseConnection(database);
@@ -88,24 +109,25 @@ function buildFreshNormalizedDatabaseImage(): Buffer {
 
 /**
  * The current schema as a first production start creates it, built once per
- * Vitest invocation when a shared cache directory is configured (or once per
- * test file otherwise).
+ * migration fingerprint when a shared cache directory is configured (or once
+ * per test file otherwise).
  */
 function freshNormalizedDatabaseImage(): Buffer {
   if (freshNormalizedImage) return freshNormalizedImage;
   const cacheDirectory = process.env.SEDES_VITEST_FRESH_DB_DIR;
   if (cacheDirectory) {
-    const cachePath = path.join(cacheDirectory, "fresh-normalized.sqlite");
+    const digest = freshNormalizedSchemaDigest();
+    const cachePath = path.join(cacheDirectory, `fresh-normalized.${digest}.sqlite`);
     try {
       freshNormalizedImage = readFileSync(cachePath);
       return freshNormalizedImage;
     } catch {
-      // Cache not populated yet; build once and publish atomically.
+      // Cache not populated yet for this migration digest; build once and publish atomically.
     }
     const image = buildFreshNormalizedDatabaseImage();
     const tempPath = path.join(
       cacheDirectory,
-      `fresh-normalized.${process.pid}.${randomUUID()}.tmp`,
+      `fresh-normalized.${digest}.${process.pid}.${randomUUID()}.tmp`,
     );
     try {
       writeFileSync(tempPath, image, { mode: 0o600, flag: "wx" });
