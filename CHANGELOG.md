@@ -388,7 +388,7 @@ User-facing changes are collected here before release. See the
   view. Quick menus open near their buttons, and the mobile model picker opens
   for browsing without bringing up the keyboard.
   See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199))
+  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199), [#202](https://github.com/kcosr/sedes/pull/202))
 
 - Server delivery diagnostics identify which thread and operation used the
   archive timeout budget. See [archive diagnostics](docs/developer/diagnostics.md#native-archive-synchronization).
