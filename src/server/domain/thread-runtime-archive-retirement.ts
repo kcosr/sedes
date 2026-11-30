@@ -6,6 +6,9 @@ import {
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
 import { withAbort } from "../runtime/with-abort.js";
+import type { ArchivePreparationStage } from "../backends/contracts.js";
+import { attachmentDiagnostic } from "../diagnostics/attachment-diagnostics.js";
+import { deliveryDiagnosticsEnabled } from "../diagnostics/delivery-diagnostic-output.js";
 
 export interface ArchivedThreadRuntimeRetirement {
   runWithRuntimeRetired<Result>(
@@ -23,7 +26,7 @@ export interface ArchivedThreadRuntimeRetirement {
   releaseProviderResidency(
     scope: RequestScope,
     applicationThreadId: string,
-    options?: { readonly purpose: "archive"; readonly signal?: AbortSignal },
+    options?: { readonly purpose: "archive"; readonly signal?: AbortSignal; onStage?(stage: ArchivePreparationStage): void },
   ): Promise<void>;
 }
 
@@ -36,6 +39,7 @@ export interface ArchivedThreadRuntimeRetirement {
 export async function runWithArchivedThreadRuntimesRetired<Result>(input: {
   readonly scope: RequestScope;
   readonly threadIds: readonly string[];
+  readonly rootThreadId?: string;
   readonly runtimes: ArchivedThreadRuntimeRetirement;
   /** Only inventory archival may relax incomplete-history retirement. */
   readonly purpose?: "archive";
@@ -52,8 +56,23 @@ export async function runWithArchivedThreadRuntimesRetired<Result>(input: {
   const deadline = startedAt + (threadIds.length === 1 ? 15_000 : 45_000);
   const archive = input.purpose === "archive";
   const controller = new AbortController();
-  const timeout = () => controller.abort(new DomainError("invalid_transition",
-    "Sedes could not finish checking the thread and applying pending agent output in time. Try archiving again.", true));
+  const rootThreadId = input.rootThreadId ?? (threadIds.length === 1 ? threadIds[0] : undefined);
+  let applicationThreadId = rootThreadId;
+  let stage: ArchivePreparationStage = "prepare_inventory";
+  let stageStartedAt = startedAt;
+  const onStage = archive && deliveryDiagnosticsEnabled() ? (next: ArchivePreparationStage) => {
+    stage = next;
+    stageStartedAt = performance.now();
+  } : undefined;
+  const timeout = () => {
+    if (controller.signal.aborted) return;
+    const now = performance.now();
+    attachmentDiagnostic("archive_preparation_timed_out", {
+      applicationThreadId, stage, durationMs: now - startedAt, stageDurationMs: now - stageStartedAt,
+    });
+    controller.abort(new DomainError("invalid_transition",
+      "Sedes could not finish checking the thread and applying pending agent output in time. Try archiving again.", true));
+  };
   const aggregateTimer = archive ? setTimeout(timeout, Math.max(0, deadline - performance.now())) : undefined;
   let replayIds: Set<string> | undefined;
   const committedIds = () => {
@@ -83,10 +102,15 @@ export async function runWithArchivedThreadRuntimesRetired<Result>(input: {
   const retire = async (index: number): Promise<Result> => {
     const threadId = threadIds[index];
     check();
-    if (threadId === undefined) return input.operation(beginCommit);
+    applicationThreadId = threadId ?? rootThreadId;
+    if (threadId === undefined) {
+      onStage?.("validate_inventory");
+      return input.operation(beginCommit);
+    }
+    onStage?.("retire_runtime");
     const expires = Math.min(deadline, performance.now() + 15_000);
     const timer = archive ? setTimeout(timeout, 15_000) : undefined;
-    const options = archive ? { purpose: "archive" as const, signal: controller.signal } : undefined;
+    const options = archive ? { purpose: "archive" as const, signal: controller.signal, onStage } : undefined;
     try {
       return await input.runtimes.runWithRuntimeRetired(
         input.scope,
@@ -96,6 +120,7 @@ export async function runWithArchivedThreadRuntimesRetired<Result>(input: {
           // keep its background work running unseen.
           check(expires);
           if (shouldPrepare(threadId)) {
+            onStage?.("provider_check");
             await input.runtimes.releaseProviderResidency(input.scope, threadId, options);
           }
           check(expires);

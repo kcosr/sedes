@@ -48,6 +48,15 @@ the stage that refused the archive, and bounded error classes and codes when
 an exception was raised. This distinguishes a failed provider check from a
 provider reporting that it could not establish a result.
 
+When archive preparation exceeds its deadline, the same diagnostics emit
+`archive_preparation_timed_out` once. `stage` identifies the current operation,
+`stageDurationMs` measures time spent on it, and `durationMs` measures total
+archive time. `applicationThreadId` identifies the current family member or
+the requested thread during inventory validation. A bulk-wide check can omit it.
+For remote Claude, look for `acquire_connection`, `await_connection_close`,
+or `reconnect` for a connection wait, `provider_check` for inspection,
+and `apply_output` or `acknowledge_output` for retained output.
+
 A successful Sedes archive response confirms its local inventory commit; native
 failure does not undo it. Use the corresponding outcome or failure record when
 checking a manual sweep. Unknown native outcomes retain an existing recovery

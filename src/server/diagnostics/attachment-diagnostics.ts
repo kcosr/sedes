@@ -25,6 +25,7 @@ export interface AttachmentDiagnosticFields {
   readonly method?: string;
   readonly stage?: string;
   readonly durationMs?: number;
+  readonly stageDurationMs?: number;
   readonly outcome?: string;
   readonly transportKind?: string;
   readonly reason?: string;
@@ -56,7 +57,7 @@ const machineCode = /^(?:backend_(?:policy_denied|inspection_authority_changed)|
 const closureReasons = new Set(["exit", "spawn_error", "stderr_overflow", "end", "closed", "lease_closed", "lease_rejected", "idle_release", "operator_restart", "supervisor_close", "connection_failed", "receipt_record", "receipt_acknowledge", "thread_evict",
   "process_exit", "active_write_aborted", "stdout_partial_frame", "stdout_error", "stderr_error", "invalid_stdout_frame", "invalid_inbound_frame", "oversized_stdout_frame", "stdin_error", "orphaned_process_group", "process_cleanup_failed"]);
 const textFields = ["backendInstanceId", "executionEnvironmentId", "applicationThreadId", "runtimeId", "handleId", "handleGeneration", "attachmentId", "role", "requestId", "operationId", "method", "stage", "outcome", "transportKind", "reason", "signal", "diagnosticCode"] as const;
-const numberFields = ["pid", "parentPid", "sessionCount", "generation", "controllerEpoch", "carrierGeneration", "attachmentAttempt", "durationMs", "exitCode", "pendingOperationRequests", "pendingOperationSends", "inboundIdleMs", "outboundIdleMs", "outcomeCount", "pendingRequestCount", "queuedWriteBytes", "queuedWriteFrames", "activeWriteBytes", "frameBytes", "queuedEventBytes", "queuedEventCount"] as const;
+const numberFields = ["pid", "parentPid", "sessionCount", "generation", "controllerEpoch", "carrierGeneration", "attachmentAttempt", "durationMs", "stageDurationMs", "exitCode", "pendingOperationRequests", "pendingOperationSends", "inboundIdleMs", "outboundIdleMs", "outcomeCount", "pendingRequestCount", "queuedWriteBytes", "queuedWriteFrames", "activeWriteBytes", "frameBytes", "queuedEventBytes", "queuedEventCount"] as const;
 
 /** Bounded classes/codes only; even arbitrary exception names/messages, paths,
  * stacks, custom properties and toJSON methods are never serialized. */

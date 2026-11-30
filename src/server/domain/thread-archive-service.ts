@@ -224,7 +224,7 @@ export class ThreadArchiveService {
     if (replay) return finishCommittedArchive(async () => {
       const archivedThreadIds = replay.threadIds.filter(stillArchived);
       await runWithArchivedThreadRuntimesRetired({
-        purpose: "archive", scope, threadIds: archivedThreadIds, runtimes: this.input.runtimes,
+        purpose: "archive", scope, threadIds: archivedThreadIds, rootThreadId: threadId, runtimes: this.input.runtimes,
         startedAt, replay: { readThreadIds: () => replay.threadIds, isArchived: stillArchived },
         operation: async (beginCommit) => {
           beginCommit();
@@ -274,6 +274,7 @@ export class ThreadArchiveService {
       },
       scope,
       threadIds,
+      rootThreadId: threadId,
       runtimes: this.input.runtimes,
       operation: async (beginCommit) => {
         const blocked = await this.#blockedThreads(scope, threadIds);

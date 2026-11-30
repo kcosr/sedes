@@ -1176,7 +1176,9 @@ describe("ThreadRuntimeCoordinator", () => {
   });
 
   it("bounds cumulative family preparation while leaving the postcommit native phase its own budget", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const runtimes = {
         async runWithRuntimeRetired<Result>(_scope: typeof scope, _id: string, operation: () => Promise<Result>) { return operation(); },
@@ -1198,7 +1200,12 @@ describe("ThreadRuntimeCoordinator", () => {
       await vi.advanceTimersByTimeAsync(62_000);
       await expect(single).resolves.toBeUndefined();
       expect(commit).toHaveBeenCalledOnce();
-    } finally { vi.useRealTimers(); }
+      const records = log.mock.calls.flat().map(String).filter(line => line.startsWith("[delivery-attachment] "))
+        .map(line => JSON.parse(line.slice("[delivery-attachment] ".length)));
+      expect(records.filter(record => record.event === "archive_preparation_timed_out")).toEqual([
+        expect.objectContaining({ applicationThreadId: "d", stage: "provider_check", durationMs: 45_000, stageDurationMs: 9_000 }),
+      ]);
+    } finally { vi.useRealTimers(); log.mockRestore(); vi.unstubAllEnvs(); }
   });
 
   it.each([

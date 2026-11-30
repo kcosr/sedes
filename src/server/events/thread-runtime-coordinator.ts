@@ -576,10 +576,10 @@ export class ThreadRuntimeCoordinator {
   async releaseProviderResidency(
     scope: RequestScope,
     applicationThreadId: string,
-    options?: { readonly failurePolicy?: "propagate"; readonly purpose?: "archive"; readonly signal?: AbortSignal },
+    options?: { readonly failurePolicy?: "propagate"; readonly purpose?: "archive"; readonly signal?: AbortSignal; readonly onStage?: PrepareConversationArchiveInput["onStage"] },
   ): Promise<void> {
     if (options?.purpose === "archive") {
-      return this.#prepareArchive(scope, applicationThreadId, options.signal ?? AbortSignal.timeout(15_000));
+      return this.#prepareArchive(scope, applicationThreadId, options.signal ?? AbortSignal.timeout(15_000), options.onStage);
     }
     let target: Awaited<ReturnType<ThreadApplicationActorTargetResolver["resolve"]>>;
     try {
@@ -613,7 +613,7 @@ export class ThreadRuntimeCoordinator {
     if (outcome === "undelivered") throw new ThreadProviderOutputUndeliveredError();
   }
 
-  async #prepareArchive(scope: RequestScope, threadId: string, signal: AbortSignal): Promise<void> {
+  async #prepareArchive(scope: RequestScope, threadId: string, signal: AbortSignal, onStage?: PrepareConversationArchiveInput["onStage"]): Promise<void> {
     const obligations = this.#archive.archiveObligations;
     const hasDurableWork = () => this.#archive.hasDurableArchiveWork?.(scope, threadId) === true;
     const previous = obligations?.read(scope, threadId);
@@ -635,6 +635,7 @@ export class ThreadRuntimeCoordinator {
     signal.throwIfAborted();
     let target: Awaited<ReturnType<ThreadApplicationActorTargetResolver["resolve"]>>;
     try {
+      onStage?.("resolve_target");
       target = await this.#targets.resolve(scope, threadId);
     } catch (error) {
       // Drafts, retired registrations and unavailable history are archivable
@@ -659,9 +660,10 @@ export class ThreadRuntimeCoordinator {
     };
     let result;
     try {
+      onStage?.("provider_check");
       result = await prepare.call(target.driver, { scope: target.scope, binding: target.binding,
         opaqueBindingDetail: target.opaqueBindingDetail, workspace: target.workspace,
-        signal, markObserved, settle,
+        signal, onStage, markObserved, settle,
         get retainedOwner() { return retainedOwner; },
         markRetained(owner) {
           if (!owner || (retainedOwner !== undefined && retainedOwner !== owner)) throw new Error("archive_retained_owner_changed");

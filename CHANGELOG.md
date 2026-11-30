@@ -374,6 +374,9 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- Server delivery diagnostics identify which thread and operation used the
+  archive timeout budget. See [archive diagnostics](docs/developer/diagnostics.md#native-archive-synchronization).
+
 - The **Reply view** and **Voice playback** submenus appear at the end of each
   thread menu’s settings group, with the current choices beneath their labels.
   **Park until done** leads with when the thread returns to Active and shows

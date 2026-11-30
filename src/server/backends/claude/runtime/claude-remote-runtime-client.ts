@@ -172,6 +172,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
     const signal = AbortSignal.any([input.signal, this.#controller.signal]);
     const retainedAtStart = this.#retainedIdentity;
     let lease: SidecarRuntimeLease;
+    input.onStage?.(reconnect ? "reconnect" : "acquire_connection");
     try { lease = await this.input.sidecarRuntime.acquireExisting(signal); }
     catch (error) {
       signal.throwIfAborted();
@@ -186,6 +187,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
     let runtimeId: string | undefined;
     let receivedObservation = false;
     try {
+      input.onStage?.("provider_check");
       signal.throwIfAborted();
       if (reconnect && reconnect.serviceIncarnation !== lease.serviceIncarnation) throw new Error("claude_archive_owner_changed");
       lease.channel.assertReady();
@@ -208,6 +210,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
       let expectedGeneration = previousOwner ? { startupProbeUuid: previousOwner[2], throughSequence: previousOwner[3] } : undefined;
       const prepare = async (applied?: Extract<ClaudePersistentCommand, {action: "archive_prepare"}>["request"]["applied"]) => {
         signal.throwIfAborted();
+        input.onStage?.(applied ? "acknowledge_output" : "provider_check");
         return claudeArchivePreparationSchema.parse(await connection.execute({ ...authority, action: "archive_prepare",
           request: { ...binding, expectedStartupProbeUuid, expectedGeneration, ...(applied ? { applied } : {}) } }, { signal }));
       };
@@ -248,6 +251,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
             cut.throughSequence !== expectedGeneration.throughSequence) throw new Error("claude_archive_owner_changed");
         const outstanding = new Set(observation.outstandingSequences);
         if (cut.queryId !== binding.sessionId || !cut.reattached) throw new Error("claude_archive_cut_invalid");
+        input.onStage?.("apply_output");
         await input.apply({
           createSession: options => new PersistentSession(this, options, { cut, signal, outstanding }),
           readHistory: () => readClaudeSessionHistory(async page => {
@@ -271,6 +275,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
     } finally { lease.release(); }
     // acquireExisting can lend the dying carrier until its teardown completes.
     // Only the initial inspection can be repeated without replaying settlement.
+    input.onStage?.("await_connection_close");
     await withAbort(lease.closed, signal);
     return this.#prepareArchive(input, recoveryOnly, {
       serviceIncarnation: lease.serviceIncarnation, runtimeId: runtimeId ?? retainedAtStart?.runtimeId, configuration,

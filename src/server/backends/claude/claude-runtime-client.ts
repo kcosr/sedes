@@ -1,6 +1,6 @@
 import type { ClaudeAccountUsageObservation } from "./worker/claude-runtime-v4.js";
 export type { ClaudeAccountUsageObservation } from "./worker/claude-runtime-v4.js";
-import type { InterruptConversationInput } from "../contracts.js";
+import type { InterruptConversationInput, PrepareConversationArchiveInput } from "../contracts.js";
 import type { ClaudeRuntimeCompactDisposition, ClaudeRuntimeCompactInput, ClaudeRuntimeCompactResult } from "./claude-compact-operation.js";
 export { ClaudeRuntimeCompactError, type ClaudeRuntimeCompactDisposition, type ClaudeRuntimeCompactInput, type ClaudeRuntimeCompactResult, type ClaudeCompactUsageReceipt } from "./claude-compact-operation.js";
 import type { ResolvedEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
@@ -218,6 +218,7 @@ export interface ClaudeRuntimeClient {
     readonly cwd: string;
     readonly signal: AbortSignal;
     readonly retainedOwner: string | undefined;
+    readonly onStage?: PrepareConversationArchiveInput["onStage"];
     markObserved(): void;
     markRetained(owner: string): void;
     markSettled(owner: string): void;

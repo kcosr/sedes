@@ -11,6 +11,7 @@ import { createSidecarFramedCarrier } from "../helpers/persistent-sidecar-framed
 import { ClaudeConversationBackendDriver } from "../../src/server/backends/claude/claude-conversation-driver.js";
 import { ThreadMutationGateway } from "../../src/server/conversations/thread-mutation-gateway.js";
 import { ScopedThreadEventHubRegistry, ThreadRuntimeCoordinator } from "../../src/server/events/thread-runtime-coordinator.js";
+import { runWithArchivedThreadRuntimesRetired } from "../../src/server/domain/thread-runtime-archive-retirement.js";
 import { compileBackendModelPolicy } from "../../src/server/backends/model-policy.js";
 import { NO_USAGE_SINK } from "../../src/server/usage/contracts.js";
 import type { EnvironmentVariableOverrides } from "../../src/shared/protocol/environment-variables.js";
@@ -2181,6 +2182,40 @@ describe("archive of an unattended Claude query", () => {
     expect(f.createRuntime).not.toHaveBeenCalled();
     expect(f.sidecarRuntime.acquire).not.toHaveBeenCalled();
     expect(request.apply).not.toHaveBeenCalled();
+  });
+
+  it("logs the active Claude connection wait once when the archive deadline expires", async () => {
+    const f = await archiveFixture();
+    const threadId = f.input.binding.applicationThreadId;
+    const coordinator = new ThreadRuntimeCoordinator({
+      actors: { captureUnprojectedGeneration: () => undefined,
+        runWithRuntimeRetired: ({ operation }: { operation: () => Promise<unknown> }) => operation() },
+      targets: { resolve: async () => {
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        return { ...f.input, driver: f.driver };
+      } },
+      bridge: {}, interactions: {}, hubs: new ScopedThreadEventHubRegistry(), retentionMilliseconds: 60_000,
+    } as unknown as ConstructorParameters<typeof ThreadRuntimeCoordinator>[0]);
+    vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    try {
+      vi.mocked(f.sidecarRuntime.acquireExisting).mockImplementationOnce(() =>
+        new Promise(resolve => setTimeout(() => resolve(f.carrier.lease), 20_000)));
+      const commit = vi.fn(async () => {});
+      const archive = runWithArchivedThreadRuntimesRetired({ scope, threadIds: [threadId], runtimes: coordinator,
+        purpose: "archive", operation: commit });
+      const refused = expect(archive).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await refused;
+      await vi.advanceTimersByTimeAsync(7_000); // The original acquisition finishes after both deadlines.
+      const records = log.mock.calls.flat().map(String).filter(line => line.startsWith("[delivery-attachment] "))
+        .map(line => JSON.parse(line.slice("[delivery-attachment] ".length)));
+      expect(records.filter(record => record.event === "archive_preparation_timed_out")).toEqual([
+        expect.objectContaining({ applicationThreadId: threadId, stage: "acquire_connection", durationMs: 15_000, stageDurationMs: 13_000 }),
+      ]);
+      expect(commit).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); await coordinator.close(); }
   });
 
   it.each(["retained output", "running query"] as const)("rechecks %s on the next controller when a cancelled write closes the archive transport", async state => {

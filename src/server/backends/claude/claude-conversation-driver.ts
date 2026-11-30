@@ -1239,7 +1239,7 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
     if (!this.#runtimeClient.prepareArchive) return { outcome: "released" }; // Local Claude exits with its handle.
     const outcome = await this.#runtimeClient.prepareArchive({
       sessionId, cwd: input.workspace.canonicalPath, applicationThreadId: input.binding.applicationThreadId,
-      signal: input.signal, retainedOwner: input.retainedOwner, markObserved: () => input.markObserved(),
+      signal: input.signal, onStage: input.onStage, retainedOwner: input.retainedOwner, markObserved: () => input.markObserved(),
       markRetained: owner => input.markRetained(owner), markSettled: owner => input.markSettled(owner),
       apply: recovery => this.#applyArchiveCut(input, recovery, input.settle, input.signal),
 

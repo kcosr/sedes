@@ -889,8 +889,13 @@ export interface ReleaseConversationResidencyInput {
   readonly opaqueBindingDetail: string;
 }
 
+export type ArchivePreparationStage = "prepare_inventory" | "retire_runtime" | "resolve_target" | "provider_check" |
+  "acquire_connection" | "await_connection_close" | "reconnect" | "apply_output" | "acknowledge_output" | "validate_inventory";
+
 export interface PrepareConversationArchiveInput extends ReleaseConversationResidencyInput {
   readonly signal: AbortSignal;
+  /** Diagnostic phase of the current wait, scoped to this archive. */
+  onStage?(stage: ArchivePreparationStage): void;
   /** Persist positive evidence before the next fallible read or acknowledgement. */
   markObserved(): void;
   /** Opaque identity of the specific generation known to hold unapplied output. */
