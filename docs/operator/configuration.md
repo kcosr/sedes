@@ -1220,7 +1220,13 @@ still delivered: `progress.text` is shortened, ending in "…", and carries
 truncation metadata with `reason: "byte_limit"`. A notification is dropped only
 when its metadata alone exceeds the limit.
 
-Notification schema version 6 adds `turn.summary_published`. It carries the source thread and turn plus a dedicated plain-text `summaryText` field. For an automatic summary decision, this field contains the published text or the bounded source reply when the recipient explicitly chooses the original. Scripts and voice receive that selection, bounded to 16 KiB of UTF-8 and 32 KiB as a serialized JSON string. The same version includes the independent `turn.partial` event and
+Notification schema version 6 adds `turn.summary_published`. It carries the
+source thread and turn plus a `summaryText` field. For an automatic summary
+decision, this field contains the published summary or the bounded source reply
+when the recipient explicitly chooses the original. Either can contain Markdown.
+Scripts and voice receive that selection, bounded to 16 KiB of UTF-8 and 32 KiB
+as a serialized JSON string. The same version includes the independent
+`turn.partial` event and
 Partial result section. `turn.progress` requires `progress.phase: "provisional"`;
 `turn.partial` requires `progress.phase: "partial"`. These notices retain `progress.itemId`,
 `progress.text`, and optional truncation metadata. Scripts can correlate an item

@@ -798,6 +798,8 @@ is saved per thread across clients. Ordinary new threads and forks start with
 
 Automatic summaries switch the displayed reply when the thread uses **Summary**. A manual notification makes **Show summary** available and leaves the current view in place. Toggle between Full and Summary at any time. The footer speaker plays whichever version is on screen. In either view, select text to copy or quote it. On mobile, the selection actions open after a one-second pause so you have time to adjust the handles. When question highlighting is enabled, tapping a question opens the quote editor with the wording you see.
 
+Published summaries support the same Markdown formatting and links as full replies.
+
 In **Summary** view, turns without a saved summary show their original reply immediately. A turn with a saved summary reserves its place until the current revision is confirmed. If reconnecting stalls, the original becomes readable. While the summary text loads, **Show full reply** lets you switch back immediately.
 
 ## Bookmark important turns

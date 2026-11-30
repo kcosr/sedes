@@ -359,7 +359,7 @@ test.describe("turn summary text", () => {
     await expect(turn.getByRole("button", { name: "Show summary", exact: true })).toBeEnabled();
   });
 
-  test("highlights and quotes the displayed questions and copies selected summary text into the composer", async ({ page, context }, testInfo) => {
+  test("renders summary Markdown and supports quoting and copying the displayed text", async ({ page, context }, testInfo) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await openSedesWorkspace(page);
     const { recipientId, headers } = await configureSummaryRecipient(page);
@@ -371,9 +371,10 @@ test.describe("turn summary text", () => {
     await expect(turn).toHaveCount(1, { timeout: 15_000 });
     const turnId = (await turn.getAttribute("data-turn-id"))!;
     const fullQuestion = "Should I run the full browser suite?";
-    const questions = ["Which region should go first?", "Should we keep <fallback> enabled?"];
-    const statement = "Use **both** regions for the rollout.";
-    const text = `Rollout plan — ${statement}\n\n${questions.join("\n")}`;
+    const questions = ["Which region should go first?", "Should we keep fallback enabled?"];
+    const url = "https://example.test/rollout";
+    const text = `Rollout plan — Use **both** regions for the [rollout](${url}).\n\n${questions[0]}  \nShould we keep \`fallback\` enabled?`;
+    const renderedText = `Rollout plan — Use both regions for the rollout.\n\n${questions.join("\n")}`;
     const summariesPath = `/api${threadPath}/turn-summaries`;
     const reads: unknown[] = [];
     page.on("request", request => {
@@ -383,17 +384,17 @@ test.describe("turn summary text", () => {
     const showSummary = turn.getByRole("button", { name: "Show summary", exact: true });
     await showSummary.click();
     const summary = turn.getByLabel("Turn summary", { exact: true });
-    const body = summary.locator(".turn-summary-text");
-    await expect(body).toHaveText(text);
+    const body = summary.locator(".markdown");
+    const link = summary.getByRole("link", { name: "rollout", exact: true });
+    await expect(link).toHaveAttribute("href", url);
     expect(reads).toEqual([]);
     await page.reload();
     await expect(showSummary).toBeVisible();
     expect(reads).toEqual([]);
     await showSummary.click();
-    await expect(body).toHaveText(text);
+    await expect(link).toHaveAttribute("href", url);
     expect(reads).toEqual([{ turns: [{ turnId, revision: metadata.revision }] }]);
     const highlighted = body.locator("[data-assistant-question-text]");
-    await expect.poll(() => body.textContent()).toBe(text);
     await expect(highlighted).toHaveCount(0);
     await openSettingsPage(page, "appearance");
     await page.getByRole("switch", { name: "Highlight questions in agent replies" }).click();
@@ -410,8 +411,9 @@ test.describe("turn summary text", () => {
     await expect(highlighted.first()).toHaveCSS("text-decoration-line", "underline");
     await expectDottedQuestion(highlighted.first());
     await expect(highlighted.first()).toHaveCSS("color", "rgb(163, 47, 72)");
-    await expect.poll(() => body.textContent()).toBe(text);
-    await expect(body.locator("strong, fallback")).toHaveCount(0);
+    const emphasis = summary.locator("strong").filter({ hasText: "both" });
+    await expect(emphasis).toBeVisible();
+    await expect(highlighted.nth(1).locator("code")).toHaveText("fallback");
     await summary.evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished)); });
     const bodyBounds = (await body.boundingBox())!;
     const belowSummary = Math.ceil(bodyBounds.y + bodyBounds.height);
@@ -436,7 +438,10 @@ test.describe("turn summary text", () => {
       width: Math.ceil(outgoingBounds.width), height: oldBottom - belowSummary });
     expect(strayQuestionInk, "The outgoing question underline should clear after the animated toggle").toBe(false);
 
-    // Select across the title, blank lines and both note controls. The native keyboard copy must preserve the published plain text.
+    await turn.getByRole("button", { name: "Copy response", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+
+    // Native keyboard copy across the Markdown and note controls captures the visible text.
     await body.evaluate(element => {
       const range = document.createRange();
       range.selectNodeContents(element);
@@ -445,7 +450,7 @@ test.describe("turn summary text", () => {
       selection.addRange(range);
     });
     await page.keyboard.press("ControlOrMeta+c");
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(renderedText);
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
     const toolbar = page.getByRole("toolbar", { name: "Selected message text actions" });
@@ -464,17 +469,15 @@ test.describe("turn summary text", () => {
     expect(questionQuote).toMatchObject({ excerpt: questions[0], note: "Start with the east region." });
     expect(questionQuote.source).toEqual({ ...source, quoteKind: "question" });
 
-    const ordinary = "**both** regions";
+    const ordinary = "both regions";
     const selectOrdinary = async () => {
-      const bounds = await body.evaluate((element, selected) => {
-        const node = element.firstChild!;
-        const start = node.textContent!.indexOf(selected);
-        if (start < 0) throw new Error("Summary statement missing");
+      const bounds = await emphasis.evaluate(element => {
         const range = document.createRange();
-        range.setStart(node, start); range.setEnd(node, start + selected.length);
+        range.setStart(element.firstChild!, 0);
+        range.setEnd(element.nextSibling!, " regions".length);
         const { left, right, top, height } = range.getBoundingClientRect();
         return { left, right, y: top + height / 2 };
-      }, ordinary);
+      });
       await page.mouse.move(bounds.left + 0.1, bounds.y);
       await page.mouse.down();
       await page.mouse.move(bounds.right - 0.1, bounds.y, { steps: 5 });

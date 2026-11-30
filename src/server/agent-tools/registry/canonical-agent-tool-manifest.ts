@@ -557,7 +557,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   }),
   "turn.publish_summary": threadOnlyManifestEntry({
     id: "turn.publish_summary", schemaVersion: 1, environmentAuthority: {kind: "summary_delivery"},
-    description: "Publish plain-text summary wording for an ended turn delivered to this agent, or mark its original wording sufficient. The exact delivery ID grants only this result on the source turn. A delivery accepts one decision.",
+    description: "Publish a summary for an ended turn delivered to this agent, or mark its original wording sufficient. Summaries support the same Markdown as regular Chat replies. The exact delivery ID grants only this result on the source turn. A delivery accepts one decision.",
     catalog: {groupId: "threads",label: "Publish turn summary",order: 45},
     effects: {application: "write",modelUsage: "none",external: "none"},
   }),

@@ -30,7 +30,7 @@ export function createTurnPublishSummaryToolDefinition(
           text: Type.String({
             minLength: 1,
             maxLength: 16_384,
-            description: "Nonblank plain text, at most 16 KiB UTF-8 and 32 KiB as a JSON string.",
+            description: "Nonblank summary text with optional Markdown, at most 16 KiB UTF-8 and 32 KiB as a JSON string.",
           }),
         }),
         object({ kind: Type.String({ enum: ["use_original"], maxLength: 12 }) }),

@@ -1,7 +1,6 @@
 import { notificationEventLabel } from "../../../app/notification-events.js";
 import { inputOriginLabel } from "../input-origin-label.js";
 import { QuestionTranscriptDisclosure } from "../../thread/QuestionInbox.js";
-import { useCallback, useState, useSyncExternalStore } from "react";
 import { ChevronRight, FileText, MessageCircleQuestion, Sparkles } from "lucide-react";
 import type {
   AssistantMessageItem,
@@ -9,8 +8,7 @@ import type {
   DeliveryInputOrigin,
   UserMessageItem,
 } from "../../../../shared/index.js";
-import { ProgressiveMarkdown } from "../ProgressiveMarkdown";
-import { getHighlightQuestions, subscribeHighlightQuestions } from "../../../app/settings.js";
+import { AssistantReplyBody } from "../AssistantReplyBody.js";
 import { TruncationNotice } from "../StructuredValue";
 import type { ConversationItemRenderer, ItemRenderContext } from "../types";
 import { ContextExcerptList } from "../../../context-excerpts/ContextExcerptCard.js";
@@ -305,15 +303,6 @@ function AssistantMessage({
   readonly item: AssistantMessageItem;
   readonly assistantLabel: string;
 }): React.JSX.Element | null {
-  const [presentationActive, setPresentationActive] = useState(
-    item.status === "streaming",
-  );
-  const highlightQuestionsEnabled = useSyncExternalStore(subscribeHighlightQuestions, getHighlightQuestions);
-  const highlightQuestions = highlightQuestionsEnabled && item.status === "completed";
-  const presentationChanged = useCallback((active: boolean) => {
-    setPresentationActive(active);
-  }, []);
-
   if (item.nonblockingQuestions)
     return <QuestionTranscriptDisclosure item={item} />;
   if (!item.markdown.text && item.status === "streaming") return null;
@@ -323,24 +312,12 @@ function AssistantMessage({
         {assistantLabel}
         {item.status === "streaming" && " · responding"}
       </header>
-      <ConversationMessageSelectionSurface
-        className="message-body"
-        enabled={item.status !== "streaming" && !presentationActive}
+      <AssistantReplyBody
         source={{ kind: "conversation_message", itemId: item.id, itemRevision: item.revision }}
-        selectionKind="markdown"
-        questionNotes={highlightQuestions}
+        status={item.status}
       >
-        <ProgressiveMarkdown
-          copyCodeBlocks
-          copyFileReferences
-          highlightQuestions={highlightQuestions}
-          onPresentationActiveChange={presentationChanged}
-          sourcePositionMetadata={item.status !== "streaming"}
-          streaming={item.status === "streaming"}
-        >
-          {item.markdown.text}
-        </ProgressiveMarkdown>
-      </ConversationMessageSelectionSurface>
+        {item.markdown.text}
+      </AssistantReplyBody>
     </article>
   );
 }

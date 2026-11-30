@@ -6525,26 +6525,26 @@ textarea:disabled {
   }
 }
 
-:is(.markdown, .turn-summary-text) [data-assistant-question-text] {
+.markdown [data-assistant-question-text] {
   color: var(--chat-question);
   text-decoration: underline dotted;
   text-underline-offset: 0.2em;
 }
 
 /* Refresh the whole question's painted area when switching reply views. */
-:is(.markdown, .turn-summary-text):has([data-assistant-question-text]) {
+.markdown:has([data-assistant-question-text]) {
   isolation: isolate;
 }
 
-[data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-text] {
+[data-question-notes] .markdown [data-assistant-question-text] {
   cursor: pointer;
 }
 
-:is(.markdown, .turn-summary-text) [data-assistant-question-note] {
+.markdown [data-assistant-question-note] {
   display: none;
 }
 
-[data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-note] {
+[data-question-notes] .markdown [data-assistant-question-note] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -6558,13 +6558,13 @@ textarea:disabled {
   vertical-align: middle;
 }
 
-[data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-note]:is(:hover, :focus-visible) {
+[data-question-notes] .markdown [data-assistant-question-note]:is(:hover, :focus-visible) {
   color: var(--foreground);
   background: var(--accent);
 }
 
 @media (pointer: coarse) {
-  [data-question-notes] :is(.markdown, .turn-summary-text) [data-assistant-question-note] {
+  [data-question-notes] .markdown [data-assistant-question-note] {
     min-width: 24px;
     min-height: 24px;
   }
