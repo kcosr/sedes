@@ -7,6 +7,7 @@ import {
   fillAndPersistDraft,
   openComposerOptions,
   openSedesWorkspace,
+  overlaySettled,
   selectRadixOption,
   selectDeliveryMode,
   selectCustomNewThreadTarget,
@@ -397,10 +398,12 @@ test.afterEach(async ({ page, request }) => {
 
 /** The delivery menu stays directly above the button, even when the composer stack changes. */
 async function expectDeliveryMenuAboveTrigger(page: Page): Promise<void> {
-  const gap = () => page.evaluate(() => {
-    const menu = document.querySelector('[role="menu"]')!.getBoundingClientRect();
+  const menu = page.getByRole("menu", { name: /^(Steer|Queue) delivery mode$/u });
+  await overlaySettled(menu);
+  const gap = () => menu.evaluate(element => {
+    const menuBounds = element.getBoundingClientRect();
     const trigger = document.querySelector('.composer-delivery-mode')!.getBoundingClientRect();
-    return trigger.top - menu.bottom;
+    return trigger.top - menuBounds.bottom;
   });
   await expect.poll(gap).toBeLessThanOrEqual(8);
   expect(await gap()).toBeGreaterThanOrEqual(0);
