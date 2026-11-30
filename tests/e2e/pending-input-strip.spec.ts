@@ -296,7 +296,7 @@ async function queueComposerInput(page: Page, text: string): Promise<void> {
   const accepted = page.waitForResponse(
     (response) => operationKind(response) === "deliver" && response.ok(),
   );
-  await page.getByRole("button", { name: "Queue", exact: true }).click();
+  await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
   await accepted;
   await expect(composer).toHaveText("");
   // Enqueue advances the thread revision. Wait for the authoritative queue
@@ -643,7 +643,7 @@ test("reconnect replacement retires a local Queue row that was never streamed", 
   await fillAndPersistDraft(page, prompt, "Message Codex");
   const heldDelivery = await holdNextDeliverAcrossNavigation(page);
   try {
-    await page.getByRole("button", { name: "Queue", exact: true }).click();
+    await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
     const { mutationId } = await heldDelivery.entered;
     const localRow = page.locator(
       `[data-pending-queue-operation-id="${mutationId}"]`,
@@ -713,7 +713,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await openSedesWorkspace(page);
   await createCodexDraftThread(page);
   await openComposerOptions(page);
-  const delivery = page.getByRole("button", { name: "Delivery mode", exact: true });
+  const delivery = page.getByRole("button", { name: /^(Steer|Queue) delivery mode$/u });
   await expect(delivery).toHaveText("Steer");
   const completionArmed = await page.request.post(
     "/__e2e/codex/turn-completion/arm",
@@ -754,7 +754,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   const queueText = "Stage this Queue row before the request begins";
   await fillAndPersistDraft(page, queueText, "Message Codex");
   const heldQueue = await holdNextDeliverRequest(page);
-  await page.getByRole("button", { name: "Queue", exact: true }).click();
+  await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
   const { mutationId: queueOperationId } = await heldQueue.entered;
   const queueRow = page.locator(
     `[data-pending-queue-operation-id="${queueOperationId}"]`,
@@ -794,7 +794,7 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   let steerRow!: Locator;
   browserDiagnostics.allowNetworkFailures = true;
   try {
-    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
     ({ mutationId: steerOperationId } = await droppedSteer.entered);
     steerRow = page
       .getByRole("region", { name: "Pending inputs" })
@@ -1065,7 +1065,7 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   await expect(composer).toHaveText(queuedMessages[1]);
 
   await capture(page, testInfo, "pending-input-strip-streaming-desktop.png");
-  const deliveryButton = page.getByTestId("composer").getByRole("button", { name: "Queue", exact: true });
+  const deliveryButton = page.getByTestId("composer").getByRole("button", { name: "Send as Queue", exact: true });
   await expect(deliveryButton).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expectNoPageOverflow(page);
@@ -1128,7 +1128,7 @@ test("pending inputs stay ordered and support Delete, Restore, and head Steer on
   );
   await selectDeliveryMode(page, "Steer");
   await expect(reloadedComposer).toHaveText(queuedMessages[1]);
-  await page.getByRole("button", { name: "Steer", exact: true }).click();
+  await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
   await deliveredRestoredInput;
   await expect(reloadedComposer).toHaveText("");
   const deliveredMessage = page
@@ -1167,7 +1167,7 @@ test("Pi pending-materialization Steer retains its cleared input until the exact
   const pending = page.waitForResponse(
     (response) => operationKind(response) === "deliver" && response.ok(),
   );
-  await page.getByRole("button", { name: "Steer", exact: true }).click();
+  await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
   const pendingResponse = await pending;
   const result = (await pendingResponse.json()) as {
     readonly status?: unknown;
@@ -1257,7 +1257,7 @@ test("Codex sends several Steers serially while earlier ones are unconfirmed and
   const queued = page.waitForResponse(
     (response) => operationKind(response) === "deliver" && response.ok(),
   );
-  await page.getByRole("button", { name: "Queue", exact: true }).click();
+  await page.getByRole("button", { name: "Send as Queue", exact: true }).click();
   await queued;
   const strip = page.getByRole("region", { name: "Pending inputs" });
   const queuedRow = strip
@@ -1295,7 +1295,7 @@ test("Codex sends several Steers serially while earlier ones are unconfirmed and
 
   const submitSteer = async (text: string): Promise<string> => {
     await fillAndPersistDraft(page, text, "Message Codex");
-    const steer = page.getByRole("button", { name: "Steer", exact: true });
+    const steer = page.getByRole("button", { name: "Send as Steer", exact: true });
     await expect(steer).toBeEnabled();
     const responsePromise = page.waitForResponse(
       (response) => operationKind(response) === "deliver" && response.ok(),
@@ -1412,7 +1412,7 @@ test("Stop returns every Codex steer Codex never used as not sent and keeps a us
     const response = page.waitForResponse(
       (candidate) => operationKind(candidate) === "deliver" && candidate.ok(),
     );
-    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
     const mutationId = (
       (await response).request().postDataJSON() as { readonly mutationId?: unknown }
     ).mutationId;

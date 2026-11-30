@@ -171,7 +171,7 @@ test("compiled Claude backend streams, settles, and reloads through normalized U
   const steerRequest = page.waitForRequest(request => request.method() === "POST" &&
     request.url().endsWith("/operations") && request.postDataJSON()?.mode === "steer");
   await capture(page, testInfo, "claude-steer-active.png");
-  await page.getByRole("button", { name: "Steer", exact: true }).click();
+  await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
   expect((await steerRequest).postDataJSON().steerTarget).toEqual({ kind: "conversation" });
   // Claude takes the steer at its next tool boundary. It resolves there, in
   // place, while the turn still runs, and the composer can steer again.
@@ -190,8 +190,8 @@ test("compiled Claude backend streams, settles, and reloads through normalized U
     ((await (await page.request.get("/__e2e/claude/steers/state")).json()) as { heldCount: number }).heldCount;
   for (const [index, text] of [secondSteer, thirdSteer].entries()) {
     await page.getByRole("textbox", { name: /Message Claude/ }).fill(text);
-    await expect(page.getByRole("button", { name: "Steer", exact: true })).toBeEnabled();
-    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Send as Steer", exact: true })).toBeEnabled();
+    await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
     await expect(pendingInputs.getByRole("listitem").filter({ hasText: text })).toContainText("Steering");
     await expect.poll(heldSteers).toBe(index + 1);
   }
@@ -429,7 +429,7 @@ test("compiled Claude backend streams, settles, and reloads through normalized U
   const unstarted = ["Claude never started this steer", "Nor this second steer"];
   for (const [index, text] of unstarted.entries()) {
     await input.fill(text);
-    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
     await expect(stopPending.getByRole("listitem").filter({ hasText: text })).toContainText("Steering");
     await expect.poll(async () =>
       ((await (await page.request.get("/__e2e/claude/steers/state")).json()) as { heldCount: number }).heldCount,

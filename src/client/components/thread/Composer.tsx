@@ -3054,6 +3054,10 @@ export function Composer({
   const promptsAboveComposer = promptsPlacement === "above_composer";
   const promptsInToolbar = promptsPlacement === "toolbar";
   const selectedDeliveryMode = busyForDelivery ? deliveryMode : preferredDeliveryMode;
+  const selectedDeliveryLabel = DELIVERY_LABELS[selectedDeliveryMode];
+  const sendActionLabel = promptDeliveryMode === "submit"
+    ? DELIVERY_LABELS.submit
+    : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
 
   const renderDeliveryMenu = () => (
     <DropdownMenu>
@@ -3061,8 +3065,7 @@ export function Composer({
         <button
           type="button"
           className="composer-delivery-mode"
-          aria-label="Delivery mode"
-          aria-describedby={`${composerId}-delivery-mode`}
+          aria-label={`${selectedDeliveryLabel} delivery mode`}
           title="Delivery mode"
           disabled={
             savingDeliveryMode || effectiveDisabled ||
@@ -3071,7 +3074,7 @@ export function Composer({
             (busyForDelivery && supportedBusyDeliveryModes.length === 0)
           }
         >
-          <span id={`${composerId}-delivery-mode`}>{DELIVERY_LABELS[selectedDeliveryMode]}</span>
+          <span>{selectedDeliveryLabel}</span>
           <ChevronDown size={12} aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
@@ -3084,7 +3087,7 @@ export function Composer({
           aria-label="Delivery mode"
           value={selectedDeliveryMode}
           onValueChange={(value) => {
-            if (value !== "steer" && value !== "queue") {
+            if (value === selectedDeliveryMode || (value !== "steer" && value !== "queue")) {
               return;
             }
             setSavingDeliveryMode(true);
@@ -4124,8 +4127,8 @@ export function Composer({
                         {snapshot.runState !== "stopping" && (
                           <button
                             className="send-button"
-                            aria-label={DELIVERY_LABELS[promptDeliveryMode]}
-                            title={DELIVERY_LABELS[promptDeliveryMode]}
+                            aria-label={sendActionLabel}
+                            title={sendActionLabel}
                             disabled={!canDeliver(promptDeliveryMode)}
                             onPointerDown={() => traceComposerInput("send_pointerdown")}
                             onClick={() => {

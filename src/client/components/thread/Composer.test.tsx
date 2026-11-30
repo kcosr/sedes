@@ -1318,7 +1318,7 @@ describe("thread references", () => {
     const value = formatInlineThreadReferenceText(["Queue body", selectedThreadReference]);
     const store = new FakeComposerStore(active, value);
     render(<Composer store={store as unknown as ThreadClientStore} applicationStore={referenceApplication().store} />);
-    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send as Queue" }));
     await waitFor(() => expect(store.deliver).toHaveBeenCalled());
     expect(store.deliver.mock.calls[0]![0]).toBe("queue");
     expect(store.deliver.mock.calls[0]![1].text).toBe(value);
@@ -1707,7 +1707,7 @@ describe("Composer delivery guards", () => {
     const store = new FakeComposerStore(snapshot(), "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
     expect(openComposerOptions()).toHaveAttribute("aria-expanded", "true");
-    const trigger = screen.getByRole("button", { name: "Delivery mode" });
+    const trigger = screen.getByRole("button", { name: "Steer delivery mode" });
     expect(trigger).toHaveTextContent("Steer");
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("menuitemradio", {name: "Queue"}));
@@ -1727,9 +1727,9 @@ describe("Composer delivery guards", () => {
         capabilities: running.capabilities,
       },
     }));
-    expect(screen.getByRole("button", { name: "Delivery mode" })).toBe(trigger);
+    expect(screen.getByRole("button", { name: "Queue delivery mode" })).toBe(trigger);
     expect(trigger).toHaveTextContent("Queue");
-    expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send as Queue" })).toBeEnabled();
   });
 
   it.each(["click", "Enter"] as const)("sends through %s during a retry delay without changing the busy delivery preference", async action => {
@@ -1740,8 +1740,8 @@ describe("Composer delivery guards", () => {
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled();
     expect(screen.getByRole("button", { name: /^Stop$/ })).toBeEnabled();
     openComposerOptions();
-    expect(screen.getByRole("button", { name: "Delivery mode" })).toHaveTextContent("Queue");
-    expect(screen.queryByRole("button", { name: /^Queue$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queue delivery mode" })).toHaveTextContent("Queue");
+    expect(screen.queryByRole("button", { name: "Send as Queue" })).not.toBeInTheDocument();
     if (action === "click") fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     else pressEnter(store);
     await waitFor(() => expect(store.deliver).toHaveBeenCalledWith("submit",
@@ -1762,7 +1762,7 @@ describe("Composer delivery guards", () => {
         <Composer store={store as unknown as ThreadClientStore} />,
       );
       openComposerOptions();
-      fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
+      fireEvent.keyDown(screen.getByRole("button", { name: "Steer delivery mode" }), {
         key: "ArrowDown",
       });
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "Queue" }));
@@ -1772,14 +1772,14 @@ describe("Composer delivery guards", () => {
         text,
       );
       if (text) {
-        fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+        fireEvent.click(screen.getByRole("button", { name: "Send as Queue" }));
         await waitFor(() => expect(store.deliver).toHaveBeenCalledOnce());
         expect(store.deliver.mock.calls[0]?.[0]).toBe("queue");
       } else {
         view.unmount();
         render(<Composer store={store as unknown as ThreadClientStore} />);
       }
-      expect(screen.getByRole("button", { name: "Queue" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send as Queue" })).toBeInTheDocument();
     },
   );
 
@@ -1798,7 +1798,7 @@ describe("Composer delivery guards", () => {
     const store = new FakeComposerStore(active, "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
     openComposerOptions();
-    const trigger = screen.getByRole("button", { name: "Delivery mode" });
+    const trigger = screen.getByRole("button", { name: "Steer delivery mode" });
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
 
     const group = await screen.findByRole("group", { name: "Delivery mode" });
@@ -1828,9 +1828,9 @@ describe("Composer delivery guards", () => {
     ];
     const store = new FakeComposerStore(active, "draft");
     render(<Composer store={store as unknown as ThreadClientStore} />);
-    expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeDisabled();
     openComposerOptions();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
+    fireEvent.keyDown(screen.getByRole("button", { name: "Steer delivery mode" }), {
       key: "ArrowDown",
     });
     expect(
@@ -1851,7 +1851,7 @@ describe("Composer delivery guards", () => {
       },
     };
     act(() => store.replace({ snapshot: running }));
-    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
     expect(store.state.snapshot?.thread.deliveryPreference).toBeUndefined();
   });
 
@@ -1915,9 +1915,9 @@ describe("Composer delivery guards", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
     expect(screen.getAllByText("Steering")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
     openComposerOptions();
-    fireEvent.keyDown(screen.getByRole("button", { name: "Delivery mode" }), {
+    fireEvent.keyDown(screen.getByRole("button", { name: "Steer delivery mode" }), {
       key: "ArrowDown",
     });
     expect(
@@ -1927,7 +1927,7 @@ describe("Composer delivery guards", () => {
       key: "Escape",
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send as Steer" }));
     await waitFor(() =>
       expect(store.deliver).toHaveBeenCalledWith(
         "steer",
@@ -1987,19 +1987,20 @@ describe("Composer delivery guards", () => {
     const view = render(
       <Composer store={store as unknown as ThreadClientStore} />,
     );
-    expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send as Queue" })).toBeEnabled();
     openComposerOptions();
-    const trigger = screen.getByRole("button", { name: "Delivery mode" });
+    const trigger = screen.getByRole("button", { name: "Queue delivery mode" });
     expect(trigger).toHaveTextContent("Queue");
     fireEvent.keyDown(trigger, {
       key: "ArrowDown",
     });
-    expect(
-      await screen.findByRole("menuitemradio", { name: "Queue" }),
-    ).toHaveAttribute("aria-checked", "true");
+    const queue = await screen.findByRole("menuitemradio", { name: "Queue" });
+    expect(queue).toHaveAttribute("aria-checked", "true");
     expect(
       screen.queryByRole("menuitemradio", { name: "Steer" }),
     ).not.toBeInTheDocument();
+    fireEvent.click(queue);
+    expect(store.updateDeliveryPreference).not.toHaveBeenCalled();
     expect(store.state.snapshot?.thread.deliveryPreference?.mode).toBe("steer");
     view.unmount();
     active.capabilities.deliveryModes.push({
@@ -2015,7 +2016,7 @@ describe("Composer delivery guards", () => {
         }
       />,
     );
-    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
   });
 
   it("preserves local typing and activity while run-state action capabilities catch up", async () => {
@@ -2032,7 +2033,7 @@ describe("Composer delivery guards", () => {
     expect(input).toHaveAttribute("contenteditable", "true");
     expect(input).toHaveFocus();
     expect(container.querySelector(".input-activity-bar")).toHaveClass("visible");
-    expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeDisabled();
     await replaceComposerText(input, "kept typing");
     expect(composerText(input)).toBe("kept typing");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
@@ -2041,7 +2042,7 @@ describe("Composer delivery guards", () => {
       store.replace({ authoritative: true });
     });
     expect(input).toHaveFocus();
-    expect(screen.getByRole("button", { name: "Steer" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeEnabled();
     expect(store.deliver).not.toHaveBeenCalled();
   });
 
@@ -2752,7 +2753,7 @@ describe("Composer delivery guards", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
     await type("Steer while the tool runs");
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send as Steer" }));
     expect(screen.getByText("Sending steer")).toBeVisible();
     expect(composerText(screen.getByRole("textbox"))).toBe("");
     expect(store.deliver).not.toHaveBeenCalled();
@@ -2983,7 +2984,7 @@ describe("Composer delivery guards", () => {
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
     await type("queue immediately");
-    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send as Queue" }));
 
     expect(composerText(screen.getByRole("textbox"))).toBe("");
     expect(screen.getByText("queue immediately")).toBeVisible();
@@ -3089,7 +3090,7 @@ describe("Composer delivery guards", () => {
       <Composer store={store as unknown as ThreadClientStore} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send as Steer" }));
     await waitFor(() =>
       expect(screen.getByText("Steer unconfirmed")).toBeVisible(),
     );
@@ -3366,7 +3367,7 @@ describe("Composer delivery guards", () => {
         <Composer store={store as unknown as ThreadClientStore} />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send as Steer" }));
       await act(async () => {
         await Promise.resolve();
         await Promise.resolve();
@@ -3432,7 +3433,7 @@ describe("Composer delivery guards", () => {
         };
       }));
       render(<Composer store={store as unknown as ThreadClientStore} />);
-      fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send as Steer" }));
       await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
       const operationId = store.state.pendingComposerTransfers[0]!.operationId;
       if (race === "queue-owned network failure") {
@@ -3467,7 +3468,7 @@ describe("Composer delivery guards", () => {
       <Composer store={store as unknown as ThreadClientStore} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send as Steer" }));
     await waitFor(() => expect(composerText(screen.getByRole("textbox"))).toBe(""));
     expect(store.state.snapshot?.draft.text).toBe("Retained by Pi");
     const savesBeforeRemount = store.saveDraft.mock.calls.length;
@@ -3491,7 +3492,7 @@ describe("Composer delivery guards", () => {
     expect(composerText(screen.getByRole("textbox"))).toBe(
       "The next draft remains editable",
     );
-    expect(screen.getByRole("button", { name: "Steer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send as Steer" })).toBeDisabled();
   });
 
   it("removes sent context but keeps a newly staged excerpt in flight", async () => {
@@ -3928,7 +3929,7 @@ describe("Composer delivery guards", () => {
       );
       fireEvent.click(
         await screen.findByRole("button", {
-          name: mode === "steer" ? "Steer" : "Queue",
+          name: mode === "steer" ? "Send as Steer" : "Send as Queue",
         }),
       );
 
@@ -3965,7 +3966,7 @@ describe("Composer delivery guards", () => {
       await type("Use the selected message");
       fireEvent.click(
         await screen.findByRole("button", {
-          name: mode === "steer" ? "Steer" : "Queue",
+          name: mode === "steer" ? "Send as Steer" : "Send as Queue",
         }),
       );
 
@@ -5258,10 +5259,10 @@ describe("Composer delivery guards", () => {
     ["steer", "running", "Steer"],
   ] as const)(
     "retains the expected %s clear echo across an in-flight remount",
-    async (mode, runState, buttonName) => {
+    async (mode, runState, modeLabel) => {
       const active = snapshot(runState);
       active.capabilities.deliveryModes = [
-        { id: mode, steerTarget: mode === "steer" ? "turn" : null, label: { text: buttonName }, available: true },
+        { id: mode, steerTarget: mode === "steer" ? "turn" : null, label: { text: modeLabel }, available: true },
       ];
       const store = new FakeComposerStore(active, "first message");
       let releaseDeliver!: () => void;
@@ -5283,6 +5284,7 @@ describe("Composer delivery guards", () => {
         <Composer store={store as unknown as ThreadClientStore} />,
       );
 
+      const buttonName = mode === "submit" ? modeLabel : `Send as ${modeLabel}`;
       fireEvent.click(screen.getByRole("button", { name: buttonName }));
       await waitFor(() => expect(store.deliver).toHaveBeenCalledOnce());
       first.unmount();

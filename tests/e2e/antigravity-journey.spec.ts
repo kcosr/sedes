@@ -105,7 +105,7 @@ test("Antigravity production connection streams, stops, requests permission and 
     await expect(page.getByText("Waiting for a steer before requesting permission.", { exact: true }).last()).toBeVisible();
     await fillAndPersistDraft(page, text, "Message Antigravity");
     await selectDeliveryMode(page, "Steer");
-    await page.getByRole("button", { name: "Steer", exact: true }).click();
+    await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
     await expect(permission).toBeVisible();
   };
   const steerText = "steer into permission";
