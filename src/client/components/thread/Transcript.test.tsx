@@ -5046,6 +5046,37 @@ describe("Transcript seek-on-submit", () => {
     expect(rafCallbacks.size).toBe(0);
   });
 
+  it("keeps following after the first-open scroll is clamped and content grows before its event", ({ onTestFinished }) => {
+    const resize = captureResize();
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+    onTestFinished(() => height.mockRestore());
+    const fake = new FakeTranscriptStore(makeSnapshot(["turn-1"], false));
+    render(<Transcript store={fake as unknown as ThreadClientStore} />);
+    const viewport = screen.getByRole("region", { name: "Messages" });
+    // CSSOM rounds scrollHeight, but the applied scrollTop can be fractional.
+    let contentHeight = 899.75;
+    let scrollTop = 0;
+    Object.defineProperties(viewport, {
+      scrollHeight: { get: () => Math.round(contentHeight) },
+      scrollTop: {
+        get: () => scrollTop,
+        set: (top: number) => {
+          scrollTop = Math.min(contentHeight - viewport.clientHeight, Math.max(0, top));
+        },
+      },
+    });
+    mockNativeScroll(viewport);
+
+    act(stepRaf);
+    expect(viewport.scrollTop).toBe(599.75);
+    contentHeight += 200;
+    fireEvent.scroll(viewport);
+    act(resize);
+
+    expect(viewport.scrollTop).toBe(799.75);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
   it.each([
     { movement: "stays at the app-written offset", readerTop: undefined, expectedTop: 1_000 },
     { movement: "scrolls to an earlier reply", readerTop: 550, expectedTop: 550 },
