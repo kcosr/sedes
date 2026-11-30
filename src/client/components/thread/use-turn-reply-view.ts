@@ -23,7 +23,7 @@ function fade(section: HTMLElement | null, outgoing: boolean): Animation[] {
 /** The footer captures the same exact revision that is displayed. */
 export function useTurnReplyView(store: ThreadClientStore, turnId: string, descriptor: TurnSummaryDescriptor | undefined,
   live: boolean, visible: boolean, open: boolean, preferSummary: boolean, section: RefObject<HTMLElement | null>,
-  streaming: boolean, ready: boolean, settingsPending: boolean, unavailable: boolean) {
+  streaming: boolean, ready: boolean, settingsPending: boolean, unavailable: boolean, canAnchorReplyFooter: () => boolean) {
   const [choice, setChoice] = useState<"full" | "summary">();
   const [shown, setShown] = useState<SummaryText>();
   const [loadingError, setLoadingError] = useState<string>();
@@ -102,13 +102,16 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
       const focused = el?.ownerDocument.activeElement;
       restoreFocus.current = Boolean(focused && el?.contains(focused) &&
         focused.closest('[data-item-kind="assistant_message"], .turn-summary-copy'));
-      const footer = el?.querySelector<HTMLElement>(".turn-fork-footer");
-      const viewport = el?.closest<HTMLElement>(".message-viewport");
-      if (footer && viewport) {
-        const top = footer.getBoundingClientRect().top;
-        const bounds = viewport.getBoundingClientRect();
-        if (top >= bounds.top && top <= bounds.bottom)
-          anchor.current = { el: footer, viewport, top, scrollTop: viewport.scrollTop };
+      anchor.current = undefined;
+      if (canAnchorReplyFooter()) {
+        const footer = el?.querySelector<HTMLElement>(".turn-fork-footer");
+        const viewport = el?.closest<HTMLElement>(".message-viewport");
+        if (footer && viewport) {
+          const top = footer.getBoundingClientRect().top;
+          const bounds = viewport.getBoundingClientRect();
+          if (top >= bounds.top && top <= bounds.bottom)
+            anchor.current = { el: footer, viewport, top, scrollTop: viewport.scrollTop };
+        }
       }
       // Hold the old nodes at zero opacity until the React commit changes the footer and body together.
       outgoing.current = animations;
@@ -137,7 +140,7 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
       }
     }
     return () => { controller.abort(); for (const animation of animations) animation.cancel(); };
-  }, [store, turnId, presenting, ready, presentation, summary, shouldShow, cached, visible, section, attempt]);
+  }, [store, turnId, presenting, ready, presentation, summary, shouldShow, cached, visible, section, attempt, canAnchorReplyFooter]);
   const previousShown = useRef(shown);
   useLayoutEffect(() => {
     if (shown === previousShown.current) return;
@@ -148,14 +151,14 @@ export function useTurnReplyView(store: ThreadClientStore, turnId: string, descr
     restoreFocus.current = false;
     const saved = anchor.current;
     anchor.current = undefined;
-    if (saved && saved.viewport.scrollTop === saved.scrollTop)
+    if (saved && canAnchorReplyFooter() && saved.viewport.scrollTop === saved.scrollTop)
       saved.viewport.scrollTop += saved.el.getBoundingClientRect().top - saved.top;
     if (!outgoing.current.length) return;
     for (const animation of outgoing.current) animation.cancel();
     outgoing.current = [];
     const incoming = fade(section.current, false);
     return () => { for (const animation of incoming) animation.cancel(); };
-  }, [shown, section]);
+  }, [shown, section, canAnchorReplyFooter]);
   return {
     shown: displayed, available: Boolean(summary?.available), hydrating, summarySelected, error: loadingError,
     toggle: () => {

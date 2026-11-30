@@ -555,6 +555,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Keep the transcript at the latest reply when reopening a thread as history
+  catches up or turn summaries load. Scrolling away keeps your reading position.
+
 - Antigravity Steers stay **Steering** while the provider is busy, even across a
   turn boundary. A long-running prompt no longer pauses the queue with a
   reconciliation warning. Upgrade Antigravity sidecars with the server. See
