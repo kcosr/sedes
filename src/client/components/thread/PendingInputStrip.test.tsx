@@ -376,7 +376,7 @@ describe("PendingInputStrip", () => {
 
   it("shows recovery even when the uncertain input already appears in history", () => {
     const guidance = "Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.";
-    const value = snapshot([queued("head", 1, "uncertain", { diagnostic: { text: guidance } })]);
+    const value = snapshot([queued("head", 1, "uncertain", { deliveryMode: "steer", diagnostic: { text: guidance } })]);
     const store = new FakeStripStore({ ...value, itemsById: {
       message: { kind: "user_message", deliveryOperationId: "operation-head" },
     } } as unknown as NormalizedThreadSnapshot);

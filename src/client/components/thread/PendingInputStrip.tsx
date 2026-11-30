@@ -669,7 +669,8 @@ export function PendingInputStrip({
       {uncertainHead && (
         <div className="pending-input-recovery" role="status" data-testid="queue-paused">
           <strong>Queue paused: an earlier delivery needs reconciliation</strong>
-          <p>{uncertainHead.diagnostic?.text ?? "Queued messages cannot dispatch until this is resolved."} Your draft and queued messages are preserved.</p>
+          <p>Queued messages cannot dispatch until this is resolved. Your draft and queued messages are preserved.</p>
+          {isSteerRow(uncertainHead) && uncertainHead.diagnostic && <p>{uncertainHead.diagnostic.text}</p>}
           <button
             type="button"
             className="pending-input-reconcile"
