@@ -92,7 +92,7 @@ function decorateInline(nodes: ElementContent[], nextQuestion: () => string): El
 }
 
 /** UTF-16 offsets in the original prose. Spaces and line breaks stay outside the question controls. */
-export function* assistantQuestionRanges(text: string): Generator<{ start: number; end: number }> {
+function* assistantQuestionRanges(text: string): Generator<{ start: number; end: number }> {
   if (!questionMark.test(text)) return;
   for (const { segment, index } of sentenceSegmenter.segment(text)) {
     const sentence = segment.trim();
@@ -138,7 +138,7 @@ function inlineText(node: ElementContent): string {
   return node.children.map(inlineText).join("");
 }
 
-export function assistantQuestionNoteLabel(text: string): string {
+function assistantQuestionNoteLabel(text: string): string {
   const question = text.replace(/\s+/gu, " ").trim();
   const characters = Array.from(question);
   const label = characters.length > 80 ? `${characters.slice(0, 80).join("")}…` : question;

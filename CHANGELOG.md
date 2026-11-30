@@ -562,6 +562,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Published turn summaries render Markdown, including links, code blocks, and
+  diagrams, the same way as full replies. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
+
 - Keep the transcript at the latest reply when reopening a thread as history
   catches up or turn summaries load. Scrolling away keeps your reading position.
   ([#200](https://github.com/kcosr/sedes/pull/200))

@@ -678,27 +678,28 @@ describe("turn summary presentation", () => {
     expect(row.queryByRole("button", {name: "Show summary"})).toBeNull();
     expect(store.fetchBodies).not.toHaveBeenCalled();
   });
-  it("highlights questions in the exact displayed plain text and follows summary revisions and the highlight setting", async () => {
+  it("renders summary Markdown and highlights questions as the summary and settings change", async () => {
     setHighlightQuestions(true);
-    const text = "Record **literal** [link](https://example.test).\n\n  Ship <b>today</b>?  \nCheck logs？\n\n";
+    const url = "https://example.test/rollout";
+    const text = `Review the [rollout plan](${url}).\n\nShip **today**?\n\nCheck logs？`;
     const next = "New result.\n\nPublish now?";
     const { row, publish } = await display("full", { revision: 1, origin: "manual", available: true },
       revision => revision === 1 ? text : next);
     const toggle = await row.findByRole("button", { name: "Show summary" });
     fireEvent.click(toggle);
     const summary = await row.findByLabelText("Turn summary");
-    const body = summary.querySelector("[data-conversation-message-text]")!;
-    expect(body.textContent).toBe(text);
-    expect(body.querySelector("a, b, strong")).toBeNull();
-    const questions = () => Array.from(body.querySelectorAll("[data-assistant-question-text]"), el => el.textContent);
-    expect(questions()).toEqual(["Ship <b>today</b>?", "Check logs？"]);
-    expect(body.querySelector("[data-assistant-question-note]")).toHaveAccessibleName("Add note to question “Ship <b>today</b>?”");
+    const content = within(summary);
+    expect(content.getByRole("link", { name: "rollout plan" })).toHaveAttribute("href", url);
+    expect(content.getByText("today", { selector: "strong" })).toBeVisible();
+    const questions = () => Array.from(summary.querySelectorAll("[data-assistant-question-text]"), el => el.textContent);
+    expect(questions()).toEqual(["Ship today?", "Check logs？"]);
+    expect(content.getByRole("button", { name: "Add note to question “Ship today?”" })).toBeVisible();
     act(() => setHighlightQuestions(false));
     expect(questions()).toEqual([]);
-    expect(body.textContent).toBe(text);
+    expect(content.getByRole("link", { name: "rollout plan" })).toHaveAttribute("href", url);
     act(() => setHighlightQuestions(true));
     publish(2, "automatic");
-    await waitFor(() => expect(body.textContent).toBe(next));
+    expect(await content.findByText("New result.")).toBeVisible();
     expect(questions()).toEqual(["Publish now?"]);
     fireEvent.click(toggle);
     expect(await row.findByText("Message for turn-2")).toBeVisible();

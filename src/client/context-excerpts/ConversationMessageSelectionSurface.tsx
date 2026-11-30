@@ -40,7 +40,10 @@ const UNAVAILABLE: ContextExcerptStagingSnapshot = Object.freeze({
   reason: "The message composer is unavailable.",
 });
 
-type SelectionSource = Extract<ContextExcerpt["source"], { kind: "conversation_message" | "turn_summary" }>;
+export type ConversationMessageSelectionSource = Extract<
+  ContextExcerpt["source"],
+  { kind: "conversation_message" | "turn_summary" }
+>;
 
 interface PendingConversationSelection {
   readonly captureId: number;
@@ -68,7 +71,7 @@ export function ConversationMessageSelectionSurface({
   stagingTarget,
   selectionDebounceMilliseconds,
 }: {
-  readonly source: SelectionSource;
+  readonly source: ConversationMessageSelectionSource;
   readonly selectionKind: "plain_text" | "markdown";
   readonly enabled: boolean;
   readonly className?: string;
