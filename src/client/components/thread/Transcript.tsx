@@ -239,6 +239,17 @@ export const Transcript = memo(function Transcript({
   }
   const opened = useRef(false);
   const wasAtLiveEdge = useRef(true);
+  const attachViewport = useCallback((element: HTMLDivElement | null) => {
+    viewport.current = element;
+    if (element) element.style.overflowAnchor = wasAtLiveEdge.current ? "none" : "";
+  }, [viewport]);
+  const setLiveEdgeIntent = useCallback((live: boolean) => {
+    if (wasAtLiveEdge.current === live) return;
+    wasAtLiveEdge.current = live;
+    // While following, Transcript keeps the bottom in view. Give the browser
+    // its normal anchoring back as soon as the reader takes over.
+    if (viewport.current) viewport.current.style.overflowAnchor = live ? "none" : "";
+  }, [viewport]);
   const previousIds = useRef<string[]>([]);
   const previousTurnIds = useRef<string[]>([]);
   const previousHeight = useRef(0);
@@ -273,7 +284,22 @@ export const Transcript = memo(function Transcript({
   const observedContentWidth = useRef<number | undefined>(undefined);
   const selectionPointerDown = useRef(false);
   const selectionDragActive = useRef(false);
+  const canAnchorReplyFooter = useCallback(() => {
+    const pin = seekPin.current;
+    return (
+      !wasAtLiveEdge.current &&
+      (!pin || pin.readerScrolled) &&
+      seekScroll.current === undefined &&
+      seekBeginFrame.current === undefined &&
+      deferredFollowFrames.current.size === 0 &&
+      !selectionDragActive.current
+    );
+  }, []);
   const [atLiveEdge, setAtLiveEdge] = useState(true);
+  const updateLiveEdge = useCallback((live: boolean) => {
+    setLiveEdgeIntent(live);
+    setAtLiveEdge(live);
+  }, [setLiveEdgeIntent]);
   const [activeHistoryItemId, setActiveHistoryItemId] = useState<string>();
   // Mirrors the seek pin's engage/release as renderable state so the
   // "Jump to latest" FAB stays hidden while the pin holds the viewport
@@ -523,6 +549,9 @@ export const Transcript = memo(function Transcript({
   const historyEntryIdsRef = useRef(historyEntryIds);
   historyEntryIdsRef.current = historyEntryIds;
   const runState = snapshot?.runState ?? "idle";
+  const activeRun = isActiveRun(runState);
+  const activeRunRef = useRef(activeRun);
+  activeRunRef.current = activeRun;
   const readOnly = snapshot?.capabilities.interactionMode === "read_only";
   const diagnosticState = useRef({ runState, itemCount: itemIds.length });
   diagnosticState.current = { runState, itemCount: itemIds.length };
@@ -750,6 +779,13 @@ export const Transcript = memo(function Transcript({
     liveEdgeFollowOwned.current = false;
   };
 
+  const cancelDeferredFollow = () => {
+    for (const frame of deferredFollowFrames.current) {
+      cancelAnimationFrame(frame);
+    }
+    deferredFollowFrames.current.clear();
+  };
+
   const canFollowLiveEdge = (element: HTMLElement): boolean =>
     viewport.current === element &&
     smoothStreamingRef.current &&
@@ -784,19 +820,26 @@ export const Transcript = memo(function Transcript({
         return;
       }
       const target = Math.max(0, element.scrollHeight - element.clientHeight);
-      const distance = target - element.scrollTop;
+      const top = element.scrollTop;
+      const distance = target - top;
       if (Math.abs(distance) <= 0.5) {
         element.scrollTop = target;
-        liveEdgeFollowLastTime.current = undefined;
-        liveEdgeFollowOwned.current = false;
+        cancelLiveEdgeFollow();
         return;
       }
       const previous = liveEdgeFollowLastTime.current;
       liveEdgeFollowLastTime.current = now;
-      if (previous !== undefined) {
-        const elapsed = Math.min(64, Math.max(0, now - previous));
+      if (previous !== undefined && now > previous) {
+        const elapsed = Math.min(64, now - previous);
         const alpha = 1 - Math.exp(-elapsed / 120);
-        element.scrollTop += distance * alpha;
+        element.scrollTop = top + distance * alpha;
+        // A browser can round the eased step to the current scroll offset.
+        // Finish at the target so the follower can release ownership.
+        if (element.scrollTop === top) {
+          element.scrollTop = target;
+          cancelLiveEdgeFollow();
+          return;
+        }
       }
       liveEdgeFollowFrame.current = requestAnimationFrame(step);
     };
@@ -909,6 +952,7 @@ export const Transcript = memo(function Transcript({
     setLocallySelectedTurnId(undefined);
     viewportResizeFollowIntent.current = false;
     cancelLiveEdgeFollow();
+    cancelDeferredFollow();
     releaseSeekPin("history_rail_navigation");
     const viewportRect = element.getBoundingClientRect();
     const targetTop =
@@ -919,16 +963,15 @@ export const Transcript = memo(function Transcript({
       behavior: navigationScrollBehavior(element, destination, requestedBehavior),
     });
     setActiveHistoryItemId(itemId);
-    wasAtLiveEdge.current = false;
-    setAtLiveEdge(false);
+    updateLiveEdge(false);
   };
 
   const yieldToReaderNavigation = () => {
     viewportResizeFollowIntent.current = false;
     cancelLiveEdgeFollow();
+    cancelDeferredFollow();
     releaseSeekPin("reader_navigation");
-    wasAtLiveEdge.current = false;
-    setAtLiveEdge(false);
+    updateLiveEdge(false);
   };
 
   const seekAdjacentHistoryItem = (direction: "previous" | "next") => {
@@ -981,6 +1024,7 @@ export const Transcript = memo(function Transcript({
     if (!element || !target) return false;
     viewportResizeFollowIntent.current = false;
     cancelLiveEdgeFollow();
+    cancelDeferredFollow();
     releaseSeekPin("bookmark_navigation");
     const viewportRect = element.getBoundingClientRect();
     const targetTop =
@@ -994,8 +1038,7 @@ export const Transcript = memo(function Transcript({
     setLocallySelectedTurnId(turnId);
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
-    wasAtLiveEdge.current = false;
-    setAtLiveEdge(false);
+    updateLiveEdge(false);
     return true;
   };
 
@@ -1056,9 +1099,7 @@ export const Transcript = memo(function Transcript({
       // The browser's edge autoscroll may have moved the viewport while
       // onScroll was suppressed; re-measure so follow acts on the real
       // position instead of a stale live-edge flag.
-      const live = measureLiveEdge();
-      wasAtLiveEdge.current = live;
-      setAtLiveEdge(live);
+      updateLiveEdge(measureLiveEdge());
     };
     const selectionChanged = () => {
       if (!selectionPointerDown.current) return;
@@ -1066,6 +1107,7 @@ export const Transcript = memo(function Transcript({
       if (selection && !selection.isCollapsed) {
         selectionDragActive.current = true;
         cancelLiveEdgeFollow();
+        cancelDeferredFollow();
       }
     };
     window.addEventListener("pointerdown", pointerDown, true);
@@ -1098,8 +1140,7 @@ export const Transcript = memo(function Transcript({
     viewportResizeFollowIntent.current = false;
     if (viewportResizeActive.current) {
       viewportResizeReaderOwned.current = true;
-      wasAtLiveEdge.current = false;
-      setAtLiveEdge(false);
+      updateLiveEdge(false);
     }
     const followerWasActive = liveEdgeFollowOwned.current;
     cancelLiveEdgeFollow();
@@ -1110,8 +1151,7 @@ export const Transcript = memo(function Transcript({
     if (!element) return historyItemId;
     if (!pin) {
       if (followerWasActive) {
-        wasAtLiveEdge.current = false;
-        setAtLiveEdge(false);
+        updateLiveEdge(false);
       }
       return historyItemId;
     }
@@ -1121,8 +1161,7 @@ export const Transcript = memo(function Transcript({
     }
     traceSeek("reader_took_scroll_control", { reason });
     setSeekPinHeld(false);
-    wasAtLiveEdge.current = false;
-    setAtLiveEdge(false);
+    updateLiveEdge(false);
     return historyItemId;
   };
 
@@ -1145,8 +1184,7 @@ export const Transcript = memo(function Transcript({
       return false;
     }
     releaseSeekPin("natural_bottom_reached");
-    wasAtLiveEdge.current = true;
-    setAtLiveEdge(true);
+    updateLiveEdge(true);
     return true;
   };
 
@@ -1192,8 +1230,7 @@ export const Transcript = memo(function Transcript({
     traceSeek("seek_spacer_synchronized", { neededSpacerHeight: needed });
     if (needed === 0 && !pin.readerScrolled && !pin.responseTurnId) {
       releaseSeekPin("reservation_consumed");
-      wasAtLiveEdge.current = true;
-      setAtLiveEdge(true);
+      updateLiveEdge(true);
       if (smoothStreamingRef.current) {
         startLiveEdgeFollow();
       } else {
@@ -1274,8 +1311,7 @@ export const Transcript = memo(function Transcript({
             0,
             activeViewport.scrollHeight - activeViewport.clientHeight,
           );
-          wasAtLiveEdge.current = true;
-          setAtLiveEdge(true);
+          updateLiveEdge(true);
         }
         viewportResizeFollowIntent.current = false;
         syncHistoryRailActive();
@@ -1297,6 +1333,7 @@ export const Transcript = memo(function Transcript({
     const element = viewport.current;
     if (!element) return;
     cancelLiveEdgeFollow();
+    cancelDeferredFollow();
     traceSeek("scroll_to_latest_requested", {
       reason,
       targetScrollTop: element.scrollHeight,
@@ -1321,8 +1358,7 @@ export const Transcript = memo(function Transcript({
       reason,
       targetScrollTop: element.scrollHeight,
     });
-    wasAtLiveEdge.current = true;
-    setAtLiveEdge(true);
+    updateLiveEdge(true);
   };
 
   // Revealing the chat view (switching back from the managed TUI) always
@@ -1335,6 +1371,7 @@ export const Transcript = memo(function Transcript({
     wasChatViewVisible.current = chatViewVisible;
     if (!chatViewVisible) {
       cancelLiveEdgeFollow();
+      cancelDeferredFollow();
       cancelSeekScroll("chat_view_hidden");
       return;
     }
@@ -1366,12 +1403,21 @@ export const Transcript = memo(function Transcript({
   }, [chatViewVisible, focusTurnId, smoothStreaming]);
 
   const scheduleScrollToLatest = (behavior: ScrollBehavior, reason: string) => {
+    const element = viewport.current;
+    if (!element) return;
     cancelLiveEdgeFollow();
-    const scheduledViewport = viewport.current;
+    const scrollTopBeforeFollow = element.scrollTop;
     let frame = 0;
     frame = requestAnimationFrame(() => {
       deferredFollowFrames.current.delete(frame);
-      if (viewport.current !== scheduledViewport) return;
+      // Scrollbar and focus scrolling can move the viewport without one of
+      // our input handlers cancelling the frame.
+      if (
+        viewport.current !== element ||
+        !chatViewVisibleRef.current ||
+        focusTurnIdRef.current !== undefined ||
+        (element.scrollTop !== scrollTopBeforeFollow && !measureLiveEdge())
+      ) return;
       scrollToLatest(behavior, reason);
     });
     deferredFollowFrames.current.add(frame);
@@ -1390,11 +1436,8 @@ export const Transcript = memo(function Transcript({
     const element = viewport.current;
     if (!element) return;
     cancelLiveEdgeFollow();
+    cancelDeferredFollow();
     traceSeek("seek_requested");
-    for (const frame of deferredFollowFrames.current) {
-      cancelAnimationFrame(frame);
-    }
-    deferredFollowFrames.current.clear();
     if (seekBeginFrame.current !== undefined) {
       cancelAnimationFrame(seekBeginFrame.current);
     }
@@ -1420,8 +1463,7 @@ export const Transcript = memo(function Transcript({
       );
       traceSeek("seek_pin_engaged", { seekTop: top, contentHeight });
       animateSeekScroll(element, top);
-      wasAtLiveEdge.current = false;
-      setAtLiveEdge(false);
+      updateLiveEdge(false);
     });
   };
 
@@ -1563,8 +1605,7 @@ export const Transcript = memo(function Transcript({
         0,
         element.scrollHeight - element.clientHeight,
       );
-      wasAtLiveEdge.current = true;
-      setAtLiveEdge(true);
+      updateLiveEdge(true);
       return;
     }
     const target = element.querySelector<HTMLElement>(
@@ -1578,8 +1619,7 @@ export const Transcript = memo(function Transcript({
     const viewportTop = element.getBoundingClientRect().top;
     const nextOffset = target.getBoundingClientRect().top - viewportTop;
     element.scrollTop += nextOffset - anchor.viewportOffset;
-    wasAtLiveEdge.current = false;
-    setAtLiveEdge(false);
+    updateLiveEdge(false);
     previousHeight.current = element.scrollHeight;
   }, [activityDetail, snapshot, store]);
 
@@ -1597,16 +1637,13 @@ export const Transcript = memo(function Transcript({
       // A seek pin from the thread's very first send takes precedence over
       // the default open-at-latest-anchor positioning.
       if (seekPin.current) {
-        wasAtLiveEdge.current = false;
-        setAtLiveEdge(false);
+        updateLiveEdge(false);
         return;
       }
       // Open at the bottom so a reloaded thread lands on the live edge and
       // follow stays engaged for running threads.
       element.scrollTop = element.scrollHeight;
-      const live = measureLiveEdge();
-      wasAtLiveEdge.current = live;
-      setAtLiveEdge(live);
+      updateLiveEdge(measureLiveEdge());
     });
   }, [focusTurnId, presentationItemIds.length, viewTurnsById]);
 
@@ -1668,8 +1705,7 @@ export const Transcript = memo(function Transcript({
         animateSeekScroll(element, top, () =>
           target.focus({ preventScroll: true }),
         );
-        wasAtLiveEdge.current = false;
-        setAtLiveEdge(false);
+        updateLiveEdge(false);
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -1755,6 +1791,9 @@ export const Transcript = memo(function Transcript({
     const turnOrderUnchanged =
       turnIds.length === priorTurns.length &&
       priorTurns.every((id, index) => turnIds[index] === id);
+    const tailChanged =
+      presentationItemIds.at(-1) !== prior.at(-1) ||
+      turnIds.at(-1) !== priorTurns.at(-1);
     const appended =
       presentationItemIds.length > prior.length &&
       prior.every((id, index) => presentationItemIds[index] === id);
@@ -1833,11 +1872,27 @@ export const Transcript = memo(function Transcript({
           scheduleScrollToLatest("auto", "non_armed_next_send");
         }
       } else if (
-        appended &&
+        tailChanged &&
+        !restoredExplicitAnchor &&
         wasAtLiveEdge.current &&
+        chatViewVisible &&
+        focusTurnId === undefined &&
+        !seekPin.current &&
+        !seekScroll.current &&
+        seekBeginFrame.current === undefined &&
         !hasActiveTextSelection()
       ) {
-        scheduleScrollToLatest("auto", "appended_live_edge_follow");
+        if (appended) {
+          scheduleScrollToLatest("auto", "appended_live_edge_follow");
+        } else {
+          // A catch-up snapshot can replace the latest turns at the same
+          // total height. Reconcile before the browser's scroll anchoring
+          // can leave the viewport on a surviving older turn.
+          cancelLiveEdgeFollow();
+          cancelDeferredFollow();
+          element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+          syncHistoryRailActive();
+        }
       }
     }
     previousHeight.current = element.scrollHeight;
@@ -1891,11 +1946,14 @@ export const Transcript = memo(function Transcript({
         // Divider drags repeatedly rewrap every message. Chasing that moving
         // target with the streaming easing loop makes the transcript and
         // focused composer appear to oscillate. Width reflow preserves the
-        // live edge synchronously; same-width content growth keeps easing.
+        // live edge synchronously, as do idle layout changes such as summary
+        // hydration. During a run, same-width content growth keeps easing.
         if (widthChanged)
           scrollToLatest("auto", "content_width_reflow_live_edge_follow");
-        else if (smoothStreamingRef.current) startLiveEdgeFollow();
-        else scrollToLatest("auto", "content_resize_live_edge_follow");
+        else if (smoothStreamingRef.current && activeRunRef.current)
+          startLiveEdgeFollow();
+        else if (!smoothStreamingRef.current || canFollowLiveEdge(viewportElement))
+          scrollToLatest("auto", "content_resize_live_edge_follow");
       }
       previousHeight.current = viewportElement.scrollHeight;
     });
@@ -1921,10 +1979,7 @@ export const Transcript = memo(function Transcript({
         cancelAnimationFrame(seekBeginFrame.current);
         seekBeginFrame.current = undefined;
       }
-      for (const frame of deferredFollowFrames.current) {
-        cancelAnimationFrame(frame);
-      }
-      deferredFollowFrames.current.clear();
+      cancelDeferredFollow();
       cancelLiveEdgeFollow();
       cancelSeekScroll("transcript_unmounted");
     };
@@ -1932,6 +1987,7 @@ export const Transcript = memo(function Transcript({
 
   const loadHistory = (intent: "more" | "all") => {
     cancelLiveEdgeFollow();
+    cancelDeferredFollow();
     const element = viewport.current;
     const firstTurnId = turnIds[0];
     const anchor =
@@ -1946,8 +2002,7 @@ export const Transcript = memo(function Transcript({
         offsetTop: anchor.offsetTop,
       };
     }
-    wasAtLiveEdge.current = false;
-    setAtLiveEdge(false);
+    updateLiveEdge(false);
     setHistoryLoadIntent(intent);
     const operation =
       intent === "all" ? store.loadAllOlderHistory() : store.loadOlderHistory();
@@ -2044,7 +2099,7 @@ export const Transcript = memo(function Transcript({
           onSelect={scrollToHistoryItem}
         />
         <div
-          ref={viewport}
+          ref={attachViewport}
           className="message-viewport"
           role="region"
           aria-label="Messages"
@@ -2057,9 +2112,7 @@ export const Transcript = memo(function Transcript({
             if (hasActiveTextSelection()) return;
             if (releaseSeekAtNaturalBottom()) return;
             if (liveEdgeFollowOwned.current) return;
-            const live = measureLiveEdge();
-            wasAtLiveEdge.current = live;
-            setAtLiveEdge(live);
+            updateLiveEdge(measureLiveEdge());
           }}
           onWheel={(event) => {
             traceSeek("reader_scroll_intent", {
@@ -2083,7 +2136,7 @@ export const Transcript = memo(function Transcript({
             if (event.target !== event.currentTarget) return;
             traceSeek("reader_scroll_intent", { source: "viewport_pointer" });
             yieldSeekToReader("viewport_pointer");
-            if (!measureLiveEdge()) wasAtLiveEdge.current = false;
+            if (!measureLiveEdge()) setLiveEdgeIntent(false);
           }}
           onKeyDown={(event) => {
             if (event.defaultPrevented) return;
@@ -2103,9 +2156,9 @@ export const Transcript = memo(function Transcript({
               setLocallySelectedTurnId(undefined);
               traceSeek("reader_scroll_intent", { source: "key_home" });
               yieldSeekToReader("key_home");
+              cancelDeferredFollow();
               event.currentTarget.scrollTo({ top: 0, behavior: "auto" });
-              wasAtLiveEdge.current = false;
-              setAtLiveEdge(false);
+              updateLiveEdge(false);
             } else {
               if (scrollIntentKeys.has(event.key)) {
                 setLocallySelectedTurnId(undefined);
@@ -2114,7 +2167,7 @@ export const Transcript = memo(function Transcript({
                 });
                 yieldSeekToReader(`key_${event.key}`);
               }
-              if (!measureLiveEdge()) wasAtLiveEdge.current = false;
+              if (!measureLiveEdge()) setLiveEdgeIntent(false);
             }
           }}
         >
@@ -2123,7 +2176,7 @@ export const Transcript = memo(function Transcript({
             className="message-content"
             role="log"
             aria-relevant="additions"
-            aria-busy={isActiveRun(runState)}
+            aria-busy={activeRun}
           >
             {!selectedFocusPage &&
               snapshot.history.hasOlder &&
@@ -2189,6 +2242,7 @@ export const Transcript = memo(function Transcript({
                   summaryReady={summaryReady}
                   summaryUnavailable={summaryUnavailable || stalledSummaryStore === store}
                   summaryVisible={visibleTurns.has(turn.id)}
+                  canAnchorReplyFooter={canAnchorReplyFooter}
                   chatOpen={Boolean(chatViewVisible && presentationSettings)}
                   preferSummary={preferSummary}
                   presentationPending={presentationPending}
@@ -2462,6 +2516,7 @@ type TranscriptTurnProps = {
   readonly summaryReady: boolean;
   readonly summaryUnavailable: boolean;
   readonly summaryVisible: boolean;
+  readonly canAnchorReplyFooter: () => boolean;
   readonly chatOpen: boolean;
   readonly preferSummary: boolean;
   readonly presentationPending: boolean;
@@ -2508,6 +2563,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   turnNumber,
   failureDetails,
   summary, summaryLive, summaryReady, summaryUnavailable, summaryVisible, chatOpen, preferSummary, presentationPending, notifyRecipientId, notifyRecipientTitle,
+  canAnchorReplyFooter,
   bookmarkPreview,
   bookmarked,
   bookmarkDisabled,
@@ -2527,7 +2583,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   const lastItemId = turn.orderedItemIds.at(-1);
   const section = useRef<HTMLElement>(null);
   const reply = useTurnReplyView(store, turn.id, summary, summaryLive, summaryVisible, chatOpen, preferSummary, section,
-    turn.status === "in_progress", summaryReady, presentationPending, summaryUnavailable);
+    turn.status === "in_progress", summaryReady, presentationPending, summaryUnavailable, canAnchorReplyFooter);
   const shown = reply.shown;
   const isOrdinaryReply = (item?: ConversationItem) => item?.kind === "assistant_message" && item.status === "completed" && !item.nonblockingQuestions;
   const useSummarySlot = shown !== undefined || reply.hydrating;

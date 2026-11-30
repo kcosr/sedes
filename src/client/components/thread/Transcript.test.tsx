@@ -481,6 +481,42 @@ describe("turn summary presentation", () => {
     expect(row.queryByText("Message for turn-2")).toBeNull();
   });
 
+  it.each([
+    { mode: "following latest", initialTop: 600, expectedTop: 600 },
+    { mode: "reading earlier content", initialTop: 250, expectedTop: 390 },
+  ])("respects scroll ownership when a late summary arrives while $mode", async ({ initialTop, expectedTop }) => {
+    let finishRead!: (result: ReadTurnSummaryBodiesResult) => void;
+    const { row, store } = await display("summary", { revision: 1, available: true, origin: "automatic" },
+      undefined, () => new Promise(resolve => { finishRead = resolve; }), ["turn-2"], {
+        prepareStore: store => store.replaceConnection("reconnecting", false),
+      });
+    const viewport = screen.getByRole("region", { name: "Messages" });
+    const footer = screen.getByTestId("turn-fork-turn-2");
+    const summaryMounted = () => row.queryByLabelText("Turn summary") !== null;
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 300 },
+      scrollHeight: { configurable: true, get: () => summaryMounted() ? 1_200 : 900 },
+    });
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 300));
+    vi.spyOn(footer, "getBoundingClientRect").mockImplementation(() =>
+      new DOMRect(0, initialTop + 150 + (summaryMounted() ? 140 : 0) - viewport.scrollTop, 600, 20),
+    );
+    // Let the viewport reconcile its initial height before a reader scroll.
+    viewport.scrollTop = 600;
+    fireEvent.scroll(viewport);
+    viewport.scrollTop = initialTop;
+    fireEvent.scroll(viewport);
+
+    act(() => store.replaceConnection("connected", true));
+    await waitFor(() => expect(store.fetchBodies).toHaveBeenCalledOnce());
+    await act(async () => finishRead({ results: [{ status: "found", turnId: "turn-2", revision: 1, text: "Late summary" }] }));
+
+    expect(row.getByText("Late summary")).toBeVisible();
+    // Before resize reconciliation, only a reader-owned footer should have
+    // compensated for the layout change.
+    expect(viewport.scrollTop).toBe(expectedTop);
+  });
+
   it("releases a retained reply immediately on terminal failure or after a stalled handshake", async () => {
     vi.useFakeTimers();
     const { row, store, setOpen } = await display("summary", { revision: 1, available: true, origin: "manual" },
@@ -1939,6 +1975,7 @@ describe("Transcript history positioning", () => {
       scrollHeight: { configurable: true, value: 1_000 },
       scrollTo: { configurable: true, value: scrollTo },
     });
+    expect(viewport.style.overflowAnchor).toBe("none");
 
     // The viewport acquires its real geometry after jsdom mounts it. Let the
     // resize reconciliation establish that baseline before simulating the
@@ -1947,6 +1984,7 @@ describe("Transcript history positioning", () => {
     fireEvent.scroll(viewport);
     viewport.scrollTop = 200;
     fireEvent.scroll(viewport);
+    expect(viewport.style.overflowAnchor).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(scrollTo).toHaveBeenLastCalledWith({
       top: 1_000,
@@ -1964,6 +2002,7 @@ describe("Transcript history positioning", () => {
       top: 2_000,
       behavior: "auto",
     });
+    expect(viewport.style.overflowAnchor).toBe("none");
   });
 
   it("forces auto for near navigation when reduced motion is preferred", () => {
@@ -3368,10 +3407,11 @@ describe("Transcript seek-on-submit", () => {
    * viewport, 900px content, reader parked at the live edge), and returns
    * the pieces the seek scenarios drive.
    */
-  function mountSeekHarness(seekRequest?: {
-    current: TranscriptSeekRequest | null;
-  }) {
-    const fake = new FakeTranscriptStore(makeSnapshot(["turn-1"], false));
+  function mountSeekHarness(
+    seekRequest?: { current: TranscriptSeekRequest | null },
+    snapshot = makeSnapshot(["turn-1"], false),
+  ) {
+    const fake = new FakeTranscriptStore(snapshot);
     const ref = createRef<TranscriptHandle>();
     const view = render(
       <Transcript
@@ -3603,7 +3643,9 @@ describe("Transcript seek-on-submit", () => {
         unobserve(): void {}
       },
     );
-    const { viewport, scrollTo } = mountSeekHarness();
+    const { viewport, scrollTo } = mountSeekHarness(undefined, {
+      ...makeSnapshot(["turn-1"], false), runState: "running",
+    });
     const contentElement =
       viewport.querySelector<HTMLElement>(".message-content")!;
     let contentWidth = 400;
@@ -4154,7 +4196,7 @@ describe("Transcript seek-on-submit", () => {
     };
     const harness = mountSeekHarness(seekRequest);
 
-    act(() => harness.fake.replaceSnapshot(withSentMessage()));
+    act(() => harness.fake.replaceSnapshot({ ...withSentMessage(), runState: "running" }));
     const sent = document.querySelector<HTMLElement>(
       '[data-item-id="turn-2-message"]',
     );
@@ -4926,9 +4968,9 @@ describe("Transcript seek-on-submit", () => {
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   });
 
-  function mountLiveEdgeFollower() {
+  function mountLiveEdgeFollower(runState: NormalizedThreadSnapshot["runState"] = "running") {
     const resize = captureResize();
-    const harness = mountSeekHarness();
+    const harness = mountSeekHarness(undefined, { ...makeSnapshot(["turn-1"], false), runState });
     const setScrollHeight = (value: number) =>
       Object.defineProperty(harness.viewport, "scrollHeight", {
         configurable: true,
@@ -4936,6 +4978,72 @@ describe("Transcript seek-on-submit", () => {
       });
     return { ...harness, resize, setScrollHeight };
   }
+
+  it.each([
+    { mode: "following latest", readerAway: false, expectedTop: 600 },
+    { mode: "reading earlier content", readerAway: true, expectedTop: 165 },
+  ])("handles an equal-height replacement of the newest turns while $mode", ({ readerAway, expectedTop }) => {
+    const { fake, viewport } = mountSeekHarness();
+    act(() => fake.replaceSnapshot(makeSnapshot(["turn-1", "turn-2"], false)));
+    act(flushRaf);
+    fireEvent.scroll(viewport);
+    act(flushRaf);
+    expect(viewport.scrollTop).toBe(600);
+
+    // A browser may move to the surviving row during layout before it emits
+    // scroll. Only a reader who already scrolled owns the previous position.
+    viewport.scrollTop = 165;
+    if (readerAway) fireEvent.scroll(viewport);
+    act(() => fake.replaceSnapshot(makeSnapshot(["turn-2", "turn-3"], false)));
+    act(flushRaf);
+    fireEvent.scroll(viewport);
+
+    expect(screen.getByText("Message for turn-3")).toBeVisible();
+    expect(viewport.scrollHeight).toBe(900);
+    expect(viewport.scrollTop).toBe(expectedTop);
+    expect(Boolean(screen.queryByRole("button", { name: "Jump to latest" }))).toBe(readerAway);
+  });
+
+  it.each(["wheel", "scrollbar"] as const)(
+    "lets the reader use the %s before a deferred append follow runs",
+    (input) => {
+      const { fake, viewport } = mountSeekHarness();
+      fireEvent.scroll(viewport);
+      act(flushRaf);
+
+      act(() => fake.replaceSnapshot(makeSnapshot(["turn-1", "turn-2"], false)));
+      if (input === "wheel") fireEvent.wheel(viewport, { deltaY: -100 });
+      viewport.scrollTop = 350;
+      fireEvent.scroll(viewport);
+      act(flushRaf);
+
+      expect(viewport.scrollTop).toBe(350);
+      expect(screen.getByRole("button", { name: "Jump to latest" })).toBeVisible();
+    },
+  );
+
+  it("continues a deferred append follow when a wheel event leaves the viewport in place", () => {
+    const { fake, viewport, setScrollHeight } = mountLiveEdgeFollower("idle");
+    setScrollHeight(1_100);
+    act(() => fake.replaceSnapshot(makeSnapshot(["turn-1", "turn-2"], false)));
+    expect(viewport.scrollTop).toBe(600);
+
+    fireEvent.wheel(screen.getByText("Message for turn-1"), { deltaY: -100 });
+    act(flushRaf);
+
+    expect(viewport.scrollTop).toBe(800);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("snaps to the bottom after idle content growth at the same width", () => {
+    const { viewport, resize, setScrollHeight } = mountLiveEdgeFollower("idle");
+    setScrollHeight(1_100);
+
+    act(resize);
+
+    expect(viewport.scrollTop).toBe(800);
+    expect(rafCallbacks.size).toBe(0);
+  });
 
   it("eases content growth toward a moving live-edge target", () => {
     const { viewport, resize, setScrollHeight } = mountLiveEdgeFollower();
@@ -4964,6 +5072,23 @@ describe("Transcript seek-on-submit", () => {
     setScrollHeight(1_100);
     act(flushRaf);
     expect(viewport.scrollTop).toBe(800);
+    expect(rafCallbacks.size).toBe(0);
+  });
+
+  it("finishes smooth following when the browser rounds the eased movement", () => {
+    const { viewport, resize, setScrollHeight } = mountLiveEdgeFollower();
+    let scrollTop = viewport.scrollTop;
+    Object.defineProperty(viewport, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (nextTop: number) => { scrollTop = Math.round(nextTop); },
+    });
+
+    setScrollHeight(925);
+    act(resize);
+    act(flushRaf);
+
+    expect(viewport.scrollTop).toBe(625);
     expect(rafCallbacks.size).toBe(0);
   });
 
@@ -5170,7 +5295,7 @@ describe("Transcript seek-on-submit", () => {
 
   it("cancels live-edge following before loading older history", () => {
     const resize = captureResize();
-    const fake = new FakeTranscriptStore(makeSnapshot(["turn-2"], true));
+    const fake = new FakeTranscriptStore({ ...makeSnapshot(["turn-2"], true), runState: "running" });
     render(<Transcript store={fake as unknown as ThreadClientStore} />);
     act(flushRaf);
     const viewport = screen.getByRole("region", { name: "Messages" });
@@ -5191,7 +5316,7 @@ describe("Transcript seek-on-submit", () => {
 
   it("cancels live-edge following when chat hides, focus navigation starts, or the transcript unmounts", () => {
     const resize = captureResize();
-    const fake = new FakeTranscriptStore(makeSnapshot(["turn-1"], false));
+    const fake = new FakeTranscriptStore({ ...makeSnapshot(["turn-1"], false), runState: "running" });
     const view = render(
       <ChatViewVisibilityContext.Provider value={true}>
         <Transcript store={fake as unknown as ThreadClientStore} />
