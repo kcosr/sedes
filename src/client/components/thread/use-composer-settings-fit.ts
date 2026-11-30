@@ -30,10 +30,12 @@ export function useComposerSettingsFit() {
     if (!tools || !actions) return;
     let disposed = false;
     let incomingFocus: EventTarget | null = null;
-    let focusFrame: number | undefined;
+    let pressedPointer: number | undefined;
+    let pointerReleased = false;
+    let interactionFrame: number | undefined;
 
     const measure = () => {
-      if (disposed) return;
+      if (disposed || pressedPointer !== undefined) return;
       const { width, height } = footer.getBoundingClientRect();
       if (width === 0) return;
       const reasoning = tools.querySelector<HTMLButtonElement>('[data-setting-id="thinking_level"] > button');
@@ -76,18 +78,44 @@ export function useComposerSettingsFit() {
       characterData: true,
       attributeFilter: ["class", "hidden", "data-state", "aria-expanded"],
     });
-    const refitAfterFocus = (event: FocusEvent) => {
-      incomingFocus = event.relatedTarget;
-      if (focusFrame !== undefined) return;
-      // The active element can still be body during focusout. Let the browser
-      // finish transferring focus before deciding which controls can yield.
-      focusFrame = requestAnimationFrame(() => {
-        focusFrame = undefined;
+    const refitAfterInteraction = () => {
+      if (interactionFrame !== undefined) return;
+      interactionFrame = requestAnimationFrame(() => {
+        interactionFrame = undefined;
         incomingFocus = null;
+        if (pointerReleased) {
+          pressedPointer = undefined;
+          pointerReleased = false;
+        }
         measure();
       });
     };
+    const refitAfterFocus = (event: FocusEvent) => {
+      // The active element can still be body during focusout.
+      incomingFocus = event.relatedTarget;
+      refitAfterInteraction();
+    };
+    const holdDuringPress = (event: PointerEvent) => {
+      if (event.button !== 0 || !event.isPrimary || !(event.target instanceof Element)) return;
+      if (!event.target.closest(".thread-setting-pill > button")) return;
+      // Some browsers blur the old control without focusing a clicked button.
+      // Keep the layout in place until that button can receive the click.
+      pressedPointer = event.pointerId;
+      pointerReleased = false;
+    };
+    const releasePress = () => {
+      if (pressedPointer === undefined) return;
+      pointerReleased = true;
+      refitAfterInteraction();
+    };
+    const releasePointer = (event: PointerEvent) => {
+      if (event.pointerId === pressedPointer) releasePress();
+    };
     footer.addEventListener("focusout", refitAfterFocus);
+    footer.addEventListener("pointerdown", holdDuringPress, true);
+    window.addEventListener("pointerup", releasePointer, true);
+    window.addEventListener("pointercancel", releasePointer, true);
+    window.addEventListener("blur", releasePress);
     window.addEventListener("resize", measure);
     void document.fonts?.ready.then(measure);
     document.fonts?.addEventListener("loadingdone", measure);
@@ -98,8 +126,12 @@ export function useComposerSettingsFit() {
       measureRef.current = undefined;
       resize.disconnect();
       mutations.disconnect();
-      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+      if (interactionFrame !== undefined) cancelAnimationFrame(interactionFrame);
       footer.removeEventListener("focusout", refitAfterFocus);
+      footer.removeEventListener("pointerdown", holdDuringPress, true);
+      window.removeEventListener("pointerup", releasePointer, true);
+      window.removeEventListener("pointercancel", releasePointer, true);
+      window.removeEventListener("blur", releasePress);
       window.removeEventListener("resize", measure);
       document.fonts?.removeEventListener("loadingdone", measure);
       footer.removeAttribute("data-settings-measuring");

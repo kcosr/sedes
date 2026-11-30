@@ -134,6 +134,32 @@ test("composer settings yield in order as the available width changes", async ({
   await expect(mobileModelPicker).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(model).toBeFocused();
+
+  await page.setViewportSize({ width: 430, height: 844 });
+  await reasoning.click();
+  await expect(reasoningMenu).toBeVisible();
+  await page.setViewportSize({ width: 330, height: 844 });
+  await expect(reasoningMenu).toBeHidden();
+  await expect(reasoning).toBeFocused();
+  // Simulate a browser that blurs the old button without focusing the clicked button.
+  await model.evaluate(trigger => trigger.addEventListener("mousedown", event => {
+    event.preventDefault();
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }, { once: true }));
+  const modelTriggerBox = (await model.boundingBox())!;
+  await page.mouse.move(modelTriggerBox.x + modelTriggerBox.width / 2, modelTriggerBox.y + modelTriggerBox.height / 2);
+  await page.mouse.down();
+  try {
+    await page.evaluate(() => new Promise<void>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await expect(model).toBeVisible();
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(mobileModelPicker).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(model).toBeFocused();
   await message.click();
   await page.setViewportSize({ width: 330, height: 844 });
   await expect(footer).toHaveAttribute("data-settings-layout", "actions");
