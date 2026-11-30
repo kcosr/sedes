@@ -2620,6 +2620,22 @@ describe("QueuedInputDispatcher", () => {
             ["first", "dispatching", null], ["second", "pending", null], ["after", "pending", null],
           ]);
           expect(scheduler.scheduled).toEqual([]);
+
+          // A single failed owner lookup during settlement can temporarily obscure the exact write.
+          gateway.reconciliationByOperation.set("operation-first", {
+            status: "unresolved", diagnostic: { text: "The exact owner is temporarily unreachable." },
+          });
+          await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+          expect(operations.getSteer(fixture.scope, "operation-first").state).toBe("uncertain");
+          gateway.reconciliationByOperation.set("operation-first", { status: "dispatched" });
+          await dispatcher.onSteerStatusChanged(fixture.scope, threadId, "operation-first");
+          expect(operations.getSteer(fixture.scope, "operation-first").state).toBe("dispatched");
+          expect(repository.list(fixture.scope, threadId).map(row => [row.id, row.state, row.diagnostic])).toEqual([
+            ["first", "dispatching", null], ["second", "pending", null], ["after", "pending", null],
+          ]);
+          expect(gateway.steered.map(input => input.applicationOperationId)).toEqual(["operation-first"]);
+          expect(gateway.submitted).toEqual([]);
+
           gateway.reconciliationByOperation.set("operation-first", { status: firstProof });
           await Promise.all([1, 2].map(() => dispatcher.onSteerStatusChanged(fixture.scope, threadId, "operation-first")));
           await vi.waitFor(() => expect(operations.getSteer(fixture.scope, "operation-second").state).toBe("pending_materialization"));

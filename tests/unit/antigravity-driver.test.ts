@@ -945,6 +945,32 @@ describe("Antigravity driver authority and projection", () => {
     expect(await f.driver.reconcileSubmission(request)).toEqual({ status: "dispatched" });
     expect(f.port.request).not.toHaveBeenCalled();
   });
+  it.each(["attachExisting", "outcome"] as const)("recovers an unchanged pending steer after a transient %s lookup failure", async lookup => {
+    const f = fixture(), changed = vi.fn();
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const handle = await f.driver.attach({ ...f.attached, onSteerStatusChanged: changed });
+    vi.mocked(f.port.request).mockResolvedValueOnce({ status: "pending" });
+    const request = { ...f.attached, applicationOperationId: "send", steerTarget: { kind: "conversation" as const } };
+    expect(await handle.steer({ ...submit, target: request.steerTarget })).toMatchObject({ status: "dispatched" });
+    const refresh = () => handle.establishProjection({ signal: new AbortController().signal });
+    const failLookup = () => vi.mocked(f.port[lookup]).mockRejectedValueOnce(new Error("reconcile lookup unavailable"));
+    failLookup();
+    expect(await f.driver.reconcileSubmission(request)).toMatchObject({ status: "unresolved" });
+    await refresh();
+    expect(changed.mock.calls).toEqual([[{ backendCorrelation: "send" }]]);
+    changed.mockClear();
+    failLookup();
+    expect(await f.driver.reconcileSubmission(request)).toMatchObject({ status: "unresolved" });
+    for (let i = 0; i < 3; i++) await refresh();
+    expect(changed).not.toHaveBeenCalled();
+    now += 1_000;
+    await refresh();
+    expect(changed.mock.calls).toEqual([[{ backendCorrelation: "send" }]]);
+    expect(await f.driver.reconcileSubmission(request)).toEqual({ status: "dispatched" });
+    expect(f.port.request).toHaveBeenCalledOnce();
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+  });
   it("rechecks a staged pending steer when its original reconciliation read failed", async () => {
     const f = fixture(), changed = vi.fn();
     const prompt = await buildAntigravityPrompt({ binding: f.driver.nativeBinding(identity.sessionId, identity.cwd), key: Buffer.alloc(32, 7) }, submit, "", "steer");

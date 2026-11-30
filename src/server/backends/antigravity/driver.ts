@@ -264,10 +264,18 @@ export class AntigravityDriver implements ConversationBackendDriver {
           handle.releaseOperationTracking(operationId);
         return trackingLost;
       }
-      if (!retained || retained.closed || !receipt) return unresolved;
-      if (!history) {
-        for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId) handle.recheckSteerAfterHistoryRead(operationId);
+      if (retained === null || retained?.closed || operationMissing) return unresolved;
+      // A reconciliation RPC can fail without disturbing the live observation
+      // channel. Let its next healthy read retry this exact operation.
+      if (!receipt || !history) {
+        for (const handle of this.handles) {
+          if (handle.binding.applicationThreadId !== input.binding.applicationThreadId || handle.detail.sessionId !== detail.sessionId ||
+            handle.detail.canonicalWorkspacePath !== detail.canonicalWorkspacePath) continue;
+          if (!retained || handle.attachment.handleId === retained.handleId && handle.attachment.generation === retained.generation)
+            handle.recheckSteerAfterHistoryRead(operationId);
+        }
       }
+      if (!retained || !receipt) return unresolved;
       if (receipt.status === "pending") {
         if (receipt.strandedAfterPermissionRejection)
           return { status: "unresolved", diagnostic: boundDisplayText("Antigravity still holds this steer after the permission was denied. Stop the execution to resolve delivery.") };
