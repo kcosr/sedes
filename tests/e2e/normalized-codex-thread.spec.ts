@@ -79,6 +79,7 @@ test.describe.serial("normalized Codex thread state", () => {
     );
     await page.getByRole("button", { name: "Create thread" }).click();
     const primaryCreateResponse = await primaryCreated;
+    const primaryCreate = await primaryCreateResponse.json();
     expect(primaryCreateResponse.request().postDataJSON()).toMatchObject({
       configuration: { kind: "custom", targetId: primaryTargetId },
     });
@@ -134,6 +135,7 @@ test.describe.serial("normalized Codex thread state", () => {
     );
     await page.getByRole("button", { name: "Create thread" }).click();
     const udsCreateResponse = await udsCreated;
+    const udsCreate = await udsCreateResponse.json();
     expect(udsCreateResponse.request().postDataJSON()).toMatchObject({
       configuration: { kind: "custom", targetId: udsTargetId },
     });
@@ -183,9 +185,9 @@ test.describe.serial("normalized Codex thread state", () => {
     }));
     const normalizedBrowserAndApiState = JSON.stringify({
       applicationSnapshot: await applicationSnapshotResponse.json(),
-      primaryCreate: await primaryCreateResponse.json(),
+      primaryCreate,
       primarySnapshot: await primarySnapshotResponse.json(),
-      udsCreate: await udsCreateResponse.json(),
+      udsCreate,
       udsSnapshot: await udsSnapshotResponse.json(),
       browserStorage,
       document: await page.locator("body").innerText(),

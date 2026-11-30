@@ -36,6 +36,7 @@ export default defineConfig({
       "**/node_modules/**",
       "dist/**",
     ],
+    globalSetup: ["tests/support/vitest-global-setup.ts"],
     setupFiles: ["tests/setup.ts"],
     coverage: {
       reporter: ["text", "html"],

@@ -329,15 +329,17 @@ test.describe.serial("managed Codex TUI browser journeys", () => {
     await expect(chatPanel).toBeHidden();
     await expect(chatPanel).toHaveAttribute("hidden", "");
     await expect(transcriptViewport).toBeHidden();
-    expect(
-      await page
-        .getByTestId("codex-tui-terminal")
-        .evaluate(
-          (terminal) =>
-            terminal === document.activeElement ||
-            terminal.contains(document.activeElement),
-        ),
-    ).toBe(true);
+    await expect
+      .poll(() =>
+        page
+          .getByTestId("codex-tui-terminal")
+          .evaluate(
+            (terminal) =>
+              terminal === document.activeElement ||
+              terminal.contains(document.activeElement),
+          ),
+      )
+      .toBe(true);
     await expectFloatingViewChip(page);
     await expect(page.getByTestId("codex-tui-terminal")).toHaveCSS(
       "background-color",
