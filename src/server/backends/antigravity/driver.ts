@@ -269,11 +269,14 @@ export class AntigravityDriver implements ConversationBackendDriver {
           handle.releaseOperationTracking(operationId);
         return trackingLost;
       }
-      if (history && retained && !retained.closed && receipt?.status === "completed") {
+      if (history && retained && !retained.closed && receipt && receipt.status !== "pending") {
+        // A durable queued input can still materialize across a turn boundary.
         if (observed) return observed;
-        // A callback alone can precede the final native commit. Only settle
-        // terminal tracking after the independent native inventory is quiet.
-        if ((receipt.result as { stopReason?: string })?.stopReason !== "cancelled" && projectAntigravityHistory(history.native, scope).quiescent) {
+        // A failed or completed callback can precede a native commit. The
+        // tracker is exhausted only once the independent inventory is quiet.
+        // A cancellation without exact drain proof remains recoverable.
+        const ended = receipt.status === "failed" || (receipt.result as { stopReason?: string })?.stopReason !== "cancelled";
+        if (ended && projectAntigravityHistory(history.native, scope).quiescent) {
           await acknowledge();
           return trackingLost;
         }

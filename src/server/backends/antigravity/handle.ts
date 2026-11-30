@@ -184,7 +184,7 @@ export class AntigravityHandle implements ConversationHandle {
         // A callback can finish while its native execution is still writing.
         // Recheck such receipts once the native inventory actually settles.
         if (projected.quiescent && !this.#nativeProjection?.quiescent) {
-          for (const [id, receipt] of this.#receipts) if (receipt.status === "completed" && !this.#controlOperations.has(id))
+          for (const [id, receipt] of this.#receipts) if (receipt.status !== "pending" && !this.#controlOperations.has(id))
             this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
         }
         this.#native = history; this.#nativeProjection = projected; changed = true;

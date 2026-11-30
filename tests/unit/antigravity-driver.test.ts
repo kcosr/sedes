@@ -950,7 +950,23 @@ describe("Antigravity driver authority and projection", () => {
     expect(await f.driver.reconcileSubmission(request)).toEqual({ status: "dispatched" });
     expect(f.port.request).toHaveBeenCalledOnce();
   });
-  it("rechecks native quiescence after a steer callback wins the race with the last commit", async () => {
+  it("requires recovery for a staged steer while its pending callback is stranded", async () => {
+    const f = fixture();
+    const prompt = await buildAntigravityPrompt({ binding: f.driver.nativeBinding(identity.sessionId, identity.cwd), key: Buffer.alloc(32, 7) }, submit, "", "steer");
+    if (prompt[0]?.type !== "text") throw new Error("Expected steer");
+    f.native.steps.push({ index: 0, type: 14, status: 3, hasSubtrajectory: false, user: { text: prompt[0].text }, executionId: "steered" });
+    const request = { ...f.attached, applicationOperationId: "send", steerTarget: { kind: "conversation" as const }, reconciliationToken: submit.reconciliationToken };
+    f.receipts.set("send", { status: "pending", strandedAfterPermissionRejection: true });
+    expect(await f.driver.reconcileSubmission(request)).toMatchObject({ status: "unresolved", diagnostic: { text: expect.stringContaining("Stop") } });
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+    f.receipts.set("send", { status: "completed", result: { stopReason: "end_turn" } });
+    expect(await f.driver.reconcileSubmission(request)).toMatchObject({ status: "pending_materialization" });
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+    f.native.steps.push({ index: 1, type: 15, status: 3, hasSubtrajectory: false, executionId: "steered",
+      response: { text: "Used", thinking: "", stopReason: 2, toolCalls: [] } });
+    expect(await f.driver.reconcileSubmission(request)).toMatchObject({ status: "accepted", completionIdentity: "send" });
+  });
+  it.each(["completed", "failed"] as const)("rechecks native quiescence after a %s steer callback wins the race with the last commit", async status => {
     const f = fixture(), changed = vi.fn();
     f.native.steps.push({ index: 0, type: 14, status: 3, hasSubtrajectory: false, user: { text: "Original" }, executionId: "original" },
       { index: 1, type: 15, status: 2, hasSubtrajectory: false, response: { text: "Running", thinking: "", stopReason: 0, toolCalls: [] }, executionId: "original" });
@@ -958,7 +974,8 @@ describe("Antigravity driver authority and projection", () => {
     vi.mocked(f.port.request).mockResolvedValueOnce({ status: "pending" });
     const request = { ...f.attached, applicationOperationId: "send", steerTarget: { kind: "conversation" as const } };
     expect(await handle.steer({ ...submit, target: request.steerTarget })).toMatchObject({ status: "dispatched" });
-    const outcome: AntigravityOutcome = { status: "completed", result: { stopReason: "end_turn" } };
+    const outcome: AntigravityOutcome = status === "completed" ? { status, result: { stopReason: "end_turn" } }
+      : { status, failure: { code: "callback_lost", delivery: "sent_outcome_unknown" } };
     f.receipts.set("send", outcome); f.emit({ kind: "operation", operationId: "send", outcome });
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ backendCorrelation: "send" }));
     expect(await f.driver.reconcileSubmission(request)).toMatchObject({ status: "unresolved" });
