@@ -140,7 +140,7 @@ User-facing changes are collected here before release. See the
   ([#180](https://github.com/kcosr/sedes/pull/180))
 
 - Route selected notifications to a recipient thread and publish optional summaries on ended turns. The footer can show or play either version. Tapping **Notify** briefly shows a checkmark after delivery is accepted. Summary text renders the same Markdown as full replies and supports selection, copying, and highlighted question shortcuts. Filled icons mark bookmarked turns and the active Summary view. Android and Electron can announce events and read summaries in the background, with shared per-thread playback overrides and a reset in Voice settings. Summaries mode also reads the original reply when the summarizer explicitly selects it. To hear regular replies from a summarizer, select **Full replies** in its thread’s **Voice playback** menu. The menu appears in Input and Speak modes. Voice settings stay available on supported clients even when voice is Off. See [Notifications](docs/user/settings.md#notifications) and [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#180](https://github.com/kcosr/sedes/pull/180), [#181](https://github.com/kcosr/sedes/pull/181))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#180](https://github.com/kcosr/sedes/pull/180), [#181](https://github.com/kcosr/sedes/pull/181), [#201](https://github.com/kcosr/sedes/pull/201))
 
 - Claude threads show remaining subscription quota under the composer. Fable
   threads show their matching weekly allowance. Open the bar for all reported
