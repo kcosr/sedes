@@ -629,12 +629,12 @@ test.describe.serial("normalized Codex thread state", () => {
       exact: true,
     });
     await expect(mobileTrigger).toBeVisible();
+    const triggerBounds = (await mobileTrigger.boundingBox())!;
     await mobileTrigger.click();
     await expect(speedMenu).toBeVisible();
     await expect(speedMenu).toHaveAttribute("data-side", "top");
     await overlaySettled(speedMenu);
     const menuBounds = (await speedMenu.boundingBox())!;
-    const triggerBounds = (await mobileTrigger.boundingBox())!;
     const gap = triggerBounds.y - (menuBounds.y + menuBounds.height);
     expect(gap).toBeGreaterThanOrEqual(0);
     expect(gap).toBeLessThanOrEqual(8);

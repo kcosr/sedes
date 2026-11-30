@@ -325,7 +325,7 @@ function CodexGoalComposerControl({
             role="dialog"
             aria-label="Goal"
             side="top"
-            align="end"
+            align="start"
             className="w-[min(340px,calc(100vw-16px))] p-3"
             onEscapeKeyDown={(event) => {
               if (pendingAction !== null) event.preventDefault();

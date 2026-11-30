@@ -44,6 +44,10 @@ test("composer reasoning yields to active-turn controls and returns when space i
     await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
     await expect(reasoning).toBeHidden();
     await expect(footer).toHaveAttribute("data-reasoning-collapsed", "");
+    const model = footer.getByRole("combobox", { name: "Model", exact: true });
+    const attach = footer.getByRole("button", { name: "Attach files", exact: true });
+    const [modelBox, attachBox] = await Promise.all([model.boundingBox(), attach.boundingBox()]);
+    expect(Math.abs(modelBox!.y + modelBox!.height / 2 - attachBox!.y - attachBox!.height / 2)).toBeLessThan(1);
     await expectNoPageOverflow(page);
     await capture(page, testInfo, "reasoning-hidden-active-turn.png");
 
@@ -353,7 +357,7 @@ test.describe.serial("normalized composer state", () => {
     const model = composerSettings.getByRole("combobox", { name: "Model", exact: true });
     await model.click();
     const modelSheet = page.getByRole("dialog", { name: "Choose model", exact: true });
-    const modelSearch = modelSheet.getByRole("searchbox", { name: "Search models", exact: true });
+    const modelSearch = modelSheet.getByRole("combobox", { name: "Search models", exact: true });
     await expect(modelSheet).toBeFocused();
     await expect(modelSearch).not.toBeFocused();
     await modelSearch.click();

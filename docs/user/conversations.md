@@ -426,8 +426,8 @@ in the attachment picker.
 
 ### Use a skill
 
-Choose **Choose skill**, or type `/skill` by itself, to search skills available
-for the current project and backend. One selected skill follows the draft
+Open **Composer options** and choose **Choose skill**, or type `/skill` by
+itself, to search skills for the current project and backend. The selected skill follows the draft
 through stash, queue, retry, first send, or Steer. A skill may be sent without
 additional text.
 

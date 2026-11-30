@@ -163,8 +163,7 @@ function ComposerModelPicker({
 
 /**
  * The composer's setting pills show the current value and expose the setting
- * name to assistive technology. Touch layouts keep model and reasoning on
- * the composer, with the remaining settings in Thread actions.
+ * name to assistive technology. The Model picker uses a sheet on touch layouts.
  */
 export function ThreadSettingsControls({
   store,
@@ -180,19 +179,13 @@ export function ThreadSettingsControls({
   onReasoningPickerOpenChange?: (open: boolean) => void;
 }): React.JSX.Element {
   const reasoningTrigger = useRef<HTMLButtonElement>(null);
-  const settings = settingStates(snapshot);
-  const visibleSettings = mobile
-    ? settings.filter(({ setting }) =>
-        setting.id === MODEL_SETTING_ID || setting.id === REASONING_SETTING_ID,
-      )
-    : settings;
   return (
     <div
       className="desktop-config"
       data-testid="thread-configuration"
       aria-label="Thread configuration"
     >
-      {visibleSettings.map(
+      {settingStates(snapshot).map(
         (state) => {
           const { setting, value, selectedLabel, placeholder } = state;
           const settingDisabled = disabled || !setting.available;

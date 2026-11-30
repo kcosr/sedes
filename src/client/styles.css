@@ -8780,7 +8780,7 @@ tr.diff-hunk td {
   border-radius: 999px;
   color: var(--muted-foreground);
   font-size: var(--text-ui);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
   white-space: nowrap;
 }
 
@@ -8825,8 +8825,7 @@ tr.diff-hunk td {
 /* Roomier composer actions and setting selectors. */
 .composer-options-actions :is(.skill-button, .codex-goal-indicator),
 .composer-footer :is(.attachment-button, .stash-button,
-  .context-usage-meter, .composer-prompt-toolbar, .codex-goal-indicator,
-  .codex-fast-mode-toggle) {
+  .context-usage-meter, .composer-prompt-toolbar, .codex-fast-mode-toggle) {
   width: var(--control-lg);
   min-width: var(--control-lg);
   height: var(--control-lg);
@@ -8839,7 +8838,7 @@ tr.diff-hunk td {
 
 .composer-options-actions :is(.skill-button, .codex-goal-indicator) svg,
 .composer-footer :is(.attachment-button, .stash-button,
-  .composer-prompt-toolbar, .codex-goal-indicator, .codex-fast-mode-toggle) svg {
+  .composer-prompt-toolbar, .codex-fast-mode-toggle) svg {
   width: 18px;
   height: 18px;
 }
@@ -8892,7 +8891,7 @@ tr.diff-hunk td {
 }
 
 .composer-footer[data-reasoning-measuring]
-  [data-setting-id="thinking_level"] > button {
+  :is([data-setting-id="model"], [data-setting-id="thinking_level"]) > button {
   flex-shrink: 0;
   max-width: none;
 }
@@ -8922,15 +8921,30 @@ tr.diff-hunk td {
     margin-left: 0;
   }
 
-  .composer-footer :is(.attachment-button, .stash-button, .context-usage-meter,
+  .composer-footer :is(.attachment-button, .context-usage-meter,
     .composer-prompt-toolbar, .codex-fast-mode-toggle) {
     width: var(--control-md);
     min-width: var(--control-md);
+    height: var(--control-md);
   }
 
   .composer-footer .thread-setting-pill > :is(button, [role="combobox"]) {
     gap: 3px;
     padding-inline: 4px;
+  }
+
+  .composer-footer:not([data-reasoning-measuring]) .composer-tools:not(:has(
+    [data-setting-id="thinking_level"] > button:is(:focus, [data-state="open"])
+  )) {
+    flex-wrap: nowrap;
+  }
+
+  .composer-footer:not([data-reasoning-measuring]) [data-setting-id="model"] > button {
+    flex-shrink: 1;
+  }
+
+  .composer-footer [data-setting-id="thinking_level"] > button {
+    flex-shrink: 0;
   }
 }
 
@@ -10871,6 +10885,11 @@ tr.diff-hunk td {
   .thread-controls > .thread-worktree-trigger svg {
     width: 18px;
     height: 18px;
+  }
+
+  /* Other settings remain accessible through Thread actions on narrow screens. */
+  .desktop-config > :not([data-setting-id="model"], [data-setting-id="thinking_level"]) {
+    display: none;
   }
 
   .thread-attention {

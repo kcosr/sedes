@@ -308,8 +308,8 @@ and convergence, then resume.
 
 The composer toggles directly between Standard and Fast while idle when those
 are the two choices. Three choices always use a menu; an eligible active turn
-also uses the menu with two choices, allowing same-value reapplication. Mobile
-uses the corresponding bottom sheet. The icon and menu checkmark represent
+also uses the menu with two choices, allowing same-value reapplication. The menu
+opens above the Speed button on desktop and touch layouts. The icon and menu checkmark represent
 the saved preference, with the desktop tooltip “Applies from the next model step.
 Saved for future turns.” Touch layouts omit the tooltip, including on focus
 restoration after closing the menu. There is no persistent result text,
