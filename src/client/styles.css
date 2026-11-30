@@ -8889,6 +8889,13 @@ tr.diff-hunk td {
   height: var(--icon-sm);
 }
 
+/* Preserve the disabled Reasoning tooltip without a hover treatment. */
+.composer-footer [data-setting-id="thinking_level"] > button:disabled {
+  background-color: transparent;
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
 .composer-tools {
   display: flex;
   min-width: 0;

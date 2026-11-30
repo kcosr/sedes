@@ -86,6 +86,18 @@ test("composer settings yield in order as the available width changes", async ({
     await expect(stop).toBeVisible();
     await expect(send).toBeHidden();
     await expect(footer).toHaveAttribute("data-settings-layout", "bars");
+    await expect(model).toBeDisabled();
+    await expect(reasoning).toBeDisabled();
+    const reasoningColor = await reasoning.evaluate((element) => getComputedStyle(element).color);
+    await reasoning.hover();
+    await reasoning.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((animation) => animation.finished));
+    });
+    await expect(reasoning).toHaveCSS("cursor", "default");
+    await expect(reasoning).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(reasoning).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    await expect(reasoning).toHaveCSS("color", reasoningColor);
+    await expect(reasoning).toHaveAttribute("title", "Reasoning Extra High");
     const emptyStopBox = (await stop.boundingBox())!;
     await capture(page, testInfo, "composer-empty-running.png");
 
