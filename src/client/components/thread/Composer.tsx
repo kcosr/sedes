@@ -45,8 +45,6 @@ import {
 import { relativeTime } from "../../lib/time.js";
 import {
   ArrowUp,
-  Merge,
-  Layers,
   ChevronDown,
   ChevronUp,
   Check,
@@ -169,6 +167,7 @@ export const OPEN_PROMPTS_SETTINGS_EVENT = "sedes-open-settings-prompts";
 const DRAFT_SAVE_DELAY_MS = 2_000;
 const DRAFT_SAVE_RETRY_MAX_DELAY_MS = 30_000;
 const RESTORE_FOCUS_SETTLE_DELAY_MS = 500;
+const DELIVERY_LABELS = { submit: "Send message", steer: "Steer", queue: "Queue" } as const;
 const EMPTY_APPLICATION_STATE = Object.freeze({
   status: "loading" as const,
   connection: "reconnecting" as const,
@@ -3054,25 +3053,28 @@ export function Composer({
   };
   const promptsAboveComposer = promptsPlacement === "above_composer";
   const promptsInToolbar = promptsPlacement === "toolbar";
+  const selectedDeliveryMode = busyForDelivery ? deliveryMode : preferredDeliveryMode;
+  const selectedDeliveryLabel = DELIVERY_LABELS[selectedDeliveryMode];
+  const sendActionLabel = promptDeliveryMode === "submit"
+    ? DELIVERY_LABELS.submit
+    : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
 
-  const renderDeliveryMenu = (compact: boolean) => (
+  const renderDeliveryMenu = () => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className={compact ? "delivery-split-menu" : "composer-delivery-mode"}
-          aria-label="Delivery mode"
-          aria-describedby={compact ? undefined : `${composerId}-delivery-mode`}
+          className="composer-delivery-mode"
+          aria-label={`${selectedDeliveryLabel} delivery mode`}
           title="Delivery mode"
           disabled={
             savingDeliveryMode || effectiveDisabled ||
             state.actionPending ||
-            draftMutationPending
+            draftMutationPending ||
+            (busyForDelivery && supportedBusyDeliveryModes.length === 0)
           }
         >
-          {!compact && (
-            <span id={`${composerId}-delivery-mode`}>{preferredDeliveryMode === "steer" ? "Steer" : "Queue"}</span>
-          )}
+          <span>{selectedDeliveryLabel}</span>
           <ChevronDown size={12} aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
@@ -3083,9 +3085,9 @@ export function Composer({
       >
         <DropdownMenuRadioGroup
           aria-label="Delivery mode"
-          value={preferredDeliveryMode}
+          value={selectedDeliveryMode}
           onValueChange={(value) => {
-            if (value !== "steer" && value !== "queue") {
+            if (value === selectedDeliveryMode || (value !== "steer" && value !== "queue")) {
               return;
             }
             setSavingDeliveryMode(true);
@@ -3097,7 +3099,10 @@ export function Composer({
               .finally(() => setSavingDeliveryMode(false));
           }}
         >
-          {(busy ? supportedBusyDeliveryModes : [{id: "steer", available: true}, {id: "queue", available: true}]).map((mode) => (
+          {(busyForDelivery ? supportedBusyDeliveryModes : [
+            { id: "steer", available: true },
+            { id: "queue", available: true },
+          ] as const).map((mode) => (
             <DropdownMenuRadioItem
               key={mode.id}
               value={mode.id}
@@ -3108,7 +3113,7 @@ export function Composer({
                   : ("unavailableReason" in mode ? mode.unavailableReason?.text : undefined)
               }
             >
-              {mode.id === "steer" ? "Steer" : "Queue"}
+              {DELIVERY_LABELS[mode.id]}
               {!mode.available && (
                 <DropdownMenuValue>
                   Unavailable
@@ -3866,7 +3871,7 @@ export function Composer({
                         disabled={effectiveDisabled}
                       />
                     )}
-                    {!tuiActive && !busy && renderDeliveryMenu(false)}
+                    {!tuiActive && renderDeliveryMenu()}
                   </div>
                 </div>
                 <div className="composer-footer" ref={composerFooterRef}>
@@ -4117,13 +4122,14 @@ export function Composer({
                       >
                         <ArrowUp size={15} strokeWidth={1.8} />
                       </button>
-                    ) : busy ? (
+                    ) : (
                       <>
-                        {snapshot.runState !== "stopping" && promptDeliveryMode === "submit" && (
+                        {snapshot.runState !== "stopping" && (
                           <button
                             className="send-button"
-                            aria-label="Send message"
-                            disabled={effectiveDisabled || !canDeliver("submit")}
+                            aria-label={sendActionLabel}
+                            title={sendActionLabel}
+                            disabled={!canDeliver(promptDeliveryMode)}
                             onPointerDown={() => traceComposerInput("send_pointerdown")}
                             onClick={() => {
                               traceComposerInput("send_click");
@@ -4133,70 +4139,27 @@ export function Composer({
                             <ArrowUp size={15} strokeWidth={1.8} />
                           </button>
                         )}
-                        {snapshot.runState !== "stopping" && promptDeliveryMode !== "submit" && (
-                          <div className="delivery-split">
-                            <button
-                              className="queue-button delivery-split-submit"
-                              aria-label={
-                                deliveryMode === "steer" ? "Steer" : "Queue"
-                              }
-                              title={
-                                deliveryMode === "steer" ? "Steer" : "Queue"
-                              }
-                              disabled={!canDeliver(deliveryMode)}
-                              onPointerDown={() =>
-                                traceComposerInput("send_pointerdown")
-                              }
-                              onClick={() => {
-                                traceComposerInput("send_click");
-                                send();
-                              }}
-                            >
-                              {deliveryMode === "steer" ? (
-                                <Merge size={16} aria-hidden="true" />
-                              ) : (
-                                <Layers size={16} aria-hidden="true" />
-                              )}
-                            </button>
-                            {renderDeliveryMenu(true)}
-                          </div>
+                        {busy && (
+                          <button
+                            className="send-button stop"
+                            aria-label="Stop"
+                            disabled={
+                              threadControlsDisabled ||
+                              lacksMutationAuthority ||
+                              state.actionPending ||
+                              snapshot.runState === "stopping" ||
+                              !snapshot.capabilities.operations.some(
+                                ({ id, available }) =>
+                                  id === "interrupt" && available,
+                              )
+                            }
+                            onClick={() =>
+                              void store.stopActiveTurn().catch(() => undefined)
+                            }
+                          >
+                            <Square size={9} strokeWidth={2.6} />
+                          </button>
                         )}
-                        <button
-                          className="send-button stop"
-                          aria-label="Stop"
-                          disabled={
-                            threadControlsDisabled ||
-                            lacksMutationAuthority ||
-                            state.actionPending ||
-                            snapshot.runState === "stopping" ||
-                            !snapshot.capabilities.operations.some(
-                              ({ id, available }) =>
-                                id === "interrupt" && available,
-                            )
-                          }
-                          onClick={() =>
-                            void store.stopActiveTurn().catch(() => undefined)
-                          }
-                        >
-                          <Square size={9} strokeWidth={2.6} />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          className="send-button"
-                          aria-label="Send message"
-                          disabled={effectiveDisabled || !canDeliver("submit")}
-                          onPointerDown={() =>
-                            traceComposerInput("send_pointerdown")
-                          }
-                          onClick={() => {
-                            traceComposerInput("send_click");
-                            send();
-                          }}
-                        >
-                          <ArrowUp size={15} strokeWidth={1.8} />
-                        </button>
                       </>
                     )}
                   </div>
