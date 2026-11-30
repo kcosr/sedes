@@ -81,8 +81,18 @@ test("composer settings yield in order as the available width changes", async ({
   try {
     await fillAndPersistDraft(page, "Keep running while I check the composer controls.", "Message Codex");
     await sendCurrentDraft(page);
-    await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+    const stop = footer.getByRole("button", { name: "Stop", exact: true });
+    const send = footer.getByRole("button", { name: /^Send as (Steer|Queue)$/u });
+    await expect(stop).toBeVisible();
+    await expect(send).toBeHidden();
+    await expect(footer).toHaveAttribute("data-settings-layout", "bars");
+    const emptyStopBox = (await stop.boundingBox())!;
+    await capture(page, testInfo, "composer-empty-running.png");
+
+    await fillAndPersistDraft(page, "A follow-up draft.", "Message Codex");
+    await expect(send).toBeEnabled();
     await expect(footer).toHaveAttribute("data-settings-layout", "model");
+    expect(Math.abs((await stop.boundingBox())!.x - emptyStopBox.x)).toBeLessThan(1);
     await expect(model).toHaveText("GPT-5.6 Codex");
     await expect(reasoning).toBeHidden();
     const [modelBox, attachBox] = await Promise.all([model.boundingBox(), attach.boundingBox()]);
@@ -102,6 +112,9 @@ test("composer settings yield in order as the available width changes", async ({
     await expect(reasoning).toBeHidden();
     await expectNoPageOverflow(page);
     await capture(page, testInfo, "composer-tight-running.png");
+    await fillAndPersistDraft(page, "", "Message Codex");
+    await expect(send).toBeHidden();
+    await expect(model).toBeVisible();
   } finally {
     expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
   }

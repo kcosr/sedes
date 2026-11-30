@@ -377,8 +377,9 @@ User-facing changes are collected here before release. See the
 - The composer shows reasoning bars and the selected level alongside Model.
   As space runs out, Tool access yields first where it appears, followed by
   the reasoning label, Reasoning, and Model. These settings are available
-  under **Thread actions**. The bottom row
-  uses the wider button spacing on touch and desktop layouts.
+  under **Thread actions**. The bottom row uses wider spacing on touch and
+  desktop layouts. During a run, the send arrow appears when the draft has
+  content, with **Stop** at the right edge.
   **Composer options** starts collapsed and remembers your choice. It holds
   Skills, Codex Goal, Reply view, and a single Steer/Queue selector for idle
   and running threads. In **Reply view**, **Use default** shows the inherited

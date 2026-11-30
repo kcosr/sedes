@@ -1554,6 +1554,7 @@ export function Composer({
     taskReferences,
   });
   const attachmentUploadPending = attachmentUploads.uploads.length > 0;
+  const hasDraftContent = hasStashableDraft || attachmentUploadPending;
   const promptDeliveryMode = busyForDelivery ? deliveryMode : "submit";
   const promptSendDisabled =
     state.actionPending ||
@@ -3032,9 +3033,7 @@ export function Composer({
           queueRestorePending ||
           attachmentUploadPending
         }
-        currentDraftState={
-          hasStashableDraft || attachmentUploadPending ? "dirty" : "empty"
-        }
+        currentDraftState={hasDraftContent ? "dirty" : "empty"}
         onRetry={() => promptStore.refresh()}
         updateAvailable={promptState?.updateAvailable === true}
         onOpen={() => {
@@ -4123,7 +4122,7 @@ export function Composer({
                       </button>
                     ) : (
                       <>
-                        {snapshot.runState !== "stopping" && (
+                        {snapshot.runState !== "stopping" && (!busy || hasDraftContent) && (
                           <button
                             className="send-button"
                             aria-label={sendActionLabel}

@@ -514,6 +514,8 @@ a turn. Choosing a mode saves the preference on the server for this thread
 without submitting the draft. Other clients, incoming thread notifications,
 and ordinary agent sends use the same preference. While a turn accepts
 follow-up input, the send arrow uses the mode shown in **Composer options**.
+During a run, the send arrow appears once you add draft content such as text,
+attachments, or references. **Stop** stays at the right edge.
 When Send is available during a retry delay, the arrow starts a new turn and
 the selector sets the preference for later follow-ups. The adjacent **Stop**
 button interrupts the active turn.

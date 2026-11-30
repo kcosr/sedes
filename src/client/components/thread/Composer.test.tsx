@@ -1312,10 +1312,10 @@ describe("thread references", () => {
     expect(composerText(screen.getByRole("textbox"))).toMatch(/^Saved bodyOther thread/u);
   });
 
-  it("retains reference bytes in an active-turn Queue submission", async () => {
+  it("queues a draft containing only a thread reference during an active turn", async () => {
     const active = snapshot("running");
     active.capabilities.deliveryModes = [{ id: "queue", steerTarget: null, label: { text: "Queue" }, available: true }];
-    const value = formatInlineThreadReferenceText(["Queue body", selectedThreadReference]);
+    const value = formatInlineThreadReferenceText([selectedThreadReference]);
     const store = new FakeComposerStore(active, value);
     render(<Composer store={store as unknown as ThreadClientStore} applicationStore={referenceApplication().store} />);
     fireEvent.click(screen.getByRole("button", { name: "Send as Queue" }));
@@ -1779,7 +1779,9 @@ describe("Composer delivery guards", () => {
         view.unmount();
         render(<Composer store={store as unknown as ThreadClientStore} />);
       }
-      expect(screen.getByRole("button", { name: "Send as Queue" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send as Queue" })).not.toBeInTheDocument();
+      await type("Next queued message");
+      expect(screen.getByRole("button", { name: "Send as Queue" })).toBeEnabled();
     },
   );
 
@@ -2519,6 +2521,35 @@ describe("Composer delivery guards", () => {
     await waitFor(() =>
       expect(store.uploadComposerAttachment).toHaveBeenCalledTimes(4),
     );
+  });
+
+  it("shows active-turn Send for an attachment while it uploads and after it is ready", async () => {
+    const running = snapshot("running", false);
+    running.capabilities.deliveryModes = [{ id: "queue", steerTarget: null, label: { text: "Queue" }, available: true }];
+    const store = new FakeComposerStore(running, "");
+    let finishUpload!: () => void;
+    const upload = new Promise<void>(resolve => { finishUpload = resolve; });
+    const completeUpload = store.uploadComposerAttachment.getMockImplementation()!;
+    store.uploadComposerAttachment.mockImplementation(async (...args) => {
+      await upload;
+      return completeUpload(...args);
+    });
+    const { container } = render(<Composer store={store as unknown as ThreadClientStore} />);
+    const send = { name: "Send as Queue" };
+    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+    expect(screen.queryByRole("button", send)).not.toBeInTheDocument();
+
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["data"], "follow-up.bin")] },
+    });
+    await screen.findByText("follow-up.bin");
+    expect(screen.getByRole("button", send)).toBeDisabled();
+
+    await act(async () => finishUpload());
+    await waitFor(() => expect(screen.getByRole("button", send)).toBeEnabled());
+    expect(composerText(screen.getByRole("textbox"))).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Remove attachment: follow-up.bin" }));
+    expect(screen.queryByRole("button", send)).not.toBeInTheDocument();
   });
 
   it("blocks delivery and stash until an upload is removed", async () => {
