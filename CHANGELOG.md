@@ -568,6 +568,7 @@ User-facing changes are collected here before release. See the
 ### Fixed
 
 - Codex retries temporary history read failures after a reconnect so a running thread can deliver its completion callback with all thread views closed.
+  ([#207](https://github.com/kcosr/sedes/pull/207))
 
 - **Turn completed → Send to thread** now forwards each separate reply Claude writes after a background subagent finishes, including when every client is closed. The recipient can summarize that reply in the source thread. See [notification settings](docs/user/settings.md#notifications).
   ([#205](https://github.com/kcosr/sedes/pull/205))
