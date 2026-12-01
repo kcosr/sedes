@@ -7,6 +7,7 @@ import type { UsageSink } from "../../usage/contracts.js";
 import { turnFailure } from "../turn-failure.js";
 import type { ResolvedEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
 import { claudeMessageHasVisibleExternalOrigin, claudeMessageIsChildOwned } from "./claude-message-scope.js";
+import { ClaudeBackgroundReplies } from "./claude-background-replies.js";
 import { ClaudeBackgroundActivity } from "./claude-background-activity.js";
 import {
   claudeCommandLifecycle,
@@ -27,6 +28,7 @@ import type {
   BackendCapabilityDocument,
   BackendConversationEvent,
   BackendConversationSnapshot,
+  BackendProviderStartedReply,
   BackendItem,
   BackendTurn,
   SequencedBackendEvent,
@@ -143,6 +145,8 @@ type ProviderTurn = {
   ownsTurn: boolean;
   /** A complete response was appended to native messages. */
   responded?: true;
+  /** A gap, non-parent frame or input stamp invalidated native wake provenance. */
+  replyEvidenceLost?: true;
 };
 
 /**
@@ -263,6 +267,9 @@ export interface ClaudeConversationHandleInput {
 
 /** One attached Sedes conversation over one warm official Agent SDK query. */
 export class ClaudeConversationHandle implements ConversationHandle {
+  readonly supportsProviderStartedReplies = true;
+  readonly #backgroundReplies: ClaudeBackgroundReplies;
+  #replyObservationGeneration = 0;
   readonly automaticEviction = "requires_quiescence" as const;
   readonly #usageAccounting: ClaudeUsageAccounting | undefined;
   readonly #usageTurnByMessageUuid = new Map<string, string>();
@@ -443,6 +450,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     this.#releaseSession = input.releaseSession;
     this.#releaseAgentToolCli = input.releaseAgentToolCli ?? (() => undefined);
     this.#now = input.now ?? Date.now;
+    this.#backgroundReplies = new ClaudeBackgroundReplies(this.#now);
     this.#onError = input.onError ?? (() => undefined);
     this.#onPermissionModeEvidence =
       input.onPermissionModeEvidence ?? (() => undefined);
@@ -576,6 +584,8 @@ export class ClaudeConversationHandle implements ConversationHandle {
         ? { onVersionAssessmentFailed: input.onVersionAssessmentFailed }
         : {}),
       onMessage: async (message, evidence) => {
+        if (evidence?.completionProvenance === "recovered") this.#loseReplyObservation();
+        const generation = this.#replyObservationGeneration;
         // Retained remote output must follow native history hydration. Keep
         // delivery pending so the runtime only acknowledges applied output.
         if (this.#session.flushMessages) await this.#initialHistory;
@@ -600,7 +610,12 @@ export class ClaudeConversationHandle implements ConversationHandle {
             }
           }
           this.#usageAccounting?.beginDelivery();
-          await this.#consume(message);
+          const liveReplyEvidence = generation === this.#replyObservationGeneration && this.#initialHistoryLoaded &&
+            evidence?.completionProvenance !== "recovered" && !evidence?.incompleteReplyObservation && !this.#archiveMaintenance &&
+            "session_id" in message && message.session_id === this.binding.backendConversationId &&
+            !("parent_tool_use_id" in message && message.parent_tool_use_id) &&
+            !("parent_agent_id" in message && message.parent_agent_id) && !("agent_id" in message && message.agent_id);
+          await this.#consume(message, liveReplyEvidence);
           this.#rememberRecoveredSnapshotCompletions();
         } finally {
           this.#recoveryBaseline = undefined;
@@ -614,7 +629,9 @@ export class ClaudeConversationHandle implements ConversationHandle {
         }
         return this.#usageAccounting?.deliveryCommitted === false ? false : undefined;
       },
+      onObservationLost: () => this.#loseReplyObservation(),
       onControlAuthorityChanged: () => {
+        this.#loseReplyObservation();
         this.#contextUsage.invalidate();
         this.#controlLifetime.abort();
         void this.#ready.then(() => { publishControl(); this.#refreshContextUsage(); }).catch(() => undefined);
@@ -1368,7 +1385,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       const projection = this.#projectLatest(messages);
       if (![...projection.nativeUserMessageUuidByBackendTurnId.values()].includes(operationId)) return;
       const native = messages.find(message => message.type === "user" && message.uuid === operationId);
-      if (native) await this.#consume(native as SDKMessage);
+      if (native) await this.#consume(native as SDKMessage, false);
     } catch {
       // Missing, delayed, malformed or unavailable history proves nothing.
       // Preserve uncertainty and the waiter for later exact native evidence.
@@ -1865,7 +1882,13 @@ export class ClaudeConversationHandle implements ConversationHandle {
     return this.#closePromise;
   }
 
-  async #consume(message: SDKMessage): Promise<void> {
+  #loseReplyObservation(): void {
+    this.#replyObservationGeneration++;
+    this.#backgroundReplies.reset();
+    if (this.#providerTurn) this.#providerTurn.replyEvidenceLost = true;
+  }
+
+  async #consume(message: SDKMessage, liveReplyEvidence: boolean): Promise<void> {
     if (this.#closed || this.#projectionInvalidated) return;
     if (claudeMessageIsChildOwned(message)) {
       // These frames are explicitly child-owned. They do not belong in the
@@ -1896,6 +1919,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
         return;
       }
       if (message.subtype === "task_started") {
+        if (liveReplyEvidence) this.#backgroundReplies.started(message);
         this.#tasksStartedThisQuery.add(message.task_id);
         if (this.#tasksStartedThisQuery.size > 4096) this.#tasksStartedThisQuery.delete(this.#tasksStartedThisQuery.values().next().value!);
       }
@@ -1910,6 +1934,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
           description: boundDisplayText(message.description).text, now: this.#now(),
         });
       }
+      if (liveReplyEvidence && message.subtype === "task_updated") this.#backgroundReplies.updated(message);
       if (message.subtype === "task_updated" &&
           (message.patch.status === "completed" || message.patch.status === "failed" || message.patch.status === "killed")) {
         this.#consumeTaskTerminal({ nativeTaskId: message.task_id,
@@ -1920,6 +1945,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
         return;
       }
       if (message.subtype === "task_notification") {
+        if (liveReplyEvidence) this.#backgroundReplies.notified(message);
         if (!message.ambient && !message.skip_transcript) {
           // A fresh query (a resume, not a reattachment) cannot end a task it
           // never started: Claude is reporting work the previous process left
@@ -1994,6 +2020,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       }
       const outputMessageId = modelOutputMessageId(message);
       if (consumed.length === 0 && outputMessageId !== undefined) this.#observeProviderOutput(outputMessageId);
+      if (this.#providerTurn && (!liveReplyEvidence || consumed.length)) this.#providerTurn.replyEvidenceLost = true;
       if (!endsTurn && consumed.length > 0) this.#nativeTurnRoot ??= consumed[0];
     }
     if (
@@ -2004,7 +2031,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       return;
     }
     if (message.type === "result") {
-      this.#consumeResult(message);
+      this.#consumeResult(message, liveReplyEvidence);
       this.#refreshContextUsage();
       // Claude's running turn ended here, whatever turn Sedes settled.
       if (!claudeResultIsNotificationDrain(message)) this.#nativeTurnRoot = undefined;
@@ -2060,7 +2087,16 @@ export class ClaudeConversationHandle implements ConversationHandle {
       if (this.#closed || this.#projectionInvalidated) return;
     }
     if (!this.#messages.some(({ uuid }) => uuid === sessionMessage.uuid)) {
-      if (message.type === "assistant" && this.#providerTurn) this.#providerTurn.responded = true;
+      if (message.type === "assistant") {
+        const ordinary = liveReplyEvidence && !message.error && !message.aborted && !message.resume_reason && !message.context_usage && !message.usage_report &&
+          message.message.model !== "<synthetic>";
+        if (this.#providerTurn) {
+          this.#providerTurn.responded = true;
+          if (!ordinary) this.#providerTurn.replyEvidenceLost = true;
+        }
+        const launchOwner = this.#providerTurn ?? this.#nativeTurnRoot;
+        if (ordinary && launchOwner) this.#backgroundReplies.assistant(message, launchOwner);
+      }
       const previous = this.#projection;
       const index = compactSummary && compaction
         ? this.#compactionSummaryIndex(sessionMessage.uuid, compaction) : this.#messages.length;
@@ -2170,6 +2206,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     this.#partialItems.clear();
     this.#partialMessageId = undefined;
     this.#partialMessageSourceOrderBase = undefined;
+    if (retractedUuids.length) this.#loseReplyObservation();
     const retracted = new Set(retractedUuids);
     if (!this.#initialHistoryLoaded) {
       for (const uuid of retracted) {
@@ -2336,7 +2373,8 @@ export class ClaudeConversationHandle implements ConversationHandle {
     if (turns.size === 1) this.#usageAccounting?.result(message, [...turns][0]!);
   }
 
-  #consumeResult(message: SDKResultMessage): void {
+  #consumeResult(message: SDKResultMessage, liveReplyEvidence: boolean): void {
+    const ancestry = liveReplyEvidence ? this.#backgroundReplies.consume(message) : undefined;
     const startupProbeUuid = this.#session.startupProbeUuid;
     if (startupProbeUuid !== undefined && claudeResultUserMessageIds(message).includes(startupProbeUuid)) {
       this.#startupSettled = true;
@@ -2352,7 +2390,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     if (this.#providerTurn && correlatedIds.every(id => this.#providerTurn?.inputUuids?.has(id))) {
       // Coalesced notification drains emit empty zero-turn receipts first.
       const expected = [...(this.#providerTurn.inputUuids?.keys() ?? [])];
-      if (!claudeResultIsUnrelated(message, expected)) this.#endProviderTurn(message);
+      if (!claudeResultIsUnrelated(message, expected)) this.#endProviderTurn(message, ancestry);
       return;
     }
     const activeId = this.#activeBackendTurnId();
@@ -2408,6 +2446,10 @@ export class ClaudeConversationHandle implements ConversationHandle {
         const previous = this.#projection;
         settledStatus = this.#writeTerminalResult(backendTurnId, message);
         this.#refreshProjection();
+        if (liveReplyEvidence && settledStatus === "completed" && consumingTurnId === backendTurnId && correlatedIds[0] &&
+            (message.origin === undefined || message.origin.kind === "human")) {
+          this.#backgroundReplies.settleLaunches(correlatedIds[0], backendTurnId, [], this.#projection.backendTurnIdByMessageUuid);
+        }
         this.#emitProjectionDelta(previous.snapshot, this.#projection.snapshot, backendTurnId);
       }
       if (settlesRun) this.#setRunState(settledStatus === "failed" ? "failed" : "idle");
@@ -2600,7 +2642,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     this.#setRunState("running");
   }
 
-  #endProviderTurn(result?: SDKResultMessage): void {
+  #endProviderTurn(result?: SDKResultMessage, ancestry?: string[]): void {
     const turn = this.#providerTurn;
     const previous = this.#projection.snapshot;
     // Exact result provenance can add or remove the inferred boundary. Decide
@@ -2620,10 +2662,26 @@ export class ClaudeConversationHandle implements ConversationHandle {
     }
     // Publish the exact terminal outcome before idle/failed, as for a Sedes
     // input. A drain with no result never creates completion evidence.
-    if (boundaryChanged) this.#emit({ type: "resnapshot_required", reason: "history_changed" });
-    else this.#emitProjectionDelta(previous, this.#projection.snapshot, ownedId);
+    const proof = ownedId && ancestry && turn?.startIndex !== undefined && turn.responded && !turn.inputUuids &&
+      !turn.replyEvidenceLost && status === "completed" ? this.#backgroundReply(ownedId, ancestry) : undefined;
+    if (proof && turn) {
+      this.#backgroundReplies.settleLaunches(turn, proof.backendTurnId, proof.launchBackendTurnIds, this.#projection.backendTurnIdByMessageUuid);
+    }
+    if (boundaryChanged) this.#emit({ type: "resnapshot_required", reason: "history_changed", ...(proof ? { providerStartedReply: proof } : {}) });
+    else this.#emitProjectionDelta(previous, this.#projection.snapshot, ownedId, false, proof);
     this.#providerTurn = undefined;
     this.#setRunState(status === "failed" ? "failed" : "idle");
+  }
+
+  #backgroundReply(backendTurnId: string, launchBackendTurnIds: string[]): BackendProviderStartedReply | undefined {
+    const { turnsById, itemsById } = this.#projection.snapshot;
+    const turn = turnsById[backendTurnId];
+    if (turn?.status !== "completed") return;
+    const backendItemIds = turn.orderedBackendItemIds.filter(id => {
+      const item = itemsById[id];
+      return item?.semanticKind === "assistant_message" && item.status === "completed" && item.responsePhase === "final" && item.markdown.text.trim();
+    });
+    return backendItemIds.length ? { backendTurnId, backendItemIds, launchBackendTurnIds } : undefined;
   }
 
   /**
@@ -2961,6 +3019,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     next: BackendConversationSnapshot,
     terminalTurnId?: string,
     liveToolUse = false,
+    proof?: BackendProviderStartedReply,
   ): void {
     // History infers completion between assistant/tool blocks. A live turn
     // remains active until its native result; publishing those intermediate
@@ -2980,7 +3039,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       const prior = previous.itemsById[itemId];
       return prior !== undefined && prior.status !== "streaming" && prior.status !== item.status;
     })) {
-      this.#emit({ type: "resnapshot_required", reason: "history_changed" });
+      this.#emit({ type: "resnapshot_required", reason: "history_changed", ...(proof ? { providerStartedReply: proof } : {}) });
       return;
     }
     for (const turnId of next.orderedBackendTurnIds) {
@@ -3017,13 +3076,11 @@ export class ClaudeConversationHandle implements ConversationHandle {
         }
       }
       if (priorTurn && !same(priorTurn, turn)) {
-        this.#emit({
-          type:
-            priorTurn.status === "in_progress" && turn.status !== "in_progress"
-              ? "turn_completed"
-              : "turn_updated",
-          turn,
-        });
+        if (priorTurn.status === "in_progress" && turn.status !== "in_progress") {
+          this.#emit({ type: "turn_completed", turn, ...(proof?.backendTurnId === turnId ? { providerStartedReply: proof } : {}) });
+        } else {
+          this.#emit({ type: "turn_updated", turn });
+        }
       }
     }
   }

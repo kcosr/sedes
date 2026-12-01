@@ -19,6 +19,7 @@ import { reportBackgroundError } from "../report-background-error.js";
 import { withAbort } from "../runtime/with-abort.js";
 import type { ComposerAttachmentDeliveryService } from "../composer-attachments/composer-attachment-delivery-service.js";
 import { ConversationActor } from "./conversation-actor.js";
+import type { ProviderReplyContext, ProviderStartedReplyObservation } from "./provider-started-reply.js";
 import { ConversationProjector, confirmedTurnOutcome } from "./conversation-projector.js";
 import { historyConversationHandle } from "./history-conversation-handle.js";
 import { assertConversationRetentionMilliseconds } from "./conversation-retention-policy.js";
@@ -115,6 +116,9 @@ export interface ConversationRuntimePressureRequest {
 export type ConversationRuntimePressureReclaimer = (
   request: ConversationRuntimePressureRequest,
 ) => ConversationRuntimePressureReclamation | undefined;
+
+type CaptureProviderReplyContext = (scope: ExecutionScope, threadId: string) => ProviderReplyContext;
+type ProviderStartedReplyObserver = (scope: ExecutionScope, threadId: string, observation: ProviderStartedReplyObservation) => void;
 
 export type AuthoritativeCompletionObserver = (
   scope: ExecutionScope,
@@ -361,6 +365,8 @@ export class ConversationActorManager {
   readonly #applicationPublications?: (scope: ExecutionScope, threadId: string, turnIds: readonly string[]) => readonly ApplicationPublication[];
   readonly #retentionMilliseconds: number;
   readonly #runtimeBudget: number;
+  readonly #captureProviderReplyContext?: CaptureProviderReplyContext;
+  readonly #onProviderStartedReply?: ProviderStartedReplyObserver;
   readonly #onAuthoritativeCompletion?: AuthoritativeCompletionObserver;
   readonly #captureResponseVoiceContext?: (scope: ExecutionScope, threadId: string, backendCorrelations: readonly string[]) => CapturedResponseVoiceContext;
   readonly #observeTurnSettlement?: TurnSettlementObserver;
@@ -386,6 +392,8 @@ export class ConversationActorManager {
     readonly applicationPublications?: (scope: ExecutionScope, threadId: string, turnIds: readonly string[]) => readonly ApplicationPublication[];
     readonly retentionMilliseconds: number;
     readonly runtimeBudget: number;
+    readonly captureProviderReplyContext?: CaptureProviderReplyContext;
+    readonly onProviderStartedReply?: ProviderStartedReplyObserver;
     readonly onAuthoritativeCompletion?: AuthoritativeCompletionObserver;
     readonly captureResponseVoiceContext?: (scope: ExecutionScope, threadId: string, backendCorrelations: readonly string[]) => CapturedResponseVoiceContext;
     readonly observeTurnSettlement?: TurnSettlementObserver;
@@ -407,6 +415,8 @@ export class ConversationActorManager {
     this.#deliveryInputSnapshots = input.deliveryInputSnapshots;
     this.#applicationPublications = input.applicationPublications;
     this.#onAuthoritativeCompletion = input.onAuthoritativeCompletion;
+    this.#captureProviderReplyContext = input.captureProviderReplyContext;
+    this.#onProviderStartedReply = input.onProviderStartedReply;
     this.#captureResponseVoiceContext = input.captureResponseVoiceContext;
     this.#observeTurnSettlement = input.observeTurnSettlement;
     this.#onControlChanged = input.onControlChanged;
@@ -490,6 +500,15 @@ export class ConversationActorManager {
         entry.eviction || entry.poisoned || entry.controlEnded || entry.control?.lifetime.aborted ||
         entry.creationAbort.signal.aborted) return undefined;
     return entry;
+  }
+
+  providerReplySourceCurrent(
+    scope: Pick<ExecutionScope, "tenantId" | "principalId">,
+    threadId: string,
+    observation: ProviderStartedReplyObservation,
+    phase: "observation" | "admission" = "observation",
+  ): boolean {
+    return this.#observableExecutionEntry(scope, threadId)?.actor?.providerReplySourceCurrent(observation, phase) === true;
   }
 
   /** A late first-send bind may retain the provisional actor that already reported its terminal turn. */
@@ -1647,6 +1666,19 @@ export class ConversationActorManager {
         hasArchiveOwnerProbe: !!input.driver.prepareArchive,
         nativeEffects: entry.nativeEffects,
         environmentLease: lease,
+        captureProviderReplyContext: () => {
+          if (!this.#onProviderStartedReply || !this.#captureProviderReplyContext) return;
+          const binding = handle.binding;
+          const expected = input.binding;
+          if (binding.applicationThreadId !== expected.applicationThreadId || binding.tenantId !== input.scope.tenantId ||
+              binding.ownerPrincipalId !== input.scope.principalId || binding.backendInstanceId !== expected.backendInstanceId ||
+              binding.backendConversationId !== expected.backendConversationId || binding.executionEnvironmentId !== expected.executionEnvironmentId ||
+              binding.connectionProfileId !== expected.connectionProfileId) return;
+          const control = entry.control;
+          const isCurrent = () => !signal.aborted && entry.actor === actor && !entry.controlEnded &&
+            entry.control === control && !control?.lifetime.aborted;
+          if (isCurrent()) return { ...this.#captureProviderReplyContext(input.scope, expected.applicationThreadId), isCurrent };
+        },
         ...(this.#readProgressParkRevision ? {readProgressParkRevision: () =>
           this.#readProgressParkRevision!(input.scope, input.binding.applicationThreadId)} : {}),
         ...(this.#captureEarlyReply ? { captureEarlyReply: (source: EarlyReplySource) => {
@@ -1693,6 +1725,10 @@ export class ConversationActorManager {
           : {}),
         initialObserver: (event) => {
           onStateChanged();
+          if (event.type === "provider_started_reply" && !signal.aborted) {
+            this.#onProviderStartedReply?.(input.scope, input.binding.applicationThreadId, event.observation);
+            return;
+          }
           if (event.type === "backend_event" && event.event.type === "interaction_opened" && !signal.aborted) {
             this.#onBlockingRequest?.(input.scope, input.binding.applicationThreadId,
               event.event.interaction);

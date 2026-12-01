@@ -863,6 +863,8 @@ so partial text streams under the same turn that reload shows. The result's
 exact `origin` confirms the choice or corrects it with one resnapshot. Markers
 never enter provider history or submission retry anchors.
 
+For automatic recipient delivery the handle tracks same-session, top-level `Agent` tool calls with `run_in_background: true`. It records the launch turn, tool use and native `local_agent` task/run identities. A successful, nonambient `task_notification` with matching identities makes that run eligible for consumption. Only a successful non-drain result with matching `origin.runId` and a distinct parent turn with a visible final answer qualifies. A second notice queued during the first reply can remain pending for its own result. An ambiguous batch, unproved run or loss of continuous observation suppresses delivery. The actor checks the launching turn’s routed-input ancestry before sending to the configured recipient. Runtime history grouping by task envelope alone grants no delivery authority.
+
 SDK 0.3.287 retains external meta inputs from `peer`, `channel`, `observer`,
 `observer-activity`, and `slack-ping`. Their native `is_meta` flag crosses the
 private worker history transport; live synthetic inputs carry the same role.

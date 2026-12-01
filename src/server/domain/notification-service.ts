@@ -7,6 +7,7 @@ import { readProgressParkState } from "../db/repositories/progress-park-state.js
 import { EarlyReplyDelivery } from "./early-reply-delivery.js";
 import { EarlyReplyPublication, type EarlyReplyAuthority } from "./early-reply-publication.js";
 import { notificationSourceId, progressNotificationKey, scopedReplyKey, turnNotificationKey } from "./notification-identity.js";
+import type { SummarySourceTurn } from "../conversations/turn-summary-source.js";
 import type { EarlyReplyObservation, EarlyReplySource } from "../conversations/early-reply-observation.js";
 import {
   testNotificationRequestSchema,
@@ -43,6 +44,14 @@ type Pending = {
   readonly payload: NotificationPayload;
   readonly generation: number;
 };
+export interface ProviderReplyRouting {
+  readonly expectedSource: Pick<SummarySourceTurn, "sourceDigest" | "replyText">;
+  readonly expectedGeneration: number;
+  readonly userInputRevision: number | null;
+  /** Verify the captured launch ancestry and current authority before admitting this recipient. */
+  readonly canRoute: (phase: "observation" | "admission") => boolean;
+}
+
 export type VoiceNotificationContext = {
   readonly origin?: { readonly clientId: string };
   readonly recognitionTarget?: VoiceRecognitionTarget;
@@ -94,7 +103,7 @@ export class NotificationService {
       readonly repository: NotificationRepository;
       readonly routedPolicy?: (scope: RequestScope, threadId: string, turnId?: string, correlations?: readonly string[]) => RoutedTurnPolicy;
       readonly route?: (scope: RequestScope, event: NotificationEventPayload, eventKey: string,
-        dispatch: NotificationDispatchSettings, revision: number|null) => Promise<void> | undefined;
+        dispatch: NotificationDispatchSettings, revision: number|null, provider?: ProviderReplyRouting) => Promise<void> | undefined;
       readonly executor?: typeof executeNotificationScript;
       readonly now?: () => number;
       readonly onError?: (message: string) => void;
@@ -400,6 +409,42 @@ export class NotificationService {
     });
   }
 
+  /** A proven provider wake consumes only the recipient decision for this turn. */
+  emitProviderReply(scope: RequestScope, event: NotificationEventPayload, provider: ProviderReplyRouting) {
+    if (this.#closed) return "service_closed";
+    const occurredAt = Date.parse(event.occurredAt);
+    if (event.event !== "turn.completed" || !event.thread || event.turn?.outcome !== "completed" ||
+        !provider.expectedSource.replyText?.trim() || !Number.isSafeInteger(occurredAt) || occurredAt < 0) return "invalid_event";
+    const eventKey = turnNotificationKey(event.thread.id, event.turn.id);
+    try {
+      const dispatch = this.input.repository.consume(scope, eventKey, occurredAt, "recipient_only");
+      if (!dispatch) return "not_claimed";
+      if (dispatch.generation !== provider.expectedGeneration) return "policy_changed";
+      return this.#routeRecipient(scope, event, eventKey, dispatch, provider.userInputRevision, provider);
+    } catch {
+      this.#report("Provider reply notification could not be processed.");
+      return "processing_failed";
+    }
+  }
+
+  #routeRecipient(scope: RequestScope, event: NotificationEventPayload, eventKey: string,
+    dispatch: NotificationDispatchSettings, revision: number | null, provider?: ProviderReplyRouting) {
+    const { settings } = dispatch;
+    if (!settings.enabled) return "disabled";
+    if (settings.silenced) return "silenced";
+    if (!settings.delivery[event.event].sendToThread || !this.input.route || event.event === "turn.summary_published") return "unselected";
+    if (event.thread?.id === settings.recipientThreadId) return "self_route";
+    if (this.#routing.size >= (event.progress ? MAX_PENDING / 2 : MAX_PENDING)) return "capacity";
+    if (provider && !provider.canRoute("observation")) return "source_policy";
+    // Keep source delivery independent of the asynchronous recipient admission.
+    const pending = Promise.resolve().then(() => {
+      if (!this.#closed) return this.input.route?.(scope, event, eventKey, dispatch, revision, provider);
+    }).then(() => {}, () => this.#report("Thread notification delivery failed."));
+    this.#routing.add(pending);
+    void pending.finally(() => this.#routing.delete(pending));
+    return "scheduled";
+  }
+
   /**
    * Claim once, then dispatch script and voice independently. Payload, result
    * and voice-context work runs only when a channel can deliver.
@@ -437,6 +482,7 @@ export class NotificationService {
       );
       if (!dispatch) { decision("not_claimed"); return; }
       claimed = true;
+      if (dispatch.occurredAt !== occurredAt) event = { ...event, occurredAt: new Date(dispatch.occurredAt).toISOString() };
       if (!dispatch.settings.enabled) { decision("disabled"); return; }
       if (dispatch.settings.silenced) { decision("silenced"); return; }
       const channels = dispatch.settings.delivery[event.event];
@@ -448,21 +494,14 @@ export class NotificationService {
       // A presentation override can enable speech, but cannot grant microphone authority.
       const configuredVoice = channels.voice === "none" && overrideSelectsReplyEvent(event.event, playback) ? "speak" : channels.voice;
       let policy: RoutedTurnPolicy | undefined;
-      const needsTurnPolicy = provenance === "live" && (channels.sendToThread ||
+      const needsTurnPolicy = provenance === "live" && ((dispatch.recipientClaimed && channels.sendToThread) ||
         (configuredVoice !== "none" && canDeliverVoice));
       if (!independent && needsTurnPolicy && event.thread && this.input.routedPolicy) {
         try { policy = this.input.routedPolicy(scope,event.thread.id,event.turn?.id,correlations); }
         catch { policy = {routed:true,quiet:true}; }
       }
-      if (provenance === "live" && channels.sendToThread && this.input.route &&
-          event.event !== "turn.summary_published" && event.thread?.id !== dispatch.settings.recipientThreadId &&
-          !policy?.routed && this.#routing.size < (event.progress ? MAX_PENDING / 2 : MAX_PENDING)) {
-        // The source's script, voice and settlement continue while recipient admission runs.
-        const pending = Promise.resolve().then(() => {
-          if (!this.#closed) return this.input.route?.(scope,event,eventKey,dispatch,responseVoice?.userInputRevision ?? null);
-        }).then(()=>{}, () => this.#report("Thread notification delivery failed."));
-        this.#routing.add(pending);
-        void pending.finally(()=>this.#routing.delete(pending));
+      if (provenance === "live" && dispatch.recipientClaimed && !policy?.routed) {
+        this.#routeRecipient(scope, event, eventKey, dispatch, responseVoice?.userInputRevision ?? null);
       }
       const quietReply = policy?.quiet && ["turn.completed","turn.progress","turn.partial"].includes(event.event);
       const voice = quietReply ? "none" : policy?.quiet && configuredVoice === "speakThenListen" ? "speak" : configuredVoice;

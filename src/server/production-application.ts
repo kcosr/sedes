@@ -1,4 +1,5 @@
-import { notificationTurnPolicy } from "./db/repositories/notification-turn-policy.js";
+import { recordProviderReplyDiagnostic } from "./conversations/provider-started-reply.js";
+import { captureProviderReplyInputPolicy, notificationTurnPolicy, providerReplyCanRoute } from "./db/repositories/notification-turn-policy.js";
 import { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
 import { createThreadTurnSummaries } from "./events/thread-turn-summary-delivery.js";
 import { TurnSummaryRepository } from "./db/repositories/turn-summary-repository.js";
@@ -590,9 +591,11 @@ export async function startProductionApplication(
         const observed = actors?.observeInputRuntime(eventScope, threadId, turnId);
         return notificationTurnPolicy(notificationRepository.database,eventScope,threadId,turnId ?? observed?.activeTurnId,observed,correlations);
       },
-      route: (eventScope, event, key, dispatch, revision) => threadNotifications?.automatic(
-        eventScope,event,key,dispatch,revision,event.thread && event.turn
-          ? mutations?.activity.originForTurn(eventScope,event.thread.id,event.turn.id) ?? null : null),
+      route: (eventScope, event, key, dispatch, revision, providerReply) => threadNotifications?.automatic(
+        eventScope, event, key, dispatch, revision,
+        !providerReply && event.thread && event.turn
+          ? mutations?.activity.originForTurn(eventScope, event.thread.id, event.turn.id) ?? null : null,
+        providerReply),
 
       onError: (message) =>
         reportBackgroundError("Notification script")(new Error(message)),
@@ -1280,6 +1283,23 @@ export async function startProductionApplication(
     let checkParkedAfterControlChange: ((backendId: string, threadId: string) => void) | undefined;
     let publishApplicationThread: ApplicationThreadChangePublisher | undefined;
     actors = new ConversationActorManager({
+      captureProviderReplyContext: (eventScope, threadId) => ({
+        inputPolicy: captureProviderReplyInputPolicy(notificationRepository.database, eventScope, threadId),
+        dispatchGeneration: notificationRepository.readDispatch(eventScope).generation,
+        userInputRevision: userInputs.capture(eventScope, threadId, []).userInputRevision,
+      }),
+      onProviderStartedReply(eventScope, threadId, input) {
+        const event = notificationLifecycle.terminalEvent(eventScope, threadId, input.applicationTurnId,
+          "completed", input.observedAt);
+        const decision = notifications.emitProviderReply(eventScope, event, {
+          expectedGeneration: input.dispatchGeneration,
+          userInputRevision: input.userInputRevision,
+          expectedSource: input.expectedSource,
+          canRoute: phase => !!actors?.providerReplySourceCurrent(eventScope, threadId, input, phase) &&
+            providerReplyCanRoute(notificationRepository.database, eventScope, threadId, input),
+        });
+        recordProviderReplyDiagnostic(threadId, input.applicationTurnId, decision);
+      },
       onParkAvailabilityChanged: (eventScope, id) => {
         void publishApplicationThread?.publish(eventScope, id).catch(() => undefined);
       },

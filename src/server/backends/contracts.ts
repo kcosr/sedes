@@ -728,6 +728,8 @@ export interface RecoverModelFailureInput {
 }
 
 export interface ConversationHandle {
+  /** The adapter can prove a distinct provider-initiated turn and its visible reply on its live rail. */
+  readonly supportsProviderStartedReplies?: true;
   readonly binding: ConversationBinding;
   /** Whether idle client eviction can detach while native background work remains resident. */
   readonly automaticEviction: "requires_quiescence" | "client_detach";

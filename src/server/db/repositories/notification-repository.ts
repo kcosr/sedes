@@ -39,6 +39,14 @@ export type NotificationDispatchSettings = {
   readonly generation: number;
 };
 
+type Consumption = "recipient_only" | "all";
+
+type NotificationClaim = NotificationDispatchSettings & {
+  /** An accepted completion may promote a provider claim without admitting its recipient again. */
+  readonly recipientClaimed: boolean;
+  readonly occurredAt: number;
+};
+
 type PlaybackRow = { readAloud: ThreadPlaybackOverride["readAloud"]; announce: number };
 const playbackValue = (row: PlaybackRow): ThreadPlaybackOverride =>
   ({ readAloud: row.readAloud, announceEvents: row.announce === 1 });
@@ -198,7 +206,8 @@ export class NotificationRepository {
     scope: RequestScope,
     eventKey: string,
     occurredAt: number,
-  ): NotificationDispatchSettings | null {
+    channels: Consumption = "all",
+  ): NotificationClaim | null {
     return this.database.transaction(() => {
       this.assertScope(scope);
       const row = this.#row(scope);
@@ -210,13 +219,27 @@ export class NotificationRepository {
       )
         return null;
       const hash = notificationSourceId(eventKey);
-      const claimed = this.database
-        .prepare(
-          `INSERT OR IGNORE INTO notification_event_consumption
-        (tenant_id, owner_principal_id, event_key, occurred_at) VALUES (?, ?, ?, ?)`,
-        )
-        .run(scope.tenantId, scope.principalId, hash, occurredAt);
-      if (claimed.changes !== 1) return null;
+      const owner = [scope.tenantId, scope.principalId, hash] as const;
+      const claimed = this.database.prepare(`
+        INSERT INTO notification_event_consumption
+          (tenant_id, owner_principal_id, event_key, occurred_at, consumed_channels)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, owner_principal_id, event_key) DO NOTHING
+      `).run(...owner, occurredAt, channels);
+      if (claimed.changes === 0) {
+        if (channels !== "all") return null;
+        // Promotion doesn't add a marker or advance its time. Check the original
+        // timestamp as well: a later acceptance cannot cross a configuration floor.
+        const previous = this.database.prepare(`
+          UPDATE notification_event_consumption SET consumed_channels = 'all'
+          WHERE tenant_id = ? AND owner_principal_id = ? AND event_key = ?
+            AND consumed_channels = 'recipient_only' AND occurred_at >= ? AND occurred_at > ?
+          RETURNING occurred_at AS occurredAt
+        `).get(...owner, row.eventStartAt, row.dedupBefore) as { occurredAt: number } | undefined;
+        return previous ? {
+          settings: this.#settings(row), generation: row.dispatchGeneration,
+          recipientClaimed: false, occurredAt: previous.occurredAt,
+        } : null;
+      }
 
       // Keep a bounded set and advance a timestamp floor before discarding old keys.
       // Very late observations below that floor are intentionally suppressed, never replayed.
@@ -245,8 +268,10 @@ export class NotificationRepository {
       return {
         settings: this.#settings(row),
         generation: row.dispatchGeneration,
+        recipientClaimed: true,
+        occurredAt,
       };
-    })();
+    }).immediate();
   }
 
   #row(scope: RequestScope): Row | undefined {

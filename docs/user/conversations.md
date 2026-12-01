@@ -790,6 +790,8 @@ eligible only after confirmed provider history replaces it.
 
 After choosing a recipient in Notifications, use **Notify** in an ended turn’s footer to send that turn, including one from history. You can send it with automatic notifications off or silenced. The recipient’s own turns are excluded. The recipient can publish a summary, keep the original wording, or do other work.
 
+With **Turn completed → Send to thread** enabled, a successful background Claude subagent can trigger a separate reply in its parent thread. Each such reply can reach the recipient and receive its own summary, including when no client is open. A status update or a task notice incorporated into a reply already underway does not create another delivery. Opening history does not send old replies.
+
 Open **Reply view** in **Composer options**, **Thread actions**, or the sidebar
 thread menu. Choose **Use default**, **Full**, or **Summary**. **Use default**
 follows your account setting in Quick settings and Notifications. The choice

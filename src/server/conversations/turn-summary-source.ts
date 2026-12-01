@@ -47,6 +47,14 @@ type SourceAssistantMessage = Pick<
   "responsePhase" | "markdown"
 >;
 
+/** Choose the ordinary answer before bounding text so progress cannot crowd it out. */
+export function selectedReplyMessages<T extends SourceAssistantMessage>(assistant: readonly T[]): readonly T[] {
+  const phase = assistant.some(item => item.responsePhase === "final" && item.markdown.text.trim())
+    ? "final"
+    : "unclassified";
+  return assistant.filter(item => (item.responsePhase ?? "unclassified") === phase && item.markdown.text.trim());
+}
+
 export function selectedSummarySource(
   turn: ConversationTurn,
   items: Readonly<Record<string, ConversationItem>>,
@@ -56,14 +64,7 @@ export function selectedSummarySource(
   if (!sourceDigest || turn.status === "in_progress") return undefined;
   const user = turn.orderedItemIds.map((id) => items[id]).find((item) => item?.kind === "user_message");
   const userBody = user && boundText(ordinaryUserText(user), 16_384);
-  // Select the reading before bounding it so progress cannot crowd out an unclassified reply.
-  const phase = assistant.some((item) => item.responsePhase === "final" && item.markdown.text.trim())
-    ? "final"
-    : "unclassified";
-  const selected = assistant
-    .filter((item) => (item.responsePhase ?? "unclassified") === phase)
-    .map((item) => item.markdown.text)
-    .filter((text) => text.trim());
+  const selected = selectedReplyMessages(assistant).map(item => item.markdown.text);
   const reply = boundText(selected.join("\n\n"), 16_384);
   return {
     sourceDigest,

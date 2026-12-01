@@ -61,6 +61,10 @@ retaining `cacheCreationInputTokens` as the total. `claude-usage-accounting.ts`
 continues to count that total once and ignores the breakdown; the usage-accounting
 unit suite and native usage-continuation cases cover the existing total path.
 
+## Background Agent wake evidence
+
+With SDK 0.3.319 and an operator-selected Claude Code 2.1.332 executable, a loopback probe observed a background `Agent` launch followed by a `task_started` for `local_agent`, a completed `task_notification` identifying its run, and a successful parent result carrying the same `origin.runId`. A two-child probe observed the second notice arrive during the first parent reply, followed by separate successful results identifying each consumed run. When Claude coalesced both wakes, it emitted a zero-round drain and a parent result without a complete batch membership signal. Sedes skips automatic delivery for that batch. Automatic send-to-thread requires native evidence on each observed wake. The runtime floor and general tested-through release stay at 2.1.287 and 2.1.319 respectively. See the [native background activity tests](../../../tests/real-claude/claude-background-activity-native.test.ts).
+
 ## Verification
 
 The focused release-policy, SDK session/probe, conversation-handle, background

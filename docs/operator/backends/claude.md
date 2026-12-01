@@ -418,6 +418,10 @@ Claude can start a turn on its own. Sedes shows that turn as running, offers
 A message sent during that turn joins it as Steer or runs as its own next turn;
 the turn's output is never attributed to that message.
 
+Automatic **Turn completed → Send to thread** covers a distinct, successful parent reply to an observed background `Agent` launch. The native launch, task completion and parent result must identify the same run. SDK 0.3.319 with CLI 2.1.332 supplied these identifiers in a loopback probe. Sedes checks the identifiers on the selected executable at runtime. An admitted CLI that omits them still shows the reply in history but skips automatic delivery. Shell jobs, workflows, schedules, monitors, external messages and peer hand-backs currently have no automatic delivery for provider-started replies.
+
+Sedes must keep the parent’s runtime attached from launch through the final reply. A browser can disconnect during that interval. A backend reattach with lost evidence, restart or eviction prevents automatic delivery of that wake. Reopening the conversation still permits manual **Notify**.
+
 When Claude automatically compacts a long conversation, the thread keeps every
 earlier turn. **Conversation compacted** marks the point where it happened and
 expands to the summary Claude continues from. A turn that was running when

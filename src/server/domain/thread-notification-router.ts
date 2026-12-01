@@ -9,6 +9,7 @@ import type {
   ConversationLifecycleService,
   FirstSendResult,
 } from "../conversations/conversation-lifecycle-service.js";
+import { recordProviderReplyDiagnostic } from "../conversations/provider-started-reply.js";
 import { boundDisplayText } from "../conversations/payload-policy.js";
 import type { SummarySourceTurn } from "../conversations/turn-summary-source.js";
 import type { RecipientInputReplay, ThreadMutationGateway } from "../conversations/thread-mutation-gateway.js";
@@ -20,6 +21,7 @@ import type {
 import type { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { TurnSummaryService } from "./turn-summary-service.js";
+import type { ProviderReplyRouting } from "./notification-service.js";
 import { DomainError } from "./errors.js";
 
 function deliveryIdentity(kind: "manual" | "automatic", key: string): string {
@@ -127,6 +129,9 @@ export function notificationInputText(
   return text;
 }
 
+/** Abort the recipient transaction when a once-eligible source loses its authority. */
+class ProviderReplyRevoked extends Error {}
+
 function abortedFirstSend(): DomainError {
   return new DomainError(
     "invalid_transition",
@@ -208,6 +213,7 @@ export class ThreadNotificationRouter {
     dispatch: NotificationDispatchSettings,
     revision: number | null,
     sourceOrigin: ClientOrigin | null,
+    providerReply?: ProviderReplyRouting,
   ): Promise<void> {
     if (!event.thread || event.event === "turn.summary_published") return;
     const deliveryId = deliveryIdentity("automatic", eventKey);
@@ -225,16 +231,18 @@ export class ThreadNotificationRouter {
         )
       : undefined;
     if (source && source.outcome !== event.turn?.outcome) return;
-    await this.admit(
-      scope,
-      event,
-      dispatch,
-      deliveryId,
-      true,
-      source,
-      revision,
-      sourceOrigin,
-    );
+    if (providerReply && (!source?.replyText?.trim() ||
+        source.replyText !== providerReply.expectedSource.replyText ||
+        source.sourceDigest !== providerReply.expectedSource.sourceDigest)) {
+      recordProviderReplyDiagnostic(event.thread.id, event.turn!.id, "source_changed");
+      return;
+    }
+    try {
+      await this.admit(scope, event, dispatch, deliveryId, true, source, revision, sourceOrigin, providerReply);
+    } catch (error) {
+      if (!(error instanceof ProviderReplyRevoked)) throw error;
+      recordProviderReplyDiagnostic(event.thread.id, event.turn!.id, "admission_revoked");
+    }
   }
 
   private destination(
@@ -339,6 +347,7 @@ export class ThreadNotificationRouter {
     source: SummarySourceTurn | undefined,
     userInputRevision: number | null,
     sourceOrigin: ClientOrigin | null,
+    providerReply?: ProviderReplyRouting,
   ): Promise<NotifyTurnResult> {
     const thread = event.thread!;
     const recipientThreadId = this.destination(dispatch, thread.id);
@@ -366,6 +375,7 @@ export class ThreadNotificationRouter {
           "conflict",
           "The notification destination or dispatch policy changed.",
         );
+      if (providerReply && !providerReply.canRoute("admission")) throw new ProviderReplyRevoked();
       this.input.inventory.getThread(scope, thread.id);
       const destination = this.input.inventory.getThread(
         scope,
@@ -456,8 +466,12 @@ export class ThreadNotificationRouter {
     });
     // The gateway publishes the recipient’s durable recovery/abort before the footer receives its outcome.
     const { firstSendOutcome, ...result } = admitted;
-    return firstSendOutcome
-      ? this.firstSendResult(firstSendOutcome, result)
-      : result;
+    if (providerReply && firstSendOutcome && firstSendOutcome.status !== "bound") {
+      recordProviderReplyDiagnostic(thread.id, event.turn!.id,
+        firstSendOutcome.status === "aborted" ? "first_send_aborted" : "first_send_recovery_required");
+    }
+    const delivered = firstSendOutcome ? this.firstSendResult(firstSendOutcome, result) : result;
+    if (providerReply) recordProviderReplyDiagnostic(thread.id, event.turn!.id, "admitted");
+    return delivered;
   }
 }

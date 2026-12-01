@@ -232,6 +232,8 @@ capability freshness and outstanding mutation receipts.
 
 For each turn in a snapshot or history page, `summariesByTurnId` records the latest positive summary revision, including a clear. A `turn_upsert` carries its summary descriptor, and a `turn_summary_changed` event carries the text of an available revision. The checkpoint retains the descriptor. Clients recover historical text through `POST /api/threads/:threadId/turn-summaries/bodies`, supplying up to twelve turn/revision pairs and receiving an exact match or current descriptor for each. Bodies retained for reuse in a browser thread store count against its memory budget. Recreating a projection or replaying an event does not dispatch a notification.
 
+A live backend can also supply evidence for a distinct, provider-started reply to work launched from the same thread. The actor joins that evidence to the exact successful, visible turn and checks the launching turn’s input ancestry. An eligible reply uses the principal’s **Turn completed → Send to thread** setting and the ordinary recipient admission and summary receipt. The recipient claim is shared with the submitted-turn path and persists across replay. No user submission or completion callback is created for a provider-started turn. Claude background subagents currently supply this evidence.
+
 Queue mutation receipts can arrive before older thread SSE events. The client
 keeps stream revision validation separate from the newer queue and restored
 draft shown by an HTTP receipt. Ordered stream updates still apply unrelated

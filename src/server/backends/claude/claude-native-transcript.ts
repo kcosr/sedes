@@ -699,6 +699,7 @@ function sessionOrigin(origin: unknown): unknown {
   return {
     kind: "task-notification",
     ...(value.subkind !== undefined ? { subkind: value.subkind } : {}),
+    ...(typeof value.runId === "string" ? { runId: value.runId } : {}),
     ...(value.fireReason !== undefined ? { fireReason: value.fireReason } : {}),
     ...(value.producer !== undefined ? { producer: value.producer } : {}),
   };

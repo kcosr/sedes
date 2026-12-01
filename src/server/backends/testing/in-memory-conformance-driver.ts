@@ -127,6 +127,7 @@ interface InMemoryConversation {
     { readonly fingerprint: string; readonly result: BackendActionResult }
   >;
   readonly handles: Set<InMemoryConversationHandle>;
+  readonly consumedBackgroundTasks: Set<string>;
 }
 
 interface StoredCheckpoint {
@@ -860,6 +861,7 @@ export class InMemoryConformanceDriver implements ConversationBackendDriver {
       turnCounter: input.snapshot.orderedBackendTurnIds.length,
       itemCounter: Object.keys(input.snapshot.itemsById).length,
       completedActionOperations: new Map(),
+      consumedBackgroundTasks: new Set(),
       handles: new Set(),
     };
     this.#conversations.set(record.backendConversationId, record);
@@ -973,6 +975,40 @@ export class InMemoryConformanceDriver implements ConversationBackendDriver {
     for (const handle of record.handles) {
       handle.receive(structuredClone(canonical));
     }
+  }
+
+  /** Drive a background reply through the reference driver's ordinary snapshot and event stream. */
+  settleBackgroundTask(binding: ConversationBinding, taskId: string, launchTurnId: string, text: string): void {
+    const record = this.#resolveBinding(binding);
+    if (record.consumedBackgroundTasks.has(taskId)) return;
+    const launch = record.snapshot.turnsById[launchTurnId];
+    if (!launch) throw new Error("memory_background_launch_missing");
+    record.consumedBackgroundTasks.add(taskId);
+    if (record.snapshot.activeBackendTurnId || launch.status !== "completed") return;
+    const backendTurnId = `memory-turn-${++record.turnCounter}`;
+    const backendItemId = `memory-item-${++record.itemCounter}`;
+    const startedAt = this.now();
+    const started: BackendTurn = { backendTurnId, startedAt, status: "in_progress", orderedBackendItemIds: [] };
+    record.snapshot.turnsById[backendTurnId] = started;
+    record.snapshot.orderedBackendTurnIds.push(backendTurnId);
+    record.snapshot.runState = "running";
+    record.snapshot.activeBackendTurnId = backendTurnId;
+    this.emit(record, { type: "turn_started", turn: started });
+    this.emit(record, { type: "run_state_changed", state: "running", activeBackendTurnId: backendTurnId });
+    const completedAt = this.now();
+    const item: BackendItem = { backendTurnId, backendItemId, startedAt, completedAt, sourceOrder: 0,
+      status: "completed", semanticKind: "assistant_message", responsePhase: "final", markdown: preserveMessageText(text) };
+    this.#appendItem(record, backendTurnId, item);
+    this.emit(record, { type: "item_completed", item });
+    const turn: BackendTurn = { ...started, orderedBackendItemIds: [backendItemId], completedAt, status: "completed", endedBy: "agent_settled" };
+    record.snapshot.turnsById[backendTurnId] = turn;
+    record.snapshot.runState = "idle";
+    delete record.snapshot.activeBackendTurnId;
+    record.updatedAt = completedAt;
+    record.historyRevision++;
+    this.emit(record, { type: "turn_completed", turn,
+      providerStartedReply: { backendTurnId, backendItemIds: [backendItemId], launchBackendTurnIds: [launchTurnId] } });
+    this.emit(record, { type: "run_state_changed", state: "idle" });
   }
 
   scheduleScriptedResponse(
@@ -1585,6 +1621,7 @@ export class InMemoryConformanceDriver implements ConversationBackendDriver {
 }
 
 class InMemoryConversationHandle implements ConversationHandle {
+  readonly supportsProviderStartedReplies = true;
   readonly automaticEviction = "requires_quiescence" as const;
   readonly #lifetime = new AbortController();
   readonly #interrupts = new ConversationInterruptLedger();

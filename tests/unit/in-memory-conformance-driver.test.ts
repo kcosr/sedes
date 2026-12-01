@@ -1,7 +1,8 @@
 import { readConversationHistory } from "../helpers/read-conversation-history.js";
 // Shared immutable operation deadline keeps replays identical throughout this local suite.
 const interruptDeadlineAt = Date.now() + 3_600_000;
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { describeProviderStartedReplyConformance, historicalProviderReply } from "../support/provider-started-reply-conformance.js";
 import type { SequencedBackendEvent } from "../../src/shared/protocol/backend.js";
 import type {
   AgentBackendInstance,
@@ -17,7 +18,6 @@ import type { ValidatedWorkspace } from "../../src/server/execution/contracts.js
 import { USER_FORK_CONTEXT_BOUNDARY } from "../../src/server/backends/fork-context-boundary.js";
 import {
   describeBackendDriverConformance,
-  type BackendDriverConformanceFixture,
 } from "../support/backend-driver-conformance.js";
 
 const instance: AgentBackendInstance = {
@@ -65,7 +65,7 @@ async function fixture(
     | "scriptedResponses"
     | "uncertainSubmissionOperationIds"
   > = {},
-): Promise<BackendDriverConformanceFixture> {
+) {
   let clock = Date.parse("2026-07-30T18:00:00.000Z");
   const driver = new InMemoryConformanceDriver({
     instance,
@@ -105,6 +105,49 @@ describeBackendDriverConformance("in-memory reference", (options) =>
       : {},
   ),
 );
+
+describeProviderStartedReplyConformance("in-memory reference", async initial => {
+  const current = await fixture({ scriptedResponses: { stepDelayMilliseconds: 10 } });
+  const created = await current.driver.create({ scope: current.scope, workspace, applicationOperationId: "create",
+    applicationThreadId: "thread", source: { kind: "user" } });
+  const binding = current.binding(created);
+  const attach = () => current.driver.attach({ binding, scope: current.scope, workspace, opaqueBindingDetail: created.opaqueBindingDetail });
+  let handle = await attach();
+  let launch: string;
+  async function submitLaunch() {
+    const result = await handle.submit({ applicationOperationId: "launch", mutationId: "submit-launch", reconciliationToken: "launch",
+      source: { kind: "user" }, text: "Start background work", contextExcerpts: [], taskContexts: [], attachments: [] });
+    launch = result.backendTurnId!;
+  }
+  const settled = async () => vi.waitFor(async () => expect((await handle.history({ limit: 10 })).turnsById[launch]?.status).toBe("completed"));
+  const answer = (id: string, text: string) => current.driver.settleBackgroundTask(binding, id, launch, text);
+  let lastText: string;
+  if (initial === "historical") {
+    await submitLaunch();
+    await settled();
+    answer("old", historicalProviderReply);
+    await handle.close();
+    handle = await attach();
+  }
+  return {
+    handle, binding, close: () => handle.close(),
+    async answerTasks(texts) {
+      await submitLaunch();
+      await settled();
+      answer("first", texts[0]);
+      answer("second", texts[1]);
+      lastText = texts[1];
+      return launch;
+    },
+    async duplicateTerminal() { answer("second", lastText); },
+    async absorbTask() {
+      await submitLaunch();
+      answer("absorbed", "Consumed during the parent turn");
+      await settled();
+      return launch;
+    },
+  };
+});
 
 describe("in-memory conformance fault boundaries", () => {
   it("rejects an unadvertised provider-snapshot checkpoint directly", async () => {
