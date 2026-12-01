@@ -19,7 +19,9 @@ type Registration = {
   readonly runId: string;
   readonly launch: Launch;
   readonly toolUseId: string;
-  armed: boolean;
+  /** A completed notice is armed until its result selects the run. A speculative
+   * boundary can cover multiple enqueues before Claude reveals which one it consumed. */
+  noticeBoundary?: "pending" | "remaining" | "ambiguous" | object;
 };
 
 function validId(id: unknown): id is string {
@@ -53,10 +55,19 @@ export class ClaudeBackgroundReplies {
     this.#lastResultIndex = undefined;
   }
 
-  assistant(message: Extract<SDKMessage, { type: "assistant" }>, owner: object | string): void {
+  assistant(message: Extract<SDKMessage, { type: "assistant" }>, owner: object | string | undefined): void {
     for (const block of message.message.content) {
-      if (block.type === "tool_use" && block.name === "Agent" && validId(block.id) &&
-          isRecord(block.input) && block.input.run_in_background === true) {
+      if (block.type !== "tool_use" || !isRecord(block.input)) continue;
+      // Additional input can change a running child's answer. This producer
+      // proves Agent launches, so it cannot authenticate that send's ancestry.
+      if (block.name === "SendMessage" && validId(block.input.to)) {
+        const task = this.#tasks.get(block.input.to);
+        if (task && !task.noticeBoundary) this.#tasks.delete(block.input.to);
+      }
+      // An Agent definition can request background execution itself. Its typed
+      // registration confirms what actually ran when the invocation omits the flag.
+      if (owner && block.name === "Agent" && validId(block.id) &&
+          (block.input.run_in_background === undefined || block.input.run_in_background === true)) {
         retain(this.#launches, block.id, { observedAt: this.now(), messageUuid: message.uuid, owner });
       }
     }
@@ -90,7 +101,7 @@ export class ClaudeBackgroundReplies {
       this.#report("run_id_unavailable");
       return;
     }
-    retain(this.#tasks, message.task_id, { observedAt: this.now(), launch, runId: message.run_id, toolUseId: message.tool_use_id, armed: false });
+    retain(this.#tasks, message.task_id, { observedAt: this.now(), launch, runId: message.run_id, toolUseId: message.tool_use_id });
   }
 
   updated(message: Extract<SDKMessage, { type: "system"; subtype: "task_updated" }>): void {
@@ -118,7 +129,29 @@ export class ClaudeBackgroundReplies {
       this.#tasks.delete(message.task_id);
       return;
     }
-    task.armed = true;
+    task.noticeBoundary ??= "pending";
+  }
+
+  openBoundary(turn: object): void {
+    for (const task of this.#tasks.values()) {
+      if (task.noticeBoundary === "pending" || task.noticeBoundary === "remaining") task.noticeBoundary = turn;
+    }
+  }
+
+  /** Only a qualified reply can release other notices tentatively grouped at its opening. */
+  settleBoundary(turn: object): void {
+    for (const task of this.#tasks.values()) {
+      if (task.noticeBoundary === turn) task.noticeBoundary = "remaining";
+    }
+  }
+
+  hasRemainingNotice(): boolean {
+    const cutoff = this.now() - MAXIMUM_AGE_MS;
+    for (const task of this.#tasks.values()) {
+      if (task.noticeBoundary === "remaining" && task.launch.ancestry && task.launch === this.#launches.get(task.toolUseId) &&
+          task.observedAt >= cutoff && task.launch.observedAt >= cutoff) return true;
+    }
+    return false;
   }
 
   /** Consume even ineligible/absorbed results so a run cannot authorize a later turn. */
@@ -128,23 +161,22 @@ export class ClaudeBackgroundReplies {
     if (result.result_index !== undefined && this.#lastResultIndex !== undefined &&
         result.result_index !== this.#lastResultIndex + 1) this.reset();
     this.#lastResultIndex = result.result_index;
-    if (result.origin?.kind !== "task-notification") {
-      // Older or external inputs can lack even a typed notification origin.
-      // An unidentified empty receipt keeps the batch ambiguous. An ordinary
-      // result closes it, including when the batch answered a foreground input.
-      this.#unattributedDrain = result.subtype === "success" && !result.is_error && result.num_turns === 0 &&
-        result.result === "" && !claudeResultUserMessageIds(result).length;
-      return;
-    }
-    const { runId, subkind } = result.origin;
-    const drained = claudeResultIsNotificationDrain(result);
-    // This SDK exposes separate zero-round receipts but no batch ID or
-    // authoritative member list. Without the latter, fail closed for the
-    // following task result, regardless of which known run the drain names.
+    // A zero-round receipt identifies neither the full batch nor its members.
+    // It makes any leftover provisional boundary ambiguous. An ordinary result
+    // closes that batch, even when its own origin isn't a task notification.
     const ambiguous = this.#unattributedDrain;
-    this.#unattributedDrain = drained;
+    const drained = claudeResultIsNotificationDrain(result);
+    this.#unattributedDrain = drained || (result.subtype === "success" && !result.is_error && result.num_turns === 0 &&
+      result.result === "" && !claudeResultUserMessageIds(result).length);
+    if (this.#unattributedDrain) {
+      for (const task of this.#tasks.values()) {
+        if (task.noticeBoundary === "remaining") task.noticeBoundary = "ambiguous";
+      }
+    }
+    if (result.origin?.kind !== "task-notification") return;
+    const { runId, subkind } = result.origin;
     if (!validId(runId)) {
-      if ([...this.#tasks.values()].some(task => task.armed)) this.#report("run_id_unavailable");
+      if ([...this.#tasks.values()].some(task => task.noticeBoundary)) this.#report("run_id_unavailable");
       return;
     }
     const matches = [...this.#tasks].filter(([, task]) => task.runId === runId);
@@ -154,7 +186,7 @@ export class ClaudeBackgroundReplies {
     this.#tasks.delete(taskId);
     if (launch !== task.launch) return;
     this.#launches.delete(task.toolUseId);
-    if (ambiguous || drained || !task.armed || !launch.ancestry || subkind !== undefined ||
+    if (ambiguous || drained || !task.noticeBoundary || !launch.ancestry || subkind !== undefined ||
         ("producer" in result.origin && result.origin.producer !== undefined && result.origin.producer !== "session-task") ||
         (result.terminal_reason !== undefined && result.terminal_reason !== "completed") ||
         (result.stop_reason != null && result.stop_reason !== "end_turn" && result.stop_reason !== "stop_sequence") ||

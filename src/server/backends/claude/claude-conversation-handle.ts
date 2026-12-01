@@ -2094,8 +2094,10 @@ export class ClaudeConversationHandle implements ConversationHandle {
           this.#providerTurn.responded = true;
           if (!ordinary) this.#providerTurn.replyEvidenceLost = true;
         }
-        const launchOwner = this.#providerTurn ?? this.#nativeTurnRoot;
-        if (ordinary && launchOwner) this.#backgroundReplies.assistant(message, launchOwner);
+        if (liveReplyEvidence) {
+          const launchOwner = ordinary ? this.#providerTurn ?? this.#nativeTurnRoot : undefined;
+          this.#backgroundReplies.assistant(message, launchOwner);
+        }
       }
       const previous = this.#projection;
       const index = compactSummary && compaction
@@ -2665,6 +2667,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     const proof = ownedId && ancestry && turn?.startIndex !== undefined && turn.responded && !turn.inputUuids &&
       !turn.replyEvidenceLost && status === "completed" ? this.#backgroundReply(ownedId, ancestry) : undefined;
     if (proof && turn) {
+      this.#backgroundReplies.settleBoundary(turn);
       this.#backgroundReplies.settleLaunches(turn, proof.backendTurnId, proof.launchBackendTurnIds, this.#projection.backendTurnIdByMessageUuid);
     }
     if (boundaryChanged) this.#emit({ type: "resnapshot_required", reason: "history_changed", ...(proof ? { providerStartedReply: proof } : {}) });
@@ -2690,6 +2693,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
    * turn by its first response so reload keeps the same turn and items.
    */
   #openProviderBoundary(turn: ProviderTurn, messageId: string): void {
+    this.#backgroundReplies.openBoundary(turn);
     const boundaryUuid = randomUUID();
     this.#providerTurnBoundaries.set(boundaryUuid, messageId);
     const previous = this.#projection.snapshot;
@@ -2758,7 +2762,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     if (turn.inputUuids !== undefined) return;
     // A finished background task's notification starts its own turn in
     // provider history. Open it live; the result's provenance confirms it.
-    if (turn.startIndex !== undefined && this.#taskNotificationPending) {
+    if (turn.startIndex !== undefined && (this.#taskNotificationPending || this.#backgroundReplies.hasRemainingNotice())) {
       this.#taskNotificationPending = false;
       this.#openProviderBoundary(turn, messageId);
     }

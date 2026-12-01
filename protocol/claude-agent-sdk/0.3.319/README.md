@@ -63,7 +63,17 @@ unit suite and native usage-continuation cases cover the existing total path.
 
 ## Background Agent wake evidence
 
-With SDK 0.3.319 and an operator-selected Claude Code 2.1.332 executable, a loopback probe observed a background `Agent` launch followed by a `task_started` for `local_agent`, a completed `task_notification` identifying its run, and a successful parent result carrying the same `origin.runId`. A two-child probe observed the second notice arrive during the first parent reply, followed by separate successful results identifying each consumed run. When Claude coalesced both wakes, it emitted a zero-round drain and a parent result without a complete batch membership signal. Sedes skips automatic delivery for that batch. Automatic send-to-thread requires native evidence on each observed wake. The runtime floor and general tested-through release stay at 2.1.287 and 2.1.319 respectively. See the [native background activity tests](../../../tests/real-claude/claude-background-activity-native.test.ts).
+With SDK 0.3.319 and an operator-selected Claude Code 2.1.332 executable, a loopback probe observed a background `Agent` launch followed by a `task_started` for `local_agent`, a completed `task_notification` identifying its run, and a successful parent result carrying the same `origin.runId`. A custom agent with `background: true` in its definition and no `run_in_background` argument produced the same tool-use, task and run identities, with `is_backgrounded: true` in the native start. A two-child probe observed the second notice arrive during the first parent reply, followed by separate successful results identifying each consumed run. When Claude coalesced both wakes, it emitted a zero-round drain and a parent result without a complete batch membership signal. Sedes skips automatic delivery for that batch. Automatic send-to-thread requires native evidence on each observed wake. The runtime floor and general tested-through release stay at 2.1.287 and 2.1.319 respectively. See the [native background activity tests](../../../tests/real-claude/claude-background-activity-native.test.ts).
+
+In a separate loopback, the parent resumed its child with `SendMessage(to=originalTaskId)`.
+Claude supplied the same task ID as `recipient` and set `recipient_kind` to `agent`.
+The new `local_agent` registration retained the task ID and named the new
+tool-use ID and run ID. The completion notice and parent result carried this
+second run ID, with `origin.producer` set to `session-task` on the result. The
+initial launch and the later send can belong to different parent turns.
+Automatic routing excludes this path. Supporting it requires retaining the
+ancestry of the launch and subsequent sends, including sends into a run that
+emit no fresh registration.
 
 ## Verification
 

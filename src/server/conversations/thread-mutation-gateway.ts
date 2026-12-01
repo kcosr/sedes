@@ -741,10 +741,11 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             }
             const { runState, settled, activeTurnId } = observed;
             // A previous recipient Submit may already be dispatching while the authoritative
-            // timeline still shows idle. Queue behind that exact admission until it settles.
+            // timeline still shows the previous settled state. Queue behind that exact admission.
             const startingSubmit = runtime.actor.startingRecipientSubmitId;
             if (!settled && !queueableRunState(runState) &&
-                !(runState === "idle" && startingSubmit && this.#canQueueBehindRecipientSubmit(scope, threadId, startingSubmit))) {
+                !((runState === "idle" || runState === "failed") && startingSubmit &&
+                  this.#canQueueBehindRecipientSubmit(scope, threadId, startingSubmit))) {
               throw new DomainError("invalid_transition", "The recipient cannot accept queued input in its current state.");
             }
             // The hub publishes availability asynchronously. During a turn transition

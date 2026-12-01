@@ -593,29 +593,90 @@ for (const transport of ["local", "persistent"] as const) {
   describeProviderStartedReplyConformance(`Claude ${transport}`, initial => claudeReplyFixture(transport, initial));
 }
 
-it.each(["local", "persistent"] as const)("carries a late turn-boundary correction on the same %s Claude owner", async transport => {
+it.each(["local", "persistent"] as const)("preserves the first answered turn while a second armed task streams on %s Claude", async transport => {
   const { handle, launch, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
+  const snapshot = async () => (await handle.establishProjection({ signal: new AbortController().signal })).snapshot;
   const initial = await handle.establishProjection({ signal: new AbortController().signal });
-  const corrections: string[] = [];
+  const provedTurns: string[] = [];
   initial.subscribeFromNext(({ event }) => {
-    if (event.type === "resnapshot_required" && event.reason === "history_changed" && event.providerStartedReply) {
-      corrections.push(event.providerStartedReply.backendTurnId);
-    }
+    if ("providerStartedReply" in event && event.providerStartedReply) provedTurns.push(event.providerStartedReply.backendTurnId);
   });
-  await launch(false);
-  // Two completed tasks are enqueued before either parent turn starts. The
-  // separate non-drain results are the only evidence of the second boundary.
+  const root = await launch(false);
   await emit(backgroundAgentNotice(sessionId, first));
   await emit(backgroundAgentNotice(sessionId, second));
-  for (const task of [first, second]) {
-    await emit(assistant(`msg-${task.taskId}`, [{ type: "text", text: task.taskId }], "end_turn"));
-    const result = backgroundAgentResult(sessionId, task, task.taskId);
-    await emit(result);
-    await settled(result.uuid);
+  await emit(assistant("msg-first", [{ type: "text", text: "First review complete." }], "end_turn"));
+  const firstResult = backgroundAgentResult(sessionId, first, "First review complete.");
+  await emit(firstResult);
+  await settled(firstResult.uuid);
+  const frozen = await snapshot();
+  expect(frozen.orderedBackendTurnIds).toHaveLength(2);
+  const firstTurnId = frozen.orderedBackendTurnIds[1]!;
+  const firstTurn = frozen.turnsById[firstTurnId]!;
+  function expectFirstAnswerUnchanged(current: typeof frozen) {
+    expect(current.turnsById[firstTurnId]).toEqual(firstTurn);
+    for (const id of firstTurn.orderedBackendItemIds) expect(current.itemsById[id]).toEqual(frozen.itemsById[id]);
   }
+  expect(firstTurn.status).toBe("completed");
+  expect(provedTurns).toEqual([firstTurnId]);
+
+  await emit(stream(sessionId, { type: "message_start", message: { id: "msg-second" } }));
+  await emit(stream(sessionId, { type: "content_block_start", index: 0, content_block: { type: "text", text: "Second review" } }));
+  await emit(delta(sessionId, " in progress"));
+  const secondTurnId = await vi.waitFor(async () => {
+    const live = await snapshot();
+    expect(live.orderedBackendTurnIds).toHaveLength(3);
+    expect(live.activeBackendTurnId).toBe(live.orderedBackendTurnIds[2]);
+    expect(Object.values(live.itemsById)).toContainEqual(expect.objectContaining({
+      backendTurnId: live.activeBackendTurnId, semanticKind: "assistant_message", status: "streaming",
+      markdown: { text: "Second review in progress" },
+    }));
+    expectFirstAnswerUnchanged(live);
+    return live.activeBackendTurnId!;
+  });
+  expect(provedTurns).toEqual([firstTurnId]);
+  await emit(assistant("msg-second", [{ type: "text", text: "Second review complete." }], "end_turn"));
+  await vi.waitFor(async () => {
+    const live = await snapshot();
+    expect(Object.values(live.itemsById)).toContainEqual(expect.objectContaining({
+      backendTurnId: secondTurnId, semanticKind: "assistant_message", markdown: { text: "Second review complete." },
+    }));
+    expectFirstAnswerUnchanged(live);
+  });
+  const secondResult = backgroundAgentResult(sessionId, second, "Second review complete.");
+  await emit(secondResult);
+  await settled(secondResult.uuid);
+  const final = await snapshot();
+  expect(provedTurns).toEqual([firstTurnId, secondTurnId]);
+  expect(final.orderedBackendTurnIds).toEqual([root, firstTurnId, secondTurnId]);
+  expectFirstAnswerUnchanged(final);
+});
+
+it.each(["local", "persistent"] as const)("carries the exact proof when a late task notice requires a %s Claude history correction", async transport => {
+  const { handle, launch, emit, assistant, settled, sessionId, first } = await claudeReplyFixture(transport, "empty");
+  const initial = await handle.establishProjection({ signal: new AbortController().signal });
+  // A single result can supply a boundary after the parent has already begun
+  // answering. The notice still precedes the definitive terminal receipt.
+  const observed = vi.fn();
+  initial.subscribeFromNext(({ event }) => {
+    if ("providerStartedReply" in event && event.providerStartedReply) observed(event);
+  });
+  const root = await launch(false, [first]);
+  await emit(assistant("msg-late", [{ type: "text", text: "Late notice reply." }], "end_turn"));
+  await emit(backgroundAgentNotice(sessionId, first));
+  const result = backgroundAgentResult(sessionId, first, "Late notice reply.");
+  await emit(result);
+  await settled(result.uuid);
   const history = await handle.history({ limit: 10 });
-  expect(history.orderedBackendTurnIds).toHaveLength(3);
-  expect(corrections).toEqual([history.orderedBackendTurnIds[2]]);
+  expect(history.orderedBackendTurnIds).toHaveLength(2);
+  const reply = history.turnsById[history.orderedBackendTurnIds[1]!]!;
+  expect(reply.orderedBackendItemIds).toHaveLength(1);
+  expect(history.itemsById[reply.orderedBackendItemIds[0]!]).toMatchObject({
+    semanticKind: "assistant_message", status: "completed", markdown: { text: "Late notice reply." },
+  });
+  expect(observed).toHaveBeenCalledExactlyOnceWith({
+    type: "resnapshot_required", reason: "history_changed",
+    providerStartedReply: { backendTurnId: reply.backendTurnId, backendItemIds: reply.orderedBackendItemIds, launchBackendTurnIds: [root] },
+  });
 });
 
 it.each(["before enqueue", "after enqueue"] as const)("invalidates a background Agent on disconnect %s and admits fresh work", async timing => {

@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { prepareCached } from "../prepared-statements.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import type { ConversationInputRuntimeObservation } from "../../conversations/conversation-actor-manager.js";
 import type { ProviderReplyContext, ProviderReplyTurnEvidence } from "../../conversations/provider-started-reply.js";
@@ -93,16 +94,20 @@ function turnInputs(database: Database.Database, scope: RequestScope, threadId: 
   }) as InputProvenance[];
 }
 
+type ProviderInput = Pick<InputProvenance, "agentControlled" | "origin">;
+
+function inputOrigin(row: ProviderInput) {
+  return row.origin ? JSON.parse(row.origin) as {
+    readonly kind: string; readonly allowRecipientVoice?: boolean; readonly sourceFailureIdentity?: string;
+    readonly routedPolicy?: { readonly quiet: boolean };
+  } : undefined;
+}
+
 /** The return value is the routed input's voice setting, or undefined for an ordinary input. */
 function routedInputQuiet(row: InputProvenance): boolean | undefined {
-  if (!row.origin) return;
-  const origin = JSON.parse(row.origin) as {
-    kind: string;
-    allowRecipientVoice?: boolean;
-    routedPolicy?: { quiet: boolean };
-  };
-  if (origin.kind === "thread_notification") return !origin.allowRecipientVoice;
-  if (origin.kind === "automatic_retry") return origin.routedPolicy?.quiet;
+  const origin = inputOrigin(row);
+  if (origin?.kind === "thread_notification") return !origin.allowRecipientVoice;
+  if (origin?.kind === "automatic_retry") return origin.routedPolicy?.quiet;
 }
 
 function classifyInputs(rows: readonly InputProvenance[], root?: string): RoutedTurnPolicy {
@@ -118,21 +123,67 @@ function classifyInputs(rows: readonly InputProvenance[], root?: string): Routed
   return { routed, quiet };
 }
 
+/** A retry's stored failed-completion identity points to all accepted inputs on that failed turn,
+ * including a Steer under its own operation ID and a first send made before binding. */
+function providerInputsAreClean(database: Database.Database, scope: RequestScope, threadId: string, inputs: Iterable<ProviderInput>): boolean {
+  let current = inputs;
+  // A missing link, cycle or exceptionally deep history cannot grant onward routing.
+  for (let depth = 0; depth < 32; depth++) {
+    const failures = new Set<string>();
+    for (const row of current) {
+      const origin = inputOrigin(row);
+      if (row.agentControlled || origin?.kind === "thread_notification") return false;
+      if (origin?.kind === "automatic_retry") {
+        if (origin.routedPolicy || !origin.sourceFailureIdentity) return false;
+        failures.add(origin.sourceFailureIdentity);
+      }
+    }
+    if (!failures.size) return true;
+    const parents = prepareCached(database, `
+      SELECT o.last_completion_identity AS failureIdentity,
+        (q.initiating_agent_thread_id IS NOT NULL OR c.initiating_agent_thread_id IS NOT NULL) AS agentControlled,
+        coalesce(q.input_origin_json, c.notification_origin_json) AS origin,
+        (q.id IS NOT NULL OR c.attempt_id IS NOT NULL OR json_extract(steer.result_json, '$.source') = 'draft') AS identified
+      FROM submission_completion_observations o
+      LEFT JOIN mutation_receipts steer ON steer.tenant_id = o.tenant_id AND steer.principal_id = o.owner_principal_id
+        AND steer.thread_id = o.application_thread_id AND steer.mutation_id = o.operation_id
+        AND steer.operation_kind = 'conversation_steer' AND steer.result_code = 'accepted'
+      LEFT JOIN queued_inputs q ON q.tenant_id = o.tenant_id AND q.owner_principal_id = o.owner_principal_id
+        AND q.application_thread_id = o.application_thread_id AND
+        (q.mutation_id = o.operation_id OR q.id = json_extract(steer.result_json, '$.queuedInputId'))
+      LEFT JOIN conversation_creation_attempts c ON c.tenant_id = o.tenant_id AND c.owner_principal_id = o.owner_principal_id
+        AND c.application_thread_id = o.application_thread_id AND c.phase = 'bound' AND c.force_reset_at IS NULL
+        AND (c.mutation_id = o.operation_id OR c.reconciliation_token = o.operation_id OR c.retry_reconciliation_token = o.operation_id)
+      WHERE o.tenant_id = ? AND o.owner_principal_id = ? AND o.application_thread_id = ? AND o.completion_outcome = 'failed'
+        AND o.last_completion_identity IN (SELECT value FROM json_each(?))
+    `).all(scope.tenantId, scope.principalId, threadId, JSON.stringify([...failures])) as
+      (ProviderInput & { failureIdentity: string; identified: number | null })[];
+    for (const parent of parents) {
+      if (!parent.identified) return false;
+      failures.delete(parent.failureIdentity);
+    }
+    if (failures.size) return false;
+    current = parents;
+  }
+  return false;
+}
+
 /** A missing launch can only inherit a clean history from the exact, Sedes-created session. */
 function hasCleanCreationHistory(database: Database.Database, scope: RequestScope, threadId: string): boolean {
   const provenance = new ConversationCreationProvenanceRepository(database);
   if (!provenance.matchesBinding(scope, threadId) || provenance.get(scope, threadId)?.creationKind !== "first_input")
     return false;
   const args = [scope.tenantId, scope.principalId, threadId] as const;
-  const possibleOrigin = database.prepare(`
-    SELECT 1 FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
-      AND (initiating_agent_thread_id IS NOT NULL OR json_extract(input_origin_json, '$.kind') = 'thread_notification'
-        OR json_type(input_origin_json, '$.routedPolicy') = 'object')
+  const possible = prepareCached(database, `
+    SELECT input_origin_json AS origin, initiating_agent_thread_id IS NOT NULL AS agentControlled
+    FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+      AND (initiating_agent_thread_id IS NOT NULL OR json_extract(input_origin_json, '$.kind') IN ('thread_notification', 'automatic_retry'))
     UNION ALL
-    SELECT 1 FROM conversation_creation_attempts WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+    SELECT notification_origin_json, initiating_agent_thread_id IS NOT NULL
+    FROM conversation_creation_attempts WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
       AND (initiating_agent_thread_id IS NOT NULL OR notification_origin_json IS NOT NULL)
-    LIMIT 1`).get(...args, ...args);
-  return !possibleOrigin;
+  `).iterate(...args, ...args) as Iterable<ProviderInput>;
+  return providerInputsAreClean(database, scope, threadId, possible);
 }
 
 /** Capture before the actor mailbox or recipient admission can let later input cross its dispatch boundary. */
@@ -141,7 +192,9 @@ export function captureProviderReplyInputPolicy(database: Database.Database, sco
     ids: [], correlations: [], includeUnsettled: true, providerReply: true,
   });
   return {
-    possibleRoutedOperations: possible.filter(row => row.agentControlled || routedInputQuiet(row) !== undefined).map(row => row.mutationId),
+    // Keep potentially contributing retries even if their failed source is linked only after capture.
+    possibleRoutedOperations: possible.filter(row => row.agentControlled ||
+      ["thread_notification", "automatic_retry"].includes(inputOrigin(row)?.kind ?? "")).map(row => row.mutationId),
     cleanCreationHistory: hasCleanCreationHistory(database, scope, threadId),
   };
 }
@@ -168,7 +221,7 @@ export function providerReplyCanRoute(database: Database.Database, scope: Reques
       providerReply: true,
       possibleRoutedOperations: inputPolicy.possibleRoutedOperations,
     });
-    if (rows.some(row => row.agentControlled) || classifyInputs(rows, turn.firstInputOperationId).routed) return false;
+    if (!providerInputsAreClean(database, scope, threadId, rows)) return false;
   }
   return true;
 }

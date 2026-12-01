@@ -5648,8 +5648,9 @@ describe("Claude native run state without prompt echoes", () => {
     const second = { taskId: "child-b", runId: "run-b", toolUseId: "launch-b" };
     const scope = { tenantId: BINDING.tenantId, principalId: BINDING.ownerPrincipalId };
 
+    type NativeToolUse = { type: "tool_use"; name: string; id: string; input: Record<string, unknown> };
     function emitLaunch(push: (message: SDKMessage) => void, run: BackgroundAgentRun, stamps: readonly string[],
-      tool: ReturnType<typeof backgroundAgentTool>, registration: SDKMessage | undefined) {
+      tool: NativeToolUse, registration: SDKMessage | undefined) {
       const frame = nativeFrames.text(`msg-launch-${run.runId}`, "", stamps);
       if (frame.type !== "assistant") throw new Error("Expected assistant fixture");
       push({ ...frame, message: { ...frame.message, stop_reason: "tool_use", content: [tool] } } as SDKMessage);
@@ -5660,7 +5661,7 @@ describe("Claude native run state without prompt echoes", () => {
 
     async function launch(runs: readonly BackgroundAgentRun[], options: {
       register?: (run: BackgroundAgentRun) => SDKMessage | undefined;
-      tool?: (run: BackgroundAgentRun) => ReturnType<typeof backgroundAgentTool>;
+      tool?: (run: BackgroundAgentRun) => NativeToolUse;
     } = {}) {
       const provider = fixture();
       const { handle, settings } = createHandle(provider);
@@ -5741,7 +5742,64 @@ describe("Claude native run state without prompt echoes", () => {
       await handle.close();
     });
 
-    it("accepts only the newest registered run when a resumed Agent reuses its task ID", async () => {
+    it.each(["identified", "unknown"])("avoids a new continuation boundary after the remaining notice or an unknown batch drains (run %s)", async identity => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first, second]);
+      push(backgroundAgentNotice(SESSION_ID, first));
+      push(backgroundAgentNotice(SESSION_ID, second));
+      const resultA = backgroundAgentResult(SESSION_ID, first, "Review finished.");
+      push(nativeFrames.text("msg-first-review", resultA.result));
+      push(resultA);
+      await vi.waitFor(() => expect(receipt(resultA.uuid)).toBeDefined());
+      const turnA = receipt(resultA.uuid)!.backendTurnId;
+      expect(proofs()).toMatchObject([{ backendTurnId: turnA }]);
+
+      const drain = backgroundAgentResult(SESSION_ID, second, "");
+      push({ ...drain, num_turns: 0, stop_reason: null, origin: identity === "identified" ? drain.origin : { kind: "task-notification" } });
+      push(nativeFrames.text("msg-continuation", "Continuing the existing answer."));
+      await vi.waitFor(async () => {
+        const snapshot = await projectionSnapshot(handle);
+        expect(Object.values(snapshot.itemsById)).toContainEqual(expect.objectContaining({
+          semanticKind: "assistant_message", markdown: expect.objectContaining({ text: "Continuing the existing answer." }),
+        }));
+        expect(snapshot.orderedBackendTurnIds).toEqual([launchTurnId, turnA]);
+      });
+      expect(proofs()).toHaveLength(1);
+      await handle.close();
+    });
+
+    it("qualifies a definition-backgrounded Agent only after Claude registers it in the background", async () => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first], {
+        tool: run => ({ ...backgroundAgentTool(run), input: { subagent_type: "background-reviewer", prompt: "Review." } }),
+      });
+      push(backgroundAgentNotice(SESSION_ID, first));
+      const result = backgroundAgentResult(SESSION_ID, first, "Review complete.");
+      push(nativeFrames.text("msg-definition-wake", result.result));
+      push(result);
+      await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+      expect(proofs()).toMatchObject([{ backendTurnId: receipt(result.uuid)!.backendTurnId, launchBackendTurnIds: [launchTurnId] }]);
+      await handle.close();
+    });
+
+    it.each(["running", "resumed"])("keeps an Agent receiving SendMessage while %s ineligible", async state => {
+      const send = { ...second, taskId: first.taskId };
+      const { handle, push, receipt, proofs } = await launch([first, send], {
+        tool: run => run === first ? backgroundAgentTool(run) : {
+          type: "tool_use", id: run.toolUseId, name: "SendMessage",
+          input: { to: first.taskId, message: "Check a further section.", recipient_kind: "agent", recipient: first.taskId },
+        },
+        register: run => run === first || state === "resumed" ? backgroundAgentStarted(SESSION_ID, run) : undefined,
+      });
+      const run = state === "resumed" ? send : first;
+      push(backgroundAgentNotice(SESSION_ID, run));
+      const result = backgroundAgentResult(SESSION_ID, run, "Review complete.");
+      push(nativeFrames.text("msg-after-send", result.result));
+      push(result);
+      await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+      expect(proofs()).toEqual([]);
+      await handle.close();
+    });
+
+    it("accepts only the newest registered Agent launch when Claude reuses its task ID", async () => {
       const resumed = { ...second, taskId: first.taskId };
       const { handle, push, receipt, proofs, launchTurnId } = await launch([first, resumed]);
       // A late registration from the old run arrives after the resumed registration.

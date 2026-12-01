@@ -217,7 +217,7 @@ it.each(["overlapping", "queued together"] as const)("correlates two %s backgrou
       if (ordinal <= 2) {
         stream(response, `launch-${ordinal}`, { name: "Agent", input: {
           subagent_type: `worker${ordinal - 1}`, description: `Launch worker ${ordinal}`,
-          prompt: "Complete the fixture task.", run_in_background: true,
+          prompt: "Complete the fixture task.", ...(ordinal === 1 ? { run_in_background: true } : {}),
         } });
         return;
       }
@@ -249,13 +249,17 @@ it.each(["overlapping", "queued together"] as const)("correlates two %s backgrou
     settingSources: [], strictMcpConfig: true, mcpServers: {}, plugins: [], tools: ["Agent"],
     agents: {
       worker0: { description: "Fixture worker zero", prompt: "SEDES_WORKER_0. Report completion.", tools: [], model: "inherit" },
-      worker1: { description: "Fixture worker one", prompt: "SEDES_WORKER_1. Report completion.", tools: [], model: "inherit" },
+      // Worker1 omits run_in_background in both scenarios. Exercise both the
+      // explicit background definition and this CLI's implicit default.
+      worker1: { description: "Fixture worker one", prompt: "SEDES_WORKER_1. Report completion.", tools: [], model: "inherit",
+        ...(scenario === "overlapping" ? { background: true } : {}) },
     },
     canUseTool: async (name, args) => name === "Agent" && ["worker0", "worker1"].includes(String(args.subagent_type)) &&
-      args.run_in_background === true && args.prompt === "Complete the fixture task."
+      (args.subagent_type === "worker0" ? args.run_in_background === true : args.run_in_background === undefined) && args.prompt === "Complete the fixture task."
       ? {behavior: "allow", updatedInput: args} : {behavior: "deny", message: "Unknown fixture tool."},
     abortController, maxTurns: 6, persistSession: false,
   }});
+  const launches = new Map<string, string>();
   const starts = new Map<string, {taskId: string; toolId: string}>();
   const notices: string[] = [];
   const receipts: Array<{runId: string; drain: boolean}> = [];
@@ -263,8 +267,18 @@ it.each(["overlapping", "queued together"] as const)("correlates two %s backgrou
   let visibleParentText = false;
   try {
     for await (const frame of session) {
+      if (frame.type === "assistant" && frame.parent_tool_use_id === null) {
+        for (const block of frame.message.content) {
+          if (block.type !== "tool_use" || block.name !== "Agent") continue;
+          if (block.id === "toolu_launch-1") expect(block.input).toMatchObject({ run_in_background: true });
+          else expect(block.input).not.toHaveProperty("run_in_background");
+          launches.set(block.id, frame.session_id);
+        }
+      }
       if (frame.type === "system" && frame.subtype === "task_started" && frame.task_type === "local_agent") {
         expect(frame.is_backgrounded).toBe(true);
+        expect(frame.spawn_depth).toBe(1);
+        expect(launches.get(frame.tool_use_id!)).toBe(frame.session_id);
         expect(frame.run_id).toBeTruthy();
         expect(frame.tool_use_id).toMatch(/^toolu_launch-[12]$/);
         starts.set(frame.run_id!, {taskId: frame.task_id, toolId: frame.tool_use_id!});
@@ -272,6 +286,7 @@ it.each(["overlapping", "queued together"] as const)("correlates two %s backgrou
       if (frame.type === "system" && frame.subtype === "task_notification") {
         const runId = frame.run_id!;
         expect(starts.get(runId)).toEqual({taskId: frame.task_id, toolId: frame.tool_use_id});
+        expect(launches.get(frame.tool_use_id!)).toBe(frame.session_id);
         expect(frame.status).toBe("completed");
         notices.push(runId);
         chronology.push(`queued:${runId}`);
@@ -289,6 +304,7 @@ it.each(["overlapping", "queued together"] as const)("correlates two %s backgrou
       }
       const runId = frame.origin.runId!;
       expect(starts.has(runId)).toBe(true);
+      expect(launches.get(starts.get(runId)!.toolId)).toBe(frame.session_id);
       const drain = frame.subtype === "success" && frame.num_turns === 0 && frame.result === "";
       if (!drain) {
         expect(visibleParentText).toBe(true);

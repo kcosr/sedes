@@ -177,7 +177,7 @@ it("checks the source digest, reply and current policy before committing recipie
   }
 }, 20_000);
 
-it("queues the next recipient input while an accepted Submit still projects idle, preserving Stop and uncertainty fences", async () => {
+it.each(["idle", "failed"] as const)("queues behind an accepted Submit while the recipient still projects %s, preserving Stop and uncertainty fences", async priorState => {
   const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
   const sendNativeEvent = h.driver.emit.bind(h.driver);
   const held: Parameters<typeof sendNativeEvent>[] = [];
@@ -186,15 +186,25 @@ it("queues the next recipient input while an accepted Submit still projects idle
     hold = false;
     for (const args of held.splice(0)) sendNativeEvent(...args);
   };
+  let failInitialTurn = priorState === "failed";
   vi.spyOn(h.driver, "emit").mockImplementation((...args) => {
-    if (hold) held.push(args);
+    const [record, event] = args;
+    if (failInitialTurn && event.type === "turn_completed") {
+      const turn = { ...event.turn, status: "failed" as const };
+      record.snapshot.turnsById[turn.backendTurnId] = turn;
+      sendNativeEvent(record, { ...event, turn });
+    } else if (failInitialTurn && event.type === "run_state_changed" && event.state === "idle") {
+      record.snapshot.runState = "failed";
+      failInitialTurn = false;
+      sendNativeEvent(record, { ...event, state: "failed" });
+    } else if (hold) held.push(args);
     else sendNativeEvent(...args);
   });
   try {
     const recipient = await draft(h, "Recipient");
     await h.mutations.admitInput(h.scope, recipient, { mutationId: randomUUID(), text: "Start the recipient",
       runningPolicy: { mode: "queue" }, origin: { clientId: randomUUID() } });
-    await vi.waitFor(() => expect(h.actors.observeInputRuntime(h.scope, recipient)?.settled).toBe(true));
+    await vi.waitFor(() => expect(h.actors.observeInputRuntime(h.scope, recipient)).toMatchObject({ settled: true, runState: priorState }));
     await Promise.all(h.completionFollowUps.splice(0));
     const admit = (mutationId: string) => h.mutations.admitRecipientInput(h.scope, recipient, {
       replay: () => undefined,
@@ -210,7 +220,7 @@ it("queues the next recipient input while an accepted Submit still projects idle
     const first = await admit(randomUUID());
     expect(first.resolvedDeliveryMode).toBe("submit");
     await vi.waitFor(() => expect(h.queueRepository.get(h.scope, recipient, first.id).state).toBe("accepted"));
-    expect(h.actors.observeInputRuntime(h.scope, recipient)).toMatchObject({ authoritative: true, settled: false, runState: "idle" });
+    expect(h.actors.observeInputRuntime(h.scope, recipient)).toMatchObject({ authoritative: true, settled: false, runState: priorState });
 
     const operations = h.mutations.input.operations;
     const stop = randomUUID();

@@ -32,6 +32,9 @@ export const OUTBOUND_CLAUDE_PERMISSION_PROMPT = "[outbound-permission]";
 export const BACKGROUND_LAUNCH = "Launch the two fixture subagents.";
 export const BACKGROUND_STATUS = "Report while the two fixture subagents run.";
 export const BACKGROUND_RELEASE = "complete-fixture-subagents";
+export const BACKGROUND_QUEUE_BOTH = "queue-both-fixture-notices";
+export const BACKGROUND_START_SECOND = "start-second-parent-answer";
+export const BACKGROUND_FINISH_SECOND = "finish-second-parent-answer";
 export const BACKGROUND_REPLIES = ["Both subagents launched.", "Both subagents are running.", "First subagent finished.", "Second subagent finished."] as const;
 export const OUTBOUND_CLAUDE_AUTH_STATUS = {
   loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "Claude Max",
@@ -215,10 +218,16 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
         currentTurn = undefined;
         if (text === BACKGROUND_STATUS) {
           // The test releases both jobs only after the two submitted replies reach the recipient.
-          while (!closed && !existsSync(path.join(cwd, BACKGROUND_RELEASE))) await delay(10);
-          if (closed) return;
+          const waitForGate = async (gate: string) => {
+            while (!closed && !existsSync(path.join(cwd, gate))) await delay(10);
+            return !closed;
+          };
+          if (!await waitForGate(BACKGROUND_RELEASE)) return;
+          const queuedTogether = existsSync(path.join(cwd, BACKGROUND_QUEUE_BOTH));
           emit(backgroundAgentNotice(sessionId, children[0]!));
+          if (queuedTogether) emit(backgroundAgentNotice(sessionId, children[1]!));
           for (const [index, child] of children.entries()) {
+            if (queuedTogether && index === 1 && !await waitForGate(BACKGROUND_START_SECOND)) return;
             const reply = BACKGROUND_REPLIES[index + 2]!;
             const origin = { kind: "task-notification" as const, runId: child.runId };
             // Claude persists the consumed input; it only streams the notice at enqueue.
@@ -227,7 +236,8 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
               message: { role: "user", content: `<task-notification><task-id>${child.taskId}</task-id><tool-use-id>${child.toolUseId}</tool-use-id><status>completed</status></task-notification>` } };
             this.#sessions.get(sessionId)!.messages.push(consumed);
             emit(assistant(sessionId, [{ type: "text", text: reply, citations: null }], "end_turn"));
-            if (index === 0) emit(backgroundAgentNotice(sessionId, children[1]!)); // B enqueues during A's turn.
+            if (!queuedTogether && index === 0) emit(backgroundAgentNotice(sessionId, children[1]!));
+            if (queuedTogether && index === 1 && !await waitForGate(BACKGROUND_FINISH_SECOND)) return;
             emit(backgroundAgentResult(sessionId, child, reply));
           }
         }

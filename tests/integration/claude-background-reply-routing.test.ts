@@ -3,16 +3,23 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { TurnSummaryService } from "../../src/server/domain/turn-summary-service.js";
 import { notificationSourceId, turnNotificationKey } from "../../src/server/domain/notification-identity.js";
 import { notificationSettingsSchema } from "../../src/shared/protocol/notification.js";
-import { BACKGROUND_LAUNCH, BACKGROUND_RELEASE, BACKGROUND_REPLIES, BACKGROUND_STATUS } from "../support/outbound-claude-sdk-fixture.js";
+import {
+  BACKGROUND_FINISH_SECOND, BACKGROUND_LAUNCH, BACKGROUND_QUEUE_BOTH, BACKGROUND_RELEASE,
+  BACKGROUND_REPLIES, BACKGROUND_START_SECOND, BACKGROUND_STATUS,
+} from "../support/outbound-claude-sdk-fixture.js";
 import { cleanups, OutboundFixture, runOutboundCleanups } from "../support/outbound-production-fixture.js";
 
 afterEach(runOutboundCleanups, 60_000);
 
-it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
-  "delivers two submitted replies and two consecutive background replies to a summarizer with every client closed",
-  async () => {
+it.skipIf(process.platform !== "linux" && process.platform !== "darwin").each([
+  "second notice during the first reply",
+  "both notices before the first reply",
+] as const)(
+  "delivers and summarizes two submitted and two background replies with every client closed (%s)",
+  async order => {
     const fixture = await OutboundFixture.create("offline");
     cleanups.push(() => fixture.close());
     await fixture.startBusyHost("outbound", true);
@@ -61,7 +68,41 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       WHERE application_thread_id=? AND completion_outcome='completed'`).get(recipient)).toEqual({ count: 2 }), { timeout: 20_000 });
     // No source, recipient, or voice SSE subscriptions exist during these wakes.
     expect(fixture.threadStreams.size).toBe(0);
-    await writeFile(path.join(fixture.workspace, BACKGROUND_RELEASE), "");
+    const release = (gate: string) => writeFile(path.join(fixture.workspace, gate), "");
+    if (order === "both notices before the first reply") {
+      await release(BACKGROUND_QUEUE_BOTH);
+      // Hold the real routing read for A. B's assistant output must already be in
+      // the source projection when A is admitted, and B's result must still be pending.
+      let resumeRead!: () => void;
+      const pending = new Promise<void>(resolve => { resumeRead = resolve; });
+      const readSource = TurnSummaryService.prototype.readSource;
+      const read = vi.spyOn(TurnSummaryService.prototype, "readSource").mockImplementationOnce(async function(
+        this: TurnSummaryService, ...args: Parameters<typeof readSource>
+      ) {
+        await pending;
+        return readSource.call(this, ...args);
+      });
+      try {
+        await release(BACKGROUND_RELEASE);
+        await vi.waitFor(() => expect(read.mock.calls[0]?.[1]).toBe(source), { timeout: 20_000 });
+        await release(BACKGROUND_START_SECOND);
+        await vi.waitFor(async () => {
+          const snapshot = await fixture.thread(source);
+          expect(Object.values(snapshot.itemsById).some(item =>
+            item.kind === "assistant_message" && item.markdown.text === BACKGROUND_REPLIES[3])).toBe(true);
+        }, { timeout: 20_000 });
+        resumeRead();
+        // The first reply's source and summary are valid while the second is still streaming.
+        await vi.waitFor(() => expect(summaries().map(row => row.summary)).toContain(`Summary of: ${BACKGROUND_REPLIES[2]}`),
+          { timeout: 20_000 });
+        await release(BACKGROUND_FINISH_SECOND);
+      } finally {
+        resumeRead();
+        read.mockRestore();
+      }
+    } else {
+      await release(BACKGROUND_RELEASE);
+    }
     await vi.waitFor(() => expect(summaries()).toHaveLength(4), { timeout: 20_000 });
 
     const rows = summaries();
