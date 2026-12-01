@@ -18,6 +18,7 @@ import { ConversationOperationRepository } from "../../src/server/db/repositorie
 import { defaultNotificationDelivery, voiceNotificationSchema } from "../../src/shared/protocol/notification.js";
 import { NotificationLifecycleObserver } from "../../src/server/domain/notification-lifecycle-observer.js";
 import { NotificationService } from "../../src/server/domain/notification-service.js";
+import { captureProviderReplyInputPolicy, notificationTurnPolicy, providerReplyCanRoute } from "../../src/server/db/repositories/notification-turn-policy.js";
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { QueuedInputRepository, type QueuedInputRecord } from "../../src/server/db/repositories/queued-input-repository.js";
@@ -287,6 +288,58 @@ describe("automatic retry runtime admission", () => {
       expect(envelope.playbackOverride).toEqual(playbackOverride);
       expect(envelope.payload.turn?.id).toBe(turnId);
     } finally { await notifications.close(); }
+  });
+
+  it.each([
+    { source: "agent_control", firstSend: false },
+    { source: "agent_control", firstSend: true },
+    { source: "user", firstSend: false },
+    { source: "user", firstSend: true },
+  ] as const)("checks $source ancestry through two accepted retries (firstSend=$firstSend) only for provider replies", async options => {
+    const f = fixture(options);
+    const source = { applicationTurnId: "wake", resolved: true, settled: true, backendCorrelations: [], inputOperationIds: [] };
+    let failed = f.completion;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      f.service.onCompletion(f.scope, f.threadId, failed);
+      await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+      const retry = f.queue.list(f.scope, f.threadId).at(-1)!;
+      expect(retry).toMatchObject({ state: "pending", sourceFailureIdentity: failed.completionIdentity,
+        inputOrigin: { kind: "automatic_retry" } });
+      f.acceptQueued(f.threadId, retry);
+      if (attempt === 0) {
+        failed = f.failAccepted(f.threadId, retry.mutationId);
+      } else {
+        f.completions.observeCompletion(f.scope, f.threadId, retry.mutationId, {
+          completionIdentity: randomUUID(), observedAt: Date.now(), createAttention: true,
+          finalized: { applicationTurnId: randomUUID(), outcome: "completed", result: { text: "Background work launched" }, classifiedResult: null },
+        });
+      }
+      const launch = { ...source, applicationTurnId: f.completions.get(f.scope, f.threadId, retry.mutationId).applicationTurnId!,
+        inputOperationIds: [retry.mutationId], firstInputOperationId: retry.mutationId };
+      expect(notificationTurnPolicy(f.database, f.scope, f.threadId, launch.applicationTurnId)).toEqual({ routed: false, quiet: false });
+      expect(providerReplyCanRoute(f.database, f.scope, f.threadId, { source, launches: [launch],
+        inputPolicy: captureProviderReplyInputPolicy(f.database, f.scope, f.threadId) })).toBe(options.source === "user");
+      f.service.onModelFeedback(f.scope, f.threadId, randomUUID(), false);
+    }
+  });
+
+  it("withholds provider routing when a historical retry's failure belongs to another thread", async () => {
+    const f = fixture({ firstSend: true });
+    f.service.onCompletion(f.scope, f.threadId, f.completion);
+    await vi.advanceTimersByTimeAsync(MODEL_FAILURE_RETRY_DELAY_MS);
+    const retry = f.queue.list(f.scope, f.threadId).at(-1)!;
+    f.acceptQueued(f.threadId, retry);
+    f.failAccepted(f.threadId, retry.mutationId);
+    expect(captureProviderReplyInputPolicy(f.database, f.scope, f.threadId).cleanCreationHistory).toBe(true);
+    const other = f.seedFailed();
+    f.database.prepare(`UPDATE queued_inputs SET input_origin_json = json_set(input_origin_json, '$.sourceFailureIdentity', ?)
+      WHERE mutation_id = ?`).run(other.completion.completionIdentity, retry.mutationId);
+    expect(captureProviderReplyInputPolicy(f.database, f.scope, f.threadId).cleanCreationHistory).toBe(false);
+    const launch = { applicationTurnId: f.completions.get(f.scope, f.threadId, retry.mutationId).applicationTurnId!,
+      resolved: true, settled: true, backendCorrelations: [], inputOperationIds: [retry.mutationId], firstInputOperationId: retry.mutationId };
+    expect(providerReplyCanRoute(f.database, f.scope, f.threadId, { launches: [launch],
+      source: { ...launch, applicationTurnId: "wake", inputOperationIds: [], firstInputOperationId: undefined },
+      inputPolicy: captureProviderReplyInputPolicy(f.database, f.scope, f.threadId) })).toBe(false);
   });
 
   it.each(["submitted", "autonomous"] as const)("resumes a native goal after a failed %s turn without sending a follow-up", async source => {

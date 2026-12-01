@@ -740,7 +740,12 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
               throw transientAdmission("The recipient runtime authority changed.");
             }
             const { runState, settled, activeTurnId } = observed;
-            if (!settled && !queueableRunState(runState)) {
+            // A previous recipient Submit may already be dispatching while the authoritative
+            // timeline still shows the previous settled state. Queue behind that exact admission.
+            const startingSubmit = runtime.actor.startingRecipientSubmitId;
+            if (!settled && !queueableRunState(runState) &&
+                !((runState === "idle" || runState === "failed") && startingSubmit &&
+                  this.#canQueueBehindRecipientSubmit(scope, threadId, startingSubmit))) {
               throw new DomainError("invalid_transition", "The recipient cannot accept queued input in its current state.");
             }
             // The hub publishes availability asynchronously. During a turn transition
@@ -3108,6 +3113,19 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       await this.#publishThreadSnapshot(scope, applicationThreadId);
       await this.#changed(scope, applicationThreadId);
     });
+  }
+
+  #canQueueBehindRecipientSubmit(scope: RequestScope, threadId: string, operationId: string): boolean {
+    const row = this.input.operations.database.prepare(`
+      SELECT 1 WHERE (
+        EXISTS (SELECT 1 FROM queued_inputs WHERE tenant_id = @tenantId AND owner_principal_id = @principalId
+          AND application_thread_id = @threadId AND mutation_id = @operationId AND state = 'dispatching' AND delivery_mode = 'submit')
+        OR EXISTS (SELECT 1 FROM submission_completion_observations WHERE tenant_id = @tenantId AND owner_principal_id = @principalId
+          AND application_thread_id = @threadId AND operation_id = @operationId AND completion_observed_at IS NULL))
+        AND NOT EXISTS (SELECT 1 FROM mutation_receipts WHERE tenant_id = @tenantId AND principal_id = @principalId
+          AND thread_id = @threadId AND operation_kind = 'conversation_interrupt' AND result_code IN ('prepared', 'uncertain'))
+    `).get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId, operationId });
+    return row !== undefined;
   }
 
   #hasActiveQueuedInput(

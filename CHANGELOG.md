@@ -562,6 +562,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- **Turn completed → Send to thread** now forwards each separate reply Claude writes after a background subagent finishes, including when every client is closed. The recipient can summarize that reply in the source thread. See [notification settings](docs/user/settings.md#notifications).
+  ([#205](https://github.com/kcosr/sedes/pull/205))
+
 - Keep reopened threads at the latest reply as history catches up, summaries
   load, or diagrams and other reply content finish rendering. Scrolling away
   keeps your reading position.

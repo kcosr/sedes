@@ -111,8 +111,10 @@ export class OutboundFixture {
       return new OutboundFixture(directory, hostHome, workspace, configurationPath, path.join(directory, "main"), connectorPath, artifact);
     } catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
   }
-  async startBusyHost(carrier: "outbound" | "ssh") {
-    const operations = { kind: "sidecar" as const, enabledCapabilities: ["interactive_terminal" as const] };
+  async startBusyHost(carrier: "outbound" | "ssh", agentTools = false) {
+    const operations = { kind: "sidecar" as const, enabledCapabilities: [
+      "interactive_terminal" as const, ...(agentTools ? ["agent_tools_cli" as const] : []),
+    ] };
     if (carrier === "ssh") {
       const binDirectory = path.join(this.directory, "bin");
       await mkdir(binDirectory);
@@ -154,11 +156,21 @@ export class OutboundFixture {
     await this.waitFor(async () => (await this.snapshot()).environments.some(environment => environment.id === this.environmentId && environment.available));
   }
 
-  async submit(workspaceId: string, targetId: string, text: string, live?: "luna" | "haiku") {
-    const created = await this.json("/api/threads", "POST", { workspaceId, title: text, executionWorkspace: { kind: "direct" },
-      configuration: { kind: "custom", targetId } }) as { threadId: string };
-    const route = `/api/threads/${created.threadId}`;
-    let snapshot = await this.thread(created.threadId);
+  async createThread(workspaceId: string, targetId: string, title: string, live?: "luna" | "haiku") {
+    let threadId: string | undefined;
+    await this.waitFor(async () => {
+      const response = await this.request("/api/threads", "POST", { workspaceId, title,
+        executionWorkspace: { kind: "direct" }, configuration: { kind: "custom", targetId } });
+      const body = await response.json() as { threadId?: string; error?: { code: string; retryable: boolean } };
+      // A probe can temporarily withdraw a target while the previous draft's settings settle.
+      if (response.status === 503 && body.error?.code === "runtime_unavailable" && body.error.retryable) return false;
+      expect(response.ok, JSON.stringify(body)).toBe(true);
+      threadId = body.threadId;
+      return true;
+    });
+    if (!threadId) throw new Error("outbound_fixture_thread_missing");
+    const route = `/api/threads/${threadId}`;
+    let snapshot = await this.thread(threadId);
     for (const settingId of ["model", "thinking_level"] as const) {
       const options = snapshot.capabilities.settings.find(setting => setting.id === settingId)?.options.filter(option => option.available) ?? [];
       const option = options.find(option => !live || (settingId === "model"
@@ -170,16 +182,22 @@ export class OutboundFixture {
       }
       await this.json(`${route}/operations`, "POST", { kind: "perform", mutationId: randomUUID(), expectedThreadRevision: snapshot.thread.threadRevision,
         expectedSettingsRevision: snapshot.settings.revision, operation: { action: "set_setting", settingId, value: option.value } });
-      snapshot = await this.thread(created.threadId);
+      snapshot = await this.thread(threadId);
     }
+    return threadId;
+  }
+  async submit(workspaceId: string, targetId: string, text: string, live?: "luna" | "haiku") {
+    const threadId = await this.createThread(workspaceId, targetId, text, live);
+    const route = `/api/threads/${threadId}`;
+    let snapshot = await this.thread(threadId);
     await this.json(`${route}/draft`, "PUT", { text, contextExcerpts: [], attachmentIds: [], taskReferenceIds: [], expectedRevision: snapshot.draft.revision });
-    snapshot = await this.thread(created.threadId);
-    await this.openThreadEvents(created.threadId);
+    snapshot = await this.thread(threadId);
+    await this.openThreadEvents(threadId);
     const delivery = await this.json(`${route}/operations`, "POST", { kind: "deliver", mode: "submit", mutationId: randomUUID(),
       expectedThreadRevision: snapshot.thread.threadRevision, expectedDraftRevision: snapshot.draft.revision });
     expect(delivery, `Delivery: ${JSON.stringify(delivery)}; fixture: ${JSON.stringify(this.codex?.requests.map(request => request.method))} ${this.codex?.errors.map(String).join(",")}`).toMatchObject({ status: "delivery_accepted" });
-    await this.openThreadEvents(created.threadId);
-    return created.threadId;
+    await this.openThreadEvents(threadId);
+    return threadId;
   }
   async startMain() {
     this.application = await startProductionApplication({ ...process.env, APP_STATE_DIR: this.stateDirectory,

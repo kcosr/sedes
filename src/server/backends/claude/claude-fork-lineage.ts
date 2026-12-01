@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import { isRecord } from "../../../shared/json-guards.js";
 import type { ClaudeTaskLifecycleReceipt } from "./claude-thread-repository.js";
 
 /**
@@ -20,12 +21,21 @@ export function claudeTranscriptContentFingerprint(
     .digest("base64url");
 }
 
+// The task run identifies a live producer, outside the copied fork content.
+// Keep that volatile metadata out of both fork fingerprints and orphan shape checks.
+function forkOrigin(message: SessionMessage): unknown {
+  const origin = "origin" in message ? message.origin : undefined;
+  if (!isRecord(origin) || origin.kind !== "task-notification" || typeof origin.runId !== "string") return origin;
+  const { runId: _runId, ...provenance } = origin;
+  return provenance;
+}
+
 function contentIdentity(message: SessionMessage) {
   return {
     type: message.type,
     parentToolUseId: message.parent_tool_use_id,
     parentAgentId: message.parent_agent_id,
-    origin: "origin" in message ? message.origin : undefined,
+    origin: forkOrigin(message),
     message: message.message,
   };
 }
@@ -45,7 +55,7 @@ export function parseClaudeTaskNotification(
   message: SessionMessage,
 ): ClaudeTaskNotification | undefined {
   if (message.type !== "user") return undefined;
-  const origin = (message as { readonly origin?: unknown }).origin;
+  const origin = forkOrigin(message);
   if (
     typeof origin !== "object" ||
     origin === null ||

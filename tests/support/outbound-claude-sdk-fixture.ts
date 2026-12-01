@@ -8,8 +8,12 @@ import type {
   SDKUserMessage,
   SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { backgroundAgentNotice, backgroundAgentResult, backgroundAgentStarted, backgroundAgentTool } from "../helpers/claude-background-reply-frames.js";
+import { execFile } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { ClaudeInputQueue } from "../../src/server/backends/claude/claude-input-queue.js";
 import {
@@ -25,6 +29,15 @@ export { FakeOutboundClaudeSdkFacade as OfficialClaudeSdkFacade };
 
 export const OUTBOUND_CLAUDE_FIXTURE_LOG = ".outbound-claude-events.jsonl";
 export const OUTBOUND_CLAUDE_PERMISSION_PROMPT = "[outbound-permission]";
+export const BACKGROUND_LAUNCH = "Launch the two fixture subagents.";
+export const BACKGROUND_STATUS = "Report while the two fixture subagents run.";
+export const BACKGROUND_RELEASE = "complete-fixture-subagents";
+export const BACKGROUND_QUEUE_BOTH = "queue-both-fixture-notices";
+export const BACKGROUND_STEER_FIRST = "steer-first-parent-answer";
+export const BACKGROUND_STEER = "Keep the first review brief.";
+export const BACKGROUND_START_SECOND = "start-second-parent-answer";
+export const BACKGROUND_FINISH_SECOND = "finish-second-parent-answer";
+export const BACKGROUND_REPLIES = ["Both subagents launched.", "Both subagents are running.", "First subagent finished.", "Second subagent finished."] as const;
 export const OUTBOUND_CLAUDE_AUTH_STATUS = {
   loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "Claude Max",
   email: "outbound-quota@example.test", orgName: "Outbound quota fixture", orgId: "5503a3bf-8edf-4741-9659-5aaed621e042",
@@ -121,6 +134,9 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
     input.options.abortController?.signal.addEventListener("abort", close, { once: true });
     if (input.options.abortController?.signal.aborted) close();
 
+    const children = [1, 2].map(index => ({
+      taskId: `agent-fixture-${index}`, runId: randomUUID(), toolUseId: `toolu_launch-${index}`,
+    }));
     const run = async () => {
       while (!closed) {
         const next = await Promise.race([iterator.next(), didClose]);
@@ -140,10 +156,19 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
             messages: [],
           });
         }
-        emit({ ...prompt, session_id: sessionId });
         currentTurn = new AbortController();
         let response = "Offline outbound Claude response.";
         const text = typeof prompt.message.content === "string" ? prompt.message.content : JSON.stringify(prompt.message.content);
+        const backgroundNotice = text.startsWith('{"deliveryId":') && text.includes('"sourceThreadTitle":"Two background reviews"');
+        const nativeLifecycle = backgroundNotice || text === BACKGROUND_LAUNCH || text === BACKGROUND_STATUS;
+        const lifecycle = (state: "queued" | "started" | "completed") => emit({ type: "command_lifecycle",
+          command_uuid: operationId, state, uuid: randomUUID(), session_id: sessionId } as unknown as SDKMessage);
+        if (nativeLifecycle) {
+          lifecycle("queued");
+          lifecycle("started");
+          emit({ type: "system", subtype: "session_state_changed", state: "running", uuid: randomUUID(), session_id: sessionId });
+        }
+        emit({ ...prompt, session_id: sessionId });
         if (text.includes(OUTBOUND_CLAUDE_PERMISSION_PROMPT)) {
           if (!input.options.canUseTool) throw new Error("outbound_claude_fixture_permission_callback_missing");
           const toolUseID = `outbound-tool-${randomUUID()}`;
@@ -161,6 +186,24 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
           emit({ type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
             message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseID, content: response, is_error: permission.behavior !== "allow" }] } });
         }
+        if (text === BACKGROUND_LAUNCH) {
+          response = BACKGROUND_REPLIES[0];
+          for (const child of children) {
+            emit(assistant(sessionId, [backgroundAgentTool(child)], "tool_use"));
+            emit(backgroundAgentStarted(sessionId, child));
+            emit({ type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+              message: { role: "user", content: [{ type: "tool_result", tool_use_id: child.toolUseId, content: "Subagent running." }] } });
+          }
+        }
+        if (text === BACKGROUND_STATUS) response = BACKGROUND_REPLIES[1];
+        if (backgroundNotice) {
+          const notice = JSON.parse(text);
+          if (notice.event === "turn.completed" && BACKGROUND_REPLIES.some(reply => reply === notice.reply?.text)) {
+            await promisify(execFile)("sedes", ["tool", "invoke", "turn.publish_summary", "--input-json",
+              JSON.stringify({ deliveryId: notice.deliveryId, result: { kind: "summary", text: `Summary of: ${notice.reply.text}` } }), "--json"],
+              { env: input.options.env, cwd, timeout: 15_000 });
+          }
+        }
         if (closed) return;
         emit(assistant(sessionId, [{ type: "text", text: response, citations: null }], "end_turn"));
         emit({
@@ -169,8 +212,56 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
           usage: usage(), modelUsage: {}, permission_denials: [], user_message_uuid: operationId,
           uuid: randomUUID(), session_id: sessionId,
         });
+        if (nativeLifecycle) {
+          lifecycle("completed");
+          emit({ type: "system", subtype: "session_state_changed", state: "idle", uuid: randomUUID(), session_id: sessionId });
+        }
         log("result", { operationId });
         currentTurn = undefined;
+        if (text === BACKGROUND_STATUS) {
+          // The test releases both jobs only after the two submitted replies reach the recipient.
+          const waitForGate = async (gate: string) => {
+            while (!closed && !existsSync(path.join(cwd, gate))) await delay(10);
+            return !closed;
+          };
+          if (!await waitForGate(BACKGROUND_RELEASE)) return;
+          const queuedTogether = existsSync(path.join(cwd, BACKGROUND_QUEUE_BOTH));
+          emit(backgroundAgentNotice(sessionId, children[0]!));
+          if (queuedTogether) emit(backgroundAgentNotice(sessionId, children[1]!));
+          for (const [index, child] of children.entries()) {
+            if (queuedTogether && index === 1 && !await waitForGate(BACKGROUND_START_SECOND)) return;
+            const reply = BACKGROUND_REPLIES[index + 2]!;
+            const origin = { kind: "task-notification" as const, runId: child.runId };
+            // Claude persists the consumed input; it only streams the notice at enqueue.
+            const consumed = { type: "user" as const, uuid: randomUUID(), session_id: sessionId,
+              parent_tool_use_id: null, parent_agent_id: null, origin,
+              message: { role: "user", content: `<task-notification><task-id>${child.taskId}</task-id><tool-use-id>${child.toolUseId}</tool-use-id><status>completed</status></task-notification>` } };
+            this.#sessions.get(sessionId)!.messages.push(consumed);
+            let steerId: SDKUserMessage["uuid"];
+            if (index === 0 && existsSync(path.join(cwd, BACKGROUND_STEER_FIRST))) {
+              const toolUseId = "toolu-review-status";
+              emit(assistant(sessionId, [{ type: "tool_use", name: "Bash", id: toolUseId, input: { command: "true" } }], "tool_use"));
+              emit({ type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+                message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content: "Done." }] } });
+              const nextInput = await Promise.race([iterator.next(), didClose]);
+              if (nextInput.done || closed) return;
+              const steer = nextInput.value;
+              if (steer.message.content !== BACKGROUND_STEER || !steer.uuid) throw new Error("fixture_expected_background_steer");
+              for (const state of ["queued", "started"]) {
+                emit({ type: "command_lifecycle", command_uuid: steer.uuid, state, uuid: randomUUID(), session_id: sessionId } as unknown as SDKMessage);
+              }
+              const queuedSteer = { type: "user" as const, uuid: steer.uuid, session_id: sessionId,
+                parent_tool_use_id: null, parent_agent_id: null, message: steer.message, isQueuedCommand: true };
+              this.#sessions.get(sessionId)!.messages.push(queuedSteer);
+              steerId = steer.uuid;
+            }
+            const stamp = steerId ? { user_message_uuid: steerId, user_message_uuids: [steerId] } : {};
+            emit({ ...assistant(sessionId, [{ type: "text", text: reply, citations: null }], "end_turn"), ...stamp });
+            if (!queuedTogether && index === 0) emit(backgroundAgentNotice(sessionId, children[1]!));
+            if (queuedTogether && index === 1 && !await waitForGate(BACKGROUND_FINISH_SECOND)) return;
+            emit({ ...backgroundAgentResult(sessionId, child, reply), ...stamp });
+          }
+        }
       }
     };
     void run().catch((error: unknown) => {

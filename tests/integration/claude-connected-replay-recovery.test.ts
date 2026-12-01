@@ -8,12 +8,13 @@ import { ClaudeThreadRepository } from "../../src/server/backends/claude/claude-
 import { compileBackendModelPolicy } from "../../src/server/backends/model-policy.js";
 import { NO_USAGE_SINK } from "../../src/server/usage/contracts.js";
 
+import type { BackendProviderStartedReply } from "../../src/shared/protocol/backend.js";
 import type { EnvironmentVariableOverrides } from "../../src/shared/protocol/environment-variables.js";
 import { configurationFingerprint } from "../../src/server/config/configuration-fingerprint.js";
 import { randomUUID } from "node:crypto";
-import type { SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage, SDKResultError, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ClaudeRuntimeSessionOptions } from "../../src/server/backends/claude/claude-runtime-client.js";
+import type { ClaudeRuntimeClient, ClaudeRuntimeSessionOptions } from "../../src/server/backends/claude/claude-runtime-client.js";
 import { ClaudePersistentRuntimeClient } from "../../src/server/backends/claude/runtime/claude-remote-runtime-client.js";
 import { ClaudePersistentRuntimeRegistry } from "../../src/server/backends/claude/runtime/claude-persistent-runtime-registry.js";
 import { claudePersistentAttachmentSchema, type ClaudePersistentEvent } from "../../src/server/backends/claude/runtime/claude-persistent-runtime-wire.js";
@@ -21,6 +22,8 @@ import { ClaudeSidecarRuntimeConnection, registerClaudePersistentRuntimeHost } f
 import type { ExecutionEnvironmentChannelProvider } from "../../src/server/execution/environment-channel.js";
 import { PersistentSidecarServiceRegistry } from "../../src/server/sidecar/persistent-sidecar-service-registry.js";
 import type { SidecarRuntimeLease, SidecarRuntimeProvider } from "../../src/server/sidecar/runtime-channel.js";
+import { describeProviderStartedReplyConformance, historicalProviderReply } from "../support/provider-started-reply-conformance.js";
+import { type BackgroundAgentRun, backgroundAgentTool, backgroundAgentStarted, backgroundAgentNotice, backgroundAgentResult } from "../helpers/claude-background-reply-frames.js";
 import { createFakePersistentClaudeRuntime } from "../helpers/persistent-claude-fixture.js";
 
 const scope = { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "ssh-environment", backendInstanceId: "claude-remote" };
@@ -377,37 +380,38 @@ describe("Stop after main replacement", () => {
   }, 30_000);
 });
 
+function threadSettings(sessionId: string) {
+  const database = freshNormalizedDatabase();
+  // Only provider settings are under test; application inventory is not used.
+  database.pragma("foreign_keys = OFF");
+  cleanups.push(async () => { database.close(); });
+  const settings = new ClaudeThreadRepository(database);
+  const binding = { ...scope, ownerPrincipalId: scope.principalId, applicationThreadId: "thread", connectionProfileId: "profile",
+    backendConversationId: sessionId, createdAt: "2026-09-26T00:00:00.000Z" };
+  settings.initialize(scope, binding.applicationThreadId, binding,
+    { model: "claude-sonnet-4-6", effort: "low", permissionMode: "default" }, 1);
+  // This query generation already applied and confirmed every setting.
+  settings.confirmEffectiveModel(scope, binding.applicationThreadId, { expectedRevision: 0, model: "claude-sonnet-4-6", queryGeneration: 2, now: 2 });
+  settings.confirmEffectiveEffort(scope, binding.applicationThreadId, { expectedRevision: 1, effort: "low", queryGeneration: 2, now: 3 });
+  settings.confirmEffectivePermissionMode(scope, binding.applicationThreadId, { expectedRevision: 2, permissionMode: "default",
+    classification: "recognized", queryGeneration: 2, now: 4 });
+  return { settings, binding };
+}
+function claudeHandle(client: ClaudeRuntimeClient, thread: ReturnType<typeof threadSettings>, resumeSession: boolean) {
+  const handle = new ClaudeConversationHandle({
+    usage: NO_USAGE_SINK, nativeNamespace: "test", binding: thread.binding, canonicalWorkspacePath: "/workspace", workspaceId: "workspace",
+    opaqueBindingDetail: '{"version":1}', runtimeClient: client, executablePath: configuration.executablePath, initializationTimeoutMs: 5000,
+    permissionPolicy: { allowedModes: ["default"] }, modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
+    queryGeneration: 2, attachmentProvenanceKey: new Uint8Array(32).fill(1), outputArtifacts: createInMemoryOutputArtifactPublisher(), settings: thread.settings,
+    forkBoundaryAuthentication: { installationKey: new Uint8Array(32).fill(2), ...scope }, childEnvironment: {},
+    loadInitialMessages: () => client.getSessionMessages(thread.binding.backendConversationId, { dir: "/workspace" }, {}),
+    resumeSession, releaseSession: () => {},
+  });
+  cleanups.push(async () => { await handle.close(); });
+  return handle;
+}
+
 describe("steer placement over the persistent owner", () => {
-  function threadSettings(sessionId: string) {
-    const database = freshNormalizedDatabase();
-    // Only provider settings are under test; application inventory is not used.
-    database.pragma("foreign_keys = OFF");
-    cleanups.push(async () => { database.close(); });
-    const settings = new ClaudeThreadRepository(database);
-    const binding = { ...scope, ownerPrincipalId: scope.principalId, applicationThreadId: "thread", connectionProfileId: "profile",
-      backendConversationId: sessionId, createdAt: "2026-09-26T00:00:00.000Z" };
-    settings.initialize(scope, binding.applicationThreadId, binding,
-      { model: "claude-sonnet-4-6", effort: "low", permissionMode: "default" }, 1);
-    // This query generation already applied and confirmed every setting.
-    settings.confirmEffectiveModel(scope, binding.applicationThreadId, { expectedRevision: 0, model: "claude-sonnet-4-6", queryGeneration: 2, now: 2 });
-    settings.confirmEffectiveEffort(scope, binding.applicationThreadId, { expectedRevision: 1, effort: "low", queryGeneration: 2, now: 3 });
-    settings.confirmEffectivePermissionMode(scope, binding.applicationThreadId, { expectedRevision: 2, permissionMode: "default",
-      classification: "recognized", queryGeneration: 2, now: 4 });
-    return { settings, binding };
-  }
-  function claudeHandle(client: ClaudePersistentRuntimeClient, thread: ReturnType<typeof threadSettings>, resumeSession: boolean) {
-    const handle = new ClaudeConversationHandle({
-      usage: NO_USAGE_SINK, nativeNamespace: "test", binding: thread.binding, canonicalWorkspacePath: "/workspace", workspaceId: "workspace",
-      opaqueBindingDetail: '{"version":1}', runtimeClient: client, executablePath: configuration.executablePath, initializationTimeoutMs: 5000,
-      permissionPolicy: { allowedModes: ["default"] }, modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
-      queryGeneration: 2, attachmentProvenanceKey: new Uint8Array(32).fill(1), outputArtifacts: createInMemoryOutputArtifactPublisher(), settings: thread.settings,
-      forkBoundaryAuthentication: { installationKey: new Uint8Array(32).fill(2), ...scope }, childEnvironment: {},
-      loadInitialMessages: () => client.getSessionMessages(thread.binding.backendConversationId, { dir: "/workspace" }, {}),
-      resumeSession, releaseSession: () => {},
-    });
-    cleanups.push(async () => { await handle.close(); });
-    return handle;
-  }
   const snapshot = async (handle: ClaudeConversationHandle) => (await handle.establishProjection({ signal: new AbortController().signal })).snapshot;
   const items = (value: Awaited<ReturnType<typeof snapshot>>) => value.orderedBackendTurnIds.map(turnId =>
     value.turnsById[turnId]!.orderedBackendItemIds.map(id => {
@@ -486,4 +490,311 @@ describe("steer placement over the persistent owner", () => {
     expect(warn.mock.calls.filter(([code]) => code === "claude_steer_placement_conflict")).toEqual([]);
     expect(native.send).toHaveBeenCalledTimes(2);
   }, 30_000);
+});
+
+async function claudeReplyFixture(transport: "local" | "persistent", initial: "empty" | "historical") {
+  const f = await fixture();
+  const carrier = transport === "persistent" ? await f.attach() : undefined;
+  const sessionId = randomUUID();
+  const parent = randomUUID();
+  const thread = threadSettings(sessionId);
+  const run = (label: string) => ({ taskId: `task-${label}`, toolUseId: `toolu-${label}`, runId: randomUUID() });
+  const first = run("first");
+  const second = run("second");
+  function assistant(id: string, content: unknown[], stopReason: string, operationId?: string): SDKMessage {
+    return { type: "assistant", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+      ...(operationId ? { user_message_uuid: operationId, user_message_uuids: [operationId] } : {}),
+      message: { type: "message", role: "assistant", id, model: "claude-sonnet-4-6", content,
+        stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } } as SDKMessage;
+  }
+  if (initial === "historical") {
+    const notice = { type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null, parent_agent_id: null,
+      origin: { kind: "task-notification", runId: first.runId },
+      message: { role: "user", content: "<task-notification>Complete</task-notification>" } };
+    const answer = assistant("msg-historical", [{ type: "text", text: historicalProviderReply }], "end_turn");
+    // Finish the initial context telemetry request before tearing down a real framed carrier.
+    const createSession = f.runtime.createSession.getMockImplementation()!;
+    f.runtime.createSession.mockImplementation(opts => {
+      const session = createSession(opts);
+      session.contextUsage.mockResolvedValue({ usedTokens: 1, windowTokens: 100, percent: 1 });
+      return session;
+    });
+    f.runtime.getSessionMessages.mockResolvedValue([notice, { ...answer, parent_agent_id: null }] as unknown as SessionMessage[]);
+  }
+  const client = transport === "persistent" ? f.client() : f.runtime;
+  const handle = claudeHandle(client, thread, initial === "historical");
+  const native = () => f.sessions[0]!;
+  const emit = (message: SDKMessage) => native().emit(message);
+  const state = (value: "idle" | "running") => emit({ type: "system", subtype: "session_state_changed",
+    state: value, uuid: randomUUID(), session_id: sessionId } as SDKMessage);
+  const settled = async (uuid: string) => {
+    await vi.waitFor(() => expect(thread.settings.findTerminalResult(scope, thread.binding.applicationThreadId, uuid)).toBeDefined());
+  };
+  async function launch(absorbed: boolean, tasks: readonly BackgroundAgentRun[] = absorbed ? [first] : [first, second], operation = parent) {
+    const submitted = handle.submit({ applicationOperationId: operation, mutationId: operation, reconciliationToken: operation,
+      source: { kind: "user" }, text: "Review the work in the background", contextExcerpts: [], taskContexts: [], attachments: [] });
+    await vi.waitFor(() => expect(native().send).toHaveBeenCalledWith(expect.objectContaining({ operationId: operation })));
+    await state("running");
+    await emit(lifecycle(sessionId, operation, "started"));
+    await submitted;
+    await emit(assistant(`msg-launch-${operation}`, tasks.map(backgroundAgentTool), "tool_use", operation));
+    for (const task of tasks) await emit(backgroundAgentStarted(sessionId, task));
+    await emit({ type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null, message: {
+      role: "user", content: tasks.map(task => ({ type: "tool_result", tool_use_id: task.toolUseId, content: "Background agent started." })),
+    } } as SDKMessage);
+    if (absorbed) await emit(backgroundAgentNotice(sessionId, first));
+    await emit(assistant(`msg-launch-final-${operation}`, [{ type: "text", text: "The work is underway." }], "end_turn", operation));
+    const { origin: _origin, ...parentResult } = backgroundAgentResult(sessionId, first, "The work is underway.");
+    const result = { ...parentResult, user_message_uuid: operation, user_message_uuids: [operation] };
+    await emit(result);
+    await settled(result.uuid);
+    return thread.settings.findTerminalResult(scope, thread.binding.applicationThreadId, result.uuid)!.backendTurnId;
+  }
+  async function queueSteer() {
+    const steer = randomUUID();
+    await emit(stream(sessionId, { type: "message_start", message: { id: "msg-opening" } }));
+    await vi.waitFor(async () => expect((await handle.establishProjection({ signal: new AbortController().signal })).snapshot.runState).toBe("running"));
+    await expect(handle.steer({ applicationOperationId: steer, mutationId: steer, reconciliationToken: steer,
+      target: { kind: "conversation" }, text: "Update the first review.", contextExcerpts: [], taskContexts: [], attachments: [] }))
+      .resolves.toMatchObject({ status: "pending_materialization" });
+    await vi.waitFor(() => expect(native().send).toHaveBeenCalledWith(expect.objectContaining({ operationId: steer })));
+    await emit(lifecycle(sessionId, steer, "queued"));
+    return steer;
+  }
+
+  let lastResult: SDKMessage;
+  return {
+    f, client, carrier, thread, first, second, emit, assistant, launch, queueSteer, settled, state, sessionId,
+    handle, binding: thread.binding,
+    async close() {
+      if (initial === "historical") {
+        await vi.waitFor(async () => expect((await handle.usage()).context?.usedTokens).toBe(1));
+      }
+      await handle.close();
+    },
+    async answerTasks(texts: readonly [string, string]) {
+      const launchId = await launch(false);
+      await emit(backgroundAgentNotice(sessionId, first));
+      for (const [index, task] of [first, second].entries()) {
+        const text = texts[index]!;
+        await state("running");
+        const id = `msg-background-${index}`;
+        await emit(stream(sessionId, { type: "message_start", message: { id, type: "message", role: "assistant",
+          model: "claude-sonnet-4-6", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } }));
+        if (index === 0) await emit(backgroundAgentNotice(sessionId, second));
+        await emit(assistant(id, [{ type: "text", text }], "end_turn"));
+        lastResult = backgroundAgentResult(sessionId, task, text);
+        await emit(lastResult);
+        await settled(lastResult.uuid);
+      }
+      return launchId;
+    },
+    async duplicateTerminal() {
+      await emit(lastResult);
+      // A later native task receipt fences asynchronous framed transport delivery.
+      const write = vi.spyOn(thread.settings, "writeTaskStarted");
+      const barrier = { taskId: "barrier-task", runId: randomUUID(), toolUseId: "barrier-tool" };
+      await emit(backgroundAgentStarted(sessionId, barrier));
+      await vi.waitFor(() => expect(write).toHaveBeenCalledWith({ tenantId: scope.tenantId, principalId: scope.principalId }, thread.binding.applicationThreadId, sessionId,
+        expect.objectContaining({ nativeTaskId: barrier.taskId })));
+    },
+    absorbTask: () => launch(true),
+  };
+}
+
+for (const transport of ["local", "persistent"] as const) {
+  describeProviderStartedReplyConformance(`Claude ${transport}`, initial => claudeReplyFixture(transport, initial));
+}
+
+const answeredTaskCases = (["local", "persistent"] as const).flatMap(transport =>
+  (["background", "steered", "interrupted", "failed", "token-limited"] as const).map(firstReply => ({ transport, firstReply })));
+it.each(answeredTaskCases)("preserves the $firstReply turn while a second armed task streams on $transport Claude", async ({ transport, firstReply }) => {
+  const { handle, launch, queueSteer, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
+  const snapshot = async () => (await handle.establishProjection({ signal: new AbortController().signal })).snapshot;
+  const initial = await handle.establishProjection({ signal: new AbortController().signal });
+  const proofs: BackendProviderStartedReply[] = [];
+  initial.subscribeFromNext(({ event }) => {
+    if ("providerStartedReply" in event && event.providerStartedReply) proofs.push(event.providerStartedReply);
+  });
+  const root = await launch(false);
+  await emit(backgroundAgentNotice(sessionId, first));
+  await emit(backgroundAgentNotice(sessionId, second));
+  const steer = firstReply === "background" ? undefined : await queueSteer();
+  if (steer) {
+    expect(proofs).toEqual([]);
+    await emit(lifecycle(sessionId, steer, "started"));
+  }
+  const stamps = steer ? { user_message_uuid: steer, user_message_uuids: [steer] } : {};
+  const status = firstReply === "interrupted" || firstReply === "failed" ? firstReply : "completed";
+  const firstResult = backgroundAgentResult(sessionId, first, "First review complete.");
+  if (status === "completed") {
+    const stopReason = firstReply === "token-limited" ? "max_tokens" : "end_turn";
+    await emit(assistant("msg-first", [{ type: "text", text: firstResult.result }], stopReason, steer));
+    await emit({ ...firstResult, ...stamps, stop_reason: stopReason });
+  } else {
+    // The steer can end before any assistant answer, including before the first model round.
+    const { result: _text, ...receipt } = firstResult;
+    const failure: SDKResultError = { ...receipt, ...stamps, subtype: "error_during_execution", is_error: true, stop_reason: null,
+      terminal_reason: status === "interrupted" ? "aborted_streaming" : "model_error",
+      errors: status === "interrupted" ? [] : ["Model request failed"], num_turns: status === "interrupted" ? 0 : 1 };
+    await emit(failure);
+  }
+  await settled(firstResult.uuid);
+  const frozen = await snapshot();
+  expect(frozen.orderedBackendTurnIds[0]).toBe(root);
+  const firstTurnId = frozen.orderedBackendTurnIds.at(-1)!;
+  expect(firstTurnId).not.toBe(root);
+  const firstTurn = frozen.turnsById[firstTurnId]!;
+  function expectFirstAnswerUnchanged(current: typeof frozen) {
+    expect(current.turnsById[firstTurnId]).toEqual(firstTurn);
+    for (const id of firstTurn.orderedBackendItemIds) expect(current.itemsById[id]).toEqual(frozen.itemsById[id]);
+  }
+  expect(firstTurn.status).toBe(status);
+  expect(firstTurn.completionCorrelations ?? []).toEqual(steer ? [steer] : []);
+  const firstProofs = steer ? [] : [{ backendTurnId: firstTurnId, backendItemIds: firstTurn.orderedBackendItemIds, launchBackendTurnIds: [root] }];
+  expect(proofs).toEqual(firstProofs);
+
+  await emit(stream(sessionId, { type: "message_start", message: { id: "msg-second" } }));
+  await emit(stream(sessionId, { type: "content_block_start", index: 0, content_block: { type: "text", text: "Second review" } }));
+  await emit(delta(sessionId, " in progress"));
+  const secondTurnId = await vi.waitFor(async () => {
+    const live = await snapshot();
+    expect(live.orderedBackendTurnIds).toEqual([...frozen.orderedBackendTurnIds, live.activeBackendTurnId]);
+    expect(Object.values(live.itemsById)).toContainEqual(expect.objectContaining({
+      backendTurnId: live.activeBackendTurnId, semanticKind: "assistant_message", status: "streaming",
+      markdown: { text: "Second review in progress" },
+    }));
+    expectFirstAnswerUnchanged(live);
+    return live.activeBackendTurnId!;
+  });
+  expect(proofs).toEqual(firstProofs);
+  await emit(assistant("msg-second", [{ type: "text", text: "Second review complete." }], "end_turn"));
+  await vi.waitFor(async () => {
+    const live = await snapshot();
+    expect(Object.values(live.itemsById)).toContainEqual(expect.objectContaining({
+      backendTurnId: secondTurnId, semanticKind: "assistant_message", markdown: { text: "Second review complete." },
+    }));
+    expectFirstAnswerUnchanged(live);
+  });
+  const secondResult = backgroundAgentResult(sessionId, second, "Second review complete.");
+  await emit(secondResult);
+  await settled(secondResult.uuid);
+  const final = await snapshot();
+  expect(proofs).toEqual([...firstProofs, { backendTurnId: secondTurnId,
+    backendItemIds: final.turnsById[secondTurnId]!.orderedBackendItemIds, launchBackendTurnIds: [root] }]);
+  expect(final.orderedBackendTurnIds).toEqual([...frozen.orderedBackendTurnIds, secondTurnId]);
+  expectFirstAnswerUnchanged(final);
+});
+
+const ambiguousSteerCases = (["local", "persistent"] as const).flatMap(transport =>
+  (["unidentified result", "coalesced drain"] as const).map(ambiguity => ({ transport, ambiguity })));
+it.each(ambiguousSteerCases)("keeps queued job notices silent across a steered $ambiguity on $transport Claude", async ({ transport, ambiguity }) => {
+  const { handle, launch, queueSteer, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
+  const initial = await handle.establishProjection({ signal: new AbortController().signal });
+  const observed = vi.fn();
+  initial.subscribeFromNext(({ event }) => {
+    if ("providerStartedReply" in event && event.providerStartedReply) observed(event.providerStartedReply);
+  });
+  await launch(false);
+  await emit(backgroundAgentNotice(sessionId, first));
+  await emit(backgroundAgentNotice(sessionId, second));
+  const steer = await queueSteer();
+  expect(observed).not.toHaveBeenCalled();
+  await emit(lifecycle(sessionId, steer, "started"));
+  if (ambiguity === "coalesced drain") {
+    const drain = backgroundAgentResult(sessionId, second, "");
+    await emit({ ...drain, origin: { kind: "task-notification" }, num_turns: 0, stop_reason: null });
+  }
+  await emit(assistant("msg-steered", [{ type: "text", text: "Answered the steer." }], "end_turn", steer));
+  const { origin, ...result } = backgroundAgentResult(sessionId, first, "Answered the steer.");
+  await emit({ ...result, user_message_uuid: steer, user_message_uuids: [steer],
+    ...(ambiguity === "coalesced drain" ? { origin } : {}) });
+  await settled(result.uuid);
+  const before = await handle.history({ limit: 10 });
+  const steeredTurnId = before.orderedBackendTurnIds.at(-1)!;
+  expect(before.turnsById[steeredTurnId]?.completionCorrelations).toEqual([steer]);
+  // No result identified a separately consumed sibling. Subsequent uncorrelated
+  // output keeps the existing native grouping until a real boundary is proved.
+  await emit(assistant("msg-continuation", [{ type: "text", text: "One more detail." }], "end_turn"));
+  await vi.waitFor(async () => {
+    const after = await handle.history({ limit: 10 });
+    expect(after.orderedBackendTurnIds).toEqual(before.orderedBackendTurnIds);
+    expect(Object.values(after.itemsById)).toContainEqual(expect.objectContaining({
+      backendTurnId: steeredTurnId, semanticKind: "assistant_message", markdown: { text: "One more detail." },
+    }));
+  });
+  expect(observed).not.toHaveBeenCalled();
+});
+
+it.each(["local", "persistent"] as const)("carries the exact proof when a late task notice requires a %s Claude history correction", async transport => {
+  const { handle, launch, emit, assistant, settled, sessionId, first } = await claudeReplyFixture(transport, "empty");
+  const initial = await handle.establishProjection({ signal: new AbortController().signal });
+  // A single result can supply a boundary after the parent has already begun
+  // answering. The notice still precedes the definitive terminal receipt.
+  const observed = vi.fn();
+  initial.subscribeFromNext(({ event }) => {
+    if ("providerStartedReply" in event && event.providerStartedReply) observed(event);
+  });
+  const root = await launch(false, [first]);
+  await emit(assistant("msg-late", [{ type: "text", text: "Late notice reply." }], "end_turn"));
+  await emit(backgroundAgentNotice(sessionId, first));
+  const result = backgroundAgentResult(sessionId, first, "Late notice reply.");
+  await emit(result);
+  await settled(result.uuid);
+  const history = await handle.history({ limit: 10 });
+  expect(history.orderedBackendTurnIds).toHaveLength(2);
+  const reply = history.turnsById[history.orderedBackendTurnIds[1]!]!;
+  expect(reply.orderedBackendItemIds).toHaveLength(1);
+  expect(history.itemsById[reply.orderedBackendItemIds[0]!]).toMatchObject({
+    semanticKind: "assistant_message", status: "completed", markdown: { text: "Late notice reply." },
+  });
+  expect(observed).toHaveBeenCalledExactlyOnceWith({
+    type: "resnapshot_required", reason: "history_changed",
+    providerStartedReply: { backendTurnId: reply.backendTurnId, backendItemIds: reply.orderedBackendItemIds, launchBackendTurnIds: [root] },
+  });
+});
+
+it.each(["before enqueue", "after enqueue"] as const)("invalidates a background Agent on disconnect %s and admits fresh work", async timing => {
+  const fixture = await claudeReplyFixture("persistent", "empty");
+  const { carrier, client, f, handle, thread, first, second, emit, assistant, launch, settled, state, sessionId } = fixture;
+  if (!carrier || !(client instanceof ClaudePersistentRuntimeClient)) throw new Error("Expected persistent transport");
+  const projection = await handle.establishProjection({ signal: new AbortController().signal });
+  const launches: string[][] = [];
+  projection.subscribeFromNext(({ event }) => {
+    if ("providerStartedReply" in event && event.providerStartedReply) launches.push(event.providerStartedReply.launchBackendTurnIds);
+  });
+  const noticeWritten = vi.spyOn(thread.settings, "writeTaskTerminal");
+  await launch(false, [first]);
+  if (timing === "after enqueue") {
+    await emit(backgroundAgentNotice(sessionId, first));
+    await vi.waitFor(() => expect(noticeWritten).toHaveBeenCalledWith(
+      expect.anything(), thread.binding.applicationThreadId, sessionId, expect.objectContaining({ nativeTaskId: first.taskId }),
+    ));
+  }
+  await carrier.close();
+  if (timing === "before enqueue") await emit(backgroundAgentNotice(sessionId, first));
+  await f.attach();
+  await client.attachment();
+  // The carrier becomes ready before its session reattaches. Wait until the
+  // handle adopts this retained frame before supplying a genuinely live reply.
+  const replayed = vi.spyOn(thread.settings, "writeTaskStarted");
+  const barrier = { taskId: "reattach-barrier", runId: randomUUID(), toolUseId: "unused-tool" };
+  await emit(backgroundAgentStarted(sessionId, barrier));
+  await vi.waitFor(() => expect(replayed).toHaveBeenCalledWith(expect.anything(), thread.binding.applicationThreadId, sessionId,
+    expect.objectContaining({ nativeTaskId: barrier.taskId })), { timeout: 5000 });
+
+  async function answer(run: BackgroundAgentRun, text: string) {
+    await state("running");
+    await emit(assistant(`msg-wake-${run.taskId}`, [{ type: "text", text }], "end_turn"));
+    const result = backgroundAgentResult(sessionId, run, text);
+    await emit(result);
+    await settled(result.uuid);
+  }
+  await answer(first, "Work registered before disconnect finished.");
+  expect(launches).toEqual([]);
+  await state("idle");
+  const freshLaunch = await launch(false, [second], randomUUID());
+  await emit(backgroundAgentNotice(sessionId, second));
+  await answer(second, "Work registered after reconnect finished.");
+  expect(launches).toEqual([[freshLaunch]]);
 });

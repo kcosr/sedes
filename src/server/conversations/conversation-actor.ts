@@ -6,6 +6,7 @@ import type { NonblockingQuestionsPayload } from "../../shared/protocol/question
 import { hasOutstandingBackgroundActivity } from "../../shared/protocol/background-activity.js";
 import type {
   BackendConversationEvent,
+  BackendProviderStartedReply,
   BackendCapabilityDocument,
   BackendEffectiveSettings,
   BackendTurn,
@@ -59,6 +60,8 @@ import {
 } from "./delivery-input-projection.js";
 import type { PrepareDeliveryInputSnapshot } from "../db/repositories/delivery-input-snapshot-repository.js";
 import { selectedSummarySource, type SummarySourceTurn } from "./turn-summary-source.js";
+import { projectProviderStartedReply, recordProviderReplyDiagnostic, sameProviderReplySource, type ProviderReplyContext, type ProviderStartedReplyObservation } from "./provider-started-reply.js";
+import { deliveryDiagnosticsEnabled } from "../diagnostics/delivery-diagnostic-output.js";
 import { DomainError } from "../domain/errors.js";
 import { projectedCompletion } from "./completion-result-projection.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
@@ -122,7 +125,18 @@ type AncillaryBackendEvent = Extract<
   }
 >;
 
+type CaptureProviderReplyContext = () => (ProviderReplyContext & { readonly isCurrent?: () => boolean }) | undefined;
+
+interface CapturedProviderReply {
+  readonly proof: BackendProviderStartedReply;
+  readonly context: NonNullable<ReturnType<CaptureProviderReplyContext>>;
+  readonly observedAt: number;
+  readonly deadline: number;
+  readonly gapRevision: number;
+}
+
 export type ConversationActorEvent =
+  | { readonly type: "provider_started_reply"; readonly observation: ProviderStartedReplyObservation }
   | {
       readonly type: "live_progress";
       readonly progressParkRevision?: number;
@@ -287,6 +301,16 @@ export type ActorBranchCheckpointSelection =
  */
 export class ConversationActor {
   readonly #earlyReply?: LiveSpeechTracker;
+  readonly #captureProviderReplyContext?: CaptureProviderReplyContext;
+  #providerReplyGapRevision = 0;
+  #providerReplyAuthorityRevision = 0;
+  #providerReplyHasEarlierHistory = false;
+  #recoveredProviderReplyTurns?: ReadonlySet<string>;
+  readonly #observedProviderReplies = new Set<string>();
+  readonly #providerReplyObservations = new WeakMap<ProviderStartedReplyObservation, {
+    readonly context: CapturedProviderReply["context"];
+    readonly orderedTurnIds: readonly string[];
+  }>();
   readonly #readProgressParkRevision?: () => number | undefined;
   // Freeze the park revision on first live sight of an assistant item, before
   // it has necessarily been classified as commentary or gained a voice audience.
@@ -341,7 +365,7 @@ export class ConversationActor {
   #projectionRecoveryFailureSequence = 0;
   #projectionRecoveryRequired = false;
   #handleReplacementRequired = false;
-  #awaitingAuthoritativeIdle = false;
+  #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string };
   #synchronousCoalescerOutputs?: ProjectionCoalescerOutput[];
   #snapshotState?: ConversationActorSnapshotState;
 
@@ -356,6 +380,7 @@ export class ConversationActor {
     /** Installed before establishment so durable observers cannot miss startup events. */
     readonly initialObserver?: ConversationActorListener;
     readonly captureEarlyReply?: CaptureEarlyReply;
+    readonly captureProviderReplyContext?: CaptureProviderReplyContext;
     readonly readProgressParkRevision?: () => number | undefined;
     readonly onEarlyProgressSkipped?: (source: EarlyReplySource) => void;
     readonly onInputStateChanged?: () => void;
@@ -379,6 +404,7 @@ export class ConversationActor {
     readonly maximumPendingProjectionBytes?: number;
   }) {
     this.#handle = input.handle;
+    this.#captureProviderReplyContext = input.captureProviderReplyContext;
     this.hasArchiveOwnerProbe = input.hasArchiveOwnerProbe === true;
     this.#readProgressParkRevision = input.readProgressParkRevision;
     this.#nativeEffects = input.nativeEffects ?? new ConversationNativeEffectFence();
@@ -425,6 +451,7 @@ export class ConversationActor {
     }
     this.#started = true;
     this.#unsubscribeHandleEvents = this.#handle.subscribe((event) => {
+      this.#noteProviderReplyBoundary(event);
       if (event.type === "resnapshot_required") {
         this.noteEarlyReplyObservationGap();
       }
@@ -478,6 +505,10 @@ export class ConversationActor {
     if (!this.#started || this.#closing || this.#closed || this.#handleReplacementRequired || !this.#snapshotState || this.#projectionRecoveryRequired) return false;
     const state = this.#projector.runState;
     return !this.#awaitingAuthoritativeIdle && (state === "idle" || state === "failed");
+  }
+
+  get startingRecipientSubmitId(): string | undefined {
+    return this.#awaitingAuthoritativeIdle?.recipientSubmitId;
   }
 
   get automaticEviction(): ConversationHandle["automaticEviction"] {
@@ -801,7 +832,7 @@ export class ConversationActor {
       try {
         this.#removeDeliveryInputSnapshot?.(applicationOperationId);
       } finally {
-        this.#awaitingAuthoritativeIdle = false;
+        this.#awaitingAuthoritativeIdle = undefined;
         this.#notifyInputStateChanged();
       }
     });
@@ -1168,6 +1199,30 @@ export class ConversationActor {
     return this.#snapshotState;
   }
 
+  /** Admission has already read back the exact scoped source digest and reply.
+   * An ordinary replacement can retain that authority while a later turn starts. */
+  providerReplySourceCurrent(observation: ProviderStartedReplyObservation, phase: "observation" | "admission" = "observation"): boolean {
+    const state = this.#snapshotState;
+    const owner = this.#providerReplyObservations.get(observation);
+    if (!owner || owner.context.isCurrent?.() === false || !state) return false;
+    const authority = this.#projectionAuthority(state);
+    if (!authority || (phase === "observation" && authority !== "current")) return false;
+    // The projector can install its successor before the cached state finishes
+    // its usage read. Compare against a single generation in either window.
+    const timeline = state.timeline.generation === this.#projector.generation ? state.timeline : this.#projector.timeline();
+    if (!timeline.turnsById[observation.applicationTurnId]) {
+      if (phase !== "admission" || !this.#providerReplyHasEarlierHistory) return false;
+      // Paging retires a prefix. A missing source following a still-resident
+      // earlier turn was withdrawn from the observed window.
+      for (const id of owner.orderedTurnIds) {
+        if (id === observation.applicationTurnId) return true;
+        if (timeline.turnsById[id]) return false;
+      }
+      return false;
+    }
+    return sameProviderReplySource(this.#projector, timeline, observation);
+  }
+
   /** Fence the synchronous SQLite reconciliation after asynchronous capture. */
   assertCurrentSummarySource(
     generation: string,
@@ -1282,6 +1337,7 @@ export class ConversationActor {
           return this.#handle.submit(prepared);
         }),
       ),
+      input.inputOrigin?.kind === "thread_notification" ? input.applicationOperationId : undefined,
     );
   }
 
@@ -1647,6 +1703,7 @@ export class ConversationActor {
       throw new Error("conversation_actor_handle_replacement_required");
     }
     const earlyReplyGapRevision = this.#earlyReplyGapRevision;
+    const providerReplyGapRevision = this.#providerReplyGapRevision;
     this.#establishmentEpoch += 1;
     const epoch = this.#establishmentEpoch;
     const completionGapRevision = this.#completionObservationGapRevision;
@@ -1694,6 +1751,8 @@ export class ConversationActor {
       established.snapshot,
       established.handleSequence,
     );
+    this.#providerReplyHasEarlierHistory = backendCapabilities.supportsHistory && established.history.operational && !!established.history.previousCursor;
+    if (timeline.runState === "disconnected") this.#providerReplyAuthorityRevision += 1;
     // A snapshot can establish that a turn ended during a gap without replaying
     // its terminal event. Retain opening evidence only for still-running turns.
     for (const [id, opening] of this.#progressOpenings) {
@@ -1705,6 +1764,7 @@ export class ConversationActor {
     this.#unsubscribeProjection = this.#subscribeEstablished(
       established,
       epoch,
+      providerReplyGapRevision,
     );
     const state = {
       timeline,
@@ -1723,10 +1783,11 @@ export class ConversationActor {
     // Settlement facts change together with the retained snapshot, never
     // across the usage read, so input observers cannot see a mixed state.
     if (timeline.runState === "idle" || timeline.runState === "failed") {
-      this.#awaitingAuthoritativeIdle = false;
+      this.#awaitingAuthoritativeIdle = undefined;
     }
     const observationInterrupted = this.#completionBaselineGapRevision !== this.#completionObservationGapRevision;
     const recoveredCompletionTurnIds = new Set(established.recoveredCompletionTurnIds);
+    this.#recoveredProviderReplyTurns = recoveredCompletionTurnIds;
     for (const turn of this.#projector.backendTurns()) {
       if (this.#replacingProjection && turn.status !== "in_progress" && previouslyActiveTurnIds.has(turn.backendTurnId)) {
         this.#rememberCompletionProvenance(
@@ -1791,15 +1852,92 @@ export class ConversationActor {
     return revision;
   }
 
+  #providerReplyDiagnostic(backendTurnId: string, reason: "unsupported" | "authority_lost" | "duplicate" | "reply_mismatch" | "qualified"): void {
+    if (!deliveryDiagnosticsEnabled()) return;
+    recordProviderReplyDiagnostic(this.#handle.binding.applicationThreadId, this.#projector.durableTurnId(backendTurnId), reason, "actor");
+  }
+
+  #noteProviderReplyBoundary(event: BackendConversationEvent): void {
+    if (event.type === "run_state_changed" && event.state === "disconnected") this.#providerReplyAuthorityRevision += 1;
+    if (event.type !== "resnapshot_required") return;
+    // A generic history refresh abandons unfinished joins. An already proved
+    // reply survives until we lose this observer or see contrary source facts.
+    if (event.reason !== "history_changed" || !event.providerStartedReply) this.#providerReplyGapRevision += 1;
+    if (event.reason !== "history_changed" && event.reason !== "persistence_pending") this.#providerReplyAuthorityRevision += 1;
+  }
+
+  #captureProviderReply(event: BackendConversationEvent): CapturedProviderReply | undefined {
+    const proof = event.type === "turn_completed" && event.turn.status === "completed" && !event.completionProvenance &&
+      event.providerStartedReply?.backendTurnId === event.turn.backendTurnId ? event.providerStartedReply :
+      event.type === "resnapshot_required" && event.reason === "history_changed" ? event.providerStartedReply : undefined;
+    if (!proof) return;
+    if (this.#handle.supportsProviderStartedReplies !== true) {
+      this.#providerReplyDiagnostic(proof.backendTurnId, "unsupported");
+      return;
+    }
+    if (this.readOnly || !this.#captureProviderReplyContext || this.#handleReplacementRequired || this.#projectionRecoveryRequired) return;
+    const observedAt = Date.now();
+    const deadline = performance.now() + 30_000;
+    try {
+      const context = this.#captureProviderReplyContext();
+      const authorityRevision = this.#providerReplyAuthorityRevision;
+      if (context) return {
+        proof: { backendTurnId: proof.backendTurnId, backendItemIds: [...proof.backendItemIds], launchBackendTurnIds: [...proof.launchBackendTurnIds] },
+        context: { ...context, isCurrent: () => authorityRevision === this.#providerReplyAuthorityRevision && context.isCurrent?.() !== false },
+        observedAt, deadline, gapRevision: this.#providerReplyGapRevision,
+      };
+    } catch { /* Notification evidence cannot affect the native event rail. */ }
+    return undefined;
+  }
+
+  #publishProviderReply(capture: CapturedProviderReply, corrected: boolean): void {
+    const { proof, context } = capture;
+    if (!this.#snapshotState || this.#closed || this.#closing || this.#handleReplacementRequired ||
+        this.#projectionRecoveryRequired || context.isCurrent?.() === false ||
+        (corrected && (this.#providerReplyGapRevision !== capture.gapRevision || performance.now() > capture.deadline)) ||
+        this.#recoveredProviderReplyTurns?.has(proof.backendTurnId)) {
+      this.#providerReplyDiagnostic(proof.backendTurnId, "authority_lost");
+      return;
+    }
+    if (this.#observedProviderReplies.has(proof.backendTurnId)) {
+      this.#providerReplyDiagnostic(proof.backendTurnId, "duplicate");
+      return;
+    }
+    const observation = projectProviderStartedReply(proof, this.#projector, this.#snapshotState.timeline, context, capture.observedAt);
+    if (!observation) {
+      this.#providerReplyDiagnostic(proof.backendTurnId, "reply_mismatch");
+      return;
+    }
+    this.#providerReplyDiagnostic(proof.backendTurnId, "qualified");
+    this.#observedProviderReplies.add(proof.backendTurnId);
+    if (this.#observedProviderReplies.size > MAXIMUM_REMEMBERED_COMPLETION_PROVENANCES) {
+      this.#observedProviderReplies.delete(this.#observedProviderReplies.values().next().value!);
+    }
+    this.#providerReplyObservations.set(observation, { context, orderedTurnIds: this.#snapshotState.timeline.orderedTurnIds });
+    this.#publish({ type: "provider_started_reply", observation });
+  }
+
   #subscribeEstablished(
     established: EstablishedBackendProjection,
     epoch: number,
+    providerReplyGapRevision: number,
   ): Unsubscribe {
     let nextEarlyReplySequence: number | undefined = established.handleSequence + 1;
+    let correctedEpoch: number | undefined;
     return established.subscribeFromNext((event) => {
       if (this.#closing || this.#closed) return;
       // Only the contiguous rail can settle a reply before a subsequently reported gap.
       nextEarlyReplySequence = event.handleSequence === nextEarlyReplySequence ? event.handleSequence + 1 : undefined;
+      if (epoch === this.#establishmentEpoch) {
+        this.#noteProviderReplyBoundary(event.event);
+        if (nextEarlyReplySequence === undefined) {
+          this.#providerReplyGapRevision += 1;
+          this.#providerReplyAuthorityRevision += 1;
+        }
+      }
+      const capturedReply = nextEarlyReplySequence !== undefined && epoch === this.#establishmentEpoch &&
+        providerReplyGapRevision === this.#providerReplyGapRevision
+        ? this.#captureProviderReply(event.event) : undefined;
       const progressParkRevision = epoch === this.#establishmentEpoch ? this.#progressOpening(event.event) : undefined;
       const earlyReplyGapRevision = this.#earlyReplyGapRevision;
       if (nextEarlyReplySequence !== undefined && epoch === this.#establishmentEpoch &&
@@ -1820,6 +1958,13 @@ export class ConversationActor {
       void this.#mailbox
         .enqueue(async () => {
           if (epoch !== this.#establishmentEpoch) {
+            // A single ownership correction may already cover consecutive, fully
+            // witnessed terminals delivered on this rail before its mailbox drained.
+            const baseline = capturedReply && established.snapshot.turnsById[capturedReply.proof.backendTurnId];
+            if (capturedReply && (!baseline || baseline.status === "in_progress") &&
+                correctedEpoch === this.#establishmentEpoch && this.#completionBaselineGapRevision === completionGapRevision) {
+              this.#publishProviderReply(capturedReply, true);
+            }
             this.#forwardRetiredRailResolution(event.event);
             return;
           }
@@ -1846,8 +1991,19 @@ export class ConversationActor {
             : undefined;
           const newSpeechStart = nativeEvent.type === "item_started" && !!nativeEvent.liveSpeechStart &&
             !this.#projector.itemForBackendId(nativeEvent.item.backendItemId);
+          const priorReplyStatus = capturedReply && this.#projector.backendTurnById(capturedReply.proof.backendTurnId)?.status;
           const application = this.#projector.apply(event);
           await this.#applyProjection(application);
+          if (capturedReply && (priorReplyStatus === undefined || priorReplyStatus === "in_progress") &&
+              this.#completionBaselineGapRevision === completionGapRevision) {
+            // Only the explicitly witnessed ownership correction can complete its
+            // join against a replacement. A retry or an unrelated rebuild loses it.
+            const corrected = nativeEvent.type === "resnapshot_required" && application.kind === "resnapshot_required" &&
+              application.reason === "history_changed" && this.#establishmentEpoch === epoch + 1;
+            if (corrected) correctedEpoch = this.#establishmentEpoch;
+            const applied = application.kind === "events" && this.#projector.generation === projectionGeneration;
+            if (corrected || applied) this.#publishProviderReply(capturedReply, corrected);
+          }
           if (application.kind === "resnapshot_required" || this.#projector.generation !== projectionGeneration) {
             // The replacement snapshot is the sole authority after a rejected
             // event, including coalescer recovery. Snapshot replay publishes any submission/completion that
@@ -2075,7 +2231,7 @@ export class ConversationActor {
             event.type === "run_state" &&
             (event.state === "idle" || event.state === "failed")
           ) {
-            this.#awaitingAuthoritativeIdle = false;
+            this.#awaitingAuthoritativeIdle = undefined;
           }
         }
         if (runStateChanged && this.#snapshotState) {
@@ -2216,6 +2372,7 @@ export class ConversationActor {
           return;
         } catch (error) {
           failure = error;
+          this.#providerReplyAuthorityRevision += 1;
           if (this.#closing || this.#closed) throw error;
           // Retrying a fixed provider limit cannot repair the projection and may
           // repeat an expensive history acquisition. Preserve the backend's proof.
@@ -2253,7 +2410,7 @@ export class ConversationActor {
     throw failure;
   }
 
-  #runStartingMutation<T>(operation: () => Promise<T>): Promise<T> {
+  #runStartingMutation<T>(operation: () => Promise<T>, recipientSubmitId?: string): Promise<T> {
     if (this.readOnly) {
       return Promise.reject(new BackendError({ category: "invalid_state", retryable: false,
         crossedSubmissionBoundary: false, backendCode: "conversation_history_read_only",
@@ -2261,13 +2418,17 @@ export class ConversationActor {
     }
     this.#abortHistoryReads("conversation_actor_history_preempted_by_mutation");
     return this.#enqueue(async () => {
-      this.#awaitingAuthoritativeIdle = true;
+      this.#awaitingAuthoritativeIdle = { recipientSubmitId };
       this.#notifyInputStateChanged();
       try {
         return await operation();
       } catch (error) {
+        // An unknown outcome keeps settlement fenced and withdraws this Submit's identity.
         if (error instanceof BackendError && !error.crossedSubmissionBoundary) {
-          this.#awaitingAuthoritativeIdle = false;
+          this.#awaitingAuthoritativeIdle = undefined;
+          this.#notifyInputStateChanged();
+        } else if (this.#awaitingAuthoritativeIdle?.recipientSubmitId) {
+          this.#awaitingAuthoritativeIdle = {};
           this.#notifyInputStateChanged();
         }
         throw error;

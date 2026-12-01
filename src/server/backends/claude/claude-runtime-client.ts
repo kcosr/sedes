@@ -104,11 +104,15 @@ export interface ClaudeRuntimeSessionOptions {
   readonly onVersionAssessmentFailed?: () => void;
   readonly onMessage: (message: SDKMessage, evidence?: {
     readonly archiveOwnerEvent?: boolean;
+    /** This frame cannot attest a continuously observed background launch or wake. */
+    readonly incompleteReplyObservation?: true;
     readonly consumedTurnRootUuid?: string;
     /** Retained delivery captured before this main-side attachment was live. */
     readonly completionProvenance?: "recovered";
   }) => void | false | Promise<void | false>;
   readonly onFailure?: (error: unknown) => void;
+  /** Contiguous observation of this parent query ended, even if the same worker can be reattached. */
+  readonly onObservationLost?: () => void;
   /** A retained client attached to a newly created native query owner. */
   readonly onControlAuthorityChanged?: () => void;
 }

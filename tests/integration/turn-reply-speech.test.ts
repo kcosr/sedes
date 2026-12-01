@@ -15,6 +15,7 @@ import { InventoryRepository } from "../../src/server/db/repositories/inventory-
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
 import { DomainError } from "../../src/server/domain/errors.js";
+import { notificationSourceId } from "../../src/server/domain/notification-identity.js";
 import { NotificationService } from "../../src/server/domain/notification-service.js";
 import { TurnReplySpeechService } from "../../src/server/domain/turn-reply-speech-service.js";
 import {
@@ -222,9 +223,11 @@ describe("turn reply speech lookup", () => {
         assistantResultPhases: ["provisional", "unclassified"],
         delivery: { ...initial.delivery, "turn.progress": { script: true, sendToThread: false, voice: "speak" } }, expectedRevision: revision });
       current.notifications.setSilenced(current.scope, true);
-      const repository = new NotificationRepository(current.database);
       const occurredAt = Date.now() + 100;
-      repository.consume(current.scope, "existing-progress", occurredAt);
+      // Seed a claim as persisted by v138 before exercising the upgrade.
+      current.database.prepare(`INSERT INTO notification_event_consumption
+        (tenant_id, owner_principal_id, event_key, occurred_at) VALUES (?, ?, ?, ?)`)
+        .run(current.scope.tenantId, current.scope.principalId, notificationSourceId("existing-progress"), occurredAt);
       current.database.prepare(`UPDATE principal_notification_settings
         SET config_json = json_remove(config_json, '$.delivery."turn.partial"')`).run();
       const readSettings = () => current.database.prepare("SELECT * FROM principal_notification_settings ORDER BY tenant_id, owner_principal_id")
@@ -254,7 +257,7 @@ describe("turn reply speech lookup", () => {
       expect(settings.delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, voice: "none" });
       expect(settings.delivery["turn.progress"]).toEqual({ script: true, sendToThread: false, voice: "speak" });
       expect(settings).toMatchObject({ enabled: true, silenced: true, assistantResultPhases: ["provisional", "unclassified"] });
-      expect(repository.consume(current.scope, "existing-progress", occurredAt)).toBeNull();
+      expect(current.notifications.input.repository.consume(current.scope, "existing-progress", occurredAt)).toBeNull();
       expect(current.notifications.read(current.foreign).delivery["turn.partial"]).toEqual({ script: false, sendToThread: false, voice: "none" });
     } finally { current.database.close(); }
   });

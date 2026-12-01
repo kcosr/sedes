@@ -166,6 +166,7 @@ function selectedBranchingCapabilities(
 }
 
 class FakeHandle {
+  supportsProviderStartedReplies?: true;
   automaticEviction: ConversationHandle["automaticEviction"] = "requires_quiescence";
   readonly binding = binding;
   retirementBlocked = false;
@@ -8520,5 +8521,219 @@ describe("actor-owned input observation", () => {
       expect(parkChanges).toEqual([undefined]);
       expect(handle.establishCount).toBe(1);
     } finally { unsubscribePark(); unsubscribe(); acquired.release(); await manager.close(); }
+  });
+});
+
+describe("provider-started reply authority", () => {
+  const proof = { backendTurnId: "turn-1", backendItemIds: ["item-1"], launchBackendTurnIds: ["launch"] };
+  const request = { scope, binding, workspace, opaqueBindingDetail: "opaque" };
+  function preparedSnapshot(status: "running" | "idle") {
+    const current = snapshot(status, "The first answer");
+    current.itemsById["item-1"] = { ...current.itemsById["item-1"]!, semanticKind: "assistant_message",
+      status: "completed", responsePhase: "final", markdown: { text: "The first answer" } };
+    current.orderedBackendTurnIds.unshift("launch");
+    current.turnsById.launch = { backendTurnId: "launch", status: "completed", completionCorrelations: ["launch-op"],
+      orderedBackendItemIds: ["launch-input"], endedBy: "agent_settled" };
+    current.itemsById["launch-input"] = { backendTurnId: "launch", backendItemId: "launch-input", sourceOrder: 0,
+      status: "completed", semanticKind: "user_message", deliveryOperationId: "launch-op",
+      content: [{ kind: "text", text: { text: "Start the task" } }] };
+    return current;
+  }
+  async function owner(supported = true) {
+    const { driver, handle, managerOptions } = fixture();
+    if (supported) handle.supportsProviderStartedReplies = true;
+    handle.establishmentSnapshots[0] = preparedSnapshot("running");
+    const final = preparedSnapshot("idle");
+    handle.establishmentSnapshots.push(final);
+    const capture = vi.fn(() => ({ dispatchGeneration: 5, userInputRevision: 7,
+      inputPolicy: { possibleRoutedOperations: [], cleanCreationHistory: true } }));
+    const observe = vi.fn<NonNullable<ConstructorParameters<typeof ConversationActorManager>[0]["onProviderStartedReply"]>>();
+    const manager = new ConversationActorManager({ ...managerOptions, captureProviderReplyContext: capture,
+      onProviderStartedReply: observe });
+    const acquired = await manager.acquire({ ...request, driver }, { idleRelease: "retain" });
+    return { handle, capture, observe, final, actor: acquired.actor,
+      async close() { acquired.release(); await manager.close(); } };
+  }
+
+  it("ignores a valid proof from an unsupported handle", async () => {
+    const f = await owner(false);
+    vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      f.handle.emit(0, { type: "turn_completed", turn: f.final.turnsById["turn-1"]!, providerStartedReply: proof });
+      await f.actor.captureSnapshotState();
+      expect(f.actor.timeline.turnsById[projectedTurnId]?.status).toBe("completed");
+      expect(f.capture).not.toHaveBeenCalled();
+      expect(f.observe).not.toHaveBeenCalled();
+      const entry = log.mock.calls.map(([line]) => line).find(line => typeof line === "string" && line.startsWith("[provider-reply] "));
+      expect(JSON.parse(entry.slice("[provider-reply] ".length))).toEqual({
+        stage: "actor", reason: "unsupported", turnId: projectedTurnId, threadId: binding.applicationThreadId,
+      });
+    } finally { log.mockRestore(); vi.unstubAllEnvs(); await f.close(); }
+  });
+
+  it("maps a same-owner history correction to its exact application turn and final item", async () => {
+    const f = await owner();
+    try {
+      f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed", providerStartedReply: proof });
+      await f.actor.captureSnapshotState();
+      const turn = f.actor.timeline.turnsById[projectedTurnId]!;
+      expect(f.observe).toHaveBeenCalledExactlyOnceWith(scope, binding.applicationThreadId, expect.objectContaining({
+        applicationTurnId: projectedTurnId, applicationItemIds: turn.orderedItemIds,
+        dispatchGeneration: 5, userInputRevision: 7, observedAt: expect.any(Number),
+        expectedSource: { sourceDigest: expect.any(String), replyText: "The first answer" },
+        launches: [expect.objectContaining({ resolved: true, settled: true, backendCorrelations: ["launch-op"],
+          inputOperationIds: ["launch-op"], firstInputOperationId: "launch-op" })],
+      }));
+      await f.actor.replayAuthoritativeCompletions();
+      expect(f.observe).toHaveBeenCalledOnce();
+    } finally { await f.close(); }
+  });
+
+  it.each(["history without a proof", "sequence gap", "recovered completion", "wrong final item", "incomplete group"] as const)(
+    "suppresses a %s", async reason => {
+      const f = await owner();
+      try {
+        if (reason === "history without a proof") {
+          f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed" });
+        } else if (reason === "sequence gap") {
+          f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed", providerStartedReply: proof }, 1);
+        } else if (reason === "incomplete group") {
+          const first = f.final.itemsById["item-1"]!;
+          f.final.itemsById.second = { ...first, backendItemId: "second", sourceOrder: 1 };
+          f.final.turnsById["turn-1"]!.orderedBackendItemIds.push("second");
+          f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed", providerStartedReply: proof });
+        } else {
+          f.handle.emit(0, { type: "turn_completed", turn: f.final.turnsById["turn-1"]!,
+            ...(reason === "recovered completion" ? { completionProvenance: "recovered" } : {}),
+            providerStartedReply: reason === "wrong final item" ? { ...proof, backendItemIds: ["launch-input"] } : proof });
+        }
+        await f.actor.captureSnapshotState();
+        expect(f.observe).not.toHaveBeenCalled();
+      } finally { await f.close(); }
+    },
+  );
+
+  it("preserves two exact terminals witnessed before their shared projection correction rebuilds", async () => {
+    const f = await owner();
+    try {
+      f.final.orderedBackendTurnIds.push("wake-2");
+      f.final.turnsById["wake-2"] = { backendTurnId: "wake-2", status: "completed", endedBy: "agent_settled",
+        orderedBackendItemIds: ["item-2"] };
+      f.final.itemsById["item-2"] = { backendTurnId: "wake-2", backendItemId: "item-2", status: "completed",
+        semanticKind: "assistant_message", sourceOrder: 0, responsePhase: "final", markdown: { text: "The second answer" } };
+      f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed", providerStartedReply: proof }, 0);
+      f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed", providerStartedReply: {
+        ...proof, backendTurnId: "wake-2", backendItemIds: ["item-2"],
+      } }, 1);
+      await f.actor.captureSnapshotState();
+      expect(f.handle.establishCount).toBe(2);
+      expect(f.observe.mock.calls.map(([, , value]) => value.expectedSource.replyText))
+        .toEqual(["The first answer", "The second answer"]);
+    } finally { await f.close(); }
+  });
+
+  it("drops an unfinished correction when a new native gap arrives while rebuilding", async () => {
+    const f = await owner();
+    try {
+      const establish = f.handle.establishProjection.bind(f.handle);
+      vi.spyOn(f.handle, "establishProjection").mockImplementationOnce(async input => {
+        f.handle.emit(0, { type: "resnapshot_required", reason: "buffer_overflow" });
+        return await establish(input);
+      });
+      f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed", providerStartedReply: proof });
+      await f.actor.captureSnapshotState();
+      expect(f.handle.establishCount).toBeGreaterThan(1);
+      expect(f.observe).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
+
+  it("retains a verified source during the next wake's same-owner projection replacement", async () => {
+    const f = await owner();
+    let resume!: () => void;
+    const suspended = new Promise<void>(resolve => { resume = resolve; });
+    try {
+      f.handle.emit(0, { type: "turn_completed", turn: f.final.turnsById["turn-1"]!, providerStartedReply: proof });
+      await f.actor.captureSnapshotState();
+      const observation = f.observe.mock.calls[0]![2];
+      expect(await f.actor.readSummarySource(observation.applicationTurnId)).toMatchObject(observation.expectedSource);
+
+      f.final.orderedBackendTurnIds.push("next");
+      f.final.turnsById.next = { backendTurnId: "next", status: "in_progress", orderedBackendItemIds: [] };
+      f.final.runState = "running";
+      f.final.activeBackendTurnId = "next";
+      let installed!: () => void;
+      const installing = new Promise<void>(resolve => { installed = resolve; });
+      // At the usage read the new projector is installed, but its cached
+      // snapshot has not been published yet.
+      f.handle.usage.mockImplementationOnce(async () => { installed(); await suspended; return {}; });
+      f.handle.emit(0, { type: "resnapshot_required", reason: "history_changed" }, 1);
+      await installing;
+      expect(f.actor.providerReplySourceCurrent(observation, "observation")).toBe(false);
+      expect(f.actor.providerReplySourceCurrent(observation, "admission")).toBe(true);
+      resume();
+      await f.actor.captureSnapshotState();
+      expect(f.actor.providerReplySourceCurrent(observation, "admission")).toBe(true);
+    } finally { resume(); await f.close(); }
+  });
+
+  it.each(["paged", "withdrawn", "missing inside the page", "changed answer", "sequence gap", "buffer overflow"] as const)(
+    "checks an already reread source against %s evidence at admission", async reason => {
+      const f = await owner();
+      try {
+        f.handle.emit(0, { type: "turn_completed", turn: f.final.turnsById["turn-1"]!, providerStartedReply: proof });
+        await f.actor.captureSnapshotState();
+        const observation = f.observe.mock.calls[0]![2];
+        expect(await f.actor.readSummarySource(observation.applicationTurnId)).toMatchObject(observation.expectedSource);
+        if (reason === "paged" || reason === "withdrawn" || reason === "missing inside the page") {
+          delete f.final.turnsById["turn-1"];
+          delete f.final.itemsById["item-1"];
+          f.final.orderedBackendTurnIds = [];
+          if (reason === "missing inside the page") f.final.orderedBackendTurnIds.push("launch");
+          else {
+            delete f.final.turnsById.launch;
+            delete f.final.itemsById["launch-input"];
+          }
+          f.final.turnsById.next = { backendTurnId: "next", status: "completed", orderedBackendItemIds: [] };
+          f.final.orderedBackendTurnIds.push("next");
+          if (reason !== "withdrawn") f.handle.establishmentHistories[1] = { operational: true, previousCursor: "older" };
+        } else if (reason === "changed answer") {
+          const item = f.final.itemsById["item-1"]!;
+          if (item.semanticKind !== "assistant_message") throw new Error("expected assistant reply");
+          f.final.itemsById["item-1"] = { ...item, markdown: { text: "Changed answer" } };
+        }
+        f.handle.emit(0, { type: "resnapshot_required", reason: reason === "sequence gap" ? "sequence_gap" :
+          reason === "buffer overflow" ? "buffer_overflow" : "history_changed" }, 1);
+        await f.actor.captureSnapshotState();
+        expect(f.actor.providerReplySourceCurrent(observation, "observation")).toBe(false);
+        expect(f.actor.providerReplySourceCurrent(observation, "admission")).toBe(reason === "paged");
+      } finally { await f.close(); }
+    },
+  );
+
+  it("publishes consecutive live proofs once with the context at each terminal", async () => {
+    const f = await owner();
+    try {
+      let sequence = 0;
+      const emit = (event: BackendConversationEvent) => f.handle.emit(0, event, sequence++);
+      const terminal = { type: "turn_completed", turn: f.final.turnsById["turn-1"]!, providerStartedReply: proof } as const;
+      emit(terminal);
+      emit(terminal);
+      f.capture.mockReturnValue({ dispatchGeneration: 9, userInputRevision: 8,
+        inputPolicy: { possibleRoutedOperations: [], cleanCreationHistory: true } });
+      const turn = { backendTurnId: "wake-2", status: "in_progress", orderedBackendItemIds: [] } as const;
+      emit({ type: "turn_started", turn: { ...turn, orderedBackendItemIds: [] } });
+      emit({ type: "item_completed", item: { backendItemId: "item-2", backendTurnId: turn.backendTurnId, sourceOrder: 0,
+        status: "completed", semanticKind: "assistant_message", responsePhase: "final", markdown: { text: "The second answer" } } });
+      emit({ type: "turn_completed", turn: { ...turn, status: "completed", endedBy: "agent_settled", orderedBackendItemIds: ["item-2"] },
+        providerStartedReply: { ...proof, backendTurnId: turn.backendTurnId, backendItemIds: ["item-2"] } });
+      await f.actor.captureSnapshotState();
+      expect(f.observe.mock.calls.map(([, , observation]) =>
+        [observation.expectedSource.replyText, observation.dispatchGeneration, observation.userInputRevision]
+      )).toEqual([["The first answer", 5, 7], ["The second answer", 9, 8]]);
+      const first = f.observe.mock.calls[0]![2];
+      expect(f.actor.providerReplySourceCurrent(first)).toBe(true);
+      expect(f.actor.providerReplySourceCurrent({ ...first, applicationTurnId: "different-turn" })).toBe(false);
+    } finally { await f.close(); }
   });
 });

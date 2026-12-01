@@ -423,6 +423,7 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
     this.#scheduleRetry();
   }
   #discard(): void {
+    if (this.#attachment) for (const session of this.#sessions.values()) session.observationLost();
     this.#attachment?.unsubscribe();
     this.#attachment?.connection.close();
     this.#attachment?.lease.release();
@@ -501,6 +502,7 @@ class PersistentSession implements ClaudeRuntimeSession {
   readonly #settledPermissions = new Set<string>();
   readonly #compactions = new Map<string, CachedCompaction>();
   #observedThrough = 0;
+  #observationGeneration = 0;
   #archiveThrough: number | undefined;
   readonly #sequenceWaiters = new Set<{ through: number; resolve(): void; reject(error: unknown): void }>();
   constructor(readonly client: ClaudePersistentRuntimeClient, readonly options: ClaudeRuntimeSessionOptions,
@@ -896,6 +898,10 @@ class PersistentSession implements ClaudeRuntimeSession {
     this.#failure(error);
     await this.close().catch(closeError => this.client.report(closeError));
   }
+  observationLost(): void {
+    this.#observationGeneration++;
+    this.options.onObservationLost?.();
+  }
   event(event: ClaudePersistentEvent, completionProvenance?: "recovered"): void {
     if (this.#closed || event.sessionId !== this.options.sessionId) return;
     if (!this.#initialization || this.#attached !== this.client.current()) {
@@ -905,6 +911,9 @@ class PersistentSession implements ClaudeRuntimeSession {
     }
     if (this.#delivered.has(event.sequence) || this.#acknowledged.has(event.sequence)) { this.#observeThrough(event.sequence); void this.#ack(event.sequence).catch(error => this.client.report(error)); return; }
     if (this.#pending.has(event.sequence)) return;
+    const gap = !completionProvenance && event.sequence !== this.#observedThrough + 1;
+    if (gap) this.observationLost();
+    const generation = this.#observationGeneration;
     this.#pending.add(event.sequence);
     if (event.payload.kind === "permission") {
       void this.#permission(event).catch(error => this.client.report(error)).finally(() => this.#pending.delete(event.sequence));
@@ -922,8 +931,10 @@ class PersistentSession implements ClaudeRuntimeSession {
         // A live event can wait behind earlier application/ACK work until
         // after its carrier was lost. Its later application is catch-up too.
         const provenance = completionProvenance ?? (receivedAttachment !== this.client.current() ? "recovered" : undefined);
-        const committed = payload.consumedTurnRootUuid || provenance
+        const incompleteReplyObservation = !provenance && (gap || generation !== this.#observationGeneration);
+        const committed = payload.consumedTurnRootUuid || provenance || incompleteReplyObservation
           ? await this.options.onMessage(message, {
+            ...(incompleteReplyObservation ? { incompleteReplyObservation: true as const } : {}),
             ...(payload.consumedTurnRootUuid ? { consumedTurnRootUuid: payload.consumedTurnRootUuid } : {}),
             ...(provenance ? { completionProvenance: provenance } : {}),
           })

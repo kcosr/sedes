@@ -8,6 +8,7 @@ import { notificationAssistantResultMigration } from "../../src/server/db/migrat
 import { notificationAssistantResultPhasesMigration } from "../../src/server/db/migrations/105-notification-assistant-result-phases.js";
 import { notificationPhaseSelectionMigration } from "../../src/server/db/migrations/106-notification-phase-selection.js";
 import { notificationDeliveryMigration } from "../../src/server/db/migrations/130-notification-delivery.js";
+import { notificationRecipientClaimMigration } from "../../src/server/db/migrations/188-notification-recipient-claim.js";
 import { notificationThreadRoutingMigration } from "../../src/server/db/migrations/182-notification-thread-routing.js";
 import { partialNotificationDeliveryMigration } from "../../src/server/db/migrations/139-partial-notification-delivery.js";
 import { notificationPathlessScriptDeliveryMigration } from "../../src/server/db/migrations/132-notification-pathless-script-delivery.js";
@@ -70,12 +71,14 @@ function fixture(
     .fn<typeof executeNotificationScript>()
     .mockResolvedValue(success),
   onError?: (message: string) => void,
+  route?: NotificationService["input"]["route"],
 ) {
   const database = new Database(":memory:");
   database.pragma("foreign_keys = ON");
   database.exec(`CREATE TABLE principals(tenant_id TEXT, id TEXT, PRIMARY KEY (tenant_id, id));
     INSERT INTO principals (tenant_id, id) VALUES ('tenant','owner'), ('other','owner');`);
   database.exec(notificationSettingsMigration.sql);
+  database.exec(notificationRecipientClaimMigration.sql);
   database.exec(`CREATE TABLE application_threads(
     tenant_id TEXT, owner_principal_id TEXT, id TEXT, PRIMARY KEY (tenant_id, owner_principal_id, id)
   )`);
@@ -94,6 +97,7 @@ function fixture(
     executor,
     now: () => now,
     ...(onError ? { onError } : {}),
+    ...(route ? { route } : {}),
   });
   disposals.push(
     () => {
@@ -182,6 +186,95 @@ describe("notification settings and passive hooks", () => {
     expect(service.update(scope, input).delivery["turn.failed"].sendToThread).toBe(true);
     delivery["turn.summary_published"].sendToThread = true;
     expect(updateNotificationSettingsRequestSchema.safeParse({ ...input, delivery }).success).toBe(false);
+  });
+
+  function providerFixture() {
+    const route = vi.fn<NonNullable<NotificationService["input"]["route"]>>();
+    const state = fixture(undefined, undefined, route);
+    const delivery = scriptDelivery(["turn.completed"]);
+    delivery["turn.completed"] = { script: true, voice: "speak", sendToThread: true };
+    state.service.update(scope, { ...config, delivery, recipientThreadId: earlyThreadId });
+    const frames: string[] = [];
+    state.service.subscribe(scope, frame => frames.push(frame));
+    const provider = {
+      expectedSource: { sourceDigest: "a".repeat(64), replyText: "Ready." },
+      expectedGeneration: state.repository.readDispatch(scope).generation,
+      userInputRevision: 7,
+      canRoute: vi.fn(() => true),
+    };
+    return { ...state, provider, route, frames, key: turnNotificationKey("thread", "turn") };
+  }
+
+  it("claims only the recipient on a provider wake and preserves ordinary channels on a later submission match", async () => {
+    const { service, executor, key, provider, route, frames } = providerFixture();
+    service.emitProviderReply(scope, event(), provider);
+    service.emitProviderReply(scope, event(), provider);
+    await flush();
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(route).toHaveBeenCalledWith(scope, event(), key, expect.anything(), 7, provider);
+    expect(executor).not.toHaveBeenCalled();
+    expect(voiceFrames(frames)).toHaveLength(0);
+
+    const captureVoiceContext = vi.fn(() => ({}));
+    await emitFresh(service, scope, event(1200), key, "live", undefined, captureVoiceContext);
+    await emitFresh(service, scope, event(1201), key, "live", undefined, captureVoiceContext);
+    await flush();
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(executor).toHaveBeenCalledTimes(1);
+    expect(executor.mock.calls[0]![0].payload.occurredAt).toBe(event().occurredAt);
+    expect(voiceFrames(frames).map(frame => frame.payload.occurredAt)).toEqual([event().occurredAt]);
+    expect(captureVoiceContext).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["live", "recovered"] as const)("shares a provider claim with a %s submitted completion observed first", async provenance => {
+    const { service, executor, route, frames, key, provider } = providerFixture();
+    const submitted = emitFresh(service, scope, event(), key, provenance);
+    service.emitProviderReply(scope, event(), provider);
+    await submitted;
+    await flush();
+    expect(route).toHaveBeenCalledTimes(provenance === "live" ? 1 : 0);
+    expect(provider.canRoute).not.toHaveBeenCalled();
+    expect(executor).toHaveBeenCalledTimes(1);
+    expect(voiceFrames(frames)).toHaveLength(provenance === "live" ? 1 : 0);
+  });
+
+  it.each(["disabled", "silenced", "unselected", "stale_generation", "suppressed", "self"] as const)(
+    "consumes a provider recipient decision when %s without dispatching another channel", async reason => {
+      const { service, executor, repository, route, frames, provider } = providerFixture();
+      const { revision, silenced, ...settings } = service.read(scope);
+      if (reason === "disabled") service.update(scope, { ...settings, enabled: false, expectedRevision: revision });
+      if (reason === "silenced") service.setSilenced(scope, !silenced);
+      if (reason === "unselected") service.update(scope, { ...settings, delivery: config.delivery, expectedRevision: revision });
+      if (reason === "suppressed") provider.canRoute.mockReturnValue(false);
+      const observed = reason === "self" ? { ...event(), thread: { id: earlyThreadId, title: "Recipient" } } : event();
+      const generation = repository.readDispatch(scope).generation;
+      service.emitProviderReply(scope, observed, { ...provider, expectedGeneration: reason === "stale_generation" ? generation - 1 : generation });
+      await flush();
+      expect(route).not.toHaveBeenCalled();
+      expect(executor).not.toHaveBeenCalled();
+      expect(voiceFrames(frames)).toHaveLength(0);
+      const key = turnNotificationKey(observed.thread!.id, "turn");
+      expect(repository.consume(scope, key, 1100, "recipient_only")).toBeNull();
+      expect(repository.consume(scope, key, 1100)).toMatchObject({ recipientClaimed: false, occurredAt: 1001 });
+    },
+  );
+
+  it("requires a completed turn and visible source text before consuming a provider claim", () => {
+    const { service, provider, key, repository } = providerFixture();
+    expect(service.emitProviderReply(scope, progress(), provider)).toBe("invalid_event");
+    expect(service.emitProviderReply(scope, { ...event(), turn: { id: "turn", outcome: "failed" } }, provider)).toBe("invalid_event");
+    expect(service.emitProviderReply(scope, event(), { ...provider, expectedSource: {
+      ...provider.expectedSource, replyText: " ",
+    } })).toBe("invalid_event");
+    expect(repository.consume(scope, key, 1001)).toMatchObject({ recipientClaimed: true });
+  });
+
+  it("preserves the original settings floor when promoting a provider claim", () => {
+    const { service, provider, setNow, repository, key } = providerFixture();
+    service.emitProviderReply(scope, event(), provider);
+    setNow(1200);
+    service.setSilenced(scope, true);
+    expect(repository.consume(scope, key, 1300)).toBeNull();
   });
 
   it("validates a source-bound summary and its byte limits", () => {
@@ -1360,7 +1453,10 @@ describe("notification settings and passive hooks", () => {
     let repository = new NotificationRepository(database);
     repository.update(scope, { ...config, delivery: config.delivery }, 1000);
     repository.setSilenced(scope, true, 1001);
-    expect(repository.consume(scope, "event", 1002)).not.toBeNull();
+    database.prepare("INSERT INTO notification_event_consumption VALUES (?, ?, ?, ?)")
+      .run(scope.tenantId, scope.principalId, notificationSourceId("legacy"), 1002);
+    database.exec(notificationRecipientClaimMigration.sql);
+    expect(repository.consume(scope, "event", 1002, "recipient_only")).toMatchObject({ recipientClaimed: true });
     database.close();
     database = new Database(filename);
     disposals.push(() => {
@@ -1372,7 +1468,11 @@ describe("notification settings and passive hooks", () => {
       silenced: true,
       revision: 1,
     });
-    expect(repository.consume(scope, "event", 1002)).toBeNull();
+    expect(repository.consume(scope, "legacy", 1002, "recipient_only")).toBeNull();
+    expect(repository.consume(scope, "legacy", 1002)).toBeNull();
+    expect(repository.consume(scope, "event", 1002, "recipient_only")).toBeNull();
+    expect(repository.consume(scope, "event", 1003)).toMatchObject({ recipientClaimed: false, occurredAt: 1002 });
+    expect(repository.consume(scope, "event", 1003)).toBeNull();
     expect(
       database
         .prepare(
@@ -1489,20 +1589,27 @@ describe("notification settings and passive hooks", () => {
   it("bounds consumed markers and suppresses replay below the retired timestamp floor", () => {
     const { repository, database, service } = fixture();
     enable(service);
+    const retiredKey = turnNotificationKey("first-thread", "turn");
+    const providerKey = turnNotificationKey("second-thread", "turn");
+    expect(repository.consume(scope, retiredKey, 1001, "recipient_only")).toMatchObject({ recipientClaimed: true });
     const insert = database.prepare(`INSERT INTO notification_event_consumption
       (tenant_id, owner_principal_id, event_key, occurred_at) VALUES ('tenant', 'owner', ?, ?)`);
     database.transaction(() => {
-      for (let index = 0; index < 10_000; index += 1)
-        insert.run(String(index), index + 1001);
+      for (let index = 0; index < 9_999; index += 1)
+        insert.run(String(index), index + 1002);
     })();
-    expect(repository.consume(scope, "new", 20_000)).not.toBeNull();
+    expect(repository.consume(scope, providerKey, 20_000, "recipient_only")).toMatchObject({ recipientClaimed: true });
     expect(
       database
         .prepare("SELECT count(*) AS count FROM notification_event_consumption")
         .get(),
     ).toEqual({ count: 10_000 });
-    expect(repository.consume(scope, "retired", 1001)).toBeNull();
-    expect(repository.consume(scope, "new", 20_000)).toBeNull();
+    expect(repository.consume(scope, retiredKey, 1001, "recipient_only")).toBeNull();
+    expect(repository.consume(scope, retiredKey, 1001)).toBeNull();
+    expect(repository.consume(scope, providerKey, 20_000)).toMatchObject({ recipientClaimed: false });
+    expect(repository.consume(scope, providerKey, 20_000)).toBeNull();
+    service.update(other, config);
+    expect(repository.consume(other, retiredKey, 1001)).toMatchObject({ recipientClaimed: true });
   });
 
   it("isolates failures in optional diagnostics from conversation hooks", async () => {

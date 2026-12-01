@@ -247,13 +247,13 @@ describe("Claude native transcript reader", () => {
     fixture.text("Started.");
     const handBack = fixture.prompt("<peer>synthetic hand-back</peer>", { isMeta: true, origin: { kind: "peer", peer: "synthetic" } });
     const notification = fixture.prompt("<task-notification>synthetic build done</task-notification>", {
-      origin: { kind: "task-notification", subkind: "background_task", producer: "background-agent", taskId: "task-synthetic", extra: { private: true } },
+      origin: { kind: "task-notification", subkind: "background_task", producer: "background-agent", runId: "registered-run", taskId: "task-synthetic", extra: { private: true } },
     });
     fixture.text("The build finished.");
     const messages = await ours(fixture);
     expect(messages.find(({ uuid }) => uuid === handBack)).toMatchObject({ is_meta: true, origin: { kind: "peer", peer: "synthetic" } });
     expect(messages.find(({ uuid }) => uuid === notification)).toMatchObject({
-      origin: { kind: "task-notification", subkind: "background_task", producer: "background-agent" },
+      origin: { kind: "task-notification", subkind: "background_task", producer: "background-agent", runId: "registered-run" },
     });
     expect(messages.find(({ uuid }) => uuid === notification)).not.toHaveProperty("origin.taskId");
     expect(messages).toEqual(await sdk(fixture));

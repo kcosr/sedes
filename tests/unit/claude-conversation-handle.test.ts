@@ -57,6 +57,9 @@ import { claudeTaskContextEnvelope } from "../../src/server/backends/claude/clau
 import { parseStoredTaskContexts } from "../../src/server/db/composer-tasks-json.js";
 import { claudeSkillId } from "../../src/server/backends/claude/claude-skills.js";
 import { parseClaudeTranscript, resolveClaudeSessionMessages } from "../../src/server/backends/claude/claude-native-transcript.js";
+import {
+  backgroundAgentTool, backgroundAgentStarted, backgroundAgentNotice, backgroundAgentResult, type BackgroundAgentRun,
+} from "../helpers/claude-background-reply-frames.js";
 import { ClaudeTranscriptFixture } from "../helpers/claude-native-transcript-fixture.js";
 import { createInMemoryOutputArtifactPublisher } from "../helpers/output-artifact-publisher.js";
 import { ConversationProjector } from "../../src/server/conversations/conversation-projector.js";
@@ -5638,6 +5641,295 @@ describe("Claude native run state without prompt echoes", () => {
     await vi.waitFor(() => expect(runStates(events)).toEqual(["running", "idle"]));
     await vi.waitFor(() => expect(handle.retirementBlocked).toBe(false));
     await handle.close();
+  });
+
+  describe("registered background Agent replies", () => {
+    const first = { taskId: "child-a", runId: "run-a", toolUseId: "launch-a" };
+    const second = { taskId: "child-b", runId: "run-b", toolUseId: "launch-b" };
+    const scope = { tenantId: BINDING.tenantId, principalId: BINDING.ownerPrincipalId };
+
+    type NativeToolUse = { type: "tool_use"; name: string; id: string; input: Record<string, unknown> };
+    function emitLaunch(push: (message: SDKMessage) => void, run: BackgroundAgentRun, stamps: readonly string[],
+      tool: NativeToolUse, registration: SDKMessage | undefined) {
+      const frame = nativeFrames.text(`msg-launch-${run.runId}`, "", stamps);
+      if (frame.type !== "assistant") throw new Error("Expected assistant fixture");
+      push({ ...frame, message: { ...frame.message, stop_reason: "tool_use", content: [tool] } } as SDKMessage);
+      if (registration) push(registration);
+      push({ type: "user", uuid: crypto.randomUUID(), session_id: SESSION_ID, parent_tool_use_id: null,
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: run.toolUseId, content: "Background Agent started" }] } });
+    }
+
+    async function launch(runs: readonly BackgroundAgentRun[], options: {
+      register?: (run: BackgroundAgentRun) => SDKMessage | undefined;
+      tool?: (run: BackgroundAgentRun) => NativeToolUse;
+    } = {}) {
+      const provider = fixture();
+      const { handle, settings } = createHandle(provider);
+      const established = await handle.establishProjection({ signal: new AbortController().signal });
+      const events: BackendConversationEvent[] = [];
+      established.subscribeFromNext(({ event }) => events.push(event));
+      const submitted = handle.submit(submitInput(OPERATION_ID, "Start the review"));
+      await provider.prompt()[Symbol.asyncIterator]().next();
+      const push = (frame: SDKMessage) => provider.messages.push(frame);
+      push(nativeFrames.lifecycle(OPERATION_ID, "started"));
+      for (const run of runs) {
+        const registration = options.register ? options.register(run) : backgroundAgentStarted(SESSION_ID, run);
+        emitLaunch(push, run, [OPERATION_ID], (options.tool ?? backgroundAgentTool)(run), registration);
+      }
+      push(nativeFrames.text("msg-launched", "Reviews started.", [OPERATION_ID]));
+      const rootResult = nativeFrames.result([OPERATION_ID]) as SDKResultMessage;
+      push(rootResult);
+      await expect(submitted).resolves.toMatchObject({ accepted: true });
+      const receipt = (uuid: string) => settings.findTerminalResult(scope, BINDING.applicationThreadId, uuid);
+      await vi.waitFor(() => expect(receipt(rootResult.uuid)).toBeDefined());
+      const proofs = () => events.flatMap(event =>
+        "providerStartedReply" in event && event.providerStartedReply ? [event.providerStartedReply] : []);
+      expect(proofs()).toEqual([]);
+      return { handle, push, receipt, proofs, launchTurnId: receipt(rootResult.uuid)!.backendTurnId };
+    }
+
+    it("keeps the second enqueue armed while selecting the first wake by its terminal run ID", async () => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first, second]);
+      push(backgroundAgentNotice(SESSION_ID, first));
+      push(nativeFrames.start("msg-wake-a"));
+      push(backgroundAgentNotice(SESSION_ID, second));
+      push(nativeFrames.text("msg-wake-a", "First review finished."));
+      const resultA = backgroundAgentResult(SESSION_ID, first, "First review finished.");
+      push(resultA);
+      push(nativeFrames.start("msg-wake-b"));
+      push(nativeFrames.text("msg-wake-b", "Second review finished."));
+      const resultB = backgroundAgentResult(SESSION_ID, second, "Second review finished.");
+      push(resultB);
+      // A late duplicate for A cannot close B or emit a third observation.
+      push(resultA);
+      await vi.waitFor(() => expect(receipt(resultB.uuid)).toBeDefined());
+      const snapshot = await projectionSnapshot(handle);
+      const expected = [resultA, resultB].map(result => {
+        const turnId = receipt(result.uuid)!.backendTurnId;
+        expect(snapshot.turnsById[turnId]!.completionCorrelations).toBeUndefined();
+        const answer = Object.values(snapshot.itemsById).find(item => item.semanticKind === "assistant_message" &&
+          item.markdown.text === result.result && item.responsePhase === "final");
+        expect(answer).toBeDefined();
+        return { backendTurnId: turnId, backendItemIds: [answer!.backendItemId], launchBackendTurnIds: [launchTurnId] };
+      });
+      expect(expected[0]!.backendTurnId).not.toBe(expected[1]!.backendTurnId);
+      expect(proofs()).toEqual(expected);
+      await handle.close();
+    });
+
+    it.each(["task origin", "missing origin"])("qualifies a fresh wake after a standalone drain and a completed ordinary turn (%s)", async kind => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first, second]);
+      push(backgroundAgentNotice(SESSION_ID, first));
+      const empty = backgroundAgentResult(SESSION_ID, first, "");
+      push({ ...empty, num_turns: 0, stop_reason: null, origin: kind === "task origin" ? empty.origin : undefined });
+
+      const promptId = crypto.randomUUID();
+      push({ type: "user", uuid: promptId, session_id: SESSION_ID, parent_tool_use_id: null,
+        message: { role: "user", content: "List the remaining reviews." } });
+      push(nativeFrames.text("msg-ordinary", "One review remains.", [promptId]));
+      const ordinary = nativeFrames.result([promptId]) as SDKResultMessage;
+      push(ordinary);
+      await vi.waitFor(() => expect(receipt(ordinary.uuid)).toBeDefined());
+      expect(proofs()).toEqual([]);
+
+      push(backgroundAgentNotice(SESSION_ID, second));
+      push(nativeFrames.start("msg-clean-wake"));
+      const result = backgroundAgentResult(SESSION_ID, second, "Second review finished.");
+      push(nativeFrames.text("msg-clean-wake", result.result));
+      push(result);
+      await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+      expect(proofs()).toMatchObject([{ backendTurnId: receipt(result.uuid)!.backendTurnId, launchBackendTurnIds: [launchTurnId] }]);
+      await handle.close();
+    });
+
+    it.each(["identified", "unknown"])("avoids a new continuation boundary after the remaining notice or an unknown batch drains (run %s)", async identity => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first, second]);
+      push(backgroundAgentNotice(SESSION_ID, first));
+      push(backgroundAgentNotice(SESSION_ID, second));
+      const resultA = backgroundAgentResult(SESSION_ID, first, "Review finished.");
+      push(nativeFrames.text("msg-first-review", resultA.result));
+      push(resultA);
+      await vi.waitFor(() => expect(receipt(resultA.uuid)).toBeDefined());
+      const turnA = receipt(resultA.uuid)!.backendTurnId;
+      expect(proofs()).toMatchObject([{ backendTurnId: turnA }]);
+
+      const drain = backgroundAgentResult(SESSION_ID, second, "");
+      push({ ...drain, num_turns: 0, stop_reason: null, origin: identity === "identified" ? drain.origin : { kind: "task-notification" } });
+      push(nativeFrames.text("msg-continuation", "Continuing the existing answer."));
+      await vi.waitFor(async () => {
+        const snapshot = await projectionSnapshot(handle);
+        expect(Object.values(snapshot.itemsById)).toContainEqual(expect.objectContaining({
+          semanticKind: "assistant_message", markdown: expect.objectContaining({ text: "Continuing the existing answer." }),
+        }));
+        expect(snapshot.orderedBackendTurnIds).toEqual([launchTurnId, turnA]);
+      });
+      expect(proofs()).toHaveLength(1);
+      await handle.close();
+    });
+
+    it("qualifies a definition-backgrounded Agent only after Claude registers it in the background", async () => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first], {
+        tool: run => ({ ...backgroundAgentTool(run), input: { subagent_type: "background-reviewer", prompt: "Review." } }),
+      });
+      push(backgroundAgentNotice(SESSION_ID, first));
+      const result = backgroundAgentResult(SESSION_ID, first, "Review complete.");
+      push(nativeFrames.text("msg-definition-wake", result.result));
+      push(result);
+      await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+      expect(proofs()).toMatchObject([{ backendTurnId: receipt(result.uuid)!.backendTurnId, launchBackendTurnIds: [launchTurnId] }]);
+      await handle.close();
+    });
+
+    it.each(["running", "resumed"])("keeps an Agent receiving SendMessage while %s ineligible", async state => {
+      const send = { ...second, taskId: first.taskId };
+      const { handle, push, receipt, proofs } = await launch([first, send], {
+        tool: run => run === first ? backgroundAgentTool(run) : {
+          type: "tool_use", id: run.toolUseId, name: "SendMessage",
+          input: { to: first.taskId, message: "Check a further section.", recipient_kind: "agent", recipient: first.taskId },
+        },
+        register: run => run === first || state === "resumed" ? backgroundAgentStarted(SESSION_ID, run) : undefined,
+      });
+      const run = state === "resumed" ? send : first;
+      push(backgroundAgentNotice(SESSION_ID, run));
+      const result = backgroundAgentResult(SESSION_ID, run, "Review complete.");
+      push(nativeFrames.text("msg-after-send", result.result));
+      push(result);
+      await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+      expect(proofs()).toEqual([]);
+      await handle.close();
+    });
+
+    it("invalidates every running child addressed by its Agent name, including name and task-ID collisions", async () => {
+      const name = "reviewer";
+      const byId = { ...first, taskId: name };
+      const byName = second;
+      const waiting = { taskId: "waiting-id", toolUseId: "waiting-tool", runId: "waiting-run" };
+      const other = { taskId: "unrelated-id", toolUseId: "unrelated-tool", runId: "unrelated-run" };
+      const send = { taskId: "send-id", toolUseId: "send-tool", runId: "send-run" };
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([byId, byName, waiting, other, send], {
+        tool: run => {
+          if (run === send) return { type: "tool_use", id: run.toolUseId, name: "SendMessage", input: { to: name, message: "Check section two." } };
+          const tool = backgroundAgentTool(run);
+          return { ...tool, input: { ...tool.input, name: run === other ? "independent" : name } };
+        },
+        register: run => run === waiting || run === send ? undefined : backgroundAgentStarted(SESSION_ID, run),
+      });
+      push(backgroundAgentStarted(SESSION_ID, waiting));
+      for (const run of [byId, byName, waiting, other]) {
+        push(backgroundAgentNotice(SESSION_ID, run));
+        const result = backgroundAgentResult(SESSION_ID, run, "Review complete.");
+        push(nativeFrames.text(`msg-wake-${run.runId}`, result.result));
+        push(result);
+        await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+        if (run === other) expect(proofs()).toMatchObject([{ backendTurnId: receipt(result.uuid)!.backendTurnId, launchBackendTurnIds: [launchTurnId] }]);
+        else expect(proofs()).toEqual([]);
+      }
+      await handle.close();
+    });
+
+    it("accepts only the newest registered Agent launch when Claude reuses its task ID", async () => {
+      const resumed = { ...second, taskId: first.taskId };
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first, resumed]);
+      // A late registration from the old run arrives after the resumed registration.
+      push(backgroundAgentStarted(SESSION_ID, first));
+      for (const run of [first, resumed]) {
+        push(backgroundAgentNotice(SESSION_ID, run));
+        push(nativeFrames.start(`msg-wake-${run.runId}`));
+        push(nativeFrames.text(`msg-wake-${run.runId}`, "Review complete."));
+        const result = backgroundAgentResult(SESSION_ID, run, "Review complete.");
+        push(result);
+        await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+        const selected = proofs().map(proof => [proof.backendTurnId, ...proof.launchBackendTurnIds]);
+        expect(selected).toEqual(run === resumed ? [[receipt(result.uuid)!.backendTurnId, launchTurnId]] : []);
+      }
+      await handle.close();
+    });
+
+    it.each([true, false])("requires verified ancestry for an Agent launched by a provider wake (parent qualified=%s)", async qualified => {
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([first]);
+      push(backgroundAgentNotice(SESSION_ID, first));
+      push(nativeFrames.start("msg-launch-run-b"));
+      emitLaunch(push, second, [], backgroundAgentTool(second), backgroundAgentStarted(SESSION_ID, second));
+      push(nativeFrames.text("msg-parent-a", "Started a further review."));
+      const resultA = backgroundAgentResult(SESSION_ID, first, "Started a further review.");
+      if (!qualified) resultA.origin = { kind: "task-notification", runId: "unknown-parent" };
+      push(resultA);
+      push(backgroundAgentNotice(SESSION_ID, second));
+      push(nativeFrames.start("msg-child-b"));
+      push(nativeFrames.text("msg-child-b", "Further review finished."));
+      const resultB = backgroundAgentResult(SESSION_ID, second, "Further review finished.");
+      push(resultB);
+      await vi.waitFor(() => expect(receipt(resultB.uuid)).toBeDefined());
+      if (qualified) {
+        expect(proofs().map(proof => proof.launchBackendTurnIds)).toEqual([
+          [launchTurnId], [receipt(resultA.uuid)!.backendTurnId, launchTurnId],
+        ]);
+      } else {
+        expect(proofs()).toEqual([]);
+      }
+      await handle.close();
+    });
+
+    it.each([
+      "unregistered task", "foreground Agent", "foreground tool request", "local_bash", "local_workflow", "nested child",
+      "missing start run", "mismatched notice run", "mismatched tool use", "missing notice run", "failed child", "stopped child",
+      "orphaned child", "missing result run", "foreign result run", "blank parent output", "failed parent result",
+      "unattributed drain", "missing-origin drain", "registered coalesced drain",
+      "scheduled-trigger", "peer-send-message", "projects-relay", "session-inbox",
+    ])("withholds provider reply evidence for %s", async scenario => {
+      const { handle, push, receipt, proofs } = await launch([first, second], {
+        tool: run => {
+          const tool = backgroundAgentTool(run);
+          return scenario === "foreground tool request"
+            ? { ...tool, input: { ...tool.input, run_in_background: false } } : tool;
+        },
+        register: run => {
+          const start = backgroundAgentStarted(SESSION_ID, run);
+          switch (scenario) {
+            case "unregistered task": return undefined;
+            case "foreground Agent": return { ...start, is_backgrounded: false };
+            case "local_bash": case "local_workflow": return { ...start, task_type: scenario };
+            case "nested child": return { ...start, spawn_depth: 2, parent_task_id: "another-agent" };
+            case "missing start run": return { ...start, run_id: undefined };
+            default: return start;
+          }
+        },
+      });
+      const notice = backgroundAgentNotice(SESSION_ID, first);
+      switch (scenario) {
+        case "mismatched notice run": push({ ...notice, run_id: "different-run-for-child-a" }); break;
+        case "mismatched tool use": push({ ...notice, tool_use_id: second.toolUseId }); break;
+        case "missing notice run": push({ ...notice, run_id: undefined }); break;
+        case "failed child": push({ ...notice, status: "failed" } as const); break;
+        case "stopped child": push({ ...notice, status: "stopped" } as const); break;
+        case "orphaned child": push({ ...notice, status: "stopped", reason: "worker_restart" } as const); break;
+        default: push(notice);
+      }
+      if (["unattributed drain", "missing-origin drain", "registered coalesced drain"].includes(scenario)) {
+        push(backgroundAgentNotice(SESSION_ID, second));
+        const drain = backgroundAgentResult(SESSION_ID, second, "");
+        push({ ...drain, num_turns: 0, stop_reason: null,
+          origin: scenario === "missing-origin drain" ? undefined : scenario === "unattributed drain" ? { kind: "task-notification" } : drain.origin });
+        if (scenario === "registered coalesced drain") push(nativeFrames.state("idle"));
+      }
+      push(nativeFrames.start("msg-review-done"));
+      const text = scenario === "blank parent output" ? "  " : "Review finished.";
+      push(nativeFrames.text("msg-review-done", text));
+      const result = backgroundAgentResult(SESSION_ID, first, text);
+      switch (scenario) {
+        case "scheduled-trigger": case "peer-send-message": case "projects-relay": case "session-inbox":
+          result.origin = { kind: "task-notification", runId: first.runId, subkind: scenario };
+      }
+      if (scenario === "missing result run") result.origin = { kind: "task-notification" };
+      if (scenario === "foreign result run") result.origin = { kind: "task-notification", runId: second.runId };
+      push(scenario === "failed parent result" ? nativeFrames.result([], {
+        uuid: result.uuid, subtype: "error_during_execution", is_error: true, terminal_reason: "error",
+        errors: ["Parent failed."], origin: result.origin,
+      }) : result);
+      await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+      expect(proofs()).toEqual([]);
+      await handle.close();
+    });
   });
 
   it("settles a task-notification turn with its own receipt and no application-input correlation", async () => {

@@ -2148,7 +2148,7 @@ describe("ClaudeConversationBackendDriver", () => {
   const renumbered = (messages: readonly SessionMessage[]) => messages.map(message => ({ ...message, uuid: crypto.randomUUID() }));
   const orphanNotification = (taskId: string): SessionMessage => ({ ...user(crypto.randomUUID(),
     `<task-notification>\n<task-id>${taskId}</task-id>\n<output-file>/tmp/out</output-file>\n<status>failed</status>\n<summary>Background agent "Audit" didn't finish before the previous session ended</summary>\n</task-notification>`),
-    origin: { kind: "task-notification" } } as SessionMessage);
+    origin: { kind: "task-notification", runId: `run-${taskId}` } } as SessionMessage);
   const noResponseRequested = (): SessionMessage => ({ ...assistant(crypto.randomUUID(), "No response requested."),
     message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "No response requested." }] } });
 
@@ -2179,7 +2179,7 @@ describe("ClaudeConversationBackendDriver", () => {
       agent("finished-background-call", true), result("finished-background-call"),
       agent("foreground-call", false), result("foreground-call"),
       { ...user(crypto.randomUUID(), "<task-notification>\n<task-id>finished</task-id>\n<tool-use-id>finished-background-call</tool-use-id>\n<status>completed</status>\n</task-notification>"),
-        origin: { kind: "task-notification" } } as SessionMessage,
+        origin: { kind: "task-notification", runId: "finished-run" } } as SessionMessage,
       assistant(crypto.randomUUID(), "Audit launched")];
     const receipt = (nativeTaskId: string, nativeToolUseId: string) => ({ nativeTaskId, nativeToolUseId, description: "Audit",
       startedAt: 1, terminalStatus: "completed" as const, terminalAt: 2 });

@@ -130,23 +130,10 @@ export class NotificationLifecycleObserver<Publication = void> {
     )
       return;
     try {
-      const context = this.#context(scope, observation.applicationThreadId);
-      const outcome = observation.completionOutcome;
       return this.emit(
         scope,
-        {
-          event: `turn.${outcome}`,
-          occurredAt: new Date(observation.completionObservedAt).toISOString(),
-          title:
-            outcome === "completed"
-              ? earlyReplyAnnouncement("turn.completed")
-              : outcome === "failed"
-                ? "Agent turn failed"
-                : "Agent turn interrupted",
-          message: context.thread.title,
-          ...context,
-          turn: { id: observation.applicationTurnId, outcome },
-        },
+        this.terminalEvent(scope, observation.applicationThreadId, observation.applicationTurnId,
+          observation.completionOutcome, observation.completionObservedAt),
         turnNotificationKey(observation.applicationThreadId, observation.applicationTurnId),
         provenance,
         observation.classifiedResult ?? undefined,
@@ -158,6 +145,20 @@ export class NotificationLifecycleObserver<Publication = void> {
     } catch {
       // Notifications are best effort and must never disrupt conversation work.
     }
+  }
+
+  terminalEvent(scope: RequestScope, threadId: string, turnId: string,
+    outcome: "completed" | "failed" | "interrupted", observedAt: number): NotificationEventPayload {
+    const context = this.#context(scope, threadId);
+    return {
+      event: `turn.${outcome}`,
+      occurredAt: new Date(observedAt).toISOString(),
+      title: outcome === "completed" ? earlyReplyAnnouncement("turn.completed")
+        : outcome === "failed" ? "Agent turn failed" : "Agent turn interrupted",
+      message: context.thread.title,
+      ...context,
+      turn: { id: turnId, outcome },
+    };
   }
 
   summaryPublished(scope: RequestScope, summary: LiveTurnSummary): Publication | undefined {

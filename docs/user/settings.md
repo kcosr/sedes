@@ -384,6 +384,10 @@ In **Settings → Notifications**, each event has independent **Script**, **Voic
 
 Choose one **Recipient thread** to handle the events you enable. For a summarizer, enable **Send to thread** on **Turn completed**, enable the summary tool on the recipient, and tell it how you want your replies summarized. It receives the turn’s user message and settled reply when available. You can also send failures, progress or other events for different work. Each progress or partial update can start another recipient turn. A busy recipient uses its own Steer or Queue preference.
 
+**Turn completed → Send to thread** also sends a new reply Claude writes after a background subagent it launched finishes successfully. Two separate parent replies can each reach the recipient, even with every client closed. Source **Script** and **Voice** still require a submitted turn. The recipient can publish a summary of either kind of reply.
+
+Sedes must observe the subagent launch through the parent’s final reply. A server restart, a gap in the backend connection, or idle or pressure eviction can break that observation. Opening the thread later shows the reply without sending a notification. Use **Notify** on its footer to send it yourself.
+
 All **Send to thread** switches and **Allow voice for the recipient’s reply** start off. Clearing the recipient clears the routing switches. **Default reply view** chooses **Full** or **Summary when available** across clients. Changing only the default view preserves notifications and speech already in progress. A published summary appears on the original turn. The **Summary published** event offers Script and Voice delivery. Enable its Voice action to hear automatic summaries. When the summarizer explicitly chooses the original reply, Summaries mode reads that reply and the footer keeps the Full view.
 
 These settings follow the current Sedes user across clients and server restarts.

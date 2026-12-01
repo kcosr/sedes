@@ -835,6 +835,18 @@ function requireBoundedInteraction(
   }
 }
 
+/** Server-private evidence from a continuous provider observation. The adapter
+ * identifies the selected final assistant items and the tasks' launching turns. */
+const backendProviderStartedReplySchema = z.strictObject({
+  backendTurnId: z.string().min(1).max(512),
+  backendItemIds: z.array(z.string().min(1).max(512)).min(1).max(MAXIMUM_BACKEND_ITEMS_PER_TURN),
+  launchBackendTurnIds: z.array(z.string().min(1).max(512)).max(MAXIMUM_BACKEND_ITEMS_PER_TURN),
+}).superRefine((proof, context) => {
+  requireUniqueIdentifiers(proof.backendItemIds, context, ["backendItemIds"], "Qualifying item identities must be unique.");
+  requireUniqueIdentifiers(proof.launchBackendTurnIds, context, ["launchBackendTurnIds"], "Launch turn identities must be unique.");
+});
+export type BackendProviderStartedReply = z.infer<typeof backendProviderStartedReplySchema>;
+
 export const backendConversationEventSchema = z
   .discriminatedUnion("type", [
     z.strictObject({
@@ -859,6 +871,7 @@ export const backendConversationEventSchema = z
       turn: backendTurnSchema,
       /** Server-only replay evidence; never promotes a completion to live. */
       completionProvenance: z.literal("recovered").optional(),
+      providerStartedReply: backendProviderStartedReplySchema.optional(),
     }),
     z.strictObject({
       type: z.literal("item_started"),
@@ -899,6 +912,7 @@ export const backendConversationEventSchema = z
     }),
     z.strictObject({
       type: z.literal("resnapshot_required"),
+      providerStartedReply: backendProviderStartedReplySchema.optional(),
       reason: z.enum([
         "sequence_gap",
         "buffer_overflow",
@@ -911,6 +925,14 @@ export const backendConversationEventSchema = z
     }),
   ])
   .superRefine((event, context) => {
+    if (event.type === "turn_completed" && event.providerStartedReply &&
+        (event.turn.backendTurnId !== event.providerStartedReply.backendTurnId ||
+         event.turn.status !== "completed" || event.completionProvenance === "recovered")) {
+      context.addIssue({ code: "custom", path: ["providerStartedReply"], message: "A provider-started reply requires its own live successful terminal." });
+    }
+    if (event.type === "resnapshot_required" && event.providerStartedReply && event.reason !== "history_changed") {
+      context.addIssue({ code: "custom", path: ["providerStartedReply"], message: "Only a live ownership correction can carry reply evidence." });
+    }
     if ((event.type === "item_updated" || event.type === "item_completed") && event.liveProgress &&
         (event.item.semanticKind !== "assistant_message" || event.item.status !== "completed" ||
          (event.item.responsePhase !== "provisional" && event.item.responsePhase !== "partial") || event.item.markdown.text.trim().length === 0)) {
