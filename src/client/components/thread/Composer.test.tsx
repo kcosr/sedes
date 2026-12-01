@@ -5712,6 +5712,9 @@ describe("saved prompt composer integration", () => {
     });
     expect(trigger).toHaveClass("composer-prompt-tab");
     expect(trigger.closest(".composer-prompt-rail")).not.toBeNull();
+    expect(trigger.previousElementSibling).toBe(
+      screen.getByRole("button", { name: "Composer options" }),
+    );
   });
 
   it("renders the icon-only saved prompt trigger before stashed prompts when toolbar placement is configured", () => {
@@ -5732,6 +5735,7 @@ describe("saved prompt composer integration", () => {
       />,
     );
 
+    openComposerOptions();
     const trigger = screen.getByRole("button", {
       name: "Open saved prompts",
     });
@@ -5778,7 +5782,7 @@ describe("saved prompt composer integration", () => {
     expect(pending?.nextElementSibling).toBe(composer);
   });
 
-  it("uses the icon-only toolbar placement on mobile when configured", () => {
+  it("places the icon-only mobile toolbar trigger immediately after Skills in Composer options", () => {
     setPromptsPlacement("toolbar");
     const store = new FakeComposerStore(snapshot(), "");
     render(
@@ -5788,16 +5792,37 @@ describe("saved prompt composer integration", () => {
       />,
     );
 
-    const trigger = screen.getByRole("button", {
+    expect(screen.queryByRole("button", { name: "Open saved prompts" })).toBeNull();
+    const skill = getSkillTrigger();
+    const options = screen.getByRole("group", { name: "Composer options" });
+    const trigger = within(options).getByRole("button", {
       name: "Open saved prompts",
     });
     expect(trigger).toHaveClass("composer-prompt-toolbar");
     expect(trigger.querySelector("span")).toBeNull();
     expect(trigger.querySelector("svg")).not.toBeNull();
-    expect(trigger.nextElementSibling).toBe(
-      screen.getByRole("button", { name: "Stash prompt" }),
+    expect(trigger.previousElementSibling).toBe(skill);
+    expect(screen.getAllByRole("button", { name: "Open saved prompts" })).toEqual([trigger]);
+  });
+
+  it("keeps mobile Prompts visible when focus moves there from the skill picker", async () => {
+    setPromptsPlacement("toolbar");
+    const store = new FakeComposerStore(snapshot(), "");
+    render(
+      <Composer
+        store={store as unknown as ThreadClientStore}
+        applicationStore={applicationStoreWithPrompts()}
+      />,
     );
-    expect(screen.getByRole("button", { name: "Composer options" })).toBeVisible();
+
+    await type("/skill");
+    const skillPicker = await screen.findByRole("dialog", { name: "Choose a skill" });
+    const trigger = screen.getByRole("button", { name: "Open saved prompts" });
+    act(() => trigger.focus());
+
+    await waitFor(() => expect(skillPicker).not.toBeInTheDocument());
+    expect(trigger).toBeVisible();
+    expect(trigger).toHaveFocus();
   });
 
   it("sends a prompt from a pristine idle composer", async () => {
@@ -5987,7 +6012,17 @@ describe("saved prompt composer integration", () => {
     ).toBeVisible();
   });
 
-  it("does not show the prompt tab while the managed TUI composer is active", () => {
+  it.each([
+    { placement: "above_composer", mobile: true },
+    { placement: "toolbar", mobile: true },
+    { placement: "toolbar", mobile: false },
+  ] as const)("hides saved prompts in the managed TUI ($placement, mobile $mobile)", ({ placement, mobile }) => {
+    setPromptsPlacement(placement);
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
+      matches: mobile,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })));
     const store = new FakeComposerStore(snapshot(), "");
     render(
       <CodexTuiTerminalControlContext.Provider value={tuiControl()}>
@@ -5998,6 +6033,7 @@ describe("saved prompt composer integration", () => {
       </CodexTuiTerminalControlContext.Provider>,
     );
 
+    openComposerOptions();
     expect(
       screen.queryByRole("button", { name: "Open saved prompts" }),
     ).toBeNull();

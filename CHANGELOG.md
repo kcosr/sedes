@@ -374,6 +374,10 @@ User-facing changes are collected here before release. See the
 
 ### Changed
 
+- On mobile, the **Composer toolbar** placement for saved prompts puts the
+  Prompts icon beside Skills in the expanded **Composer options** row. See
+  [Use a saved prompt](docs/user/conversations.md#use-a-saved-prompt).
+
 - The composer shows reasoning bars and the selected level alongside Model.
   As space runs out, Tool access yields first where it appears, followed by
   the reasoning label, Reasoning, and Model. These settings are available

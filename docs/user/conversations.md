@@ -434,7 +434,10 @@ additional text.
 ### Use a saved prompt
 
 Saved prompts are reusable pieces of text managed under **Settings > Prompts**.
-If **Show Prompts tab** is enabled, open **Prompts** above the composer.
+Turn on **Show Prompts** and choose where the picker opens. **Above composer**
+puts the **Prompts** tab to the right of the **Composer options** chevron.
+**Composer toolbar** adds an icon next to **Stash prompt** on desktop. On mobile,
+expand **Composer options** to find the icon just to the right of **Choose skill**.
 
 - Select a prompt row to append its text and immediately use the current
   delivery action: Send while idle, or the selected Steer/Queue action while a
