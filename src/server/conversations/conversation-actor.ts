@@ -62,6 +62,7 @@ import type { PrepareDeliveryInputSnapshot } from "../db/repositories/delivery-i
 import { selectedSummarySource, type SummarySourceTurn } from "./turn-summary-source.js";
 import { projectProviderStartedReply, recordProviderReplyDiagnostic, sameProviderReplySource, type ProviderReplyContext, type ProviderStartedReplyObservation } from "./provider-started-reply.js";
 import { deliveryDiagnosticsEnabled } from "../diagnostics/delivery-diagnostic-output.js";
+import { reportBackgroundError } from "../report-background-error.js";
 import { DomainError } from "../domain/errors.js";
 import { projectedCompletion } from "./completion-result-projection.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
@@ -72,6 +73,8 @@ export const DEFAULT_PROJECTION_UPDATE_INTERVAL_MILLISECONDS = 50;
 export const DEFAULT_MAXIMUM_PENDING_PROJECTION_ITEMS = 512;
 export const DEFAULT_MAXIMUM_PENDING_PROJECTION_BYTES = 16 * 1_024 * 1_024;
 export const MAXIMUM_TARGETED_TURN_LOOKUP_CANDIDATES = 12_800;
+const RECONNECT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10_000, 20_000, 40_000];
+const RECONNECT_RECOVERY_DEADLINE_MS = 120_000;
 const MAXIMUM_REMEMBERED_COMPLETION_PROVENANCES = 512;
 
 function interruptsCompletionObservation(reason: string): boolean {
@@ -364,6 +367,8 @@ export class ConversationActor {
   #completionGapRecoveryQueued = false;
   #projectionRecoveryFailureSequence = 0;
   #projectionRecoveryRequired = false;
+  #lastProjectionReconnect?: AbortSignal;
+  #cancelReconnectRecovery?: () => void;
   #handleReplacementRequired = false;
   #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string };
   #synchronousCoalescerOutputs?: ProjectionCoalescerOutput[];
@@ -459,6 +464,7 @@ export class ConversationActor {
         // Raw evidence remains observable while a replacement snapshot has
         // detached the sequenced subscription.
         this.#completionObservationGapRevision += 1;
+        if (event.reason === "sequence_gap") this.#observeProjectionReconnect();
       }
       if (
         event.type === "resnapshot_required" &&
@@ -468,6 +474,7 @@ export class ConversationActor {
         // subscriber before capturing a new baseline. Keep irreversible
         // handle closure observable through the independent raw event rail.
         this.#handleReplacementRequired = true;
+        this.#cancelReconnectRecovery?.();
         this.#notifyInputStateChanged();
         this.#establishmentAbort?.abort(
           new Error("conversation_actor_handle_replacement_required"),
@@ -817,7 +824,7 @@ export class ConversationActor {
         throw new Error("conversation_actor_handle_replacement_required");
       }
       if (this.#projectionRecoveryRequired) {
-        await this.#recoverProjection();
+        await this.#recoverProjection(true);
       }
       if (this.#handleReplacementRequired) {
         throw new Error("conversation_actor_handle_replacement_required");
@@ -1554,6 +1561,7 @@ export class ConversationActor {
     }
     if (this.#closePromise) return this.#closePromise;
     this.#closing = true;
+    this.#cancelReconnectRecovery?.();
     this.#earlyReply?.finish("authority_lost");
     this.#notifyInputStateChanged();
     this.#explicitStopPending = beforeCleanup !== undefined;
@@ -1702,6 +1710,7 @@ export class ConversationActor {
     if (this.#handleReplacementRequired) {
       throw new Error("conversation_actor_handle_replacement_required");
     }
+    const cancelReconnect = this.#cancelReconnectRecovery;
     const earlyReplyGapRevision = this.#earlyReplyGapRevision;
     const providerReplyGapRevision = this.#providerReplyGapRevision;
     this.#establishmentEpoch += 1;
@@ -1735,6 +1744,10 @@ export class ConversationActor {
     if (this.#handleReplacementRequired) {
       throw new Error("conversation_actor_handle_replacement_required");
     }
+    // A bounded attempt must finish its reads before installing any authority.
+    // Ordinary captures subscribe before usage so events retain their receipt order.
+    const reconnectUsage = cancelReconnect ? await this.#handle.usage() : undefined;
+    signal.throwIfAborted();
     assertTurnThroughputSupported(
       backendCapabilities,
       Object.values(established.snapshot.turnsById),
@@ -1769,7 +1782,7 @@ export class ConversationActor {
     const state = {
       timeline,
       backendCapabilities,
-      usage: await this.#handle.usage(),
+      usage: reconnectUsage ?? await this.#handle.usage(),
       history:
         backendCapabilities.supportsHistory && established.history.operational
           ? {
@@ -1804,6 +1817,9 @@ export class ConversationActor {
     this.#publish({ type: "projection_replaced", state });
     this.#publishSnapshotSubmissions();
     this.#publishSnapshotCompletions();
+    // An explicit reopen can restore the observer while a background retry waits.
+    // A newer connection announced during this capture still needs its own baseline.
+    if (cancelReconnect === this.#cancelReconnectRecovery) cancelReconnect?.();
     if (this.#completionBaselineGapRevision !== this.#completionObservationGapRevision) {
       this.#queueCompletionGapRecovery();
     }
@@ -2353,7 +2369,68 @@ export class ConversationActor {
     });
   }
 
-  async #recoverProjection(): Promise<void> {
+  #observeProjectionReconnect(): void {
+    const lifetime = this.#handle.projectionReconnectLifetime;
+    if (!lifetime || lifetime.aborted || lifetime === this.#lastProjectionReconnect) return;
+    this.#lastProjectionReconnect = lifetime;
+    this.#cancelReconnectRecovery?.();
+    if (this.#closing || this.#closed || this.#handleReplacementRequired || this.readOnly || !this.#snapshotState) return;
+    if (!this.#awaitingAuthoritativeIdle && !this.#projector.backendTurns().some(
+      turn => turn.status === "in_progress" && turn.completionCorrelations?.length,
+    )) return;
+
+    // The raw listener stays installed when the sequenced observer is detached.
+    // Only this connection owns these attempts, including any wait in the mailbox.
+    this.#projectionRecoveryRequired = true;
+    this.#establishmentAbort?.abort();
+    this.#earlyReply?.withdrawAuthority();
+    const controller = new AbortController();
+    const deadlineAt = Date.now() + RECONNECT_RECOVERY_DEADLINE_MS;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let nextDelay = 0;
+    const deadlineError = () => new Error("Conversation reconnect recovery exceeded its two-minute deadline.");
+    const cancel = () => {
+      clearTimeout(retry);
+      clearTimeout(deadline);
+      lifetime.removeEventListener("abort", cancel);
+      if (this.#cancelReconnectRecovery === cancel) this.#cancelReconnectRecovery = undefined;
+      controller.abort();
+    };
+    const fail = (error: unknown) => {
+      if (controller.signal.aborted) return;
+      cancel();
+      this.#publishProjectionRecoveryFailure();
+      reportBackgroundError(`Reconnect recovery for thread ${this.#handle.binding.applicationThreadId}`)(error);
+    };
+    const attempt = () => {
+      void this.#mailbox.enqueue(async () => {
+        if (controller.signal.aborted) return;
+        if (Date.now() >= deadlineAt) return fail(deadlineError());
+        try {
+          await this.#establishProjection(controller.signal);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          this.#projectionRecoveryRequired = true;
+          this.#providerReplyAuthorityRevision += 1;
+          const delay = RECONNECT_RETRY_DELAYS_MS[nextDelay++];
+          if (delay === undefined || !(error instanceof BackendError) || !error.retryable || error.projectionRecovery === "futile") {
+            return fail(error);
+          }
+          retry = setTimeout(attempt, delay);
+          retry.unref();
+        }
+      }).catch(fail);
+    };
+    const deadline = setTimeout(() => fail(deadlineError()), RECONNECT_RECOVERY_DEADLINE_MS);
+    deadline.unref();
+    this.#cancelReconnectRecovery = cancel;
+    lifetime.addEventListener("abort", cancel, { once: true });
+    attempt();
+  }
+
+  async #recoverProjection(explicit = false): Promise<void> {
+    // The matching raw reconnect gap already queued a single bounded replacement.
+    if (this.#cancelReconnectRecovery && !explicit) return;
     // End early offers. A qualifying progress event can still arrive on the replacement projection.
     this.#earlyReply?.withdrawAuthority();
     if (this.#handleReplacementRequired) {
@@ -2371,6 +2448,8 @@ export class ConversationActor {
           await this.#establishProjection();
           return;
         } catch (error) {
+          // A raw reconnect can supersede an older capture while its read is in flight.
+          if (this.#cancelReconnectRecovery && !explicit) return;
           failure = error;
           this.#providerReplyAuthorityRevision += 1;
           if (this.#closing || this.#closed) throw error;
@@ -2387,27 +2466,27 @@ export class ConversationActor {
   }
 
   #failProjectionRecovery(failure: unknown): never {
-    if (!this.#projectionRecoveryRequired) {
-      // Observers of the failure notice must already see the stale boundary.
-      this.#projectionRecoveryRequired = true;
-      this.#projectionRecoveryFailureSequence += 1;
-      this.#publish({
-        type: "backend_event",
-        generation: this.#projector.generation,
-        event: {
-          type: "notice",
-          notice: {
-            id: `projection-recovery-failed-${this.#projectionRecoveryFailureSequence}`,
-            tone: "error",
-            message: {
-              text: "Conversation synchronization failed. Reopen the thread to retry.",
-            },
-            createdAt: new Date().toISOString(),
-          },
-        },
-      });
-    }
+    if (!this.#projectionRecoveryRequired) this.#publishProjectionRecoveryFailure();
     throw failure;
+  }
+
+  #publishProjectionRecoveryFailure(): void {
+    // Observers of the failure notice must already see the stale boundary.
+    this.#projectionRecoveryRequired = true;
+    this.#projectionRecoveryFailureSequence += 1;
+    this.#publish({
+      type: "backend_event",
+      generation: this.#projector.generation,
+      event: {
+        type: "notice",
+        notice: {
+          id: `projection-recovery-failed-${this.#projectionRecoveryFailureSequence}`,
+          tone: "error",
+          message: { text: "Conversation synchronization failed. Reopen the thread to retry." },
+          createdAt: new Date().toISOString(),
+        },
+      },
+    });
   }
 
   #runStartingMutation<T>(operation: () => Promise<T>, recipientSubmitId?: string): Promise<T> {
@@ -2529,6 +2608,7 @@ export class ConversationActor {
   }
 
   async #closeResources(failures: unknown[], evicted = false): Promise<void> {
+    this.#cancelReconnectRecovery?.();
     this.#earlyReply?.finish("authority_lost");
     if (!this.#executionCloseBegun) {
       this.#executionCloseBegun = true;

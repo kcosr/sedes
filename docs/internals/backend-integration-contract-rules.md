@@ -2365,6 +2365,15 @@ the timeout as retryable normalized evidence. The browser may retry a
 classified transient failure only a bounded number of times before requiring
 an explicit user retry.
 
+Codex also signals each replacement ready connection on the raw event rail.
+For a previously established thread with an outstanding submit or a correlated
+running turn, the actor restores observation immediately. Retryable establishment
+failures get six further attempts after 1, 2, 5, 10, 20 and 40 seconds, with a
+two-minute total deadline including reads and mailbox waits. Success, connection
+loss and actor retirement cancel the series. Exhaustion keeps the completion
+pending until another reconnect or explicit reopen. Other backends retain
+their existing projection recovery policy.
+
 Thread viewing has a 90-second outer runtime-acquisition budget across the
 compiled backends. Codex establishment shares one 60-second cancellation
 deadline across metadata reads, resume or retained-session attachment,

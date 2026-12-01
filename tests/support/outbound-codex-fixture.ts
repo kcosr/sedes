@@ -21,6 +21,7 @@ export class OutboundCodexFixture {
   readonly requests: OutboundCodexFixtureRequest[] = [];
   readonly errors: unknown[] = [];
   activeGoalThreadId?: string;
+  overloadedThreadId?: string;
   readonly model = "gpt-5.6-codex";
   readonly #server: Server;
   readonly #websockets: WebSocketServer;
@@ -70,6 +71,10 @@ export class OutboundCodexFixture {
           }
           if (request.id === undefined) throw new Error("outbound_codex_fixture_unknown_notification");
           if (request.method !== "initialize" && !initialized) throw new Error("outbound_codex_fixture_uninitialized");
+          if (request.method === "thread/read" && this.overloadedThreadId && request.params?.threadId === this.overloadedThreadId) {
+            socket.send(JSON.stringify({ id: request.id, error: { code: -32001, message: "Thread read temporarily overloaded" } }));
+            return;
+          }
           const result = this.#respond(request, socket);
           const response = JSON.stringify({ id: request.id, result });
           if (request.method === "thread/turns/list" && this.#nextTurnListGate) {
@@ -174,6 +179,11 @@ export class OutboundCodexFixture {
 
   holdNextTurnListUntil(release: Promise<void>): void {
     this.#nextTurnListGate = release;
+  }
+
+  announceIdle(): void {
+    if (!this.#active) throw new Error("outbound_codex_fixture_turn_missing");
+    this.#notify("thread/status/changed", { threadId: this.#active.thread.id, status: { type: "idle" } });
   }
 
   completeTurn(): void {

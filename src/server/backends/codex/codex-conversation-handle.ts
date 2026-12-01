@@ -499,6 +499,7 @@ export class CodexConversationHandle implements ConversationHandle {
   }>();
   #establishmentSettled: Promise<void> | undefined;
   #establishedGeneration = 0;
+  #projectionReconnect?: { generation: number; lifetime: AbortController };
   #subscribedGeneration = 0;
   #policyHistory: {
     readonly reader: CodexHistoryReader;
@@ -760,6 +761,11 @@ export class CodexConversationHandle implements ConversationHandle {
     this.#speedSession.setCoordinator(coordinator);
   }
 
+  get projectionReconnectLifetime(): AbortSignal | undefined {
+    const signal = this.#projectionReconnect?.lifetime.signal;
+    return signal?.aborted ? undefined : signal;
+  }
+
   async establishProjection(
     input: EstablishProjectionInput,
   ): Promise<EstablishedBackendProjection> {
@@ -795,7 +801,8 @@ export class CodexConversationHandle implements ConversationHandle {
       try {
         projection = await operation;
       } catch (error) {
-        if (deadlineController.signal.aborted && !input.signal.aborted) {
+        if (input.signal.aborted) throw projectionCancelled(input.signal.reason);
+        if (deadlineController.signal.aborted) {
           throw codexError(
             "unavailable",
             "Codex thread loading did not complete within the request deadline.",
@@ -805,7 +812,7 @@ export class CodexConversationHandle implements ConversationHandle {
           );
         }
         const fallback = this.#installExhaustedErrorProjection(error);
-        if (!fallback) throw error;
+        if (!fallback) throw mapCodexReadError(error);
         projection = fallback;
       }
       this.#assertOpen();
@@ -5700,6 +5707,14 @@ export class CodexConversationHandle implements ConversationHandle {
   }
 
   readonly #consumeLifecycle: CodexLifecycleListener = (lifecycle) => {
+    if (lifecycle.state !== "ready" || this.#projectionReconnect?.generation !== lifecycle.generation) {
+      this.#projectionReconnect?.lifetime.abort();
+    }
+    const replacementReady = !this.#closing && this.#projectionEpoch > 0 && lifecycle.state === "ready" &&
+      lifecycle.generation > this.#establishedGeneration && lifecycle.generation > (this.#projectionReconnect?.generation ?? 0);
+    if (replacementReady) {
+      this.#projectionReconnect = { generation: lifecycle.generation, lifetime: new AbortController() };
+    }
     this.#speedSession.lifecycle();
     if (lifecycle.state !== "ready" || lifecycle.generation !== this.#controlGeneration) {
       this.#controlLifetime.abort();
@@ -5710,11 +5725,11 @@ export class CodexConversationHandle implements ConversationHandle {
       this.#controlTurn = undefined;
     }
     this.#projectionWorkQueue.enqueue(() => {
-      this.#consumeLifecycleNow(lifecycle);
+      this.#consumeLifecycleNow(lifecycle, replacementReady);
     });
   };
 
-  readonly #consumeLifecycleNow: CodexLifecycleListener = (lifecycle) => {
+  #consumeLifecycleNow(lifecycle: CodexClientLifecycleSnapshot, replacementReady: boolean): void {
     if (lifecycle.state !== "ready" || lifecycle.generation !== this.#subagentSpawningTurn?.generation) {
       this.#subagentSpawningTurn = undefined;
     }
@@ -5763,10 +5778,8 @@ export class CodexConversationHandle implements ConversationHandle {
           }
         }
       }
-      if (
-        lifecycle.generation !== this.#establishedGeneration &&
-        !this.#establishing
-      ) {
+      const needsReconciliation = lifecycle.generation !== this.#establishedGeneration && !this.#establishing;
+      if (needsReconciliation) {
         this.#usage = {};
         this.#usageGeneration = 0;
         this.#model = undefined;
@@ -5776,6 +5789,9 @@ export class CodexConversationHandle implements ConversationHandle {
           type: "run_state_changed",
           state: "reconciling",
         });
+      }
+      // The actor's raw listener survives a failed or still-pending baseline read.
+      if (needsReconciliation || replacementReady) {
         this.#emit({
           type: "resnapshot_required",
           reason: "sequence_gap",
@@ -5798,7 +5814,7 @@ export class CodexConversationHandle implements ConversationHandle {
     if (state && !this.#establishing) {
       this.#emit({ type: "run_state_changed", state });
     }
-  };
+  }
 
   #scope(): ExecutionScope {
     return {
@@ -6370,6 +6386,7 @@ export class CodexConversationHandle implements ConversationHandle {
     }
     this.#usageCapture?.seal();
     this.#closing = true;
+    this.#projectionReconnect?.lifetime.abort();
     this.#speedSession.close();
     this.#unsubscribeDesiredSettings();
     this.#controlLifetime.abort();

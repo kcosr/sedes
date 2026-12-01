@@ -734,6 +734,10 @@ export interface ConversationHandle {
   /** Whether idle client eviction can detach while native background work remains resident. */
   readonly automaticEviction: "requires_quiescence" | "client_detach";
 
+  /** A replacement connection's lifetime, announced by a raw sequence gap.
+   * Stable across notifications on that connection; loss or close aborts it. */
+  readonly projectionReconnectLifetime?: AbortSignal | undefined;
+
   /** Provider outcomes still settling after live work ends; blocks ordinary retirement. */
   readonly retirementBlocked?: boolean;
 
