@@ -7,7 +7,7 @@ import type { UsageSink } from "../../usage/contracts.js";
 import { turnFailure } from "../turn-failure.js";
 import type { ResolvedEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
 import { claudeMessageHasVisibleExternalOrigin, claudeMessageIsChildOwned } from "./claude-message-scope.js";
-import { ClaudeBackgroundReplies } from "./claude-background-replies.js";
+import { ClaudeBackgroundReplies, type ClaudeConsumedBackgroundRun } from "./claude-background-replies.js";
 import { ClaudeBackgroundActivity } from "./claude-background-activity.js";
 import {
   claudeCommandLifecycle,
@@ -2376,7 +2376,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
   }
 
   #consumeResult(message: SDKResultMessage, liveReplyEvidence: boolean): void {
-    const ancestry = liveReplyEvidence ? this.#backgroundReplies.consume(message) : undefined;
+    const consumedRun = liveReplyEvidence ? this.#backgroundReplies.consume(message) : undefined;
     const startupProbeUuid = this.#session.startupProbeUuid;
     if (startupProbeUuid !== undefined && claudeResultUserMessageIds(message).includes(startupProbeUuid)) {
       this.#startupSettled = true;
@@ -2392,7 +2392,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     if (this.#providerTurn && correlatedIds.every(id => this.#providerTurn?.inputUuids?.has(id))) {
       // Coalesced notification drains emit empty zero-turn receipts first.
       const expected = [...(this.#providerTurn.inputUuids?.keys() ?? [])];
-      if (!claudeResultIsUnrelated(message, expected)) this.#endProviderTurn(message, ancestry);
+      if (!claudeResultIsUnrelated(message, expected)) this.#endProviderTurn(message, consumedRun);
       return;
     }
     const activeId = this.#activeBackendTurnId();
@@ -2448,6 +2448,10 @@ export class ClaudeConversationHandle implements ConversationHandle {
         const previous = this.#projection;
         settledStatus = this.#writeTerminalResult(backendTurnId, message);
         this.#refreshProjection();
+        if (settlesRun && consumedRun?.boundary && correlatedIds.length && consumingTurnId === backendTurnId &&
+            settledStatus === "completed" && this.#finalReplyItems(backendTurnId).length) {
+          this.#backgroundReplies.settleBoundary(consumedRun.boundary);
+        }
         if (liveReplyEvidence && settledStatus === "completed" && consumingTurnId === backendTurnId && correlatedIds[0] &&
             (message.origin === undefined || message.origin.kind === "human")) {
           this.#backgroundReplies.settleLaunches(correlatedIds[0], backendTurnId, [], this.#projection.backendTurnIdByMessageUuid);
@@ -2644,7 +2648,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     this.#setRunState("running");
   }
 
-  #endProviderTurn(result?: SDKResultMessage, ancestry?: string[]): void {
+  #endProviderTurn(result?: SDKResultMessage, consumedRun?: ClaudeConsumedBackgroundRun): void {
     const turn = this.#providerTurn;
     const previous = this.#projection.snapshot;
     // Exact result provenance can add or remove the inferred boundary. Decide
@@ -2664,27 +2668,26 @@ export class ClaudeConversationHandle implements ConversationHandle {
     }
     // Publish the exact terminal outcome before idle/failed, as for a Sedes
     // input. A drain with no result never creates completion evidence.
-    const proof = ownedId && ancestry && turn?.startIndex !== undefined && turn.responded && !turn.inputUuids &&
-      !turn.replyEvidenceLost && status === "completed" ? this.#backgroundReply(ownedId, ancestry) : undefined;
-    if (proof && turn) {
-      this.#backgroundReplies.settleBoundary(turn);
-      this.#backgroundReplies.settleLaunches(turn, proof.backendTurnId, proof.launchBackendTurnIds, this.#projection.backendTurnIdByMessageUuid);
-    }
+    const backendItemIds = ownedId && consumedRun && turn?.startIndex !== undefined && turn.responded &&
+      !turn.inputUuids && !turn.replyEvidenceLost && status === "completed" ? this.#finalReplyItems(ownedId) : [];
+    if (backendItemIds.length && consumedRun?.boundary) this.#backgroundReplies.settleBoundary(consumedRun.boundary);
+    const proof = ownedId && consumedRun?.launchBackendTurnIds && backendItemIds.length
+      ? { backendTurnId: ownedId, backendItemIds, launchBackendTurnIds: consumedRun.launchBackendTurnIds } : undefined;
+    if (proof && turn) this.#backgroundReplies.settleLaunches(turn, proof.backendTurnId, proof.launchBackendTurnIds, this.#projection.backendTurnIdByMessageUuid);
     if (boundaryChanged) this.#emit({ type: "resnapshot_required", reason: "history_changed", ...(proof ? { providerStartedReply: proof } : {}) });
     else this.#emitProjectionDelta(previous, this.#projection.snapshot, ownedId, false, proof);
     this.#providerTurn = undefined;
     this.#setRunState(status === "failed" ? "failed" : "idle");
   }
 
-  #backgroundReply(backendTurnId: string, launchBackendTurnIds: string[]): BackendProviderStartedReply | undefined {
+  #finalReplyItems(backendTurnId: string): string[] {
     const { turnsById, itemsById } = this.#projection.snapshot;
     const turn = turnsById[backendTurnId];
-    if (turn?.status !== "completed") return;
-    const backendItemIds = turn.orderedBackendItemIds.filter(id => {
+    if (turn?.status !== "completed") return [];
+    return turn.orderedBackendItemIds.filter(id => {
       const item = itemsById[id];
       return item?.semanticKind === "assistant_message" && item.status === "completed" && item.responsePhase === "final" && item.markdown.text.trim();
     });
-    return backendItemIds.length ? { backendTurnId, backendItemIds, launchBackendTurnIds } : undefined;
   }
 
   /**

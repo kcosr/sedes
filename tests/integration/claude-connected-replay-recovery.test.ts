@@ -8,6 +8,7 @@ import { ClaudeThreadRepository } from "../../src/server/backends/claude/claude-
 import { compileBackendModelPolicy } from "../../src/server/backends/model-policy.js";
 import { NO_USAGE_SINK } from "../../src/server/usage/contracts.js";
 
+import type { BackendProviderStartedReply } from "../../src/shared/protocol/backend.js";
 import type { EnvironmentVariableOverrides } from "../../src/shared/protocol/environment-variables.js";
 import { configurationFingerprint } from "../../src/server/config/configuration-fingerprint.js";
 import { randomUUID } from "node:crypto";
@@ -549,9 +550,21 @@ async function claudeReplyFixture(transport: "local" | "persistent", initial: "e
     await settled(result.uuid);
     return thread.settings.findTerminalResult(scope, thread.binding.applicationThreadId, result.uuid)!.backendTurnId;
   }
+  async function queueSteer() {
+    const steer = randomUUID();
+    await emit(stream(sessionId, { type: "message_start", message: { id: "msg-opening" } }));
+    await vi.waitFor(async () => expect((await handle.establishProjection({ signal: new AbortController().signal })).snapshot.runState).toBe("running"));
+    await expect(handle.steer({ applicationOperationId: steer, mutationId: steer, reconciliationToken: steer,
+      target: { kind: "conversation" }, text: "Update the first review.", contextExcerpts: [], taskContexts: [], attachments: [] }))
+      .resolves.toMatchObject({ status: "pending_materialization" });
+    await vi.waitFor(() => expect(native().send).toHaveBeenCalledWith(expect.objectContaining({ operationId: steer })));
+    await emit(lifecycle(sessionId, steer, "queued"));
+    return steer;
+  }
+
   let lastResult: SDKMessage;
   return {
-    f, client, carrier, thread, first, second, emit, assistant, launch, settled, state, sessionId,
+    f, client, carrier, thread, first, second, emit, assistant, launch, queueSteer, settled, state, sessionId,
     handle, binding: thread.binding,
     async close() {
       if (initial === "historical") {
@@ -593,39 +606,48 @@ for (const transport of ["local", "persistent"] as const) {
   describeProviderStartedReplyConformance(`Claude ${transport}`, initial => claudeReplyFixture(transport, initial));
 }
 
-it.each(["local", "persistent"] as const)("preserves the first answered turn while a second armed task streams on %s Claude", async transport => {
-  const { handle, launch, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
+const answeredTaskCases = (["local", "persistent"] as const).flatMap(transport =>
+  (["background", "steered"] as const).map(firstReply => ({ transport, firstReply })));
+it.each(answeredTaskCases)("preserves the $firstReply reply while a second armed task streams on $transport Claude", async ({ transport, firstReply }) => {
+  const { handle, launch, queueSteer, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
   const snapshot = async () => (await handle.establishProjection({ signal: new AbortController().signal })).snapshot;
   const initial = await handle.establishProjection({ signal: new AbortController().signal });
-  const provedTurns: string[] = [];
+  const proofs: BackendProviderStartedReply[] = [];
   initial.subscribeFromNext(({ event }) => {
-    if ("providerStartedReply" in event && event.providerStartedReply) provedTurns.push(event.providerStartedReply.backendTurnId);
+    if ("providerStartedReply" in event && event.providerStartedReply) proofs.push(event.providerStartedReply);
   });
   const root = await launch(false);
   await emit(backgroundAgentNotice(sessionId, first));
   await emit(backgroundAgentNotice(sessionId, second));
-  await emit(assistant("msg-first", [{ type: "text", text: "First review complete." }], "end_turn"));
+  const steer = firstReply === "steered" ? await queueSteer() : undefined;
+  if (steer) {
+    expect(proofs).toEqual([]);
+    await emit(lifecycle(sessionId, steer, "started"));
+  }
+  await emit(assistant("msg-first", [{ type: "text", text: "First review complete." }], "end_turn", steer));
   const firstResult = backgroundAgentResult(sessionId, first, "First review complete.");
-  await emit(firstResult);
+  await emit(steer ? { ...firstResult, user_message_uuid: steer, user_message_uuids: [steer] } : firstResult);
   await settled(firstResult.uuid);
   const frozen = await snapshot();
-  expect(frozen.orderedBackendTurnIds).toHaveLength(2);
-  const firstTurnId = frozen.orderedBackendTurnIds[1]!;
+  expect(frozen.orderedBackendTurnIds[0]).toBe(root);
+  const firstTurnId = frozen.orderedBackendTurnIds.at(-1)!;
+  expect(firstTurnId).not.toBe(root);
   const firstTurn = frozen.turnsById[firstTurnId]!;
   function expectFirstAnswerUnchanged(current: typeof frozen) {
     expect(current.turnsById[firstTurnId]).toEqual(firstTurn);
     for (const id of firstTurn.orderedBackendItemIds) expect(current.itemsById[id]).toEqual(frozen.itemsById[id]);
   }
   expect(firstTurn.status).toBe("completed");
-  expect(provedTurns).toEqual([firstTurnId]);
+  expect(firstTurn.completionCorrelations ?? []).toEqual(steer ? [steer] : []);
+  const firstProofs = steer ? [] : [{ backendTurnId: firstTurnId, backendItemIds: firstTurn.orderedBackendItemIds, launchBackendTurnIds: [root] }];
+  expect(proofs).toEqual(firstProofs);
 
   await emit(stream(sessionId, { type: "message_start", message: { id: "msg-second" } }));
   await emit(stream(sessionId, { type: "content_block_start", index: 0, content_block: { type: "text", text: "Second review" } }));
   await emit(delta(sessionId, " in progress"));
   const secondTurnId = await vi.waitFor(async () => {
     const live = await snapshot();
-    expect(live.orderedBackendTurnIds).toHaveLength(3);
-    expect(live.activeBackendTurnId).toBe(live.orderedBackendTurnIds[2]);
+    expect(live.orderedBackendTurnIds).toEqual([...frozen.orderedBackendTurnIds, live.activeBackendTurnId]);
     expect(Object.values(live.itemsById)).toContainEqual(expect.objectContaining({
       backendTurnId: live.activeBackendTurnId, semanticKind: "assistant_message", status: "streaming",
       markdown: { text: "Second review in progress" },
@@ -633,7 +655,7 @@ it.each(["local", "persistent"] as const)("preserves the first answered turn whi
     expectFirstAnswerUnchanged(live);
     return live.activeBackendTurnId!;
   });
-  expect(provedTurns).toEqual([firstTurnId]);
+  expect(proofs).toEqual(firstProofs);
   await emit(assistant("msg-second", [{ type: "text", text: "Second review complete." }], "end_turn"));
   await vi.waitFor(async () => {
     const live = await snapshot();
@@ -646,9 +668,50 @@ it.each(["local", "persistent"] as const)("preserves the first answered turn whi
   await emit(secondResult);
   await settled(secondResult.uuid);
   const final = await snapshot();
-  expect(provedTurns).toEqual([firstTurnId, secondTurnId]);
-  expect(final.orderedBackendTurnIds).toEqual([root, firstTurnId, secondTurnId]);
+  expect(proofs).toEqual([...firstProofs, { backendTurnId: secondTurnId,
+    backendItemIds: final.turnsById[secondTurnId]!.orderedBackendItemIds, launchBackendTurnIds: [root] }]);
+  expect(final.orderedBackendTurnIds).toEqual([...frozen.orderedBackendTurnIds, secondTurnId]);
   expectFirstAnswerUnchanged(final);
+});
+
+const ambiguousSteerCases = (["local", "persistent"] as const).flatMap(transport =>
+  (["unidentified result", "coalesced drain"] as const).map(ambiguity => ({ transport, ambiguity })));
+it.each(ambiguousSteerCases)("keeps queued job notices silent across a steered $ambiguity on $transport Claude", async ({ transport, ambiguity }) => {
+  const { handle, launch, queueSteer, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
+  const initial = await handle.establishProjection({ signal: new AbortController().signal });
+  const observed = vi.fn();
+  initial.subscribeFromNext(({ event }) => {
+    if ("providerStartedReply" in event && event.providerStartedReply) observed(event.providerStartedReply);
+  });
+  await launch(false);
+  await emit(backgroundAgentNotice(sessionId, first));
+  await emit(backgroundAgentNotice(sessionId, second));
+  const steer = await queueSteer();
+  expect(observed).not.toHaveBeenCalled();
+  await emit(lifecycle(sessionId, steer, "started"));
+  if (ambiguity === "coalesced drain") {
+    const drain = backgroundAgentResult(sessionId, second, "");
+    await emit({ ...drain, origin: { kind: "task-notification" }, num_turns: 0, stop_reason: null });
+  }
+  await emit(assistant("msg-steered", [{ type: "text", text: "Answered the steer." }], "end_turn", steer));
+  const { origin, ...result } = backgroundAgentResult(sessionId, first, "Answered the steer.");
+  await emit({ ...result, user_message_uuid: steer, user_message_uuids: [steer],
+    ...(ambiguity === "coalesced drain" ? { origin } : {}) });
+  await settled(result.uuid);
+  const before = await handle.history({ limit: 10 });
+  const steeredTurnId = before.orderedBackendTurnIds.at(-1)!;
+  expect(before.turnsById[steeredTurnId]?.completionCorrelations).toEqual([steer]);
+  // No result identified a separately consumed sibling. Subsequent uncorrelated
+  // output keeps the existing native grouping until a real boundary is proved.
+  await emit(assistant("msg-continuation", [{ type: "text", text: "One more detail." }], "end_turn"));
+  await vi.waitFor(async () => {
+    const after = await handle.history({ limit: 10 });
+    expect(after.orderedBackendTurnIds).toEqual(before.orderedBackendTurnIds);
+    expect(Object.values(after.itemsById)).toContainEqual(expect.objectContaining({
+      backendTurnId: steeredTurnId, semanticKind: "assistant_message", markdown: { text: "One more detail." },
+    }));
+  });
+  expect(observed).not.toHaveBeenCalled();
 });
 
 it.each(["local", "persistent"] as const)("carries the exact proof when a late task notice requires a %s Claude history correction", async transport => {

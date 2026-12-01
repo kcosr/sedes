@@ -33,6 +33,8 @@ export const BACKGROUND_LAUNCH = "Launch the two fixture subagents.";
 export const BACKGROUND_STATUS = "Report while the two fixture subagents run.";
 export const BACKGROUND_RELEASE = "complete-fixture-subagents";
 export const BACKGROUND_QUEUE_BOTH = "queue-both-fixture-notices";
+export const BACKGROUND_STEER_FIRST = "steer-first-parent-answer";
+export const BACKGROUND_STEER = "Keep the first review brief.";
 export const BACKGROUND_START_SECOND = "start-second-parent-answer";
 export const BACKGROUND_FINISH_SECOND = "finish-second-parent-answer";
 export const BACKGROUND_REPLIES = ["Both subagents launched.", "Both subagents are running.", "First subagent finished.", "Second subagent finished."] as const;
@@ -235,10 +237,29 @@ export class FakeOutboundClaudeSdkFacade implements ClaudeSdkFacade {
               parent_tool_use_id: null, parent_agent_id: null, origin,
               message: { role: "user", content: `<task-notification><task-id>${child.taskId}</task-id><tool-use-id>${child.toolUseId}</tool-use-id><status>completed</status></task-notification>` } };
             this.#sessions.get(sessionId)!.messages.push(consumed);
-            emit(assistant(sessionId, [{ type: "text", text: reply, citations: null }], "end_turn"));
+            let steerId: SDKUserMessage["uuid"];
+            if (index === 0 && existsSync(path.join(cwd, BACKGROUND_STEER_FIRST))) {
+              const toolUseId = "toolu-review-status";
+              emit(assistant(sessionId, [{ type: "tool_use", name: "Bash", id: toolUseId, input: { command: "true" } }], "tool_use"));
+              emit({ type: "user", uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+                message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content: "Done." }] } });
+              const nextInput = await Promise.race([iterator.next(), didClose]);
+              if (nextInput.done || closed) return;
+              const steer = nextInput.value;
+              if (steer.message.content !== BACKGROUND_STEER || !steer.uuid) throw new Error("fixture_expected_background_steer");
+              for (const state of ["queued", "started"]) {
+                emit({ type: "command_lifecycle", command_uuid: steer.uuid, state, uuid: randomUUID(), session_id: sessionId } as unknown as SDKMessage);
+              }
+              const queuedSteer = { type: "user" as const, uuid: steer.uuid, session_id: sessionId,
+                parent_tool_use_id: null, parent_agent_id: null, message: steer.message, isQueuedCommand: true };
+              this.#sessions.get(sessionId)!.messages.push(queuedSteer);
+              steerId = steer.uuid;
+            }
+            const stamp = steerId ? { user_message_uuid: steerId, user_message_uuids: [steerId] } : {};
+            emit({ ...assistant(sessionId, [{ type: "text", text: reply, citations: null }], "end_turn"), ...stamp });
             if (!queuedTogether && index === 0) emit(backgroundAgentNotice(sessionId, children[1]!));
             if (queuedTogether && index === 1 && !await waitForGate(BACKGROUND_FINISH_SECOND)) return;
-            emit(backgroundAgentResult(sessionId, child, reply));
+            emit({ ...backgroundAgentResult(sessionId, child, reply), ...stamp });
           }
         }
       }

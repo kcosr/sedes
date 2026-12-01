@@ -5799,6 +5799,34 @@ describe("Claude native run state without prompt echoes", () => {
       await handle.close();
     });
 
+    it("invalidates every running child addressed by its Agent name, including name and task-ID collisions", async () => {
+      const name = "reviewer";
+      const byId = { ...first, taskId: name };
+      const byName = second;
+      const waiting = { taskId: "waiting-id", toolUseId: "waiting-tool", runId: "waiting-run" };
+      const other = { taskId: "unrelated-id", toolUseId: "unrelated-tool", runId: "unrelated-run" };
+      const send = { taskId: "send-id", toolUseId: "send-tool", runId: "send-run" };
+      const { handle, push, receipt, proofs, launchTurnId } = await launch([byId, byName, waiting, other, send], {
+        tool: run => {
+          if (run === send) return { type: "tool_use", id: run.toolUseId, name: "SendMessage", input: { to: name, message: "Check section two." } };
+          const tool = backgroundAgentTool(run);
+          return { ...tool, input: { ...tool.input, name: run === other ? "independent" : name } };
+        },
+        register: run => run === waiting || run === send ? undefined : backgroundAgentStarted(SESSION_ID, run),
+      });
+      push(backgroundAgentStarted(SESSION_ID, waiting));
+      for (const run of [byId, byName, waiting, other]) {
+        push(backgroundAgentNotice(SESSION_ID, run));
+        const result = backgroundAgentResult(SESSION_ID, run, "Review complete.");
+        push(nativeFrames.text(`msg-wake-${run.runId}`, result.result));
+        push(result);
+        await vi.waitFor(() => expect(receipt(result.uuid)).toBeDefined());
+        if (run === other) expect(proofs()).toMatchObject([{ backendTurnId: receipt(result.uuid)!.backendTurnId, launchBackendTurnIds: [launchTurnId] }]);
+        else expect(proofs()).toEqual([]);
+      }
+      await handle.close();
+    });
+
     it("accepts only the newest registered Agent launch when Claude reuses its task ID", async () => {
       const resumed = { ...second, taskId: first.taskId };
       const { handle, push, receipt, proofs, launchTurnId } = await launch([first, resumed]);

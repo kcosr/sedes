@@ -9,11 +9,18 @@ const MAXIMUM_ANCESTORS = 32;
 type Launch = {
   readonly observedAt: number;
   readonly messageUuid: string;
+  readonly name?: string;
   readonly owner: object | string;
   registered?: true;
   /** Filled only when the exact launching turn settles with verified ancestry. */
   ancestry?: string[];
 };
+export type ClaudeConsumedBackgroundRun = {
+  readonly launchBackendTurnIds?: string[];
+  /** Exact, still-open native wake boundary, even if an application Steer joined it. */
+  readonly boundary?: object;
+};
+
 type Registration = {
   readonly observedAt: number;
   readonly runId: string;
@@ -43,6 +50,7 @@ export class ClaudeBackgroundReplies {
   readonly #tasks = new Map<string, Registration>();
   readonly #reported = new Set<"run_id_unavailable" | "observation_lost">();
   #unattributedDrain = false;
+  #openBoundary: object | undefined;
   #lastResultIndex: number | undefined;
 
   constructor(private readonly now: () => number) {}
@@ -53,6 +61,7 @@ export class ClaudeBackgroundReplies {
     this.#tasks.clear();
     this.#unattributedDrain = false;
     this.#lastResultIndex = undefined;
+    this.#openBoundary = undefined;
   }
 
   assistant(message: Extract<SDKMessage, { type: "assistant" }>, owner: object | string | undefined): void {
@@ -61,14 +70,22 @@ export class ClaudeBackgroundReplies {
       // Additional input can change a running child's answer. This producer
       // proves Agent launches, so it cannot authenticate that send's ancestry.
       if (block.name === "SendMessage" && validId(block.input.to)) {
-        const task = this.#tasks.get(block.input.to);
-        if (task && !task.noticeBoundary) this.#tasks.delete(block.input.to);
+        const target = block.input.to;
+        for (const [taskId, task] of this.#tasks) {
+          if (!task.noticeBoundary && (target === taskId || target === task.launch.name)) this.#tasks.delete(taskId);
+        }
+        // A launch waiting for registration has no known task ID. The send
+        // may target it under that ID even when its declared name differs.
+        for (const [toolId, launch] of this.#launches) {
+          if (!launch.registered) this.#launches.delete(toolId);
+        }
       }
       // An Agent definition can request background execution itself. Its typed
       // registration confirms what actually ran when the invocation omits the flag.
       if (owner && block.name === "Agent" && validId(block.id) &&
-          (block.input.run_in_background === undefined || block.input.run_in_background === true)) {
-        retain(this.#launches, block.id, { observedAt: this.now(), messageUuid: message.uuid, owner });
+          (block.input.run_in_background === undefined || block.input.run_in_background === true) &&
+          (block.input.name === undefined || validId(block.input.name))) {
+        retain(this.#launches, block.id, { observedAt: this.now(), messageUuid: message.uuid, owner, name: block.input.name });
       }
     }
   }
@@ -133,12 +150,13 @@ export class ClaudeBackgroundReplies {
   }
 
   openBoundary(turn: object): void {
+    this.#openBoundary = turn;
     for (const task of this.#tasks.values()) {
       if (task.noticeBoundary === "pending" || task.noticeBoundary === "remaining") task.noticeBoundary = turn;
     }
   }
 
-  /** Only a qualified reply can release other notices tentatively grouped at its opening. */
+  /** The parent answered one identified run, leaving the others queued. */
   settleBoundary(turn: object): void {
     for (const task of this.#tasks.values()) {
       if (task.noticeBoundary === turn) task.noticeBoundary = "remaining";
@@ -155,7 +173,7 @@ export class ClaudeBackgroundReplies {
   }
 
   /** Consume even ineligible/absorbed results so a run cannot authorize a later turn. */
-  consume(result: SDKResultMessage): string[] | undefined {
+  consume(result: SDKResultMessage): ClaudeConsumedBackgroundRun | undefined {
     // Numbered CLI results can reveal a missed drain even on a local stdio
     // stream. A fresh contiguous chain may start after this observed result.
     if (result.result_index !== undefined && this.#lastResultIndex !== undefined &&
@@ -168,10 +186,13 @@ export class ClaudeBackgroundReplies {
     const drained = claudeResultIsNotificationDrain(result);
     this.#unattributedDrain = drained || (result.subtype === "success" && !result.is_error && result.num_turns === 0 &&
       result.result === "" && !claudeResultUserMessageIds(result).length);
+    const boundary = this.#openBoundary;
     if (this.#unattributedDrain) {
       for (const task of this.#tasks.values()) {
         if (task.noticeBoundary === "remaining") task.noticeBoundary = "ambiguous";
       }
+    } else {
+      this.#openBoundary = undefined;
     }
     if (result.origin?.kind !== "task-notification") return;
     const { runId, subkind } = result.origin;
@@ -186,13 +207,17 @@ export class ClaudeBackgroundReplies {
     this.#tasks.delete(taskId);
     if (launch !== task.launch) return;
     this.#launches.delete(task.toolUseId);
-    if (ambiguous || drained || !task.noticeBoundary || !launch.ancestry || subkind !== undefined ||
+    if (ambiguous || drained || !task.noticeBoundary || subkind !== undefined ||
         ("producer" in result.origin && result.origin.producer !== undefined && result.origin.producer !== "session-task") ||
         (result.terminal_reason !== undefined && result.terminal_reason !== "completed") ||
         (result.stop_reason != null && result.stop_reason !== "end_turn" && result.stop_reason !== "stop_sequence") ||
         result.is_error || result.subtype !== "success" || result.resume_reason || !Number.isSafeInteger(result.num_turns) || result.num_turns < 1 ||
-        claudeResultUserMessageIds(result).length || this.now() - Math.min(launch.observedAt, task.observedAt) > MAXIMUM_AGE_MS) return;
-    return launch.ancestry;
+        this.now() - Math.min(launch.observedAt, task.observedAt) > MAXIMUM_AGE_MS) return;
+    return {
+      boundary: task.noticeBoundary === boundary ? boundary : undefined,
+      // A consumed Sedes input keeps the ordinary submission notification path.
+      launchBackendTurnIds: claudeResultUserMessageIds(result).length ? undefined : launch.ancestry,
+    };
   }
 
   #report(reason: "run_id_unavailable" | "observation_lost"): void {
