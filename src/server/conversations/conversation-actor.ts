@@ -1793,7 +1793,6 @@ export class ConversationActor {
             }
           : { operational: false as const },
     };
-    signal.throwIfAborted();
     // Settlement facts change together with the retained snapshot, never
     // across the usage read, so input observers cannot see a mixed state.
     if (timeline.runState === "idle" || timeline.runState === "failed") {

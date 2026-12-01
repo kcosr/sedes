@@ -8311,9 +8311,13 @@ describe("actor reconnect projection recovery", () => {
     ]);
   });
 
-  it.each(["manual reopen", "close"] as const)("cancels delayed reads after %s", async action => {
+  it.each(["manual reopen", "handle replacement", "close"] as const)("cancels delayed reads after %s", async action => {
     // The native turn notification may arrive after a successful submit receipt.
     const f = await reconnectFixture("just submitted");
+    const notices: string[] = [];
+    f.actor.subscribe(event => {
+      if (event.type === "backend_event" && event.event.type === "notice") notices.push(event.event.notice.id);
+    });
     f.establish.mockRejectedValueOnce(transient);
     f.reconnect();
     await vi.advanceTimersByTimeAsync(500);
@@ -8321,11 +8325,16 @@ describe("actor reconnect projection recovery", () => {
     if (action === "manual reopen") {
       await f.actor.ensureProjectionCurrent();
       expect(f.actor.projectionRecoveryRequired).toBe(false);
+    } else if (action === "handle replacement") {
+      for (const listener of f.handle.rawListeners) {
+        listener({ type: "resnapshot_required", reason: "provider_handle_closed" });
+      }
     } else {
       await f.actor.close();
     }
     await vi.advanceTimersByTimeAsync(120_000);
     expect(f.establish).toHaveBeenCalledTimes(action === "manual reopen" ? 2 : 1);
+    expect(notices.filter(id => id.startsWith("projection-recovery-failed-"))).toEqual([]);
   });
 
   it("leaves uncorrelated provider work on ordinary projection recovery", async () => {
