@@ -5,6 +5,9 @@ import { claudeResultIsNotificationDrain, claudeResultUserMessageIds } from "./c
 const MAXIMUM_RECORDS = 1024;
 const MAXIMUM_AGE_MS = 24 * 60 * 60_000;
 const MAXIMUM_ANCESTORS = 32;
+const TERMINAL_RESULT_SUBTYPES: ReadonlySet<SDKResultMessage["subtype"]> = new Set([
+  "success", "error_during_execution", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries",
+]);
 
 type Launch = {
   readonly observedAt: number;
@@ -156,7 +159,7 @@ export class ClaudeBackgroundReplies {
     }
   }
 
-  /** The parent answered one identified run, leaving the others queued. */
+  /** The parent settled one identified run, leaving the others queued. */
   settleBoundary(turn: object): void {
     for (const task of this.#tasks.values()) {
       if (task.noticeBoundary === turn) task.noticeBoundary = "remaining";
@@ -209,14 +212,18 @@ export class ClaudeBackgroundReplies {
     this.#launches.delete(task.toolUseId);
     if (ambiguous || drained || !task.noticeBoundary || subkind !== undefined ||
         ("producer" in result.origin && result.origin.producer !== undefined && result.origin.producer !== "session-task") ||
-        (result.terminal_reason !== undefined && result.terminal_reason !== "completed") ||
-        (result.stop_reason != null && result.stop_reason !== "end_turn" && result.stop_reason !== "stop_sequence") ||
-        result.is_error || result.subtype !== "success" || result.resume_reason || !Number.isSafeInteger(result.num_turns) || result.num_turns < 1 ||
+        result.resume_reason || !TERMINAL_RESULT_SUBTYPES.has(result.subtype) || typeof result.is_error !== "boolean" ||
+        !Number.isSafeInteger(result.num_turns) || result.num_turns < 0 ||
         this.now() - Math.min(launch.observedAt, task.observedAt) > MAXIMUM_AGE_MS) return;
+    // Any authenticated terminal closes the physical wake. Only a successful
+    // model reply independent of a Sedes input can attest provider delivery.
+    const eligibleReply = result.subtype === "success" && !result.is_error && result.num_turns > 0 &&
+      (result.terminal_reason === undefined || result.terminal_reason === "completed") &&
+      (result.stop_reason == null || result.stop_reason === "end_turn" || result.stop_reason === "stop_sequence") &&
+      !claudeResultUserMessageIds(result).length;
     return {
       boundary: task.noticeBoundary === boundary ? boundary : undefined,
-      // A consumed Sedes input keeps the ordinary submission notification path.
-      launchBackendTurnIds: claudeResultUserMessageIds(result).length ? undefined : launch.ancestry,
+      launchBackendTurnIds: eligibleReply ? launch.ancestry : undefined,
     };
   }
 

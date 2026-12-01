@@ -2448,8 +2448,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
         const previous = this.#projection;
         settledStatus = this.#writeTerminalResult(backendTurnId, message);
         this.#refreshProjection();
-        if (settlesRun && consumedRun?.boundary && correlatedIds.length && consumingTurnId === backendTurnId &&
-            settledStatus === "completed" && this.#finalReplyItems(backendTurnId).length) {
+        if (settlesRun && consumedRun?.boundary && correlatedIds.length && consumingTurnId === backendTurnId) {
           this.#backgroundReplies.settleBoundary(consumedRun.boundary);
         }
         if (liveReplyEvidence && settledStatus === "completed" && consumingTurnId === backendTurnId && correlatedIds[0] &&
@@ -2668,9 +2667,9 @@ export class ClaudeConversationHandle implements ConversationHandle {
     }
     // Publish the exact terminal outcome before idle/failed, as for a Sedes
     // input. A drain with no result never creates completion evidence.
-    const backendItemIds = ownedId && consumedRun && turn?.startIndex !== undefined && turn.responded &&
+    if (turn && consumedRun?.boundary === turn) this.#backgroundReplies.settleBoundary(turn);
+    const backendItemIds = ownedId && consumedRun?.launchBackendTurnIds && turn?.startIndex !== undefined && turn.responded &&
       !turn.inputUuids && !turn.replyEvidenceLost && status === "completed" ? this.#finalReplyItems(ownedId) : [];
-    if (backendItemIds.length && consumedRun?.boundary) this.#backgroundReplies.settleBoundary(consumedRun.boundary);
     const proof = ownedId && consumedRun?.launchBackendTurnIds && backendItemIds.length
       ? { backendTurnId: ownedId, backendItemIds, launchBackendTurnIds: consumedRun.launchBackendTurnIds } : undefined;
     if (proof && turn) this.#backgroundReplies.settleLaunches(turn, proof.backendTurnId, proof.launchBackendTurnIds, this.#projection.backendTurnIdByMessageUuid);

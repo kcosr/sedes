@@ -607,8 +607,8 @@ for (const transport of ["local", "persistent"] as const) {
 }
 
 const answeredTaskCases = (["local", "persistent"] as const).flatMap(transport =>
-  (["background", "steered"] as const).map(firstReply => ({ transport, firstReply })));
-it.each(answeredTaskCases)("preserves the $firstReply reply while a second armed task streams on $transport Claude", async ({ transport, firstReply }) => {
+  (["background", "steered", "interrupted", "failed", "token-limited"] as const).map(firstReply => ({ transport, firstReply })));
+it.each(answeredTaskCases)("preserves the $firstReply turn while a second armed task streams on $transport Claude", async ({ transport, firstReply }) => {
   const { handle, launch, queueSteer, emit, assistant, settled, sessionId, first, second } = await claudeReplyFixture(transport, "empty");
   const snapshot = async () => (await handle.establishProjection({ signal: new AbortController().signal })).snapshot;
   const initial = await handle.establishProjection({ signal: new AbortController().signal });
@@ -619,14 +619,25 @@ it.each(answeredTaskCases)("preserves the $firstReply reply while a second armed
   const root = await launch(false);
   await emit(backgroundAgentNotice(sessionId, first));
   await emit(backgroundAgentNotice(sessionId, second));
-  const steer = firstReply === "steered" ? await queueSteer() : undefined;
+  const steer = firstReply === "background" ? undefined : await queueSteer();
   if (steer) {
     expect(proofs).toEqual([]);
     await emit(lifecycle(sessionId, steer, "started"));
   }
-  await emit(assistant("msg-first", [{ type: "text", text: "First review complete." }], "end_turn", steer));
+  const stamps = steer ? { user_message_uuid: steer, user_message_uuids: [steer] } : {};
+  const status = firstReply === "interrupted" || firstReply === "failed" ? firstReply : "completed";
   const firstResult = backgroundAgentResult(sessionId, first, "First review complete.");
-  await emit(steer ? { ...firstResult, user_message_uuid: steer, user_message_uuids: [steer] } : firstResult);
+  if (status === "completed") {
+    const stopReason = firstReply === "token-limited" ? "max_tokens" : "end_turn";
+    await emit(assistant("msg-first", [{ type: "text", text: firstResult.result }], stopReason, steer));
+    await emit({ ...firstResult, ...stamps, stop_reason: stopReason });
+  } else {
+    // The steer can end before any assistant answer, including before the first model round.
+    const { result: _text, ...receipt } = firstResult;
+    await emit({ ...receipt, ...stamps, subtype: "error_during_execution", is_error: true, stop_reason: null,
+      terminal_reason: status === "interrupted" ? "aborted_streaming" : "error",
+      errors: status === "interrupted" ? [] : ["Model request failed"], num_turns: status === "interrupted" ? 0 : 1 });
+  }
   await settled(firstResult.uuid);
   const frozen = await snapshot();
   expect(frozen.orderedBackendTurnIds[0]).toBe(root);
@@ -637,7 +648,7 @@ it.each(answeredTaskCases)("preserves the $firstReply reply while a second armed
     expect(current.turnsById[firstTurnId]).toEqual(firstTurn);
     for (const id of firstTurn.orderedBackendItemIds) expect(current.itemsById[id]).toEqual(frozen.itemsById[id]);
   }
-  expect(firstTurn.status).toBe("completed");
+  expect(firstTurn.status).toBe(status);
   expect(firstTurn.completionCorrelations ?? []).toEqual(steer ? [steer] : []);
   const firstProofs = steer ? [] : [{ backendTurnId: firstTurnId, backendItemIds: firstTurn.orderedBackendItemIds, launchBackendTurnIds: [root] }];
   expect(proofs).toEqual(firstProofs);
