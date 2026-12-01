@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ThreadMutationGateway } from "../../src/server/conversations/thread-mutation-gateway.js";
+import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
+import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
+import * as retainedWork from "../../src/server/runtime/retained-provider-work.js";
 import { ThreadRuntimeCoordinator } from "../../src/server/events/thread-runtime-coordinator.js";
 import { ViewedImageCaptureService } from "../../src/server/output-artifacts/viewed-image-capture.js";
 import { acceptHostRegistrationResultSchema } from "../../src/shared/protocol/host-pairing.js";
@@ -142,5 +146,106 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect(turnStarts()).toHaveLength(2);
     expect(codex.requests.filter(request => request.method === "initialize")).toHaveLength(1);
     expect(codex.errors).toEqual([]);
+  }, 120_000);
+
+  it("delivers one Codex callback with both views closed after reconnecting to a running turn whose history is temporarily unavailable", async () => {
+    // Use the same gateway and scope as the running application's thread.send tool.
+    const startup = vi.spyOn(ThreadMutationGateway.prototype, "recoverUncertain");
+    cleanups.push(async () => { startup.mockRestore(); });
+    const fixture = await OutboundFixture.create("offline");
+    cleanups.push(() => fixture.close());
+    await fixture.startBusyHost("outbound");
+    const gateway = startup.mock.contexts[0];
+    if (!(gateway instanceof ThreadMutationGateway)) throw new Error("fixture_thread_mutation_gateway_missing");
+    const scope = startup.mock.calls[0]![0];
+    const { completions, bindings, runtimes } = gateway.input;
+    const callbacks = new ThreadCompletionCallbackRepository(completions.database);
+    const queue = new QueuedInputRepository(completions.database);
+    const target = await fixture.addCodexBackend();
+    const codex = fixture.codex!;
+    const workspace = await fixture.json("/api/workspaces/open", "POST", {
+      path: fixture.workspace, environmentId: fixture.environmentId, project: { kind: "new", name: "Callback recovery" },
+    }) as { id: string };
+    const callerId = await fixture.submit(workspace.id, target, "Bind the caller.");
+    codex.completeTurn();
+    await fixture.waitFor(async () => (await fixture.thread(callerId)).runState === "idle");
+    const workerId = await fixture.createThread(workspace.id, target, "Broker");
+    await fixture.openThreadEvents(workerId);
+    const send = await gateway.sendDirect(scope, {
+      mutationId: randomUUID(), message: "Finish the review.", targetThreadId: workerId, callback: true,
+      initiator: { kind: "thread_agent", sourceWorkspaceId: workspace.id, sourceThreadId: callerId },
+    });
+    expect(send).toMatchObject({ status: "delivery_accepted", callbackId: expect.any(String) });
+    if (send.status !== "delivery_accepted" || !send.callbackId) throw new Error("fixture_callback_not_registered");
+    const callbackId = send.callbackId;
+    const observation = () => completions.get(scope, workerId, send.operationId);
+    const callerResults = () => queue.list(scope, callerId).filter(row => row.completionCallbackId === callbackId);
+    const nativeId = bindings.getBinding(scope, workerId)!.backendConversationId;
+    await fixture.waitFor(async () => Boolean((await fixture.thread(workerId)).activeTurnId));
+    const turnId = (await fixture.thread(workerId)).activeTurnId!;
+    const runtime = await runtimes.acquire(scope, workerId);
+    runtime.release();
+
+    // A backend impact preview lets the normal background pass visit the unresolved
+    // submission successfully while the worker is running. Nothing is stopped.
+    const attach = vi.spyOn(retainedWork, "attachRetainedThreads");
+    cleanups.push(async () => { attach.mockRestore(); });
+    await fixture.json("/api/configuration/lifecycle/impact", "POST", {
+      resourceKind: "backend", resourceId: "outbound-codex-backend", action: "stop",
+      expectedRevision: (await fixture.configuration()).revision,
+    });
+    await vi.waitFor(async () => {
+      const results = await Promise.all(attach.mock.results.map(call => call.value));
+      expect(results.some(result => result.attachedThreadIds.includes(workerId))).toBe(true);
+    });
+    await fixture.closeThreadEvents();
+    await vi.waitFor(() => expect(runtime.hub.subscriberCount).toBe(0));
+    codex.overloadedThreadId = nativeId;
+    await fixture.stopConnector();
+    await fixture.waitFor(async () => !(await fixture.pairings()).pairings[0]!.connected);
+    const atReconnect = codex.requests.length;
+    fixture.startConnector();
+    await fixture.waitFor(async () => (await fixture.snapshot()).environments.some(e => e.id === fixture.environmentId && e.available));
+    await vi.waitFor(() => {
+      expect(codex.requests.slice(atReconnect).some(r => r.method === "thread/read" && r.params?.threadId === nativeId)).toBe(true);
+      expect(runtime.actor.projectionRecoveryRequired).toBe(true);
+    }, { timeout: 10_000 });
+
+    codex.overloadedThreadId = undefined;
+    // Reading these in-memory properties cannot acquire an actor or initiate a repair.
+    await vi.waitFor(() => {
+      expect(runtime.actor.projectionRecoveryRequired).toBe(false);
+      expect(runtime.actor.timeline).toMatchObject({ runState: "running", activeTurnId: turnId });
+    }, { timeout: 15_000 });
+    const answer = codex.startAnswer("final_answer");
+    codex.announceIdle();
+    answer.append("Broker review complete.");
+    answer.complete();
+    // This item follows the idle hint on the same stream. Wait for its live
+    // projection so the pending assertions cannot race ahead of that hint.
+    await vi.waitFor(() => expect(Object.values(runtime.actor.timeline.itemsById)).toContainEqual(
+      expect.objectContaining({ kind: "assistant_message", markdown: expect.objectContaining({ text: "Broker review complete." }) }),
+    ));
+    expect(observation().completionObservedAt).toBeNull();
+    expect(callbacks.get(scope, callbackId).state).toBe("registered");
+    expect(callerResults()).toEqual([]);
+    codex.completeTurn();
+
+    // Only the database is inspected until the caller has accepted the result.
+    await vi.waitFor(() => expect(callerResults()).toEqual([
+      expect.objectContaining({ state: "accepted", text: expect.stringContaining("Broker review complete.") }),
+    ]), { timeout: 15_000 });
+    const terminal = observation();
+    expect(terminal).toMatchObject({ applicationTurnId: turnId, completionOutcome: "completed", completionObservedAt: expect.any(Number) });
+    expect(callbacks.get(scope, callbackId)).toMatchObject({ state: "materialized", completionIdentity: terminal.lastCompletionIdentity });
+    await fixture.openThreadEvents(workerId);
+    const reopened = await runtimes.acquire(scope, workerId);
+    try {
+      await reopened.actor.replayAuthoritativeCompletions();
+    } finally { reopened.release(); }
+    await fixture.thread(workerId);
+    expect(observation()).toEqual(terminal);
+    expect(callerResults()).toHaveLength(1);
+    expect(codex.requests.filter(request => request.method === "turn/start")).toHaveLength(3);
   }, 120_000);
 });

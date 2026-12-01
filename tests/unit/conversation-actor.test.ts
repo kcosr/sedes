@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ClientControlService } from "../../src/server/domain/client-control-service.js";
 import { TurnVoiceCompletion } from "../../src/server/domain/turn-voice-completion.js";
 import type { VoiceNotificationPublication } from "../../src/server/domain/notification-service.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type BackendCapabilityDocument,
   type BackendConversationEvent,
@@ -166,6 +166,7 @@ function selectedBranchingCapabilities(
 }
 
 class FakeHandle {
+  projectionReconnectLifetime?: AbortSignal;
   supportsProviderStartedReplies?: true;
   automaticEviction: ConversationHandle["automaticEviction"] = "requires_quiescence";
   readonly binding = binding;
@@ -8167,6 +8168,172 @@ describe("ConversationActorManager", () => {
     );
     expect(driver.attach).toHaveBeenCalledOnce();
     await expect(manager.close()).rejects.toBeInstanceOf(AggregateError);
+  });
+});
+
+describe("actor reconnect projection recovery", () => {
+  const transient = new BackendError({
+    category: "unavailable", retryable: true, crossedSubmissionBoundary: false, safeMessage: "Projection temporarily unavailable.",
+  });
+
+  async function reconnectFixture(initial: "correlated" | "uncorrelated" | "just submitted" = "correlated") {
+    vi.useFakeTimers();
+    const observed = vi.fn<AuthoritativeCompletionObserver>();
+    const { manager, driver, handle } = fixture(observed);
+    onTestFinished(async () => {
+      try { await manager.close(); } finally { vi.useRealTimers(); }
+    });
+    const baseline = snapshot(initial === "just submitted" ? "idle" : "running");
+    if (initial === "correlated") {
+      baseline.turnsById["turn-1"]!.completionCorrelations = ["accepted-operation"];
+    }
+    handle.establishmentSnapshots[0] = baseline;
+    const { actor, release } = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
+    if (initial === "just submitted") {
+      await actor.submit({
+        applicationOperationId: "accepted-operation", source: { kind: "user" }, mutationId: "mutation",
+        reconciliationToken: "token", text: "Start work", contextExcerpts: [], taskContexts: [], attachments: [],
+      });
+    }
+    release();
+    const establish = vi.spyOn(handle, "establishProjection");
+    function reportGap() {
+      const event = { type: "resnapshot_required", reason: "sequence_gap" } as const;
+      // Codex notifies its projection subscriber before independent handle observers.
+      handle.establishmentListeners[handle.establishCount - 1]?.({ handleSequence: 0, event });
+      for (const listener of handle.rawListeners) listener(event);
+    }
+    function reconnect() {
+      const connection = new AbortController();
+      handle.projectionReconnectLifetime = connection.signal;
+      reportGap();
+      return connection;
+    }
+    return { actor, establish, handle, observed, reconnect, reportGap };
+  }
+
+  it("uses a finite backoff for an accepted turn and lets another mailbox read run between attempts", async () => {
+    const f = await reconnectFixture();
+    const start = Date.now();
+    const attempts: number[] = [];
+    f.establish.mockImplementation(async () => {
+      attempts.push(Date.now() - start);
+      throw transient;
+    });
+    f.reconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(attempts).toEqual([0]);
+    expect((await f.actor.captureSnapshotState()).timeline.runState).toBe("running");
+    f.reportGap();
+    await vi.advanceTimersByTimeAsync(120_000);
+    f.reportGap();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(attempts).toEqual([0, 1_000, 3_000, 8_000, 18_000, 38_000, 78_000]);
+    expect(f.observed).not.toHaveBeenCalled();
+    expect(f.actor.projectionRecoveryRequired).toBe(true);
+  });
+
+  it("limits elapsed time from readiness including an in-flight read", async () => {
+    const f = await reconnectFixture();
+    const signals: AbortSignal[] = [];
+    f.establish.mockRejectedValueOnce(transient).mockImplementation(async ({ signal }) => {
+      signals.push(signal);
+      return await new Promise<never>((_, reject) => {
+        signal.throwIfAborted();
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
+    f.reconnect();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(signals.map(signal => signal.aborted)).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signals[0]!.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.establish).toHaveBeenCalledTimes(2);
+    expect(f.observed).not.toHaveBeenCalled();
+  });
+
+  it("discards terminal evidence from a capture that outlives the reconnect deadline", async () => {
+    const f = await reconnectFixture();
+    const terminal = snapshot("idle", "Work finished");
+    terminal.turnsById["turn-1"]!.completionCorrelations = ["accepted-operation"];
+    f.handle.establishmentSnapshots.push(terminal);
+    let finishUsage!: () => void;
+    const pendingUsage = new Promise<void>(resolve => { finishUsage = resolve; });
+    f.handle.usage.mockImplementationOnce(async () => { await pendingUsage; return {}; });
+    try {
+      f.reconnect();
+      await vi.advanceTimersByTimeAsync(120_000);
+    } finally {
+      finishUsage();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.establish).toHaveBeenCalledOnce();
+    expect(f.actor.projectionRecoveryRequired).toBe(true);
+    expect(f.actor.timeline.runState).toBe("running");
+    expect(f.observed).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["permanent", new BackendError({ category: "permission_denied", retryable: false, crossedSubmissionBoundary: false, safeMessage: "Access denied." })],
+    ["futile", new BackendError({ category: "unavailable", retryable: true, projectionRecovery: "futile", crossedSubmissionBoundary: false, safeMessage: "Projection limit reached." })],
+    ["unclassified", new Error("unexpected read failure")],
+  ] as const)("stops automatic reads after a %s error", async (_kind, error) => {
+    const f = await reconnectFixture();
+    f.establish.mockRejectedValue(error);
+    f.reconnect();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.establish).toHaveBeenCalledOnce();
+    expect(f.observed).not.toHaveBeenCalled();
+    expect(f.actor.projectionRecoveryRequired).toBe(true);
+  });
+
+  it("cancels a lost generation and recovers on raw readiness for a later connection", async () => {
+    const f = await reconnectFixture();
+    f.establish.mockRejectedValueOnce(transient);
+    const old = f.reconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    old.abort();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.establish).toHaveBeenCalledOnce();
+    expect(f.handle.establishmentListeners.filter(Boolean)).toHaveLength(0);
+    f.reconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.actor.projectionRecoveryRequired).toBe(false);
+    f.handle.emit(1, { type: "turn_completed", turn: {
+      ...f.handle.establishmentSnapshots[0]!.turnsById["turn-1"]!,
+      status: "completed", endedBy: "agent_settled",
+    } });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.establish).toHaveBeenCalledTimes(2);
+    expect(f.observed.mock.calls.map(call => call[2])).toMatchObject([
+      { backendCorrelation: "accepted-operation", backendTurnId: "turn-1", outcome: "completed" },
+    ]);
+  });
+
+  it.each(["manual reopen", "close"] as const)("cancels delayed reads after %s", async action => {
+    // The native turn notification may arrive after a successful submit receipt.
+    const f = await reconnectFixture("just submitted");
+    f.establish.mockRejectedValueOnce(transient);
+    f.reconnect();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.establish).toHaveBeenCalledOnce();
+    if (action === "manual reopen") {
+      await f.actor.ensureProjectionCurrent();
+      expect(f.actor.projectionRecoveryRequired).toBe(false);
+    } else {
+      await f.actor.close();
+    }
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.establish).toHaveBeenCalledTimes(action === "manual reopen" ? 2 : 1);
+  });
+
+  it("leaves uncorrelated provider work on ordinary projection recovery", async () => {
+    const f = await reconnectFixture("uncorrelated");
+    f.establish.mockRejectedValue(transient);
+    f.reconnect();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.establish).toHaveBeenCalledTimes(3);
   });
 });
 

@@ -16125,6 +16125,61 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
+  it("signals each newer ready generation to a raw observer during a replacement read", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    const reconnects: AbortSignal[] = [];
+    handle.subscribe(event => {
+      if (event.type === "resnapshot_required" && event.reason === "sequence_gap" && handle.projectionReconnectLifetime) {
+        reconnects.push(handle.projectionReconnectLifetime);
+      }
+    });
+    expect(handle.projectionReconnectLifetime).toBeUndefined();
+    await establish(harness, handle);
+    expect(reconnects).toHaveLength(0);
+
+    harness.lifecycle("unavailable", 1);
+    harness.lifecycle("ready", 2);
+    harness.lifecycle("ready", 2);
+    const second = handle.projectionReconnectLifetime;
+    expect(second?.aborted).toBe(false);
+    expect(reconnects).toEqual([second]);
+
+    harness.after("thread/read", () => harness.lifecycle("ready", 3));
+    await expect(establish(harness, handle)).rejects.toMatchObject({ backendCode: "codex_generation_changed" });
+    const third = handle.projectionReconnectLifetime;
+    expect(second?.aborted).toBe(true);
+    expect(third?.aborted).toBe(false);
+    expect(reconnects).toEqual([second, third]);
+    harness.lifecycle("unavailable", 3);
+    harness.lifecycle("ready", 3);
+    expect(third?.aborted).toBe(true);
+    expect(handle.projectionReconnectLifetime).toBeUndefined();
+    expect(reconnects).toHaveLength(2);
+
+    harness.lifecycle("ready", 4);
+    const fourth = handle.projectionReconnectLifetime;
+    expect(fourth?.aborted).toBe(false);
+    await handle.close();
+    expect(fourth?.aborted).toBe(true);
+    expect(handle.projectionReconnectLifetime).toBeUndefined();
+  });
+
+  it("classifies a transport failure after the resume snapshot as a retryable projection read", async () => {
+    const harness = new RpcHarness();
+    const goals = new CodexGoalSessionRegistry();
+    const handle = await attachIdle(harness, driver(harness, connection, undefined, undefined, undefined, goals));
+    const failure = new CodexRpcDeliveryError({
+      code: "carrier_closed", delivery: "not_sent", generation: 1, method: "thread/goal/get",
+    });
+    vi.spyOn(goals, "refresh").mockRejectedValueOnce(failure);
+    await expect(establish(harness, handle)).rejects.toMatchObject({
+      category: "unavailable", retryable: true, backendCode: "carrier_closed", cause: failure,
+    });
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
   it("makes projection subscriptions one-shot and rejects stale subscription closures", async () => {
     const harness = new RpcHarness();
     const handle = await attachIdle(harness);
