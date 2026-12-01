@@ -178,14 +178,28 @@ it("checks the source digest, reply and current policy before committing recipie
 }, 20_000);
 
 it.each(["idle", "failed"] as const)("queues behind an accepted Submit while the recipient still projects %s, preserving Stop and uncertainty fences", async priorState => {
-  const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+  const setupId = randomUUID(), secondId = randomUUID();
+  let setupObserved!: () => void, secondObserved!: () => void;
+  const setupCompleted = new Promise<void>(resolve => { setupObserved = resolve; });
+  const secondCompleted = new Promise<void>(resolve => { secondObserved = resolve; });
+  const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000, onObservedCompletion: (_scope, row) => {
+    if (row.operationId === setupId) setupObserved();
+    if (row.operationId === secondId) secondObserved();
+  } });
   const sendNativeEvent = h.driver.emit.bind(h.driver);
-  const held: Parameters<typeof sendNativeEvent>[] = [];
+  const scheduleResponse = h.driver.scheduleScriptedResponse.bind(h.driver);
+  const held: (() => void)[] = [];
   let hold = false;
   const release = () => {
     hold = false;
-    for (const args of held.splice(0)) sendNativeEvent(...args);
+    for (const deliver of held.splice(0)) deliver();
   };
+  // Publish the accepted Submit's start before its scripted response advances
+  // the native snapshot. Only the admission window is held.
+  vi.spyOn(h.driver, "scheduleScriptedResponse").mockImplementation((...args) => {
+    if (hold) held.push(() => scheduleResponse(...args));
+    else scheduleResponse(...args);
+  });
   let failInitialTurn = priorState === "failed";
   vi.spyOn(h.driver, "emit").mockImplementation((...args) => {
     const [record, event] = args;
@@ -197,13 +211,14 @@ it.each(["idle", "failed"] as const)("queues behind an accepted Submit while the
       record.snapshot.runState = "failed";
       failInitialTurn = false;
       sendNativeEvent(record, { ...event, state: "failed" });
-    } else if (hold) held.push(args);
+    } else if (hold) held.push(() => sendNativeEvent(...args));
     else sendNativeEvent(...args);
   });
   try {
     const recipient = await draft(h, "Recipient");
-    await h.mutations.admitInput(h.scope, recipient, { mutationId: randomUUID(), text: "Start the recipient",
+    await h.mutations.admitInput(h.scope, recipient, { mutationId: setupId, text: "Start the recipient",
       runningPolicy: { mode: "queue" }, origin: { clientId: randomUUID() } });
+    await setupCompleted;
     await vi.waitFor(() => expect(h.actors.observeInputRuntime(h.scope, recipient)).toMatchObject({ settled: true, runState: priorState }));
     await Promise.all(h.completionFollowUps.splice(0));
     const admit = (mutationId: string) => h.mutations.admitRecipientInput(h.scope, recipient, {
@@ -229,12 +244,12 @@ it.each(["idle", "failed"] as const)("queues behind an accepted Submit while the
     operations.markInterruptStarted(h.scope, stop);
     await expect(admit(randomUUID())).rejects.toMatchObject({ code: "operation_outcome_uncertain" });
     operations.rejectInterruptProvenNotApplied(h.scope, stop);
-    const second = await admit(randomUUID());
+    const second = await admit(secondId);
     expect(second).toMatchObject({ state: "pending", resolvedDeliveryMode: "queue" });
     expect(h.completion.find(h.scope, recipient, second.mutationId)).toBeUndefined();
     release();
-    await vi.waitFor(() => expect(h.completion.find(h.scope, recipient, second.mutationId)?.completionOutcome).toBe("completed"),
-      { timeout: 10_000 });
+    await secondCompleted;
+    expect(h.completion.find(h.scope, recipient, secondId)?.completionOutcome).toBe("completed");
     expect(h.queueRepository.list(h.scope, recipient).map(item => item.mutationId)).toEqual([first.mutationId, second.mutationId]);
   } finally {
     release();

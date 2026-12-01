@@ -12,7 +12,7 @@ import type { BackendProviderStartedReply } from "../../src/shared/protocol/back
 import type { EnvironmentVariableOverrides } from "../../src/shared/protocol/environment-variables.js";
 import { configurationFingerprint } from "../../src/server/config/configuration-fingerprint.js";
 import { randomUUID } from "node:crypto";
-import type { SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage, SDKResultError, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeRuntimeClient, ClaudeRuntimeSessionOptions } from "../../src/server/backends/claude/claude-runtime-client.js";
 import { ClaudePersistentRuntimeClient } from "../../src/server/backends/claude/runtime/claude-remote-runtime-client.js";
@@ -634,9 +634,10 @@ it.each(answeredTaskCases)("preserves the $firstReply turn while a second armed 
   } else {
     // The steer can end before any assistant answer, including before the first model round.
     const { result: _text, ...receipt } = firstResult;
-    await emit({ ...receipt, ...stamps, subtype: "error_during_execution", is_error: true, stop_reason: null,
-      terminal_reason: status === "interrupted" ? "aborted_streaming" : "error",
-      errors: status === "interrupted" ? [] : ["Model request failed"], num_turns: status === "interrupted" ? 0 : 1 });
+    const failure: SDKResultError = { ...receipt, ...stamps, subtype: "error_during_execution", is_error: true, stop_reason: null,
+      terminal_reason: status === "interrupted" ? "aborted_streaming" : "model_error",
+      errors: status === "interrupted" ? [] : ["Model request failed"], num_turns: status === "interrupted" ? 0 : 1 };
+    await emit(failure);
   }
   await settled(firstResult.uuid);
   const frozen = await snapshot();
