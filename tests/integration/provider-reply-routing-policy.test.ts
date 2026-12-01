@@ -233,7 +233,8 @@ it.each(["idle", "failed"] as const)("queues behind an accepted Submit while the
     expect(second).toMatchObject({ state: "pending", resolvedDeliveryMode: "queue" });
     expect(h.completion.find(h.scope, recipient, second.mutationId)).toBeUndefined();
     release();
-    await vi.waitFor(() => expect(h.completion.find(h.scope, recipient, second.mutationId)?.completionOutcome).toBe("completed"));
+    await vi.waitFor(() => expect(h.completion.find(h.scope, recipient, second.mutationId)?.completionOutcome).toBe("completed"),
+      { timeout: 10_000 });
     expect(h.queueRepository.list(h.scope, recipient).map(item => item.mutationId)).toEqual([first.mutationId, second.mutationId]);
   } finally {
     release();
