@@ -6,6 +6,7 @@ import {
   returnFromSettings,
   capture,
   expectNoPageOverflow,
+  openComposerOptions,
   openSedesWorkspace,
   selectCustomNewThreadTarget,
   selectRadixOption,
@@ -329,16 +330,22 @@ test("saved prompts flow from principal settings through desktop and mobile deli
   ).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await openComposerOptions(page);
   await expectNoPageOverflow(page);
+  const composerOptions = page.getByRole("group", { name: "Composer options" });
+  const skillButton = composerOptions.getByRole("button", { name: "Choose skill" });
+  await expect(
+    composerOptions.getByRole("button", { name: "Open saved prompts" }),
+  ).toBeVisible();
   await expect(promptTab).toHaveClass(/composer-prompt-toolbar/u);
   await expect(promptTab).toHaveText("");
   await expect(promptTab.locator("svg")).toHaveCount(1);
-  await expect(page.locator(".composer-prompt-rail").getByRole("button", { name: "Composer options", exact: true })).toBeVisible();
-  expect(
-    await promptTab.evaluate((element) =>
-      element.nextElementSibling?.getAttribute("aria-label"),
-    ),
-  ).toMatch(/stashed prompts|Stash prompt/u);
+  const skillBounds = await skillButton.boundingBox();
+  const toolbarPromptBounds = await promptTab.boundingBox();
+  expect(skillBounds).not.toBeNull();
+  expect(toolbarPromptBounds).not.toBeNull();
+  expect(toolbarPromptBounds!.x).toBeGreaterThanOrEqual(skillBounds!.x + skillBounds!.width);
+  expect(toolbarPromptBounds!.y).toBe(skillBounds!.y);
   const composerBoundsWithToolbar = await page
     .getByTestId("composer")
     .boundingBox();
@@ -361,16 +368,24 @@ test("saved prompts flow from principal settings through desktop and mobile deli
         composerBoundsWithToolbar!.y,
     ),
   ).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Composer options", exact: true }).click();
+  await expect(promptTab).toBeHidden();
+  await composer.fill("/skill");
+  const skillPicker = page.getByRole("dialog", { name: "Choose a skill" });
+  await expect(skillPicker).toBeVisible();
   await promptTab.click();
   const mobileToolbarPicker = page.getByRole("dialog", {
     name: "Saved prompts",
   });
   await expect(mobileToolbarPicker).toBeVisible();
+  await expect(skillPicker).toBeHidden();
   // Touch: the shared bottom sheet.
   await expect(mobileToolbarPicker).toHaveAttribute("data-slot", "dialog-content");
   await expect(mobileToolbarPicker).toHaveAttribute("data-layout", "sheet");
   await page.keyboard.press("Escape");
   await expect(mobileToolbarPicker).toBeHidden();
+  await expect(promptTab).toBeFocused();
+  await composer.fill("");
   await capture(page, testInfo, "canned-prompts-toolbar-mobile.png");
 
   await page.evaluate(() => {

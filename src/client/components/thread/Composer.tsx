@@ -3037,6 +3037,9 @@ export function Composer({
         onRetry={() => promptStore.refresh()}
         updateAvailable={promptState?.updateAvailable === true}
         onOpen={() => {
+          if (triggerVariant === "toolbar" && mobileComposerLayout) {
+            setOptionsExpanded(true);
+          }
           promptStore.applyAvailableUpdate();
           return promptStore.revalidate();
         }}
@@ -3722,6 +3725,18 @@ export function Composer({
                       </PopoverTrigger>
                       <PopoverContent
                         onOpenAutoFocus={skillPickerFocus.onOpenAutoFocus}
+                        onInteractOutside={(event) => {
+                          const target = event.target;
+                          if (
+                            !optionsExpanded &&
+                            target instanceof Element &&
+                            target.closest(".composer-options-actions .composer-prompt-toolbar") &&
+                            composerStack.current?.contains(target)
+                          ) {
+                            // Keep the row revealed by /skill visible as focus moves to Prompts.
+                            setOptionsExpanded(true);
+                          }
+                        }}
                         onCloseAutoFocus={(event) => {
                           if (optionsExpanded) return;
                           event.preventDefault();
@@ -3852,6 +3867,9 @@ export function Composer({
                         </div>
                       </PopoverContent>
                     </Popover>
+                    {promptsInToolbar &&
+                      mobileComposerLayout &&
+                      renderPromptPicker("toolbar")}
                     <ProviderFeatureComposerActions
                       store={store}
                       snapshot={snapshot}
@@ -3949,7 +3967,7 @@ export function Composer({
                       <QuestionInboxButton variant="toolbar" />
                     )}
                     {promptsInToolbar &&
-                      !tuiActive &&
+                      !mobileComposerLayout &&
                       renderPromptPicker("toolbar")}
                     <PopoverTrigger asChild>
                       <button

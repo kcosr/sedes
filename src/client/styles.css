@@ -8857,7 +8857,8 @@ tr.diff-hunk td {
 }
 
 /* Roomier composer actions and setting selectors. */
-.composer-options-actions :is(.skill-button, .codex-goal-indicator),
+.composer-options-actions :is(.skill-button, .composer-prompt-toolbar,
+  .codex-goal-indicator),
 .composer-footer :is(.attachment-button, .stash-button,
   .context-usage-meter, .composer-prompt-toolbar, .codex-fast-mode-toggle) {
   width: var(--control-lg);
@@ -8870,7 +8871,8 @@ tr.diff-hunk td {
   height: 40px;
 }
 
-.composer-options-actions :is(.skill-button, .codex-goal-indicator) svg,
+.composer-options-actions :is(.skill-button, .composer-prompt-toolbar,
+  .codex-goal-indicator) svg,
 .composer-footer :is(.attachment-button, .stash-button,
   .composer-prompt-toolbar, .codex-fast-mode-toggle) svg {
   width: 18px;
