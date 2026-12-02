@@ -2,6 +2,25 @@
 import readline from "node:readline";
 import { randomUUID } from "node:crypto";
 
+if (process.argv.includes("/usage")) {
+  const args = process.argv.slice(2);
+  const settings = args.indexOf("--settings");
+  const { readdir, stat } = await import("node:fs/promises");
+  const { resolve, isAbsolute } = await import("node:path");
+  const root = args[args.indexOf("--gemini_dir") + 1], data = args[args.indexOf("--app_data_dir") + 1];
+  if (root !== process.cwd() || (await readdir(root)).length || isAbsolute(data) ||
+      !(await stat(resolve(root, data))).isDirectory()) process.exit(2);
+  if (settings < 0 || JSON.parse(args[settings + 1]).disableSlashCommands !== false ||
+      args[args.indexOf("--output-format") + 1] !== "json" || args[args.indexOf("-p") + 1] !== "/usage") process.exit(2);
+  for await (const chunk of process.stdin) if (chunk.length) process.exit(2);
+  const reset = new Date(Date.now() + 6 * 3_600_000).toISOString();
+  const groups = [["gemini", .74, .88, reset], ["3p", 1, 1, "1970-01-01T00:00:00Z"]].map(([key, weekly, short, reset_time]) =>
+    ({ buckets: [{ id: `${key}-weekly`, window: "weekly", remaining_fraction: weekly, reset_time },
+      { id: `${key}-5h`, window: "5h", remaining_fraction: short, reset_time }] }));
+  console.log(JSON.stringify({ status: "SUCCESS", num_turns: 0, command: { name: "usage", data: { groups } } }));
+  process.exit(0);
+}
+
 let sessionId;
 let pendingPrompt;
 let permissionPrompt;
@@ -23,7 +42,8 @@ const update = value => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0",
 function configOptions() {
   return [
     { id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel,
-      options: [{ value: "fixture-model", name: "Fixture Model" }, { value: "fixture-alt", name: "Fixture Alternate" }] },
+      options: [{ value: "fixture-model", name: "Fixture Model" }, { value: "fixture-alt", name: "Fixture Alternate" },
+        ...(process.env.AGY_FIXTURE_QUOTA ? [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }] : [])] },
     { id: "thought_level", name: "Reasoning effort", category: "thought_level", type: "select", currentValue: thinking,
       options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "xhigh", name: "xhigh" }] },
     { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode,
@@ -80,7 +100,8 @@ try {
     }
     switch (message.method) {
       case "initialize": reply(message.id, { protocolVersion: 1, agentInfo: { name: "antigravity", version: process.env.AGY_FIXTURE_VERSION ?? "1.5.18" },
-        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {}, close: {} }, promptCapabilities: { image: true, embeddedContext: true } }, authMethods: [] }); break;
+        agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {}, close: {} }, promptCapabilities: { image: true, embeddedContext: true } }, authMethods: [{ id: "oauth-personal", name: "Google sign-in" }] }); break;
+      case "authenticate": reply(message.id, {}); break;
       case "session/new":
         sessionId = randomUUID();
         history?.close();

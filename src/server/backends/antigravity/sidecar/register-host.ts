@@ -1,5 +1,5 @@
 import { SidecarOperationError } from "../../../../internal/sidecar-protocol/operation-registry.js";
-import { launchAdmission, currentBackendGrant, type ProviderPolicyAttachment } from "../../provider-policy-admission.js";
+import { launchAdmission, currentBackendGrant, observedLaunchDigest, type ProviderPolicyAttachment } from "../../provider-policy-admission.js";
 import { runtimeLaunchDigest } from "../../provider-launch-digest.js";
 import type { SidecarOperationRegistry } from "../../../../internal/sidecar-protocol/operation-registry.js";
 import type { SidecarRuntimeChannel } from "../../../sidecar/runtime-channel.js";
@@ -7,7 +7,7 @@ import type { PersistentSidecarServiceRegistry } from "../../../sidecar/persiste
 import { AntigravityError } from "../port.js";
 import type { AntigravityHostRegistry } from "../host/host-registry.js";
 import type { AntigravityHostAuthority } from "../host/native-host.js";
-import { antigravityHostCommandSchema, antigravityHostCommandLane, antigravityRuntimeOperations, type AntigravityHostCommand } from "./wire.js";
+import { antigravityHostCommandSchema, antigravityHostCommandLane, antigravityQuotaOperation, antigravityRuntimeOperations, type AntigravityHostCommand } from "./wire.js";
 
 /** SSH and outbound peers borrow the same persistent execution-host resources. */
 export function registerAntigravityHost(input: ProviderPolicyAttachment & { readonly registry: SidecarOperationRegistry;
@@ -74,6 +74,19 @@ export function registerAntigravityHost(input: ProviderPolicyAttachment & { read
       case "stop": await input.hosts.stop(command.runtimeId, command.input.expectedRevision, command.input.force, signal, callAuthority); attached.delete(command.runtimeId); return { ok: true };
     }
   };
+  input.registry.register(antigravityQuotaOperation, async (request, { signal }) => {
+    const host = input.hosts.get(request.runtimeId);
+    const assertAdmission = () => {
+      authority.assertAdmission();
+      if (request.controllerEpoch !== input.controllerEpoch || request.serviceIncarnation !== input.services.serviceIncarnation ||
+          attached.get(request.runtimeId) !== "normal") throw new SidecarOperationError("sidecar_policy_backend_denied");
+      const grant = currentBackendGrant(input, host);
+      if (grant.launchDigest !== observedLaunchDigest(host)) throw new SidecarOperationError("backend_policy_denied", false);
+    };
+    assertAdmission();
+    const observation = await host.readAccountUsage(request, signal, { assertCurrent, assertAdmission });
+    return observation ? { ...observation, handles: [...observation.handles] } : null;
+  });
   for (const operation of antigravityRuntimeOperations) input.registry.register(operation, async (body, context) => {
     let runtimeVersion: string | null = null;
     try {

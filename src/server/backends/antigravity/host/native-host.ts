@@ -9,6 +9,7 @@ import { mergeResolvedEnvironment, resolveEnvironmentVariables } from "../../../
 import { type OwnedNdjsonStdioTransport, OwnedNdjsonStdioTransportFactory } from "../../../provider-protocol/transport/owned-ndjson-stdio-transport.js";
 import { AcpDeliveryError, AcpRemoteError } from "../../../provider-protocol/bindings/acp-v1/index.js";
 import { AntigravityAcpConnection } from "../acp-connection.js";
+import { AntigravityQuotaProbe, antigravityQuotaContext, supportsAntigravityQuota } from "./account-usage-probe.js";
 import { antigravityNativeActivity } from "./native-activity.js";
 import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome } from "../native-execution.js";
 import { antigravityCommandSchema, antigravityAgentToolsSchema, antigravityHistoryReadSchema } from "../sidecar/wire.js";
@@ -67,7 +68,7 @@ type Session = {
   uncertainSetters: Map<string, Operation>;
   canceling: boolean; cancellationFailed: boolean; cancellation?: Cancellation; cancelDrain?: Promise<CancellationResult>;
   nativeCounts: { agents: number; commands: number; other: number };
-  environmentFingerprint: string; toolPeerStamp?: string;
+  quotaContext?: string; environmentFingerprint: string; toolPeerStamp?: string;
   operations: Map<string, Operation>; tombstones: Map<string, Operation>; wake: Set<() => void>; receiptBytes: number;
 };
 const EVENT_BYTES = 32 * 1024 * 1024;
@@ -77,6 +78,7 @@ const MAX_SESSIONS = 32;
 /** Native processes and outcomes belong to this host, independently of a carrier. */
 export class AntigravityHost implements AntigravityPort {
   readonly runtimeId = randomUUID();
+  readonly #quota: AntigravityQuotaProbe;
   runtimeVersion: string | null = null;
   readonly #sessions = new Map<string, Session>();
   readonly #creating = new Map<string, Creation>();
@@ -116,6 +118,7 @@ export class AntigravityHost implements AntigravityPort {
     readonly cancellationPollIntervalMs?: number;
   }) {
     const { configuration, channels } = input;
+    this.#quota = new AntigravityQuotaProbe(channels, configuration);
     if (configuration.executionEnvironmentId !== channels.executionEnvironmentId || configuration.tenantId !== channels.scope.tenantId ||
         configuration.principalId !== channels.scope.principalId) throw new AntigravityError("antigravity_runtime_scope_denied");
   }
@@ -143,25 +146,34 @@ export class AntigravityHost implements AntigravityPort {
     try { return await this.#openPeer(cwd, handlers, authority, executionEnvironment, agentTools); }
     finally { finish(); }
   }
-  async #openPeer(cwd: string, handlers: OpenHandlers, authority: AntigravityHostAuthority, executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"], agentTools?: Parameters<AntigravityPort["attach"]>[0]["agentTools"]) {
+  async #executable() {
     const config = this.input.configuration;
+    const resolver = this.input.channels.resolveOwnedProcessExecutable;
+    if (!resolver) throw new AntigravityError("antigravity_executable_resolution_unsupported");
+    return resolver.call(this.input.channels, config, { commandName: "agy", ...(config.executablePath ? { configuredPath: config.executablePath } : {}) });
+  }
+  async #environment(executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"]) {
     const baseline: Record<string, string> = {};
     for (const name of ["HOME", "USERPROFILE", "PATH", "LANG", "LC_ALL", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) {
       const value = this.input.environment[name]; if (value !== undefined) baseline[name] = value;
     }
     baseline.HOME ??= homedir(); baseline.NO_COLOR = "1"; baseline.TERM = "dumb";
-    const environment = { ...mergeResolvedEnvironment(mergeResolvedEnvironment(baseline,
-      await resolveEnvironmentVariables(config.startupEnvironmentVariables ?? {}, this.input.environment)),
+    return { ...mergeResolvedEnvironment(mergeResolvedEnvironment(baseline,
+      await resolveEnvironmentVariables(this.input.configuration.startupEnvironmentVariables ?? {}, this.input.environment)),
       await resolveEnvironmentVariables(executionEnvironment ?? {}, this.input.environment)), AGY_CLI_DISABLE_AUTO_UPDATE: "1" };
+  }
+  async #openPeer(cwd: string, handlers: OpenHandlers, authority: AntigravityHostAuthority, executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"], agentTools?: Parameters<AntigravityPort["attach"]>[0]["agentTools"]) {
+    const config = this.input.configuration;
+    const environment = await this.#environment(executionEnvironment);
+    const executable = await this.#executable();
+    const quotaContext = Object.keys(executionEnvironment ?? {}).length ? undefined :
+      (await antigravityQuotaContext(executable.canonicalPath, environment, config))?.fingerprint;
     if (agentTools?.surface === "cli") {
       const tools = antigravityAgentToolsSchema.parse(agentTools);
       if (!path.isAbsolute(tools.executableDirectory)) throw new AntigravityError("antigravity_agent_tool_directory_invalid");
       Object.assign(environment, { SEDES_AGENT_TOOL_ENDPOINT: tools.endpoint, SEDES_AGENT_TOOL_SOURCE_CAPABILITY: tools.sourceCapability,
         SEDES_AGENT_TOOL_CLI_MODE: tools.mode, PATH: [tools.executableDirectory, tools.inheritedPath].filter(Boolean).join(path.delimiter) });
     }
-    const resolver = this.input.channels.resolveOwnedProcessExecutable;
-    if (!resolver) throw new AntigravityError("antigravity_executable_resolution_unsupported");
-    const executable = await resolver.call(this.input.channels, config, { commandName: "agy", ...(config.executablePath ? { configuredPath: config.executablePath } : {}) });
     const prepared = await this.input.channels.prepareOwnedProcess(config, { executablePath: executable.canonicalPath, workingDirectory: cwd });
     const factory = new OwnedNdjsonStdioTransportFactory({ scope: config, channels: this.input.channels,
       process: prepared, environment, commandArguments: ["acp", "--disable-telemetry", ...(config.geminiDirectory ? ["--gemini-dir", config.geminiDirectory] : [])],
@@ -181,13 +193,29 @@ export class AntigravityHost implements AntigravityPort {
       this.runtimeVersion = peer.initialize.agentInfo?.version ?? null;
       this.#ephemeral.add(peer);
       if (this.#closed || this.#frozen) { await this.#closeEphemeral(peer); throw new AntigravityError("antigravity_runtime_closed"); }
-      return { peer, transport };
+      return { peer, transport, quotaContext };
     } catch (error) {
       if (transport) try { await transport.close("antigravity_launch_failed"); }
       catch (cleanupError) { this.#orphanedTransports.add(transport); throw new AntigravityError("antigravity_cleanup_unproven", "sent_outcome_unknown", { cause: cleanupError }); }
       throw error;
     }
     finally { clearTimeout(timer); this.#launchControllers.delete(controller); }
+  }
+  async readAccountUsage(input: Parameters<AntigravityPort["readAccountUsage"]>[0], signal: AbortSignal, authority = localAuthority) {
+    this.#admit(authority, signal);
+    const eligibleSessions = () => input.handles.flatMap(handle => {
+      const session = this.#sessions.get(handle.handleId);
+      return session?.quotaContext && session.generation === handle.generation && session.attached && !session.closed &&
+        !session.loadPermissionChanged && !session.loadFailed && supportsAntigravityQuota(session.setup.initialize.agentInfo?.version) &&
+        session.setup.initialize.authMethods?.some(method => method.id === "oauth-personal") ? [session] : [];
+    });
+    if (!eligibleSessions().length) return null;
+    const executable = await this.#executable();
+    const context = await antigravityQuotaContext(executable.canonicalPath, await this.#environment(), this.input.configuration);
+    if (!context) return null;
+    return this.#quota.observe(context, input.observationId, signal,
+      () => eligibleSessions().filter(s => s.quotaContext === context.fingerprint).map(({ handleId, generation }) => ({ handleId, generation })),
+      () => this.#admit(authority, signal));
   }
   async catalog(input: Parameters<AntigravityPort["catalog"]>[0], signal?: AbortSignal, authority = localAuthority): Promise<AntigravitySetup> {
     this.#admit(authority, signal);
@@ -288,7 +316,7 @@ export class AntigravityHost implements AntigravityPort {
     let session: Session | undefined;
     const early: SessionNotification[] = [];
     let earlyBytes = 0;
-    const { peer, transport } = await this.#open(cwd, {
+    const { peer, transport, quotaContext } = await this.#open(cwd, {
       authorizeSession: id => !session?.closed && (input.sessionId ? id === input.sessionId : !session || id === session.identity.sessionId),
       update: notification => {
         if (session) this.#update(session, notification);
@@ -313,7 +341,7 @@ export class AntigravityHost implements AntigravityPort {
       if (!input.sessionId) creation?.created({ sessionId, cwd });
       this.#admit(authority);
       if (early.some(notification => notification.sessionId !== sessionId)) throw new AntigravityError("antigravity_session_mismatch");
-      session = { identity: { sessionId, cwd }, handleId: randomUUID(), generation: randomUUID(),
+      session = { quotaContext, identity: { sessionId, cwd }, handleId: randomUUID(), generation: randomUUID(),
         setup: { initialize: peer.initialize, session: response ?? {} }, peer, transport, events: [], sequence: 0, offered: 0, acknowledged: 0,
         retainedAfter: 0, eventBytes: 0, attached: true, closed: false, cleanupUnproven: false,
         activePrompts: new Set(), cancelledPrompts: new Set(), tools: new Set(), permissions: new Map(), operations: new Map(), tombstones: new Map(), wake: new Set(), receiptBytes: 0, nativeActive: false, nativeUnknown: true, nativeForegroundActive: false, nativeReadable: false, nativeHeadIndex: -1, promptSettlementEpoch: 0, configurationObservation: 0, modeObservation: 0, uncertainSetters: new Map(), canceling: false, cancellationFailed: false, nativeCounts: { agents: 0, commands: 0, other: 0 },
@@ -805,6 +833,7 @@ export class AntigravityHost implements AntigravityPort {
   async release(input: Parameters<AntigravityPort["release"]>[0], signal?: AbortSignal, authority = localAuthority) {
     this.#current(authority, signal); if (this.#released.has(input.handleId)) return;
     const session = this.#get(input.handleId); session.attached = false;
+    if (![...this.#sessions.values()].some(other => other.attached && !other.closed && other.quotaContext)) this.#quota.cancel();
     const history = await this.#refreshNative(session);
     if (!this.#busy(session) && !session.operations.size && session.sequence === session.acknowledged) await this.#retire(session, true, undefined, history);
   }
@@ -1031,10 +1060,10 @@ export class AntigravityHost implements AntigravityPort {
     try { await peer.close(); this.#ephemeral.delete(peer); this.#failedEphemeral.delete(peer); }
     catch (error) { this.#ephemeral.add(peer); this.#failedEphemeral.add(peer); throw error; }
   }
-  detach() { for (const session of this.#sessions.values()) session.attached = false; }
+  detach() { this.#quota.cancel(); for (const session of this.#sessions.values()) session.attached = false; }
   snapshot(): AntigravityInspection {
     const blockers = new Set<AntigravityInspection["blockers"][number]>();
-    if (this.#historyCleanupUnproven) blockers.add("cleanup_unproven");
+    if (this.#historyCleanupUnproven || this.#quota.cleanupUnproven) blockers.add("cleanup_unproven");
     for (const session of this.#sessions.values()) {
       if (session.loadPermissionChanged || session.canceling || session.activePrompts.size || session.tools.size || session.nativeActive) blockers.add("active_work");
       if (session.nativeUnknown || session.cancellationFailed) blockers.add("unknown_state");
@@ -1079,6 +1108,7 @@ export class AntigravityHost implements AntigravityPort {
         this.#current(authority, signal);
         if (this.snapshot().blockers.length) throw new AntigravityError("antigravity_runtime_busy");
       }
+      await this.#quota.stop();
       const record = async (phase: "before_shutdown" | "after_shutdown") => {
         try { await recordAbandonment?.({ phase, state: before.state, blockers: before.blockers,
           creationCount: this.#creating.size, creationOperationIds: [...this.#creating.keys()].slice(0, 128),

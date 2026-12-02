@@ -367,7 +367,7 @@ export class SidecarClientSession implements SidecarRuntimeSession {
       for (const expected of runtimeCapabilities) {
         const actual = hello.sidecarCapabilities.find((capability) => capability.capabilityId === expected.capabilityId && capability.majorVersion === expected.majorVersion);
         if (!actual && input.policyAttachment) continue;
-        if (!actual && (expected.capabilityId === "codex_managed_tui" || expected.capabilityId === "claude_persistent_runtime" || expected.capabilityId === "opencode_runtime")) continue;
+        if (!actual && (expected.capabilityId === "antigravity_account_usage" || expected.capabilityId === "codex_managed_tui" || expected.capabilityId === "claude_persistent_runtime" || expected.capabilityId === "opencode_runtime")) continue;
         if (!actual || JSON.stringify([...actual.operations].sort()) !== JSON.stringify([...expected.operations].sort())) throw new Error("sidecar_runtime_capability_mismatch");
       }
       // An older sidecar can lack the private tool route while retaining other

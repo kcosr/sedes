@@ -2,12 +2,12 @@ import { X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { BackendAccountUsage, NormalizedApplicationSnapshot } from "../../../shared/index.js";
+import { MAXIMUM_ACCOUNT_USAGE_AGE_MS } from "../../../shared/protocol/account-usage.js";
 import { usageBand } from "../../provider-pulse/presentation.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
 import { eyebrowClass } from "../ui/floating.js";
 import { cn } from "../../lib/utils.js";
 
-const MAXIMUM_AGE_MS = 10 * 60_000;
 const HOVER_DELAY_MS = 500;
 const CLOSE_DELAY_MS = 140;
 const POPOVER_WIDTH = 272;
@@ -31,7 +31,7 @@ type UsageWindow = BackendAccountUsage["windows"][number];
 type LabeledWindow = { window: UsageWindow; label: string };
 
 function currentWindows(usage: BackendAccountUsage, modelKeys: readonly string[], now: number) {
-  const staleAt = usage.capturedAt + MAXIMUM_AGE_MS;
+  const staleAt = usage.capturedAt + MAXIMUM_ACCOUNT_USAGE_AGE_MS;
   if (staleAt <= now) return undefined;
   // Account-wide rows describe one observation. Once one resets, the lowest
   // account-wide percentage is unknown until the provider reports again.
@@ -56,14 +56,26 @@ function currentWindows(usage: BackendAccountUsage, modelKeys: readonly string[]
   }
   let selected = accountExpired ? undefined : lowestAccount;
   for (const key of modelKeys) {
-    const match = rows.find(({ window }) => window.scope.kind === "model" && window.scope.key === key);
+    const reset = usage.windows.some(({ scope, resetsAt }) =>
+      scope.kind === "model" && scope.key === key && resetsAt !== null && resetsAt <= now);
+    if (reset) continue;
+    const match = rows.reduce<LabeledWindow | undefined>((lowest, row) => {
+      const { scope, remainingPercent } = row.window;
+      return scope.kind === "model" && scope.key === key && (!lowest || remainingPercent < lowest.window.remainingPercent)
+        ? row : lowest;
+    }, undefined);
     if (match) {
       selected = match;
       break;
     }
   }
   if (!selected) return undefined;
-  return { selected, rows: scoped ? [selected, ...rows.filter(row => row !== selected)] : rows, nextExpiry };
+  const selectedScope = selected.window.scope;
+  const sameModel = (row: LabeledWindow) => selectedScope.kind === "model" &&
+    row.window.scope.kind === "model" && row.window.scope.key === selectedScope.key;
+  const details = scoped ? [selected, ...rows.filter(row => row !== selected && sameModel(row)),
+    ...rows.filter(row => row !== selected && !sameModel(row))] : rows;
+  return { selected, rows: details, nextExpiry };
 }
 
 export function AccountUsageLine({ usage, backendLabel, modelKeys = [], visible = true }: {

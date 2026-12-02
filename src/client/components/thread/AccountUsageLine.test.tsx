@@ -87,6 +87,23 @@ describe("AccountUsageLine", () => {
     expect(line().style.getPropertyValue("--account-usage-remaining")).toBe("0%");
   });
 
+  it("shows the limiting period for the selected family until either window resets", async () => {
+    const gemini = weeklyModel("Gemini", "gemini", 74);
+    const claude = weeklyModel("Claude and GPT", "third-party", 100);
+    const current = claudeUsage({ windows: [gemini, claude,
+      { ...claude, durationMinutes: 300 }, { ...gemini, durationMinutes: 300, remainingPercent: 10, resetsAt: NOW + 1_000 }] });
+    const view = render(<AccountUsageLine backendLabel="Antigravity" modelKeys={["gemini"]} usage={current} />);
+    expect(line()).toHaveAccessibleName(/5-hour · Gemini, 10% remaining/);
+    fireEvent.click(line());
+    expect(screen.getByRole("dialog", { name: "Antigravity included usage" }).querySelectorAll(".account-usage-window-heading")[1]).toHaveTextContent("Weekly · Gemini");
+    view.rerender(<AccountUsageLine backendLabel="Antigravity" modelKeys={["third-party"]} usage={current} />);
+    expect(line()).toHaveAccessibleName(/Weekly · Claude and GPT, 100% remaining/);
+    await advance(1_001);
+    expect(line()).toHaveAccessibleName(/100% remaining/);
+    view.rerender(<AccountUsageLine backendLabel="Antigravity" modelKeys={["gemini"]} usage={current} />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("ignores an unrecognized or label-only model row when selecting the bar", () => {
     const current = claudeUsage({ windows: [weeklyModel("Fable", null, 3), weeklyModel("Other version", "other", 5)] });
     const view = render(<AccountUsageLine backendLabel="Claude" usage={current} modelKeys={["Fable"]} />);

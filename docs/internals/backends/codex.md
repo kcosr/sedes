@@ -58,7 +58,7 @@ through the principal-scoped stream and its replay/checkpoint projection. Target
 include their application backend instance ID so the composer can select the
 exact backend and environment. There is no browser polling or connection-interest
 tracking. Client expiry hides readings after ten minutes or a reported reset.
-Claude also contributes [subscription quota](claude.md#account-quota). Pi SDK, Pi, Grok, OpenCode and Antigravity contribute the unsupported source.
+Claude also contributes [subscription quota](claude.md#account-quota). Antigravity reads [CLI profile quota](../../operator/backends/antigravity.md#account-quota). Pi SDK, Pi, Grok, and OpenCode contribute the unsupported source.
 
 ## Protocol and release admission
 

@@ -41,6 +41,7 @@ function fixture(policy: BackendModelPolicy = { type: "catalog" }, usage?: Usage
   let sequence = 0;
   const emit = (event: AntigravityEvent extends infer E ? E extends AntigravityEvent ? Omit<E, "sequence"> : never : never) => events.push({ ...event, sequence: ++sequence });
   const port: AntigravityPort = {
+    readAccountUsage: async () => null,
     connect: vi.fn(async () => ({ runtimeId: "runtime", version: "1.5.14" })), catalog: vi.fn(async () => attachment.setup),
     create: vi.fn(async () => identity), acknowledgeCreation: vi.fn(async () => {}), listSessions: vi.fn(async () => ({ sessions: [] })),
     readHistory: vi.fn(async input => {

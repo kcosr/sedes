@@ -67,7 +67,7 @@ export function grantIndependentSettlement(key: SidecarOperationKey): boolean {
 export function providerPolicyOperation(key: SidecarOperationKey): boolean {
   return (
     Object.values(providerRuntimeCapabilities).includes(key.capabilityId) ||
-    key.capabilityId === "codex_managed_tui"
+    key.capabilityId === "codex_managed_tui" || key.capabilityId === "antigravity_account_usage"
   );
 }
 /** Typed provider handlers enforce launch authority after decoding nested operations. */

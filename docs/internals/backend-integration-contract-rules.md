@@ -218,12 +218,12 @@ of a configured target.
 Every backend-facing change must give all seven an explicit implemented or
 intentionally unsupported disposition.
 
-Account-quota observation is a required explicit runtime contribution. Codex and
-Claude implement native readers. Pi SDK, Pi, Grok, OpenCode, and Antigravity
+Account-quota observation is a required explicit runtime contribution. Codex, Claude,
+and Antigravity implement native readers. Pi SDK, Pi, Grok, and OpenCode
 contribute the unsupported source. A model-scoped quota window can supply an
 opaque key. Each backend owns the mapping between its configured model and
 matching quota keys. The client selects the first available match in the
-backend's preferred order. Observations belong to the authenticated principal's
+backend's preferred order, using the lowest remaining percentage among its current windows. Observations belong to the authenticated principal's
 backend instance and execution environment and enter the existing application
 snapshot/event projection. When credentials can vary by thread, publish the
 reading together with the application thread IDs verified to use its account.

@@ -9,7 +9,7 @@ import { SshSidecarArtifactInstaller } from "../../src/server/sidecar/ssh-sideca
 import type { SidecarRuntimeLease } from "../../src/server/sidecar/runtime-channel.js";
 import { runtimeLaunchDigest } from "../../src/server/backends/provider-launch-digest.js";
 import { AntigravityRemotePort } from "../../src/server/backends/antigravity/sidecar/remote-port.js";
-import { antigravityRuntimeCapability } from "../../src/server/backends/antigravity/sidecar/wire.js";
+import { antigravityQuotaCapability, antigravityRuntimeCapability } from "../../src/server/backends/antigravity/sidecar/wire.js";
 import type { AntigravityIdentity, AntigravityRuntimeConfiguration } from "../../src/server/backends/antigravity/port.js";
 import { buildProductionSidecarArtifact, productionOpenSshAvailable, startProductionSshServer, terminateChild } from "../support/production-carrier-fixture.js";
 import { gate } from "./qualification.js";
@@ -74,7 +74,7 @@ export async function sshFixture() {
       const stream = existing ? await installer!.attachExisting(++generation, sessionNonce, signal) : await installer!.launch(++generation, sessionNonce, signal);
       recovery = existing;
       session = await SidecarClientSession.start({ connectionCompression: true, transportKind: "ssh_stdio", stream, sessionNonce, carrierGeneration: generation,
-        artifact, installation: stream.installation, authorizedCapabilities: [], authorizedRuntimeCapabilities: [antigravityRuntimeCapability],
+        artifact, installation: stream.installation, authorizedCapabilities: [], authorizedRuntimeCapabilities: [antigravityRuntimeCapability, antigravityQuotaCapability],
         policyAttachment: existing ? "recovery" : "normal", readDesiredPolicy: () => policy,
         sedesOperations: new SidecarOperationRegistry(), signal });
       if (!existing) await session.applyPolicy(policy, signal);

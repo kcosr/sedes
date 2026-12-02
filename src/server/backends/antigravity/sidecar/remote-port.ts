@@ -2,7 +2,7 @@ import { z } from "zod";
 import { withAbort } from "../../../runtime/with-abort.js";
 import { isSidecarRevisionChanged, type SidecarRuntimeLease, type SidecarRuntimeProvider } from "../../../sidecar/runtime-channel.js";
 import { AntigravityError, type AntigravityPort, type AntigravityRuntimeConfiguration } from "../port.js";
-import { antigravityRuntimeOperations, antigravityHostCommandSchema, antigravityHostCommandLane,
+import { antigravityRuntimeOperations, antigravityHostCommandSchema, antigravityHostCommandLane, antigravityQuotaOperation,
   antigravityHostResponseSchema, antigravityExecuteOperation, antigravityControlOperation,
   antigravitySetupSchema, antigravityIdentitySchema, antigravityListSchema, antigravityHistorySchema,
   antigravityAttachmentSchema, antigravityOutcomeSchema, antigravityObservationSchema,
@@ -81,6 +81,18 @@ export class AntigravityRemotePort implements AntigravityPort {
   async #invoke(action: string, input: unknown, signal?: AbortSignal, existingOnly = false): Promise<unknown> {
     const attachment = await this.#get(signal, existingOnly);
     return call(attachment.lease, { action, runtimeId: attachment.runtimeId, input } as AntigravityHostCommandInput, signal);
+  }
+  async readAccountUsage(input: Parameters<AntigravityPort["readAccountUsage"]>[0], signal: AbortSignal) {
+    const attachment = this.#attachment;
+    if (!attachment || attachment.retained || this.#closed || !attachment.lease.channel.supportsOperation(antigravityQuotaOperation)) return null;
+    const { lease, runtimeId } = attachment;
+    signal.throwIfAborted();
+    // Drain the bounded RPC on this carrier. Cancelling a partial frame would disconnect unrelated conversations.
+    const result = await withAbort(lease.channel.call(antigravityQuotaOperation, {
+      controllerEpoch: lease.controllerEpoch, serviceIncarnation: lease.serviceIncarnation, runtimeId,
+      handles: [...input.handles], observationId: input.observationId,
+    }), signal);
+    return this.#attachment === attachment ? result : null;
   }
   async catalog(input: Parameters<AntigravityPort["catalog"]>[0], signal?: AbortSignal) { return antigravitySetupSchema.parse(await this.#invoke("catalog", input, signal)); }
   async connect(signal?: AbortSignal) { return z.strictObject({ runtimeId: z.string().uuid(), version: z.string().min(1).max(128) }).parse(await this.#invoke("connect", {}, signal)); }

@@ -25,6 +25,9 @@ const ALLOWED_REPOSITORY_SOURCES = new Set([
   "src/server/db/connection-profile-id.ts",
   // Antigravity's provider-owned ACP runtime and passive native store reader.
   // Application repositories, signing/presentation and driver code stay on main.
+  "src/server/runtime/with-abort.ts",
+  "src/server/backends/antigravity/account-usage-projection.ts",
+  "src/server/backends/antigravity/host/account-usage-probe.ts",
   "src/server/backends/antigravity/port.ts",
   "src/server/backends/antigravity/release-profile.ts",
   "src/server/backends/antigravity/acp-connection.ts",
