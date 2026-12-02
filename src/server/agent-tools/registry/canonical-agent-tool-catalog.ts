@@ -48,6 +48,7 @@ import {
 } from "../tools/thread-control-tools.js";
 import { createThreadGroupListToolDefinition, type ThreadGroupDirectoryReader } from "../tools/thread-group-list-tool.js";
 import {
+  createThreadRenameToolDefinition,
   createThreadSetPinnedToolDefinition,
   createThreadSetGroupToolDefinition,
   createThreadGroupCreateToolDefinition,
@@ -193,6 +194,7 @@ export function createCanonicalAgentToolDefinitions(input: {
     ...(input.threadGroupDirectory ? [createThreadGroupListToolDefinition(input.threadGroupDirectory)] : []),
     ...(input.threadControl
       ? [
+          createThreadRenameToolDefinition(input.threadControl),
           createThreadMessagesToolDefinition(input.threadControl),
           createThreadSendToolDefinition(input.threadControl),
           createThreadForkToolDefinition(input.threadControl),

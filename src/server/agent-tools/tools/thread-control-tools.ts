@@ -253,7 +253,7 @@ const activeTurnSchema = Type.Object(
 
 export interface AgentThreadControlToolServices {
   readonly messages: Pick<ThreadMessagesService, "list">;
-  readonly send: Pick<AgentThreadControlService, "sendDirect">;
+  readonly conversations: Pick<AgentThreadControlService, "sendDirect" | "rename">;
   readonly forks: Pick<ThreadForkService, "forkAgent" | "forkPrincipalClient">;
   readonly inventory: Pick<
     AgentThreadInventoryControlService,
@@ -470,7 +470,7 @@ export function createThreadSendToolDefinition(
             : (() => {
                 throw new Error("agent_tool_caller_context_mismatch");
               })();
-      return services.send.sendDirect(
+      return services.conversations.sendDirect(
         { tenantId: context.tenantId, principalId: context.principalId },
         {
           initiator,

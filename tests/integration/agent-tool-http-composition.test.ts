@@ -495,7 +495,7 @@ secondAuthority, testAgentToolExecutionAuthority);
         application,
         threadControl: {
           messages: { list: listMessages },
-          send: { sendDirect },
+          conversations: { sendDirect, rename: vi.fn() },
           forks: { forkAgent, forkPrincipalClient },
           inventory: {
             archive: vi.fn(async (_scope, input) => ({
@@ -549,6 +549,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       ).toEqual([
         "agent.context",
         "thread.status",
+        "thread.rename",
         "thread.messages",
         "thread.send",
         "thread.fork",

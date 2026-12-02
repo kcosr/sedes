@@ -576,7 +576,7 @@ describe("ThreadMessagesService", () => {
       expect(messages[1]).toMatchObject({ origin: agentMessage.origin });
       const definition = createThreadMessagesToolDefinition({
         messages: harness.rawService,
-        send: { sendDirect: vi.fn() },
+        conversations: { sendDirect: vi.fn(), rename: vi.fn() },
         forks: { forkAgent: vi.fn(), forkPrincipalClient: vi.fn() },
         inventory: {
           archive: vi.fn(), restore: vi.fn(), setState: vi.fn(),
@@ -617,7 +617,7 @@ describe("ThreadMessagesService", () => {
       expect(output[1]).not.toHaveProperty("origin");
       const definition = createThreadMessagesToolDefinition({
         messages: harness.rawService,
-        send: { sendDirect: vi.fn() },
+        conversations: { sendDirect: vi.fn(), rename: vi.fn() },
         forks: { forkAgent: vi.fn(), forkPrincipalClient: vi.fn() },
         inventory: {
           archive: vi.fn(), restore: vi.fn(), setState: vi.fn(),

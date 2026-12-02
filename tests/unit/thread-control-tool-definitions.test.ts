@@ -3,6 +3,8 @@ import type {
   AgentToolDefinition,
   TrustedToolInvocationContext,
 } from "../../src/server/agent-tools/contracts/agent-tool-contracts.js";
+import type { ThreadMutationGateway } from "../../src/server/conversations/thread-mutation-gateway.js";
+import { AgentThreadControlService } from "../../src/server/agent-tools/application/agent-thread-control-service.js";
 import { AgentToolRegistry } from "../../src/server/agent-tools/registry/agent-tool-registry.js";
 import { CanonicalInlineAgentToolService } from "../../src/server/agent-tools/invocation/canonical-inline-agent-tool-service.js";
 import {
@@ -17,6 +19,7 @@ import {
 
 import {
   createThreadGroupCreateToolDefinition,
+  createThreadRenameToolDefinition,
   createThreadSetGroupToolDefinition,
   createThreadSetPinnedToolDefinition,
 } from "../../src/server/agent-tools/tools/thread-organization-tools.js";
@@ -30,7 +33,8 @@ function services(): AgentThreadControlToolServices {
         activeTurn: null,
       })),
     },
-    send: {
+    conversations: {
+      rename: vi.fn(),
       sendDirect: vi.fn(async () => ({
         status: "delivery_accepted" as const,
         deliveryMode: "submit" as const,
@@ -258,6 +262,103 @@ describe("thread control tool definitions", () => {
     expect(value.inventory.setPinned).toHaveBeenCalledWith(scope, { pinned: false, ...authority });
     expect(value.inventory.setGroup).toHaveBeenCalledWith(scope, { threadId: "thread-1", groupId: null, ...authority });
     expect(value.inventory.createGroup).toHaveBeenCalledWith(scope, { name: "Design", ...authority });
+  });
+
+  it("publishes a separate retryable rename contract on every supported presentation", () => {
+    const definition = createThreadRenameToolDefinition(services());
+    const registry = new AgentToolRegistry();
+    registry.register(definition);
+    expect(definition).toMatchObject({
+      id: "thread.rename",
+      schemaVersion: 1,
+      catalog: { groupId: "threads" },
+      effects: { application: "write", modelUsage: "none", external: "durable_side_effect" },
+      execution: { idempotency: "required", uncertainExternalOutcome: true },
+      callerEligibility: ["thread_agent", "principal_client"],
+    });
+    expect(new Set(definition.exposure.adapters)).toEqual(new Set(["mcp", "http", "cli", "pi_sdk", "pi_rpc"]));
+    const mutationId = "80fd574c-62a9-473e-87b5-bdece783b5ec";
+    expect(registry.validatesInput(definition.id, 1, { title: "Planning" })).toBe(false);
+    expect(registry.validatesInput(definition.id, 1, { mutationId })).toBe(false);
+    expect(registry.validatesInput(definition.id, 1, { mutationId, title: "Planning", expectedRevision: 1 })).toBe(false);
+    const receipt = { mutationId, threadId: "thread-1" };
+    expect(registry.validatesOutput(definition.id, 1, { ...receipt, status: "accepted" })).toBe(true);
+    expect(registry.validatesOutput(definition.id, 1, { ...receipt, status: "recovery_required", retryable: true })).toBe(true);
+    expect(registry.validatesOutput(definition.id, 1, { ...receipt, status: "completed" })).toBe(false);
+  });
+
+  it("normalizes the title, retains the caller's UUID across recovery, and rechecks the target at dispatch", async () => {
+    const invocation = context();
+    const { tenantId, principalId } = invocation;
+    const scope = { tenantId, principalId };
+    const thread = {
+      id: "controller-thread",
+      workspaceId: "controller-workspace",
+      projectId: "project-1",
+      environmentId: "environment-1",
+    };
+    const getThread = vi.fn(() => ({ thread }) as never);
+    const renameForAgent = vi.fn<ThreadMutationGateway["renameForAgent"]>();
+    const canonical = new CanonicalInlineAgentToolService({
+      application: { readThreadStatus: async () => undefined },
+      threadControl: {
+        ...services(),
+        conversations: new AgentThreadControlService({ sendDirect: vi.fn(), renameForAgent }, { getThread }),
+      },
+    });
+    const source = {
+      ...invocation,
+      scope,
+      signal: invocation.abortSignal,
+      environmentAuthority: {
+        ...invocation.environmentAuthority,
+        resourceScope: { allowOtherEnvironments: false, allowOtherProjects: false },
+        resolvedResourceRefs: [{ kind: "thread" as const, ...thread }],
+      },
+    };
+    const invoke = (input: unknown, requestId: string) =>
+      canonical.invoke({ toolId: "thread.rename", schemaVersion: 1, input, requestId }, source);
+    const mutationId = "80fd574c-62a9-473e-87b5-bdece783b5ec";
+    const suffix = "b".repeat(237);
+    const input = { title: `   A\r\n${suffix}  `, mutationId };
+    // At the 240-character UI limit after trimming, before CR/LF normalization.
+    const expectedOperation = { kind: "rename", title: `A ${suffix}`, mutationId };
+    for (const invalidInput of [
+      { ...input, title: "  \r\n" },
+      { ...input, title: "x".repeat(241) },
+      { ...input, mutationId: "x".repeat(36) },
+    ]) {
+      await expect(invoke(invalidInput, "invalid")).rejects.toMatchObject({ code: "invalid_input" });
+    }
+    expect(renameForAgent).not.toHaveBeenCalled();
+
+    renameForAgent.mockImplementationOnce(async (_scope, _threadId, _operation, assertAdmission) => {
+      assertAdmission();
+      return { status: "recovery_required", retryable: true };
+    });
+    await expect(invoke(input, "initial")).resolves.toMatchObject({
+      state: "completed",
+      output: { threadId: thread.id, mutationId, status: "recovery_required", retryable: true },
+    });
+    renameForAgent.mockImplementationOnce(async (_scope, _threadId, operation, assertAdmission) => {
+      assertAdmission();
+      return { status: "accepted", operationId: operation.mutationId };
+    });
+    await expect(invoke(input, "retry")).resolves.toMatchObject({
+      state: "completed",
+      output: { threadId: thread.id, mutationId, status: "accepted" },
+    });
+    for (const call of renameForAgent.mock.calls) {
+      expect(call.slice(0, 3)).toEqual([scope, thread.id, expectedOperation]);
+    }
+
+    renameForAgent.mockImplementationOnce(async (_scope, _threadId, operation, assertAdmission) => {
+      thread.projectId = "another-project";
+      assertAdmission();
+      return { status: "accepted", operationId: operation.mutationId };
+    });
+    await expect(invoke({ ...input, threadId: thread.id }, "moved")).rejects.toMatchObject({ code: "permission_denied" });
+    expect(getThread).toHaveBeenCalledWith(scope, thread.id);
   });
 
   it("keeps public inputs closed and enforces the messages and send bounds", () => {
@@ -587,7 +688,7 @@ describe("thread control tool definitions", () => {
       { threadId: "target-thread", message: "Continue." },
       invocation,
     );
-    expect(value.send.sendDirect).toHaveBeenCalledWith(
+    expect(value.conversations.sendDirect).toHaveBeenCalledWith(
       { tenantId: "tenant-1", principalId: "principal-1" },
       {
         initiator: {
@@ -607,7 +708,7 @@ describe("thread control tool definitions", () => {
       { threadId: "target-thread", message: "Continue.", callback: true },
       invocation,
     );
-    expect(value.send.sendDirect).toHaveBeenLastCalledWith(
+    expect(value.conversations.sendDirect).toHaveBeenLastCalledWith(
       { tenantId: "tenant-1", principalId: "principal-1" },
       expect.objectContaining({
         initiator: expect.objectContaining({
@@ -698,7 +799,7 @@ describe("thread control tool definitions", () => {
         source,
       ),
     ).rejects.toMatchObject({ code: "invalid_input" });
-    expect(value.send.sendDirect).not.toHaveBeenCalled();
+    expect(value.conversations.sendDirect).not.toHaveBeenCalled();
 
     await expect(
       canonical.invoke(

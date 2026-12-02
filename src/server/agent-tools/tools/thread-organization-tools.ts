@@ -1,4 +1,5 @@
 import { Type, type TProperties } from "typebox";
+import type { ThreadRenameToolInput, ThreadRenameToolResult } from "../application/agent-thread-control-service.js";
 import type {
   ThreadGroupCreateToolInput,
   ThreadSetGroupToolInput,
@@ -10,6 +11,7 @@ import { AGENT_TOOL_JSON_SCHEMA_DIALECT, normalizeCanonicalAgentToolSchema } fro
 import { identifierSchema, sharedAdapters, threadGroupIdToolSchema } from "./management-tool-schemas.js";
 import type { AgentThreadControlToolServices } from "./thread-control-tools.js";
 
+const maximumInputBytes = 8_192;
 const optionalThreadId = Type.Optional(Type.String({
   ...identifierSchema,
   description: "Defaults to the calling thread or the Tool client's configured default thread.",
@@ -27,10 +29,11 @@ function rootSchema(fields: TProperties) {
 }
 
 function organizationContract(
-  id: "thread.set_pinned" | "thread.set_group" | "thread_group.create",
+  id: "thread.rename" | "thread.set_pinned" | "thread.set_group" | "thread_group.create",
   input: TProperties,
   output: TProperties,
   promptSnippet: string,
+  idempotency: "required" | "not_applicable" = "not_applicable",
 ) {
   const manifest = CANONICAL_AGENT_TOOL_MANIFEST[id];
   const name = `sedes_${id.replace(".", "_")}`;
@@ -43,9 +46,9 @@ function organizationContract(
       form: "inline",
       adapterWaitCeilingMilliseconds: sharedAdapters,
       supportsCancellation: false,
-      idempotency: "not_applicable",
+      idempotency,
       progress: "none",
-      maximumInputBytes: 8_192,
+      maximumInputBytes,
       maximumOutputBytes: 1_024,
       concurrencyClass: "thread_inventory_write",
       uncertainExternalOutcome: true,
@@ -66,6 +69,40 @@ function mutationContext({ mutationId, environmentAuthority }: TrustedToolInvoca
 
 function scope({ tenantId, principalId }: TrustedToolInvocationContext) {
   return { tenantId, principalId };
+}
+
+export function createThreadRenameToolDefinition(
+  services: AgentThreadControlToolServices,
+): AgentToolDefinition<ThreadRenameToolInput, ThreadRenameToolResult> {
+  const mutationId = Type.String({
+    minLength: 36, maxLength: 36, description: "UUID for one rename. Reuse it for every retry of that rename.",
+  });
+  return {
+    ...organizationContract(
+      "thread.rename",
+      {
+        title: Type.String({
+          minLength: 1, maxLength: maximumInputBytes,
+          description: "New thread title. Sedes trims surrounding whitespace, limits the trimmed title to 240 characters and collapses line breaks into spaces.",
+        }),
+        mutationId,
+      },
+      {
+        mutationId,
+        status: Type.String({ enum: ["accepted", "recovery_required"], maxLength: 17 }),
+        retryable: Type.Optional(Type.Boolean({ description: "Present when status is recovery_required." })),
+      },
+      "Rename a Sedes thread. Reuse the original mutationId, thread and title to check an uncertain result.",
+      "required",
+    ),
+    execute(input, context) {
+      return services.conversations.rename(scope(context), {
+        ...input,
+        environmentAuthority: context.environmentAuthority,
+        abortSignal: context.abortSignal,
+      });
+    },
+  };
 }
 
 export function createThreadSetPinnedToolDefinition(

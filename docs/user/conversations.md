@@ -357,6 +357,11 @@ Before the first send, the name is saved on the Sedes draft. For a bound
 thread with native rename support, Sedes saves the title after the backend
 accepts it. Antigravity keeps the name in Sedes.
 
+To let an agent rename threads, enable **Rename thread** under **Threads** in
+its Agent tools settings. For example, ask it to “Rename this thread to Release
+checklist.” The agent can also rename another available, unarchived thread
+within its project and environment permissions.
+
 Claude threads use Claude’s suggested title until you rename them in Sedes.
 Sedes then keeps that name through restarts and workspace refreshes, even
 if you later rename the session in Claude Code. Use **Rename** in Sedes

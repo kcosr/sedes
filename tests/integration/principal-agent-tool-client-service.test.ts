@@ -338,6 +338,7 @@ describe("principal agent-tool client persistence and admission", () => {
       for (const [toolId, input] of [
         ["thread_group.create", { name: "Another" }],
         ["thread.set_pinned", { pinned: true }],
+        ["thread.rename", { title: "New title", mutationId: randomUUID() }],
       ] as const) {
         expect(() => service.admitInvocation(credential, {
           toolId, schemaVersion: 1, requestId: randomUUID(), input,
@@ -496,9 +497,9 @@ describe("principal agent-tool client persistence and admission", () => {
       expect(new Set(optionIds)).toEqual(
         value.repository.eligibility.eligibleToolIds,
       );
-      expect(optionIds).toHaveLength(41);
+      expect(optionIds).toHaveLength(42);
       expect(optionIds).toEqual(expect.arrayContaining([
-        "thread.set_state", "thread.set_pinned", "thread.set_group", "thread_group.list", "thread_group.create",
+        "thread.rename", "thread.set_state", "thread.set_pinned", "thread.set_group", "thread_group.list", "thread_group.create",
       ]));
       expect(optionIds).not.toContain("agent.context");
       expect(optionIds).not.toContain("automation.resolve");

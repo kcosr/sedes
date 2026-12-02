@@ -1556,6 +1556,32 @@ describe("ThreadMutationGateway draft movement", () => {
     expect(subject.moveServerDraftWorkspace).not.toHaveBeenCalled();
   });
 
+  it("checks the agent's target after a draft moves ahead of a queued rename, even for receipt replay", async () => {
+    const subject = fixture({ backingState: "unbound" });
+    const moving = deferred<void>();
+    const finishMove = deferred<void>();
+    let workspaceId = "workspace-1";
+    subject.moveServerDraftWorkspace.mockImplementationOnce(async () => {
+      moving.resolve();
+      await finishMove.promise;
+      workspaceId = move.workspaceId;
+      return undefined;
+    });
+    subject.operations.isAcceptedRename.mockReturnValue(true);
+    const moveResult = subject.gateway.mutate(scope, "thread-1", move);
+    await moving.promise;
+
+    const renameResult = subject.gateway.renameForAgent(scope, "thread-1", {
+      kind: "rename", mutationId: "rename-before-move", title: "Design",
+    }, () => {
+      if (workspaceId !== "workspace-1") throw new Error("Target is outside the granted workspace.");
+    });
+    finishMove.resolve();
+    await expect(moveResult).resolves.toEqual({ status: "completed" });
+    await expect(renameResult).rejects.toThrow("outside the granted workspace");
+    expect(subject.operations.isAcceptedRename).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       name: "archived",
@@ -4173,6 +4199,9 @@ describe("ThreadMutationGateway interaction-response recovery", () => {
 });
 
 function backendActionFixture(input?: {
+  runState?: "idle" | "running";
+  inventoryState?: "active" | "archived";
+  availability?: "available" | "unavailable";
   perform?: () => Promise<{ accepted: true; capabilityRevision?: string }>;
   reconcileAction?: () => Promise<{
     outcome: "accepted" | "not_applied" | "unknown";
@@ -4200,7 +4229,7 @@ function backendActionFixture(input?: {
     | undefined;
   let aggregateRevision = 4;
   const actor = {
-    timeline: { runState: "idle" as const },
+    timeline: { runState: input?.runState ?? "idle" },
     backendCapabilities: vi.fn(async () => ({
       actions: ["compact", "rename"],
     })),
@@ -4291,11 +4320,11 @@ function backendActionFixture(input?: {
       getThread: vi.fn(() => ({
         thread: {
           revision: aggregateRevision,
-          availability: "available",
+          availability: input?.availability ?? "available",
           backingState: "bound",
           backendInstanceId: "backend-1",
         },
-        inventory: { inventoryState: "active" },
+        inventory: { inventoryState: input?.inventoryState ?? "active" },
       })),
     } as never,
     lifecycle: {} as never,
@@ -4715,6 +4744,108 @@ describe("ThreadMutationGateway backend-action receipts", () => {
       value: "high",
     },
   };
+
+  it("reconciles an agent rename on a running thread without repeating an accepted native write", async () => {
+    const subject = backendActionFixture({
+      runState: "running",
+      perform: async () => { throw new Error("lost reply"); },
+      reconcileAction: async () => ({ outcome: "accepted" }),
+    });
+    const rename = { kind: "rename" as const, mutationId: "agent-rename", title: "Design" };
+    const attempt = () => subject.gateway.renameForAgent(scope, "thread-1", rename, () => {});
+
+    await expect(attempt()).resolves.toEqual({ status: "recovery_required", retryable: true });
+    await expect(attempt()).resolves.toEqual({ status: "accepted", operationId: rename.mutationId });
+    expect(subject.actor.perform).toHaveBeenCalledTimes(1);
+    expect(subject.actor.reconcileAction).toHaveBeenCalledOnce();
+    expect(subject.publishThreadSnapshot).toHaveBeenCalledWith(scope, "thread-1");
+  });
+
+  it("rechecks the agent's target after native capability discovery and before dispatch", async () => {
+    const subject = backendActionFixture();
+    let admitted = true;
+    subject.actor.backendCapabilities.mockImplementationOnce(async () => {
+      admitted = false;
+      return { actions: ["rename"] };
+    });
+
+    await expect(subject.gateway.renameForAgent(scope, "thread-1", {
+      kind: "rename", mutationId: "changed-scope", title: "Design",
+    }, () => {
+      if (!admitted) throw new Error("Target is outside the granted workspace.");
+    })).rejects.toThrow("outside the granted workspace");
+    expect(subject.operations.markBackendActionStarted).not.toHaveBeenCalled();
+    expect(subject.actor.perform).not.toHaveBeenCalled();
+    expect(subject.getRecord()).toBeUndefined();
+  });
+
+  it.each(["fresh", "recovering"] as const)(
+    "cancels a %s agent rename during capability discovery without dispatching another write",
+    async (kind) => {
+      const subject = backendActionFixture();
+      const rename = { kind: "rename" as const, mutationId: crypto.randomUUID(), title: "Design" };
+      if (kind === "recovering") {
+        subject.actor.perform.mockRejectedValueOnce(new Error("lost reply"));
+        await expect(subject.gateway.renameForAgent(scope, "thread-1", rename, () => {}))
+          .resolves.toMatchObject({ status: "recovery_required" });
+      }
+      const controller = new AbortController();
+      subject.actor.backendCapabilities.mockImplementationOnce(async () => {
+        expect(subject.getRecord()?.state).toBe(kind === "fresh" ? "prepared" : "uncertain");
+        controller.abort();
+        return { actions: ["rename"] };
+      });
+
+      await expect(subject.gateway.renameForAgent(
+        scope, "thread-1", rename, () => controller.signal.throwIfAborted(),
+      )).rejects.toMatchObject({ name: "AbortError" });
+      expect(subject.actor.perform).toHaveBeenCalledTimes(kind === "fresh" ? 0 : 1);
+      expect(subject.getRecord()?.state).toBe(kind === "fresh" ? undefined : "uncertain");
+
+      await expect(subject.gateway.renameForAgent(scope, "thread-1", rename, () => {}))
+        .resolves.toEqual({ status: "accepted", operationId: rename.mutationId });
+      expect(subject.persistAccepted).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("settles and replays the original UUID after an agent aborts during the native write", async () => {
+    const started = deferred<void>();
+    const nativeReply = deferred<{ accepted: true }>();
+    const subject = backendActionFixture({
+      perform: () => {
+        started.resolve();
+        return nativeReply.promise;
+      },
+    });
+    const controller = new AbortController();
+    const rename = { kind: "rename" as const, mutationId: crypto.randomUUID(), title: "Design" };
+    const first = subject.gateway.renameForAgent(scope, "thread-1", rename, () => controller.signal.throwIfAborted());
+    await started.promise;
+    controller.abort();
+    expect(subject.getRecord()?.state).toBe("uncertain");
+    const retry = subject.gateway.renameForAgent(scope, "thread-1", rename, () => {});
+    nativeReply.resolve({ accepted: true });
+
+    const accepted = { status: "accepted", operationId: rename.mutationId };
+    await expect(first).resolves.toEqual(accepted);
+    await expect(retry).resolves.toEqual(accepted);
+    expect(subject.getRecord()?.state).toBe("accepted");
+    expect(subject.actor.perform).toHaveBeenCalledOnce();
+    expect(subject.persistAccepted).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { inventoryState: "archived" as const },
+    { availability: "unavailable" as const },
+  ])("rejects a fresh agent rename for %o before native dispatch", async (state) => {
+    const subject = backendActionFixture(state);
+
+    await expect(subject.gateway.renameForAgent(scope, "thread-1", {
+      kind: "rename", mutationId: "fresh", title: "Design",
+    }, () => {})).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.actor.perform).not.toHaveBeenCalled();
+    expect(subject.getRecord()).toBeUndefined();
+  });
 
   it("atomically accepts and replays a backend action", async () => {
     const subject = backendActionFixture();

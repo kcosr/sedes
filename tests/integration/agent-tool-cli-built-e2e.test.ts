@@ -376,7 +376,7 @@ describe("built Sedes agent-tool CLI", () => {
             }),
           }),
           messages: { list: vi.fn() },
-          send: { sendDirect: vi.fn() },
+          conversations: { sendDirect: vi.fn(), rename: vi.fn() },
           forks: { forkAgent: vi.fn(), forkPrincipalClient: vi.fn() },
         },
         threadCreation: {} as never,

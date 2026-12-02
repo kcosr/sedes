@@ -11,7 +11,7 @@ describe("AgentThreadControlService", () => {
       operationId: "mutation-1",
     }));
     const service = new AgentThreadControlService(
-      { sendDirect },
+      { sendDirect, renameForAgent: vi.fn() },
       {
         getThread: vi.fn(
           () =>
@@ -68,7 +68,7 @@ describe("AgentThreadControlService", () => {
       callbackId: "callback-1",
     }));
     const service = new AgentThreadControlService(
-      { sendDirect },
+      { sendDirect, renameForAgent: vi.fn() },
       {
         getThread: vi.fn(
           () =>

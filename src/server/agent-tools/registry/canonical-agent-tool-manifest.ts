@@ -555,6 +555,15 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
     catalog: { groupId: "threads", label: "Create thread", order: 30 },
     effects: { application: "write", modelUsage: "none", external: "none" },
   }),
+  "thread.rename": manifestEntry({
+    environmentAuthority: { kind: "direct_resource", resource: "thread", defaultToSource: true },
+    id: "thread.rename",
+    schemaVersion: 1,
+    description:
+      "Renames one available, unarchived Sedes thread, including during a turn. Omit threadId for the calling thread or the Tool client's configured default. After a lost reply or recovery_required result, retry the same target and title with the original mutationId.",
+    catalog: { groupId: "threads", label: "Rename thread", order: 35 },
+    effects: { application: "write", modelUsage: "none", external: "durable_side_effect" },
+  }),
   "turn.publish_summary": threadOnlyManifestEntry({
     id: "turn.publish_summary", schemaVersion: 1, environmentAuthority: {kind: "summary_delivery"},
     description: "Publish a summary for an ended turn delivered to this agent, or mark its original wording sufficient. Summaries support the same Markdown as regular Chat replies. The exact delivery ID grants only this result on the source turn. A delivery accepts one decision.",
