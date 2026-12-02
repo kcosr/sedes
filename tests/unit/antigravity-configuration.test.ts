@@ -49,7 +49,10 @@ describe("Antigravity administration", () => {
     const module = compiledBackendModuleCatalog.moduleForBackendKind(backend.kind)!;
     expect(module.protocolRelease).toBe(ANTIGRAVITY_PROTOCOL_RELEASE);
     expect(module.connectionKinds).toEqual(["antigravity_acp"]);
-    expect(module.remoteRuntimeCapabilities).toMatchObject([{ capabilityId: "antigravity_runtime" }]);
+    expect(module.remoteRuntimeCapabilities).toMatchObject([
+      { capabilityId: "antigravity_runtime", majorVersion: 8 },
+      { capabilityId: "antigravity_account_usage", majorVersion: 1, operations: ["usage.read"] },
+    ]);
     const prepared = module.prepare({ backend: { ...backend, protocolRelease: module.protocolRelease },
       connections: [target], executionEnvironments: document.executionEnvironments, environment: {} });
     expect(prepared.nativeNamespaces).toHaveLength(1);

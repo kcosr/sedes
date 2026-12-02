@@ -24,6 +24,7 @@ import { antigravityFailureError, antigravityReadError, antigravityTransportErro
 const receiptPollIntervalMs = 1_000;
 
 export class AntigravityHandle implements ConversationHandle {
+  #releaseQuota?: () => void;
   readonly automaticEviction = "client_detach" as const;
   readonly binding;
   readonly #lifetime = new AbortController();
@@ -123,7 +124,17 @@ export class AntigravityHandle implements ConversationHandle {
       this.#observeReceipt(operationId, await this.driver.input.port.outcome({ handleId: this.attachment.handleId, operationId }, this.#lifetime.signal)
         .catch(error => { throw antigravityReadError(error, this.#lifetime.signal); }));
     }
+    this.#syncQuota();
     this.#loop = this.#observe();
+  }
+  #syncQuota(): void {
+    if (this.#closed || this.#loading || this.#recovering || this.#disconnected || this.#ownerUnavailable || this.#control.signal.aborted) {
+      this.#releaseQuota?.();
+      this.#releaseQuota = undefined;
+    } else {
+      this.#releaseQuota ??= this.driver.input.accountUsage?.retain({ applicationThreadId: this.binding.applicationThreadId,
+        handleId: this.attachment.handleId, generation: this.attachment.generation });
+    }
   }
   #serialize<T>(operation: () => Promise<T>): Promise<T> {
     const work = this.#queue.then(operation); this.#queue = work.catch(() => undefined); return work;
@@ -282,6 +293,7 @@ export class AntigravityHandle implements ConversationHandle {
     const before = this.#projection.snapshot;
     if (!this.#disconnected) this.#backgroundBeforeDisconnect = before.backgroundActivity;
     this.#disconnected = true; this.#recovering = true; this.#streaming = false;
+    this.#syncQuota();
     const snapshot: BackendConversationSnapshot = { ...before, runState: "disconnected",
       ...(before.backgroundActivity ? { backgroundActivity: this.#disconnectedBackground(before.backgroundActivity) } : {}) };
     this.#projection = { ...this.#projection, snapshot };
@@ -356,6 +368,7 @@ export class AntigravityHandle implements ConversationHandle {
           await this.#refresh(true, this.#recovering || observed.closed);
           this.#recovering = false;
           this.#setOwnerUnavailable(observed.closed, replayGap);
+          this.#syncQuota();
         });
         if (observed.closed) { this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return; }
       } catch {
@@ -382,6 +395,7 @@ export class AntigravityHandle implements ConversationHandle {
             this.#disconnected = retained.closed === true;
             // Exact retained ownership is independent of transcript reads.
             this.#setOwnerUnavailable(this.#disconnected, firstGap);
+            this.#syncQuota();
           });
           if (this.#control.signal.aborted) return;
         } catch { if (!this.#closed) this.#setOwnerUnavailable(true); }
@@ -768,7 +782,7 @@ export class AntigravityHandle implements ConversationHandle {
   }
   async close(): Promise<void> {
     if (this.#closeComplete) return;
-    this.#closed = true; this.#lifetime.abort(); this.#control.abort(); await this.#loop;
+    this.#closed = true; this.#syncQuota(); this.#lifetime.abort(); this.#control.abort(); await this.#loop;
     // Receipt cleanup must not prevent releasing the handle on carrier loss.
     // The retained owner keeps any outcomes whose acknowledgement was unproven.
     await this.#acknowledgeAbandoned(AbortSignal.timeout(5000), true).catch(() => undefined);

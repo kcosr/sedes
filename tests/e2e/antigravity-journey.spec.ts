@@ -121,6 +121,29 @@ test("Antigravity production connection streams, stops, requests permission and 
   await expect(composer).toBeEnabled();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeHidden();
 
+  const model = controls.getByRole("combobox", { name: "Model", exact: true });
+  await selectRadixOption(page, model, "Gemini 4 Neon");
+  const quota = page.getByRole("button", { name: /Antigravity included usage/ });
+  if (process.platform === "linux") {
+    await expect(quota).toHaveAccessibleName(/Weekly · Gemini, 74% remaining/);
+    await quota.click();
+    const card = page.getByRole("dialog", { name: "Antigravity included usage" });
+    await expect(card.locator(".account-usage-window")).toHaveCount(4);
+    const captured = await card.locator(".account-usage-checked time").getAttribute("datetime");
+    await capture(page, testInfo, "antigravity-gemini-quota.png");
+    await page.keyboard.press("Escape");
+    await selectRadixOption(page, model, "Claude Sonnet 5.5");
+    await expect(quota).toHaveAccessibleName(/Weekly · Claude and GPT, 100% remaining/);
+    await quota.click();
+    await expect(card.locator(".account-usage-window").first()).toContainText("Weekly · Claude and GPT");
+    await expect(card.locator(".account-usage-checked time")).toHaveAttribute("datetime", captured!);
+    await page.keyboard.press("Escape");
+  } else {
+    await expect(quota).toHaveCount(0);
+  }
+  await selectRadixOption(page, model, "Fixture Alternate");
+  await expect(quota).toHaveCount(0);
+
   // A steer can be dispatched while the provider is about to ask permission,
   // without reaching native history until that permission is answered.
   const steerBeforePermission = async (text: string) => {

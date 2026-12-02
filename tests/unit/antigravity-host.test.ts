@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmod, copyFile, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AntigravityHost } from "../../src/server/backends/antigravity/host/native-host.js";
+import { ANTIGRAVITY_QUOTA_REFRESH_MS, AntigravityAccountUsageSource } from "../../src/server/backends/antigravity/account-usage-source.js";
 import { AntigravityAcpConnection } from "../../src/server/backends/antigravity/acp-connection.js";
 import { LocalEnvironmentChannelProvider } from "../../src/server/execution/local-environment-channel.js";
 import type { AntigravityEvent, AntigravityHistory, AntigravityRuntimeConfiguration } from "../../src/server/backends/antigravity/port.js";
@@ -17,9 +18,13 @@ import { projectAntigravityHistory } from "../../src/server/backends/antigravity
 
 const roots: string[] = [], hosts: AntigravityHost[] = [];
 const realSetTimeout = globalThis.setTimeout;
-afterEach(async () => { vi.restoreAllMocks(); for (const host of hosts.splice(0)) await host.close().catch(() => undefined); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
-async function fixture(cancellationDrainTimeoutMs = 1000) {
+afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const host of hosts.splice(0)) await host.close().catch(() => undefined); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+async function fixture(cancellationDrainTimeoutMs = 1000, profileHome = false) {
   const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-antigravity-host-test-"))); roots.push(cwd);
+  if (profileHome) {
+    vi.stubEnv("HOME", cwd);
+    await mkdir(path.join(cwd, ".gemini", "antigravity-cli"), { recursive: true });
+  }
   const executablePath = path.join(cwd, "agy");
   await copyFile(fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)), executablePath); await chmod(executablePath, 0o755);
   const configuration: AntigravityRuntimeConfiguration = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "environment", executablePath, initializationTimeoutMs: 1000 };
@@ -43,10 +48,108 @@ async function drain(host: AntigravityHost, handleId: string): Promise<Antigravi
   await host.acknowledge({ handleId, throughSequence: observed.throughSequence }); return [...observed.events];
 }
 describe("Antigravity execution host", () => {
+  it.runIf(process.platform === "linux")("reads only quota for exact attached generations and reuses it on membership checks", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "quota-thread", cwd: f.cwd });
+    const signal = AbortSignal.timeout(5_000);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    const input = { handles: [{ handleId, generation }] };
+    expect(await f.host.readAccountUsage({ handles: [{ handleId, generation: "stale" }] }, signal)).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    const revision = f.host.snapshot().revision;
+    const result = await f.host.readAccountUsage(input, signal);
+    expect(result).toMatchObject({ handles: input.handles, usage: { windows: expect.arrayContaining([
+      expect.objectContaining({ remainingPercent: 74 }), expect.objectContaining({ remainingPercent: 100, resetsAt: null }),
+    ]) } });
+    expect(f.host.snapshot().revision).toBe(revision);
+    expect(await f.host.readAccountUsage({ ...input, observationId: result!.observationId }, signal)).toMatchObject({ usage: result!.usage });
+    await f.host.release({ handleId });
+    expect(await f.host.readAccountUsage(input, signal)).toBeNull();
+    expect(open).toHaveBeenCalledOnce();
+  });
+  it.runIf(process.platform === "linux")("refreshes on the source timer when the second read reaches the host sooner", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "refresh", cwd: f.cwd });
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    let latency = 1000;
+    const source = new AntigravityAccountUsageSource({
+      async readAccountUsage(input, signal) {
+        if (latency) await new Promise(resolve => setTimeout(resolve, latency));
+        return f.host.readAccountUsage(input, signal);
+      },
+    });
+    const changed = () => new Promise<void>(resolve => {
+      const unsubscribe = source.subscribe(() => { unsubscribe(); resolve(); });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    try {
+      const first = changed();
+      source.retain({ applicationThreadId: "first", handleId, generation });
+      await vi.advanceTimersByTimeAsync(latency);
+      await first;
+      const initial = source.snapshot()!;
+      latency = 0;
+      const second = changed();
+      await vi.advanceTimersByTimeAsync(ANTIGRAVITY_QUOTA_REFRESH_MS - 1000);
+      await second;
+      expect(source.snapshot()!.capturedAt).toBeGreaterThan(initial.capturedAt);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const membership = changed();
+      source.retain({ applicationThreadId: "second", handleId, generation });
+      await membership;
+      expect(source.snapshot()?.eligibleThreadIds).toEqual(["first", "second"]);
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally { source.close(); vi.useRealTimers(); }
+  });
+
+  it.runIf(process.platform === "linux")("allows a fresh read after detach interrupted the initial probe", async () => {
+    const f = await fixture(1000, true);
+    const identity = { sessionId: "interrupted", cwd: f.cwd };
+    const { handleId, generation } = await f.host.attach(identity);
+    const prepare = f.channels.prepareOwnedProcess.bind(f.channels);
+    let markStarted!: () => void, resume!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(f.channels, "prepareOwnedProcess").mockImplementationOnce(async (...args) => {
+      markStarted();
+      await paused;
+      return prepare(...args);
+    });
+    const input = { handles: [{ handleId, generation }] };
+    const signal = AbortSignal.timeout(5000);
+    const interrupted = expect(f.host.readAccountUsage(input, signal)).rejects.toThrow();
+    await started;
+    f.host.detach();
+    resume();
+    await interrupted;
+    await f.host.attachExisting(identity);
+    expect(await f.host.readAccountUsage(input, signal)).toMatchObject({ handles: input.handles });
+  });
+  it.runIf(process.platform === "linux")("preserves the quota sample when busy work prevents Stop", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "busy", cwd: f.cwd });
+    const input = { handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
+    const sample = await f.host.readAccountUsage(input, signal);
+    expect(sample).not.toBeNull();
+    await f.host.request({ handleId, operationId: "running", command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
+    await expect(f.host.stop({ expectedRevision: f.host.snapshot().revision, force: false }))
+      .rejects.toMatchObject({ code: "antigravity_runtime_busy" });
+    expect(await f.host.readAccountUsage({ ...input, observationId: sample!.observationId }, signal)).toMatchObject({
+      handles: input.handles, observationId: sample!.observationId, usage: sample!.usage,
+    });
+  });
   function replayInput(cwd: string, behavior: string) {
     return { sessionId: "4c8ece79-6741-451f-8aa5-e01d576ed055", cwd,
       executionEnvironment: { AGY_FIXTURE_LOAD_PERMISSION: { kind: "literal" as const, value: behavior } } };
   }
+  it("withholds profile quota from an attachment with execution overrides", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "custom-environment", cwd: f.cwd,
+      executionEnvironment: { TZ: { kind: "literal", value: "UTC" } } });
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    expect(await f.host.readAccountUsage({ handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
   it("attaches to the exact replayed approval while load waits for an answer, then publishes its settings", async () => {
     const f = await fixture(), input = replayInput(f.cwd, "wait");
     const [a, concurrent] = await Promise.all([f.host.attach(input), f.host.attach(input),

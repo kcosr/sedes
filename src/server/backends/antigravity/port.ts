@@ -1,4 +1,5 @@
 import type { InitializeResponse, LoadSessionResponse, PromptRequest, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@agentclientprotocol/sdk";
+import type { BackendAccountUsageReport } from "../../../shared/protocol/account-usage.js";
 import type { EnvironmentVariableOverrides } from "../../../shared/protocol/environment-variables.js";
 import type { EnvironmentChannelScope } from "../../execution/environment-channel.js";
 import type { AntigravityNativeHistory } from "./native-schema.js";
@@ -109,7 +110,18 @@ export interface AntigravityInspection {
   readonly retainedSessions: readonly (AntigravityIdentity & { readonly handleId: string; readonly generation: string; readonly closed: boolean })[];
 }
 /** Closing a remote proxy releases its attachment, never its persistent host. */
+export interface AntigravityQuotaHandle {
+  readonly handleId: string;
+  readonly generation: string;
+}
+export interface AntigravityQuotaObservation {
+  readonly ageMs: number;
+  readonly observationId: string;
+  readonly usage: BackendAccountUsageReport;
+  readonly handles: readonly AntigravityQuotaHandle[];
+}
 export interface AntigravityPort {
+  readAccountUsage(input: { handles: readonly AntigravityQuotaHandle[]; observationId?: string }, signal: AbortSignal): Promise<AntigravityQuotaObservation | null>;
   /** A successor execution-host service proves the bound runtime retired with its predecessor. */
   readonly serviceReplaced?: boolean;
   connect(signal?: AbortSignal): Promise<{ readonly runtimeId: string; readonly version: string }>;

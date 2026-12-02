@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const timestamp = z.number().int().nonnegative().max(8_640_000_000_000_000);
 const identifier = z.string().min(1).max(160);
+export const MAXIMUM_ACCOUNT_USAGE_AGE_MS = 10 * 60_000;
 export const MAXIMUM_ACCOUNT_USAGE_WINDOWS = 8;
 export const MAXIMUM_ACCOUNT_USAGE_MODEL_LABEL_LENGTH = 80;
 export const MAXIMUM_ACCOUNT_USAGE_ELIGIBLE_THREADS = 32;

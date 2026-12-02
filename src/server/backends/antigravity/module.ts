@@ -1,7 +1,7 @@
 import { ConnectionDriverCache } from "../connection-driver-cache.js";
 import { createHash, createHmac } from "node:crypto";
 import { ManagedTerminalCarrierError } from "../../terminal/managed-terminal-carrier.js";
-import { NO_BACKEND_ACCOUNT_USAGE } from "../backend-account-usage.js";
+import { AntigravityAccountUsageSource } from "./account-usage-source.js";
 import { PROVIDER_ASSIGNED_CREATION_IDENTITY, type AgentConnectionProfile } from "../contracts.js";
 import {
   NO_ACTIVE_BACKEND_INSTALLATION_ADVISORIES, type BackendModule, type BackendModuleConfigurationInput,
@@ -21,7 +21,7 @@ import { ANTIGRAVITY_PROTOCOL_RELEASE } from "./release-profile.js";
 import { antigravityAdministration, recoverAntigravityAdministration } from "./runtime-administration.js";
 import { AntigravitySavedAgentAdapter } from "./saved-agent-adapter.js";
 import { AntigravityRemotePort, inspectRetainedAntigravityOwner } from "./sidecar/remote-port.js";
-import { antigravityRuntimeCapability } from "./sidecar/wire.js";
+import { antigravityQuotaCapability, antigravityRuntimeCapability } from "./sidecar/wire.js";
 import { AntigravityThreadPersistence } from "./thread-persistence.js";
 import { AntigravityThreadPresentation } from "./thread-presentation.js";
 import { AntigravityThreadRepository } from "./thread-repository.js";
@@ -68,7 +68,7 @@ export class AntigravityBackendModule implements BackendModule {
   readonly protocolRelease = ANTIGRAVITY_PROTOCOL_RELEASE;
   readonly startupPolicy = "composition_only" as const;
   readonly inspectRetainedOwner = inspectRetainedAntigravityOwner;
-  readonly remoteRuntimeCapabilities = [antigravityRuntimeCapability];
+  readonly remoteRuntimeCapabilities = [antigravityRuntimeCapability, antigravityQuotaCapability];
 
   constructor(readonly createHostPort: (input: CreatePortInput) => AntigravityPort = createPort) {}
 
@@ -153,6 +153,7 @@ function createRuntime(
   const { scope, instance } = context;
   const profileFor = (id: string) => context.connections.find(connection => connection.id === id);
   const drivers = new ConnectionDriverCache<AntigravityDriver>();
+  const accountUsage = new AntigravityAccountUsageSource(port);
   const settings = new AntigravityThreadRepository(context.database);
   const operations = new ConversationOperationRepository(context.database);
   const modeCatalog = new AntigravityModeCatalog();
@@ -186,7 +187,7 @@ function createRuntime(
     threadPersistence.assertConnection(scope, connection);
   }
   return {
-    scope, instance, accountUsage: NO_BACKEND_ACCOUNT_USAGE,
+    scope, instance, accountUsage,
     driverFactory: { scope, instance, connectionKinds: ["antigravity_acp"],
       supportsConversationCreation: true, creationIdentity: PROVIDER_ASSIGNED_CREATION_IDENTITY,
       create(connection) {
@@ -194,7 +195,7 @@ function createRuntime(
         let driver = drivers.get(connection.id);
         if (driver?.connection.configurationRevision !== connection.configurationRevision) {
           driver = new AntigravityDriver({ instance, connection, scope, port, settings,
-            modelPolicy: prepared.modelPolicy, nativeNamespaceKey, correlationKey, usage: context.usage, agentTools, modeCatalog, archiveReceipts,
+            modelPolicy: prepared.modelPolicy, nativeNamespaceKey, correlationKey, usage: context.usage, agentTools, modeCatalog, archiveReceipts, accountUsage,
             ...(context.settleRetainedArchiveSnapshot ? { archiveObserver: {
               retained: threadId => obligations.read(scope, threadId)?.retainedOwner,
               settle: context.settleRetainedArchiveSnapshot,
@@ -223,6 +224,7 @@ function createRuntime(
     },
     async close() {
       closed = true;
+      accountUsage.close();
       const close = closing ??= (async () => {
         const current = [...drivers.values()];
         const results = await Promise.allSettled(current.map(driver => driver.close()));

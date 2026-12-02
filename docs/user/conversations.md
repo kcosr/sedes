@@ -216,10 +216,16 @@ with 35% left for Fable and 47% left across all models, a Fable thread shows
 35% and a Sonnet thread shows 47%. Claude shows the bar once it can verify
 that the thread uses the backend's subscription.
 
+Antigravity shows the lower of the five-hour and weekly percentages for the
+selected model. Gemini has its own allowance. Claude and GPT share an allowance.
+Choosing another model updates the line immediately when a recent reading is
+available. Orchestrator and unrecognized models have no quota line.
+
 Hover, focus, click, or tap the line for all reported windows and their reset
 times. Click to keep the card open and press Escape or click outside to close
 it. A five-hour row appears only when the account reports one. See
-[Claude account quota](../operator/backends/claude.md#account-quota) and
+[Antigravity account quota](../operator/backends/antigravity.md#account-quota),
+[Claude account quota](../operator/backends/claude.md#account-quota), and
 [Codex account quota](../operator/backends/codex.md#account-quota) for
 refresh and availability details.
 

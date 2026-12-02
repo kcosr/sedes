@@ -6,6 +6,7 @@ import { decodeInitializeResponse, decodeLoadSessionResponse, decodePromptReques
 import { snapshotBoundedJson } from "../../../provider-protocol/json/bounded-json-snapshot.js";
 import { MAXIMUM_PROVIDER_FRAME_BYTES } from "../../../provider-protocol/transport/framed-message-limits.js";
 import { environmentVariableOverridesSchema } from "../../../../shared/protocol/environment-variables.js";
+import { backendAccountUsageReportSchema, MAXIMUM_ACCOUNT_USAGE_AGE_MS, MAXIMUM_ACCOUNT_USAGE_ELIGIBLE_THREADS } from "../../../../shared/protocol/account-usage.js";
 import { sidecarRuntimeBodySchema } from "../../../sidecar/runtime-body-channel.js";
 import type { SidecarOperationDefinition } from "../../../../internal/sidecar-protocol/operation-registry.js";
 import { antigravityNativeHistorySchema } from "../native-schema.js";
@@ -82,6 +83,16 @@ export const antigravityHostCommandSchema = z.discriminatedUnion("action", [
 export type AntigravityHostCommand = z.infer<typeof antigravityHostCommandSchema>;
 export type AntigravityHostCommandInput = AntigravityHostCommand extends infer Command
   ? Command extends AntigravityHostCommand ? Omit<Command, "controllerEpoch" | "serviceIncarnation"> : never : never;
+const quotaHandles = z.array(z.strictObject({ handleId: id, generation: id })).min(1).max(MAXIMUM_ACCOUNT_USAGE_ELIGIBLE_THREADS);
+const quotaCapability = { capabilityId: "antigravity_account_usage", majorVersion: 1 } as const;
+export const antigravityQuotaOperation = {
+  ...quotaCapability, operation: "usage.read", lane: "operation", maximumDeadlineMilliseconds: 30_000,
+  requestSchema: z.strictObject({ ...authority, runtimeId: id, handles: quotaHandles, observationId: z.uuid().optional() }),
+  responseSchema: z.strictObject({ handles: quotaHandles, usage: backendAccountUsageReportSchema, observationId: z.uuid(),
+    ageMs: z.number().int().nonnegative().max(MAXIMUM_ACCOUNT_USAGE_AGE_MS) }).nullable(),
+} as const;
+export const antigravityQuotaCapability = { ...quotaCapability, operations: [antigravityQuotaOperation.operation] } as const;
+
 const capability = { capabilityId: "antigravity_runtime", majorVersion: 8 } as const;
 export const antigravityExecuteOperation = { ...capability, operation: "runtime.execute", requestSchema: sidecarRuntimeBodySchema,
   responseSchema: sidecarRuntimeBodySchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,

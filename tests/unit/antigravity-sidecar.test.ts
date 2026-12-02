@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { runtimeLaunchDigest } from "../../src/server/backends/provider-launch-digest.js";
 import { attachFixturePolicy, installFixturePolicy } from "../helpers/execution-policy-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmod, copyFile, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, chmod, copyFile, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,10 +22,14 @@ import type { AntigravityHistory, AntigravityIdentity, AntigravityRuntimeConfigu
 const scope = { tenantId: "tenant", principalId: "principal" };
 const serviceConfiguration = { environmentRevision: 1, operationsRevision: 1 };
 const cleanup: (() => Promise<unknown>)[] = [];
-afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-async function fixture() {
+afterEach(async () => { vi.unstubAllEnvs(); for (const close of cleanup.splice(0).reverse()) await close(); });
+async function fixture(profileHome = false) {
   const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-antigravity-sidecar-test-")));
   cleanup.push(() => rm(cwd, { recursive: true, force: true }));
+  if (profileHome) {
+    vi.stubEnv("HOME", cwd);
+    await mkdir(path.join(cwd, ".gemini", "antigravity-cli"), { recursive: true });
+  }
   const executablePath = path.join(cwd, "agy");
   await copyFile(fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)), executablePath); await chmod(executablePath, 0o755);
   const configuration: AntigravityRuntimeConfiguration = { ...scope, backendInstanceId: "backend", executionEnvironmentId: "remote", executablePath, initializationTimeoutMs: 1000 };
@@ -47,7 +51,7 @@ async function fixture() {
   const hosts = new AntigravityHostRegistry({ scope, executionEnvironmentId: "remote", channels, environment: process.env, services, createHost });
   return { cwd, configuration, services, hosts, launched, createHost, readHistory, failCleanup(value: boolean) { failCleanup = value; } };
 }
-async function attachment(f: Awaited<ReturnType<typeof fixture>>, mode: "normal" | "recovery" = "normal", supportedAntigravityMajor: number = antigravityRuntimeCapability.majorVersion) {
+async function attachment(f: Awaited<ReturnType<typeof fixture>>, mode: "normal" | "recovery" = "normal", supportedAntigravityMajor: number = antigravityRuntimeCapability.majorVersion, supportsQuota = true) {
   const left = new Transport(), right = new Transport(); left.peer = right; right.peer = left;
   const epoch = attachFixturePolicy(f.services, serviceConfiguration, mode, { roots: [], capabilities: [],
     backends: [{ id: f.configuration.backendInstanceId, kind: "antigravity", generation: 1, launchDigest: runtimeLaunchDigest.antigravity(f.configuration), targets: [{id:"target", generation:1}] }] });
@@ -59,7 +63,7 @@ async function attachment(f: Awaited<ReturnType<typeof fixture>>, mode: "normal"
   const capabilities = rightRegistry.capabilities().map(({ capabilityId, majorVersion }) => ({ capabilityId, majorVersion }));
   registerControlV3Operations(rightRegistry, { buildId: "test", artifactSha256: "a".repeat(64), enabledSidecarCapabilities: capabilities, enabledSedesCapabilities: leftRegistry.capabilities() });
   sedes.start(); sidecar.start();
-  const supported = capabilities.map(capability => capability.capabilityId === "antigravity_runtime"
+  const supported = capabilities.filter(capability => supportsQuota || capability.capabilityId !== "antigravity_account_usage").map(capability => capability.capabilityId === "antigravity_runtime"
     ? { ...capability, majorVersion: supportedAntigravityMajor } : capability);
   await sedes.call(controlHelloOperation, { compression: "none", expectedBuildId: "test", expectedArtifactSha256: "a".repeat(64), supportedSidecarCapabilities: supported, offeredSedesCapabilities: leftRegistry.capabilities() });
   const release = vi.fn();
@@ -74,6 +78,32 @@ function proxy(f: Awaited<ReturnType<typeof fixture>>, getLease: () => SidecarRu
   const port = new AntigravityRemotePort({ configuration: f.configuration, sidecarRuntime: runtime }); cleanup.push(() => port.close()); return { port, runtime };
 }
 describe("Antigravity persistent sidecar", () => {
+  it.runIf(process.platform === "linux")("reads the admitted host profile over the optional capability without opening a new runtime", async () => {
+    const f = await fixture(true), carrier = await attachment(f);
+    const { port, runtime } = proxy(f, () => carrier.lease);
+    const signal = AbortSignal.timeout(5000);
+    expect(await port.readAccountUsage({ handles: [{ handleId: "missing", generation: "missing" }] }, signal)).toBeNull();
+    expect(runtime.acquire).not.toHaveBeenCalled();
+    const { handleId, generation } = await port.attach({ sessionId: "quota", cwd: f.cwd });
+    const input = { handles: [{ handleId, generation }] };
+    expect(await port.readAccountUsage(input, signal)).toMatchObject({ handles: input.handles,
+      usage: { windows: expect.arrayContaining([expect.objectContaining({ remainingPercent: 74 })]) } });
+    const original = f.services.executionPolicy(carrier.epoch).backends[0]!;
+    installFixturePolicy(f.services, carrier.epoch, serviceConfiguration, { roots: [], capabilities: [],
+      backends: [{ ...original, launchDigest: "b".repeat(64) }] });
+    await expect(port.readAccountUsage(input, signal)).rejects.toThrow();
+    installFixturePolicy(f.services, carrier.epoch, serviceConfiguration, { roots: [], capabilities: [], backends: [] });
+    await expect(port.readAccountUsage(input, signal)).rejects.toThrow();
+  });
+
+  it("keeps conversations available when the sidecar does not negotiate profile quota", async () => {
+    const f = await fixture(true), carrier = await attachment(f, "normal", antigravityRuntimeCapability.majorVersion, false);
+    const { port } = proxy(f, () => carrier.lease);
+    const { handleId, generation } = await port.attach({ sessionId: "no-quota-capability", cwd: f.cwd });
+    expect(await port.readAccountUsage({ handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(f.launched).toHaveBeenCalledTimes(1);
+  });
+
   it("probes without a launch or claim and confines archive inspection to the retained generation", async () => {
     const f = await fixture(), connected = await attachment(f);
     const { port, runtime } = proxy(f, () => connected.lease);

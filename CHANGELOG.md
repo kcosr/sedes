@@ -130,6 +130,10 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Antigravity threads show the lower of the weekly and five-hour remaining quota
+  for the selected Gemini or Claude/GPT model family. See
+  [Antigravity account quota](docs/operator/backends/antigravity.md#account-quota).
+
 - Grant **Rename thread** to let an agent rename its own thread during a turn or another thread within its tool scope. See [thread renaming](docs/user/conversations.md#rename-a-thread).
   ([#209](https://github.com/kcosr/sedes/pull/209))
 

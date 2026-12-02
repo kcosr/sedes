@@ -10,6 +10,7 @@ import {
   antigravityAvailableModels, antigravityCatalogAllowsSelection, antigravityModelIsAllowed, encodeAntigravityModelSetting,
 } from "./model-selection.js";
 import type { AntigravityThreadRepository } from "./thread-repository.js";
+import { antigravityAccountUsageModelKeys } from "./account-usage-projection.js";
 import { AntigravityModeCatalog } from "./mode-catalog.js";
 import { compiledProviderFeatureRegistry } from "../../provider-features/compiled-provider-feature-registry.js";
 import { ANTIGRAVITY_KEEP_MODE_ACTION, ANTIGRAVITY_MODE_ACTIONS, ANTIGRAVITY_MODE_FEATURE_REF } from "./mode-feature.js";
@@ -67,9 +68,13 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
       backing: target.backingState, desired, selections, descriptors, modes: this.modes.modes, policy: this.modelPolicy.policy,
     })).digest("base64url");
     const modelLabel = effectiveModel?.label ?? effective?.model?.id ?? desiredModel?.label ?? desired.modelId;
+    const quotaModelId = desired.modelId ?? effective?.model?.id;
+    const quotaModel = input.catalog?.models.find(model => model.provider === input.connection.id && model.id === quotaModelId);
+    const accountUsageModelKeys = antigravityAccountUsageModelKeys(quotaModelId, quotaModel?.label);
     return {
       revision: `antigravity_${revision}`,
       backend: { label: boundDisplayText(input.backend.label), brand: BACKEND_BRANDS.antigravity,
+        ...(accountUsageModelKeys ? { accountUsageModelKeys } : {}),
         ...(modelLabel ? { modelLabel: boundDisplayText(modelLabel) } : {}) },
       interactionMode: "interactive",
       settings: { revision: desired.revision, values: selections },

@@ -409,6 +409,19 @@ env -u NODE_ENV SEDES_RUN_LIVE_ANTIGRAVITY=1 \
   npm run test:live-antigravity
 ```
 
+Set `SEDES_LIVE_ANTIGRAVITY_PROFILE_QUOTA=1` to also require a subscription
+quota observation for the selected profile and verify that a membership check
+reuses it. See [account quota](../../operator/backends/antigravity.md#account-quota)
+for eligibility and the optional sidecar capability.
+
+Before extending the supported CLI versions or execution platforms for quota,
+run the isolated print command against a disposable profile with more than
+500 backdated native conversations. Verify their hashes and timestamps survive,
+configured MCP servers and plugins stay idle, and a signed-out process exits
+when its stdin pipe is closed. Confirm the signed-in response identifies the
+built-in usage command and reports zero turns. Version 1.5.14 can prune
+conversations during startup even when it dispatches a built-in command.
+
 Set `SEDES_LIVE_ANTIGRAVITY_GEMINI_DIRECTORY` only when the authorized execution
 account uses a different absolute native profile directory. The separate
 `SEDES_LIVE_ANTIGRAVITY_SSH=1` gate adds an actual loopback OpenSSH server with

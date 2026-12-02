@@ -21,7 +21,10 @@ import type { AntigravityThreadRepository } from "./thread-repository.js";
 import type { AntigravityAgentToolService, AntigravityToolSource } from "./agent-tools.js";
 import { antigravityReadError, antigravityTransportError } from "./errors.js";
 
+import type { AntigravityAccountUsageSource } from "./account-usage-source.js";
+
 export interface AntigravityDriverInput {
+  readonly accountUsage?: Pick<AntigravityAccountUsageSource, "retain">;
   readonly instance: AgentBackendInstance;
   readonly connection: AgentConnectionProfile;
   readonly scope: RequestScope;
