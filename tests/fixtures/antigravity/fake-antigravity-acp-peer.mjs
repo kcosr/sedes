@@ -9,6 +9,7 @@ let permissionRequestId;
 let loadWaitingForPermission;
 const loadPermission = process.env.AGY_FIXTURE_LOAD_PERMISSION;
 let queuedSteer;
+let withdrawnSteer;
 let history;
 let currentModel = "fixture-model";
 let thinking = "low";
@@ -116,14 +117,24 @@ try {
           requestPermission();
           break;
         }
-        const prompt = { id: message.id, index: history?.begin(stored) };
+        if (pendingPrompt && userText === "withdraw on Stop") {
+          queuedSteer = { id: message.id, stored, createdAt: Date.now() };
+          pendingPrompt.text += " Steer queued.";
+          if (pendingPrompt.index !== undefined) history.response(pendingPrompt.index, pendingPrompt.text);
+          stream(" Steer queued.");
+          break;
+        }
+        const prompt = { id: message.id, index: history?.begin(stored, withdrawnSteer) };
+        withdrawnSteer = undefined;
         if (userText === "permission") {
+          if (prompt.index !== undefined) history.response(prompt.index, "Awaiting permission.");
+          stream("Awaiting permission.");
           permissionPrompt = prompt;
           requestPermission(); break;
         }
         if (userText === "wait" || userText === "permission after steer") {
-          pendingPrompt = { ...prompt, permissionAfterSteer: userText === "permission after steer" };
           const text = userText === "wait" ? `Streaming ${currentModel} at ${thinking} effort in ${mode} mode.` : "Waiting for a steer before requesting permission.";
+          pendingPrompt = { ...prompt, text, permissionAfterSteer: userText === "permission after steer" };
           if (prompt.index !== undefined) history.response(prompt.index, text);
           stream(text);
           break;
@@ -142,8 +153,13 @@ try {
       }
       case "session/cancel":
         if (pendingPrompt) {
-          finish(pendingPrompt, `Streaming ${currentModel} at ${thinking} effort in ${mode} mode.`, "cancelled");
+          finish(pendingPrompt, pendingPrompt.text, "cancelled");
           pendingPrompt = undefined;
+          if (queuedSteer) {
+            reply(queuedSteer.id, { stopReason: "cancelled" });
+            withdrawnSteer = queuedSteer;
+            queuedSteer = undefined;
+          }
         }
         break;
       default:

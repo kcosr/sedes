@@ -567,6 +567,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Antigravity threads return to idle after Stop withdraws a Steer and a later message finishes.
+  ([#208](https://github.com/kcosr/sedes/pull/208))
+
 - Codex retries temporary history read failures after a reconnect so a running thread can deliver its completion callback with all thread views closed.
   ([#207](https://github.com/kcosr/sedes/pull/207))
 

@@ -195,6 +195,8 @@ export class AntigravityHandle implements ConversationHandle {
         const projected = projectAntigravityHistory(history.native, this.scope);
         for (const id of projected.stagedSteers) if (!this.#nativeProjection?.stagedSteers.has(id))
           this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
+        for (const id of this.#nativeProjection?.stagedSteers ?? []) if (!projected.stagedSteers.has(id))
+          this.attached.onSteerStatusChanged?.({ backendCorrelation: id });
         // A callback can finish while its native execution is still writing.
         // Recheck such receipts once the native inventory actually settles.
         if (projected.quiescent && !this.#nativeProjection?.quiescent) {

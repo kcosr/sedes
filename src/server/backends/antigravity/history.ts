@@ -9,17 +9,54 @@ import { MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES, serializedUtf8Bytes } from "../
 import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome, isAntigravityStandaloneDiagnostic } from "./native-execution.js";
 
 export const antigravityTurnId = (index: number): string => `input:${index}`;
-export function antigravitySteerConsumed(native: AntigravityNativeHistory, index: number): boolean {
-  const position = native.steps.findIndex(step => step.index === index);
-  const step = native.steps[position];
-  if (!step?.user) return false;
-  if (step.isInterruptingStep && step.startedAt && step.completedAt) return true;
-  if (!step.executionId) return false;
-  for (const following of native.steps.slice(position + 1)) {
-    if (following.response && following.executionId === step.executionId) return true;
-  }
-  return false;
+type NativeInput = ReturnType<typeof inspectAntigravityInput>;
+interface InputEvidence {
+  input: NativeInput;
+  nextPlanner: number;
+  nextTurnBoundary: number;
+  nextContinuation: number;
 }
+
+// Index future evidence once per acquisition. A new ordinary input owns its
+// planner even when agy writes a previously withdrawn steer with the same ID.
+function indexInputs(native: AntigravityNativeHistory, scope: AntigravitySubmissionScope,
+  terminated: ReturnType<typeof antigravityTerminatedExecutionHeads>) {
+  const inputs = new Map<number, InputEvidence>();
+  const planners = new Map<string, number>();
+  const continuations = new Map<string, number>();
+  let nextTurnBoundary = Infinity, nextContinuation = Infinity;
+  let nextUnattributedContinuation = Infinity, nextPlannerStep = Infinity, nextExecutionStep = Infinity;
+  for (let i = native.steps.length - 1; i >= 0; i--) {
+    const step = native.steps[i]!;
+    if (step.user) {
+      const input = inspectAntigravityInput(scope, step.user.text);
+      const nextPlanner = step.executionId ? planners.get(step.executionId) ?? Infinity : Infinity;
+      // A wake with an explicit foreign execution cannot claim this input's
+      // planner. With no execution ID the wake's ownership is ambiguous.
+      const matchingWake = step.executionId ? Math.min(continuations.get(step.executionId) ?? Infinity, nextUnattributedContinuation) : nextContinuation;
+      inputs.set(step.index, { input, nextPlanner, nextTurnBoundary, nextContinuation: matchingWake });
+      if (input.delivery !== "steer") nextTurnBoundary = i;
+    }
+    // A later wake starts a new turn if this is the settled planner or
+    // executed head it observes. Exclude the current row's own wake.
+    if ((nextContinuation <= nextPlannerStep && antigravityNativeTerminalOutcome(step)) ||
+        (nextContinuation <= nextExecutionStep && step.executionId && terminated.get(step.executionId)?.index === step.index)) {
+      nextTurnBoundary = Math.min(nextTurnBoundary, nextContinuation);
+    }
+    if (step.continuation) {
+      nextContinuation = i;
+      if (step.executionId) continuations.set(step.executionId, i);
+      else nextUnattributedContinuation = i;
+    }
+    if (step.response) {
+      nextPlannerStep = i;
+      if (step.executionId) planners.set(step.executionId, i);
+    }
+    if (!step.user && !isAntigravityStandaloneDiagnostic(step)) nextExecutionStep = i;
+  }
+  return inputs;
+}
+
 export function antigravityStepStatus(status: number): BackendItem["status"] {
   if (status === 3 || status === 4 || status === 5) return "completed";
   if (status === 6 || status === 12) return "interrupted";
@@ -47,6 +84,11 @@ export function projectAntigravityHistory(native: AntigravityNativeHistory, scop
   let inputExecutionId: string | undefined;
   let lastExecutionId: string | undefined;
   const terminated = antigravityTerminatedExecutionHeads(native);
+  const inputs = indexInputs(native, scope, terminated);
+  const terminalHead = () => {
+    const head = lastStep?.executionId ? terminated.get(lastStep.executionId) : undefined;
+    return head && head.index === lastStep?.index ? head : undefined;
+  };
   const settle = () => {
     if (!turn) return;
     const last = lastResponse;
@@ -61,8 +103,8 @@ export function projectAntigravityHistory(native: AntigravityNativeHistory, scop
     }
     if (turn.status !== "in_progress" && last?.completedAt) turn.completedAt = last.completedAt;
     else if (turn.status === "in_progress" && lastStep?.executionId) {
-      const terminal = terminated.get(lastStep.executionId);
-      if (terminal?.index === lastStep.index) {
+      const terminal = terminalHead();
+      if (terminal) {
         turn.status = terminal.outcome; turn.endedBy = terminal.outcome;
         if (terminal.outcome === "failed") {
           const headError = !lastStep.tool && !lastStep.command && (lastStep.response || lastStep.type === 17)
@@ -100,24 +142,24 @@ export function projectAntigravityHistory(native: AntigravityNativeHistory, scop
         step.continuation.kind === "agent_message" ? "Subagent" : "Background task"), summary: boundText(step.continuation.content) } as BackendItem, "completed");
     }
     if (step.user) {
-      const input = inspectAntigravityInput(scope, step.user.text);
-      // ACP can persist an enqueued steer, then cancel it without consuming it.
-      // Publication requires native start/execution evidence, not row existence.
-      if (input.delivery === "steer" && !antigravitySteerConsumed(native, step.index)) {
-        if (input.operationId) stagedSteers.add(input.operationId);
-        continue;
+      const { input, nextPlanner, nextTurnBoundary, nextContinuation } = inputs.get(step.index)!;
+      const interrupting = step.isInterruptingStep && step.startedAt && step.completedAt;
+      const sameExecution = !!step.executionId && (step.executionId === inputExecutionId || step.executionId === lastExecutionId);
+      if (input.delivery === "steer" && !interrupting) {
+        // A wake can share an active turn's response. A steer with no such
+        // owner cannot use a wake's planner to start a turn of its own.
+        const joinsActiveTurn = sameExecution && turn?.status === "in_progress" &&
+          !antigravityNativeTerminalOutcome(lastResponse) && !terminalHead();
+        const boundary = joinsActiveTurn ? nextTurnBoundary : Math.min(nextTurnBoundary, nextContinuation);
+        if (nextPlanner >= boundary) {
+          if (boundary === Infinity && input.operationId) stagedSteers.add(input.operationId);
+          continue;
+        }
       }
       settle();
-      // Several consumed steers can share one native response. Preserve every
-      // operation correlation on that response's turn rather than leaving an
-      // earlier steer forever in progress without its own planner step.
-      // A natively started/completed interrupting input can also continue the
-      // same logical turn under a new or omitted execution ID. Missing metadata
-      // does not erase the last known execution, and skipped queued input never
-      // contributes an execution identity to this turn.
-      if (input.delivery === "steer" && turn?.status === "in_progress" &&
-          (step.executionId && (step.executionId === inputExecutionId || step.executionId === lastExecutionId) ||
-            step.isInterruptingStep && step.startedAt && step.completedAt)) {
+      // Several consumed steers can share one native response, including a
+      // directly started interrupting steer with a new or omitted execution ID.
+      if (input.delivery === "steer" && turn?.status === "in_progress" && (sameExecution || interrupting)) {
         if (input.operationId) turn.completionCorrelations = [...(turn.completionCorrelations ?? []), input.operationId];
       } else {
         turn = { backendTurnId: antigravityTurnId(step.index), status: "in_progress", orderedBackendItemIds: [],

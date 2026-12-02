@@ -282,8 +282,15 @@ completed child still requires its own completion message.
 Conversation-scoped steering uses concurrent ACP prompt requests. A native user
 row can be staged without consumption. Sedes requires native execution/start
 evidence before publishing it, and carries each signed operation correlation
-when several consumed inputs share one response. After writing the prompt, Sedes
-checks history once. The queue tracks the Steer as `dispatched` while its host
+when several consumed inputs share one response. A later ordinary input owns
+its planner response even if a withdrawn Steer was persisted with the same
+execution ID. A Steer joining an active turn can share planner evidence
+across a background wake until a wake starts a new turn after settlement.
+For a Steer that does not join the active turn, or arrives while idle, a
+wake with a matching or missing execution ID can claim the next response. The earlier Steer then has no
+delivery proof and leaves the staged set. A wake with a different explicit
+execution ID preserves staging while the Steer awaits its own planner.
+After writing the prompt, Sedes checks history once. The queue tracks the Steer as `dispatched` while its host
 owns the pending callback or retains its outcome awaiting native proof. A signed, staged user row advances it to
 `pending_materialization` and allows the next Steer through. A consumed row
 confirms delivery. The handle observes changes in history, receipts and host
