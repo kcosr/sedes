@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures";
 import { capture, fillAndPersistDraft, sendCurrentDraft, selectDeliveryMode, selectRadixOption, expectNoPageOverflow, overlaySettled } from "./helpers";
 import { configurationLifecycleResultSchema, configurationSnapshotSchema } from "../../src/shared/protocol/configuration-admin.js";
+import { normalizedApplicationThreadSummarySchema } from "../../src/shared/protocol/application.js";
 import { normalizedThreadSnapshotSchema } from "../../src/shared/protocol/conversation.js";
 
 test("Antigravity production connection streams, stops, requests permission and reloads native history", async ({ page, request }, testInfo) => {
@@ -50,7 +51,10 @@ test("Antigravity production connection streams, stops, requests permission and 
   const renameResponse = await renamed;
   expect(renameResponse.ok(), await renameResponse.text()).toBe(true);
   const renameInput = renameResponse.request().postDataJSON();
-  const operationUrl = `${fixture.origin}/api/threads/${creation.threadId}/operations`;
+  const threadUrl = `${fixture.origin}/api/threads/${creation.threadId}`;
+  const snapshot = async () => normalizedThreadSnapshotSchema.parse(
+    await (await page.request.get(`${threadUrl}?activityDetail=full`)).json());
+  const operationUrl = `${threadUrl}/operations`;
   const headers = { "X-CSRF-Token": (await renameResponse.request().headerValue("X-CSRF-Token"))! };
   const replay = await page.request.post(operationUrl, { data: renameInput, headers });
   expect(replay.ok(), await replay.text()).toBe(true);
@@ -62,18 +66,34 @@ test("Antigravity production connection streams, stops, requests permission and 
   expect(collision.status()).toBe(409);
   await expect(page.getByRole("heading", { name: "My Antigravity thread", exact: true })).toBeVisible();
   await capture(page, testInfo, "antigravity-native-streaming.png");
+  const withdrawnText = "withdraw on Stop";
+  await fillAndPersistDraft(page, withdrawnText, "Message Antigravity");
+  await selectDeliveryMode(page, "Steer");
+  await page.getByRole("button", { name: "Send as Steer", exact: true }).click();
+  const originalOutput = "Streaming fixture-alt at xhigh effort in plan mode. Steer queued.";
+  await expect(page.getByText(originalOutput, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeHidden();
   await expect.poll(async () => {
-    const stopped = normalizedThreadSnapshotSchema.parse(await (await page.request.get(`${fixture.origin}/api/threads/${creation.threadId}?activityDetail=full`)).json());
-    return { runState: stopped.runState, recovery: stopped.recovery ?? null };
-  }).toEqual({ runState: "idle", recovery: null });
+    const stopped = await snapshot();
+    return { runState: stopped.runState, recovery: stopped.recovery ?? null, queue: stopped.queue };
+  }).toMatchObject({ runState: "idle", recovery: null, queue: [{ state: "failed", failureReason: "not_sent",
+    resolvedDeliveryMode: "steer", preview: { text: withdrawnText } }] });
+  const withdrawnId = (await snapshot()).queue[0]!.deliveryOperationId;
+  await page.getByRole("button", { name: `Dismiss not-sent input: ${withdrawnText}` }).click();
   await expect(composer).toBeEnabled();
 
   await fillAndPersistDraft(page, "permission", "Message Antigravity");
   await sendCurrentDraft(page);
   const permission = page.getByRole("dialog", { name: "Read file", exact: true });
   await expect(permission).toBeVisible();
+  // The new execution persisted the withdrawn row, its own submit, then a
+  // planner response. Only the new submit owns the active turn.
+  await expect(page.getByText("Awaiting permission.", { exact: true })).toBeVisible();
+  const running = await snapshot();
+  expect(running.orderedTurnIds.map(id => running.turnsById[id]!.status)).toEqual(["interrupted", "in_progress"]);
+  expect(running.activeTurnId).toBe(running.orderedTurnIds[1]);
+  expect(Object.values(running.itemsById).some(item => item.kind === "user_message" && item.deliveryOperationId === withdrawnId)).toBe(false);
   await page.reload();
   await expect(permission).toHaveCount(1);
   await expect(permission).toBeVisible();
@@ -83,12 +103,19 @@ test("Antigravity production connection streams, stops, requests permission and 
   await expect(page.getByText("Permission allowed.", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeHidden();
   await capture(page, testInfo, "antigravity-native-completed.png");
-  const settled = normalizedThreadSnapshotSchema.parse(await (await page.request.get(`${fixture.origin}/api/threads/${creation.threadId}?activityDetail=full`)).json());
+  const settled = await snapshot();
   expect(settled.capabilities.backend.brand).toBe("antigravity");
   expect(settled.orderedTurnIds).toHaveLength(2);
   expect(settled.orderedTurnIds.map(id => settled.turnsById[id]!.status)).toEqual(["interrupted", "completed"]);
   await page.reload();
-  await expect(page.getByText("Streaming fixture-alt at xhigh effort in plan mode.", { exact: true })).toBeVisible();
+  await expect(page.getByText(originalOutput, { exact: true })).toBeVisible();
+  const fresh = await snapshot();
+  expect(fresh.runState).toBe("idle");
+  expect(fresh.activeTurnId).toBeUndefined();
+  expect(fresh.orderedTurnIds).toEqual(running.orderedTurnIds);
+  expect(Object.values(fresh.itemsById).some(item => item.kind === "user_message" && item.deliveryOperationId === withdrawnId)).toBe(false);
+  const summary = normalizedApplicationThreadSummarySchema.parse(await (await page.request.get(`${threadUrl}/summary`)).json());
+  expect(summary.runState).toBe("idle");
   await expect(page.getByRole("heading", { name: "My Antigravity thread", exact: true })).toBeVisible();
   await expect(page.getByText("Permission allowed.", { exact: true })).toBeVisible();
   await expect(composer).toBeEnabled();
@@ -96,8 +123,6 @@ test("Antigravity production connection streams, stops, requests permission and 
 
   // A steer can be dispatched while the provider is about to ask permission,
   // without reaching native history until that permission is answered.
-  const snapshot = async () => normalizedThreadSnapshotSchema.parse(
-    await (await page.request.get(`${fixture.origin}/api/threads/${creation.threadId}?activityDetail=full`)).json());
   const steerBeforePermission = async (text: string) => {
     await fillAndPersistDraft(page, "permission after steer", "Message Antigravity");
     await sendCurrentDraft(page);

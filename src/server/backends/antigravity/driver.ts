@@ -14,7 +14,7 @@ import type { CompiledBackendModelPolicy } from "../model-policy.js";
 import { parseAntigravityBinding, serializeAntigravityBinding, type AntigravityBinding } from "./binding.js";
 import { antigravityCapabilities, antigravityCatalog } from "./catalog.js";
 import { AntigravityHandle } from "./handle.js";
-import { antigravityHistoryPage, antigravityWindowSnapshot, antigravitySteerConsumed, locateAntigravityTurn, projectAntigravityHistory } from "./history.js";
+import { antigravityHistoryPage, antigravityWindowSnapshot, locateAntigravityTurn, projectAntigravityHistory } from "./history.js";
 import { AntigravityError, type AntigravityOutcome, type AntigravityHistory, type AntigravityPort, type AntigravitySetup } from "./port.js";
 import { antigravityReconciliationTag, inspectAntigravityInput } from "./submission.js";
 import type { AntigravityThreadRepository } from "./thread-repository.js";
@@ -216,11 +216,10 @@ export class AntigravityDriver implements ConversationBackendDriver {
         if (!step.user) continue;
         const marker = inspectAntigravityInput(scope, step.user.text);
         if (marker.operationId !== operationId || tag && marker.reconciliation !== tag) continue;
-        if (marker.delivery === "steer" && !antigravitySteerConsumed(history.native, step.index))
-          return steer ? { status: "pending_materialization" } : undefined;
         const projection = projectAntigravityHistory(history.native, scope);
-        return { status: "accepted", backendTurn: Object.values(projection.snapshot.turnsById).find(turn =>
-          turn.completionCorrelations?.includes(operationId)), completionIdentity: operationId };
+        const turnId = projection.stepTurns.get(step.index);
+        if (turnId) return { status: "accepted", backendTurn: projection.snapshot.turnsById[turnId], completionIdentity: operationId };
+        if (steer && projection.stagedSteers.has(operationId)) return { status: "pending_materialization" };
       }
     };
     // An ordinary submission can be proven directly from history, independently

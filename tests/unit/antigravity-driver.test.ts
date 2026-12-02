@@ -802,6 +802,60 @@ describe("Antigravity driver authority and projection", () => {
     expect(await f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken }))
       .toMatchObject({ status: "accepted", backendTurn: { status: "interrupted", completionCorrelations: ["send"] } });
   });
+  it.each([
+    ["cancelled", "not_accepted"],
+    ["end_turn", "failed_unknown"],
+  ] as const)("reconciles a superseded steer after the next submit finishes (callback: %s)", async (stopReason, expected) => {
+    const f = fixture(), read = { signal: new AbortController().signal };
+    const step = { hasSubtrajectory: false, status: 3 };
+    const planner = { thinking: "", text: "", toolCalls: [] };
+    f.native.steps.push(
+      { ...step, index: 0, type: 14, executionId: "original", user: { text: "Original" } },
+      { ...step, index: 1, type: 15, status: 6, executionId: "original", response: { ...planner, stopReason: 16 } },
+    );
+    const changed = vi.fn(), events: BackendConversationEvent[] = [];
+    const handle = await f.driver.attach({ ...f.attached, onSteerStatusChanged: changed });
+    handle.subscribe(event => events.push(event));
+    f.receipts.set("send", { status: "completed", result: { stopReason },
+      ...(stopReason === "cancelled" && { cancelledAtNativeRevision: f.native.revision }) });
+
+    const markerScope = { binding: f.driver.nativeBinding(identity.sessionId, identity.cwd), key: f.driver.input.correlationKey };
+    const [steer] = await buildAntigravityPrompt(markerScope, submit, "", "steer");
+    const [next] = await buildAntigravityPrompt(markerScope, { ...submit, applicationOperationId: "next", text: "Next input" });
+    if (steer?.type !== "text" || next?.type !== "text") throw new Error("Expected signed inputs");
+    // The stopped steer appeared at the next execution's start, stamped like its primary input.
+    const user = { ...step, type: 14, executionId: "next-execution", startedAt: "2026-12-02T05:16:48.181Z", completedAt: "2026-12-02T05:16:48.182Z" };
+    f.native.steps.push({ ...user, index: 2, createdAt: "2026-12-02T05:16:18.210Z", user: { text: steer.text } });
+    expect((await handle.establishProjection(read)).snapshot.runState).toBe("idle");
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ backendCorrelation: "send" });
+    changed.mockClear();
+
+    f.native.steps.push(
+      { ...user, index: 3, createdAt: "2026-12-02T05:16:48.145Z", user: { text: next.text } },
+      { ...step, index: 4, type: 15, executionId: user.executionId, response: {
+        ...planner, stopReason: 2, toolCalls: [{ id: "tool", name: "example", argumentsJson: "{}" }] } },
+    );
+    const active = (await handle.establishProjection(read)).snapshot;
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ backendCorrelation: "send" });
+    expect(active.orderedBackendTurnIds).toEqual(["input:0", "input:3"]);
+    expect(active.activeBackendTurnId).toBe("input:3");
+
+    f.native.steps.push(
+      { ...step, index: 5, type: 132, executionId: user.executionId, tool: { id: "tool", name: "example", argumentsJson: "{}", result: "Done" } },
+      { ...step, index: 6, type: 15, executionId: user.executionId, response: { ...planner, text: "Answer", stopReason: 2 } },
+    );
+    const settled = (await handle.establishProjection(read)).snapshot;
+    const reader = await f.driver.openHistory(f.attached);
+    try { expect((await reader.readSnapshot(read)).snapshot).toEqual(settled); } finally { await reader.close(); }
+    expect(settled.runState).toBe("idle");
+    expect(settled.activeBackendTurnId).toBeUndefined();
+    expect(settled.turnsById["input:0"]?.status).toBe("interrupted");
+    expect(settled.itemsById["step:2:user"]).toBeUndefined();
+    expect(events.filter(event => event.type === "turn_completed").map(event => event.turn.completionCorrelations)).toEqual([["next"]]);
+    expect(await f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send",
+      reconciliationToken: submit.reconciliationToken, steerTarget: { kind: "conversation" } })).toMatchObject({ status: expected });
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
   it.each(["submit", "steer"] as const)("preserves the %s delivery boundary when native history cannot be read", async kind => {
     const f = fixture(), handle = await f.driver.attach(f.attached);
     vi.mocked(f.port.request).mockImplementationOnce(async () => {

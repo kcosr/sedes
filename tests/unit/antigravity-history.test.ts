@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { backendConversationSnapshotSchema } from "../../src/shared/protocol/backend.js";
 import type { AntigravityBinding } from "../../src/server/backends/antigravity/binding.js";
 import { buildAntigravityPrompt, inspectAntigravityInput } from "../../src/server/backends/antigravity/submission.js";
-import { antigravityHistoryPage, antigravitySteerConsumed, locateAntigravityTurn, projectAntigravityHistory } from "../../src/server/backends/antigravity/history.js";
+import { antigravityHistoryPage, locateAntigravityTurn, projectAntigravityHistory } from "../../src/server/backends/antigravity/history.js";
 import type { AntigravityNativeHistory } from "../../src/server/backends/antigravity/native-schema.js";
 import type { SubmitTurnInput } from "../../src/server/backends/contracts.js";
 
@@ -329,14 +329,32 @@ describe("Antigravity native projection and exact delivery evidence", () => {
     if (prompt[0]?.type !== "text") throw new Error();
     return prompt[0].text;
   }
-  it("does not publish a persisted steer that Stop cancelled before consumption", async () => {
+  it.each(["signed", "external"])("keeps a withdrawn steer out of the next %s submission", async kind => {
     const history = native("original", 16);
-    history.steps.push({ ...base, type: 14, index: 2, executionId: "queued", user: { text: await steerText("queued") } });
-    expect(antigravitySteerConsumed(history, 2)).toBe(false);
-    const { snapshot } = projectAntigravityHistory(history, scope);
-    expect(snapshot.orderedBackendTurnIds).toEqual(["input:0"]);
-    expect(snapshot.runState).toBe("idle");
+    const stamps = { startedAt: "2026-12-02T05:16:48.181Z", completedAt: "2026-12-02T05:16:48.182Z" };
+    history.steps.push({ ...base, type: 14, index: 2, executionId: "later", createdAt: "2026-12-02T05:16:18.210Z",
+      ...stamps, user: { text: await steerText("queued") } });
+    const staged = projectAntigravityHistory(history, scope);
+    expect(staged.stagedSteers.has("queued")).toBe(true);
+    expect(staged.snapshot.orderedBackendTurnIds).toEqual(["input:0"]);
+    expect(staged.snapshot.runState).toBe("idle");
+
+    let nextInput = "External input";
+    if (kind === "signed") {
+      const [prompt] = await buildAntigravityPrompt(scope, { ...input, applicationOperationId: "later-submit" });
+      if (prompt?.type !== "text") throw new Error("missing_submit_text");
+      nextInput = prompt.text;
+    }
+    history.steps.push({ ...base, type: 14, index: 3, executionId: "later", ...stamps, user: { text: nextInput } },
+      { ...base, index: 4, executionId: "later", response: { text: "Next reply", thinking: "", stopReason: 2, toolCalls: [] } });
+    const { snapshot, stagedSteers } = projectAntigravityHistory(history, scope);
+    expect(snapshot.orderedBackendTurnIds).toEqual(["input:0", "input:3"]);
     expect(snapshot.itemsById["step:2:user"]).toBeUndefined();
+    expect(stagedSteers.has("queued")).toBe(false);
+    expect(snapshot.turnsById["input:0"]?.status).toBe("interrupted");
+    expect(snapshot.turnsById["input:3"]?.completionCorrelations ?? []).toEqual(kind === "signed" ? ["later-submit"] : []);
+    expect(snapshot.turnsById["input:3"]?.status).toBe("completed");
+    expect(snapshot.runState).toBe("idle");
   });
   it.each(["continuation", "tool"] as const)("keeps a consumed Steer in its own turn after a foreign-execution %s", async foreign => {
     const original = await buildAntigravityPrompt(scope, { ...input, applicationOperationId: "original" });
@@ -354,8 +372,8 @@ describe("Antigravity native projection and exact delivery evidence", () => {
       { ...base, index: 4, type: 14, executionId: "original-execution", user: { text: await steerText("steer") } },
       { ...base, index: 5, executionId: "original-execution", response: { text: "Finished", thinking: "", stopReason: 2, toolCalls: [] } },
     );
-    expect(antigravitySteerConsumed(history, 4)).toBe(true);
-    const { snapshot } = projectAntigravityHistory(history, scope);
+    const { snapshot, stepTurns } = projectAntigravityHistory(history, scope);
+    expect(stepTurns.get(4)).toBe("input:0");
     expect(snapshot.orderedBackendTurnIds).toEqual(["input:0"]);
     expect(snapshot.turnsById["input:0"]).toMatchObject({ status: "completed", completionCorrelations: ["original", "steer"] });
     expect(snapshot.itemsById["step:4:user"]).toMatchObject({ backendTurnId: "input:0", deliveryOperationId: "steer" });
@@ -390,8 +408,8 @@ describe("Antigravity native projection and exact delivery evidence", () => {
         startedAt: "2026-11-22T00:00:01.000Z", completedAt: "2026-11-22T00:00:01.001Z" },
       { ...base, index: 3, response: { text: "Finished", thinking: "", stopReason: 2, toolCalls: [] } },
     );
-    expect(antigravitySteerConsumed(history, 2)).toBe(true);
-    const { snapshot } = projectAntigravityHistory(history, scope);
+    const { snapshot, stepTurns } = projectAntigravityHistory(history, scope);
+    expect(stepTurns.get(2)).toBe("input:0");
     expect(snapshot.orderedBackendTurnIds).toEqual(["input:0"]);
     expect(snapshot.turnsById["input:0"]).toMatchObject({ status: "completed", completionCorrelations: ["steer"] });
     expect(snapshot.itemsById["step:2:user"]).toMatchObject({ backendTurnId: "input:0", deliveryOperationId: "steer" });
@@ -407,8 +425,8 @@ describe("Antigravity native projection and exact delivery evidence", () => {
         ...(missing === "completed" ? {} : { completedAt: "2026-11-22T00:00:01.001Z" }) },
       { ...base, index: 3, response: { text: "Finished", thinking: "", stopReason: 2, toolCalls: [] } },
     );
-    expect(antigravitySteerConsumed(history, 2)).toBe(false);
-    const { snapshot } = projectAntigravityHistory(history, scope);
+    const { snapshot, stepTurns } = projectAntigravityHistory(history, scope);
+    expect(stepTurns.has(2)).toBe(false);
     expect(snapshot.itemsById["step:2:user"]).toBeUndefined();
     expect(snapshot.turnsById["input:0"]?.completionCorrelations ?? []).not.toContain("steer");
   });
@@ -461,20 +479,90 @@ describe("Antigravity native projection and exact delivery evidence", () => {
     history.steps.push({ ...base, type: 14, index: 2, executionId: "withdrawn", user: { text: await steerText("withdrawn") } },
       { ...base, type: 14, index: 3, executionId: "escaped", user: { text: await steerText("escaped") } },
       { ...base, index: 4, executionId: "escaped", response: { text: "started", thinking: "", stopReason: 16, toolCalls: [] } });
-    expect(antigravitySteerConsumed(history, 2)).toBe(false);
-    expect(antigravitySteerConsumed(history, 3)).toBe(true);
-    const { snapshot } = projectAntigravityHistory(history, scope);
+    const { snapshot, stepTurns } = projectAntigravityHistory(history, scope);
+    expect(stepTurns.has(2)).toBe(false);
+    expect(stepTurns.get(3)).toBe("input:3");
     expect(snapshot.turnsById["input:3"]).toMatchObject({ status: "interrupted", completionCorrelations: ["escaped"] });
     expect(snapshot.itemsById["step:2:user"]).toBeUndefined();
   });
-  it("does not let an autonomous background continuation consume a queued steer", async () => {
+  it.each([
+    { executionId: "new", wakeExecutionId: "new" },
+    { executionId: "previously-settled", wakeExecutionId: "previously-settled" },
+    { executionId: "new", wakeExecutionId: undefined },
+  ])("keeps a queued steer ($executionId) out of a new continuation turn ($wakeExecutionId)", async ({ executionId, wakeExecutionId }) => {
     const history = native("original");
-    history.steps.push({ ...base, type: 14, index: 2, executionId: "queued", user: { text: await steerText("queued") } },
-      { ...base, type: 101, index: 3, continuation: { id: "receipt", recipient: binding.sessionId, sender: `${binding.sessionId}/task-2`, kind: "task_notification", content: "Done" } },
-      { ...base, index: 4, executionId: "background", response: { text: "Background result", thinking: "", stopReason: 2, toolCalls: [] } });
-    const { snapshot } = projectAntigravityHistory(history, scope);
+    for (const step of history.steps) step.executionId = "previously-settled";
+    history.steps.push({ ...base, type: 14, index: 2, executionId, user: { text: await steerText("queued") } },
+      { ...base, type: 101, index: 3, executionId: wakeExecutionId, continuation: { id: "receipt", recipient: binding.sessionId,
+        sender: "task", kind: "task_notification", content: "Done" } },
+      { ...base, index: 4, executionId, response: { text: "Background reply", thinking: "", stopReason: 2, toolCalls: [] } });
+    const { snapshot, stagedSteers } = projectAntigravityHistory(history, scope);
     expect(snapshot.orderedBackendTurnIds).toEqual(["input:0", "continuation:3"]);
+    expect(snapshot.turnsById["continuation:3"]?.status).toBe("completed");
     expect(snapshot.turnsById["continuation:3"]?.completionCorrelations).toBeUndefined();
+    expect(stagedSteers.has("queued")).toBe(false);
+  });
+  it("keeps a steer pending across a foreign-execution wake until its own planner responds", async () => {
+    const history = native("original");
+    for (const step of history.steps) step.executionId = "original";
+    history.steps.push(
+      { ...base, type: 14, index: 2, executionId: "steer", user: { text: await steerText("steer") } },
+      { ...base, type: 101, index: 3, executionId: "wake", continuation: { id: "receipt", recipient: binding.sessionId,
+        sender: "task", kind: "task_notification", content: "Done" } },
+    );
+    const pending = projectAntigravityHistory(history, scope);
+    expect(pending.stagedSteers.has("steer")).toBe(true);
+    expect(pending.stepTurns.has(2)).toBe(false);
+
+    history.steps.push({ ...base, index: 4, executionId: "steer", response: { text: "Confirmed reply", thinking: "", stopReason: 2, toolCalls: [] } });
+    const { snapshot, stepTurns, stagedSteers } = projectAntigravityHistory(history, scope);
+    expect(stagedSteers.has("steer")).toBe(false);
+    expect(stepTurns.get(2)).toBe("input:2");
+    expect(stepTurns.get(4)).toBe("input:2");
+    expect(snapshot.turnsById["input:2"]).toMatchObject({ status: "completed", completionCorrelations: ["steer"] });
+    expect(snapshot.runState).toBe("idle");
+  });
+  it.each([false, true])("correlates a steer across a continuation joining its active turn (wake at executor head: %s)", async wakeAtHead => {
+    const history = native("original");
+    for (const step of history.steps) step.executionId = "active";
+    history.steps[1]!.response!.toolCalls = [{ id: "tool", name: "run_command", argumentsJson: "{}" }];
+    history.steps.push({ ...base, type: 14, index: 2, executionId: "active", user: { text: await steerText("consumed") } },
+      { ...base, type: 101, index: 3, executionId: "wake", continuation: { id: "receipt", recipient: binding.sessionId,
+        sender: "task", kind: "task_notification", content: "Done" } },
+      { ...base, index: 4, executionId: "active", response: { text: "Final reply", thinking: "", stopReason: 2, toolCalls: [] } });
+    if (wakeAtHead) history.executions.push({ executionId: "wake", lastStepIndex: 3, terminationReason: 2, proceededWithAutoContinue: false });
+    const { snapshot } = projectAntigravityHistory(history, scope);
+    expect(snapshot.orderedBackendTurnIds).toEqual(["input:0"]);
+    expect(snapshot.turnsById["input:0"]).toMatchObject({ status: "completed", completionCorrelations: ["consumed"] });
+    expect(snapshot.itemsById["step:3:continuation"]?.backendTurnId).toBe("input:0");
+  });
+  it.each(["planner", "executor"])("bounds a staged steer when %s evidence settles its turn between two continuations", async terminal => {
+    const history = native("original");
+    for (const step of history.steps) step.executionId = "active";
+    history.steps[1]!.response!.toolCalls = [{ id: "tool", name: "run_command", argumentsJson: "{}" }];
+    history.steps.push(
+      { ...base, type: 14, index: 2, executionId: "active", user: { text: await steerText("queued") } },
+      { ...base, type: 101, index: 3, continuation: { id: "earlier-receipt", recipient: binding.sessionId,
+        sender: "earlier-task", kind: "task_notification", content: "Earlier result" } },
+      terminal === "planner"
+        ? { ...base, index: 4, executionId: "other", response: { text: "Finished", thinking: "", stopReason: 2, toolCalls: [] } }
+        : { ...base, type: 132, index: 4, executionId: "other", status: 6, tool: { id: "tool", name: "run_command", argumentsJson: "{}" } },
+      { ...base, type: 101, index: 5, executionId: "active", continuation: { id: "receipt", recipient: binding.sessionId,
+        sender: "task", kind: "task_notification", content: "Done" } },
+      { ...base, index: 6, executionId: "active", response: { text: "Background reply", thinking: "", stopReason: 2, toolCalls: [] } },
+    );
+    if (terminal === "executor") {
+      history.executions.push({ executionId: "other", lastStepIndex: 4, terminationReason: 2, proceededWithAutoContinue: false });
+    }
+    const { snapshot, stepTurns, stagedSteers } = projectAntigravityHistory(history, scope);
+    expect(snapshot.orderedBackendTurnIds).toEqual(["input:0", "continuation:5"]);
+    expect(stepTurns.get(3)).toBe("input:0");
+    expect(stepTurns.get(5)).toBe("continuation:5");
+    expect(stepTurns.has(2)).toBe(false);
+    expect(stagedSteers.has("queued")).toBe(false);
+    expect(snapshot.turnsById["input:0"]?.status).toBe(terminal === "planner" ? "completed" : "interrupted");
+    expect(snapshot.turnsById["input:0"]?.completionCorrelations).toBeUndefined();
+    expect(snapshot.turnsById["continuation:5"]?.status).toBe("completed");
   });
   it("normalizes bounded tools and commands with truthful operation phases", () => {
     const history = native("user");

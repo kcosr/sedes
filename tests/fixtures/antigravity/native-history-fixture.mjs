@@ -6,6 +6,10 @@ import { randomUUID } from "node:crypto";
 
 const { messages } = JSON.parse(readFileSync(new URL("../../../src/server/backends/antigravity/native-projection.json", import.meta.url), "utf8"));
 
+function timestamp(milliseconds = Date.now()) {
+  return { seconds: Math.floor(milliseconds / 1000), nanos: (milliseconds % 1000) * 1_000_000 };
+}
+
 function varint(value) {
   const bytes = [];
   do {
@@ -56,20 +60,28 @@ export function openFixtureHistory(geminiDirectory, sessionId, cwd) {
   const executions = new Map();
   const createdAt = new Map();
   const responseText = new Map();
-  function step(index, type, status, payload, executionId, toolCall) {
-    const time = { seconds: Math.floor(Date.now() / 1000) };
+  function step(index, type, status, payload, executionId, extraMetadata = {}) {
+    const time = timestamp();
     if (!createdAt.has(index)) createdAt.set(index, time);
     const metadata = { created_at: createdAt.get(index), ...([3, 6].includes(status) ? { completed_at: time } : {}),
       ...(executionId ? { execution_id: executionId } : {}),
-      ...(toolCall ? { tool_call: toolCall, tool_source: 1 } : {}) };
+      ...extraMetadata };
     write.run(index, type, status, encode(".gemini_coder.Step", { type, status, metadata, ...payload }));
   }
   return {
-    begin(text) {
-      const index = database.prepare("SELECT coalesce(max(idx) + 1, 0) AS next FROM steps").get().next;
+    begin(text, withdrawnSteer) {
+      let index = database.prepare("SELECT coalesce(max(idx) + 1, 0) AS next FROM steps").get().next;
       const executionId = randomUUID();
+      const now = timestamp();
+      const stamps = { created_at: now, started_at: now, completed_at: now };
+      if (withdrawnSteer) {
+        // agy can flush a cancelled input into the later submit's execution
+        // with matching start/end stamps and its original creation time.
+        step(index++, 14, 3, { user_input: { items: [{ text: withdrawnSteer.stored }] } }, executionId,
+          { ...stamps, created_at: timestamp(withdrawnSteer.createdAt) });
+      }
       executions.set(index + 1, executionId);
-      step(index, 14, 3, { user_input: { items: [{ text }] } }, executionId);
+      step(index, 14, 3, { user_input: { items: [{ text }] } }, executionId, withdrawnSteer ? stamps : undefined);
       return index + 1;
     },
     response(index, text, stopReason = 0) {
@@ -86,7 +98,7 @@ export function openFixtureHistory(geminiDirectory, sessionId, cwd) {
           tool_calls: [toolCall] } }, executionId);
         // Native generic tools keep their input/identity in metadata. A
         // cancelled command need not have produced a generic result payload.
-        step(index + 1, 132, 6, { generic: {} }, executionId, toolCall);
+        step(index + 1, 132, 6, { generic: {} }, executionId, { tool_call: toolCall, tool_source: 1 });
         const receiptIndex = database.prepare("SELECT coalesce(max(idx) + 1, 0) AS next FROM executor_metadata").get().next;
         database.prepare("INSERT INTO executor_metadata VALUES (?, ?)").run(receiptIndex,
           encode(".exa.cortex_pb.ExecutorMetadata", { execution_id: executionId,
