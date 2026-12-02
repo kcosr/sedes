@@ -742,6 +742,7 @@ describe("thread agent tool policy persistence", () => {
         "thread.status",
         "thread.list",
         "thread.create",
+        "thread.rename",
         "thread.messages",
         "turn.publish_summary",
         "thread.send",

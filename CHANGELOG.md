@@ -130,6 +130,8 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Grant **Rename thread** to let an agent rename its own thread during a turn or another thread within its tool scope. See [thread renaming](docs/user/conversations.md#rename-a-thread).
+
 - Choose **Reply view** in the thread header or sidebar menu to show full replies or summaries by default for that thread. Existing threads follow the account default. See [turn summaries](docs/user/conversations.md#notify-a-thread-or-read-a-turn-summary).
   ([#195](https://github.com/kcosr/sedes/pull/195))
 

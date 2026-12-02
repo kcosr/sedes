@@ -2271,7 +2271,7 @@ export async function startProductionApplication(
         inventory: threadInventory,
         runtimes,
       }),
-      send: new AgentThreadControlService(mutations, inventoryRepository),
+      conversations: new AgentThreadControlService(mutations, inventoryRepository),
       forks,
       inventory: new AgentThreadInventoryControlService({
         inventory: inventoryRepository,

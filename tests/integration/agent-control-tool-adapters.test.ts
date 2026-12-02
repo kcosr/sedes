@@ -14,7 +14,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import express from "express";
 import request from "supertest";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendKind } from "../../src/server/backends/contracts.js";
 import { DomainError } from "../../src/server/domain/errors.js";
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
@@ -156,6 +156,7 @@ function fixture() {
         enabledToolIds: [
           "thread.status",
           "thread.create",
+          "thread.rename",
           "thread.messages",
           "thread.send",
           "thread.fork",
@@ -193,7 +194,8 @@ function fixture() {
         };
       },
     },
-    send: {
+    conversations: {
+      rename: vi.fn(),
       async sendDirect(
         requestScope: RequestScope,
         input: {
@@ -487,6 +489,7 @@ describe("agent control tools through canonical adapters", () => {
           expect(body.tools.map(({ id }: { id: string }) => id)).toEqual([
             "thread.status",
             "thread.create",
+            "thread.rename",
             "thread.messages",
             "thread.send",
             "thread.fork",
@@ -529,6 +532,7 @@ describe("agent control tools through canonical adapters", () => {
       ).toEqual([
         "thread.status",
         "thread.create",
+        "thread.rename",
         "thread.messages",
         "thread.send",
         "thread.fork",
@@ -808,6 +812,7 @@ describe("agent control tools through canonical adapters", () => {
       expect(catalog.tools.map(({ id }: { id: string }) => id)).toEqual([
         "thread.status",
         "thread.create",
+        "thread.rename",
         "thread.messages",
         "thread.send",
         "thread.fork",

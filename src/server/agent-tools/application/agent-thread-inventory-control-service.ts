@@ -17,6 +17,7 @@ import {
   type TrustedEnvironmentAuthorityGrant,
 } from "../environment/environment-authority.js";
 import { CanonicalAgentToolRequestError } from "../invocation/canonical-agent-tool-request-error.js";
+import { requireAdmittedThread } from "./require-admitted-thread.js";
 import {
   projectAgentThreadSnooze,
   type AgentThreadSnoozeFields,
@@ -183,7 +184,7 @@ export class AgentThreadInventoryControlService {
     input: AgentThreadRestoreInput,
   ): Promise<AgentThreadRestoreResult> {
     const current = this.input.inventory.getInventory(scope, input.threadId);
-    this.#requireAdmittedThread(scope, input.threadId, input.environmentAuthority);
+    requireAdmittedThread(this.input.threads, scope, input.threadId, input.environmentAuthority);
     await this.input.transitions.transition(scope, input.threadId, {
       expectedRevision: current.inventoryRevision,
       mutationId: input.mutationId,
@@ -197,7 +198,7 @@ export class AgentThreadInventoryControlService {
     input: ThreadSetStateToolInput & ThreadMutationContext & { readonly selfParkTurnId?: string },
   ): Promise<AgentThreadSetStateResult> {
     const { lifecycle } = input;
-    const threadId = this.#requireAdmittedThread(scope, input.threadId, input.environmentAuthority);
+    const threadId = requireAdmittedThread(this.input.threads, scope, input.threadId, input.environmentAuthority);
     const current = this.input.inventory.getInventory(scope, threadId);
     if (current.inventoryState === "archived") {
       throw new CanonicalAgentToolRequestError(
@@ -235,7 +236,7 @@ export class AgentThreadInventoryControlService {
   }
 
   async setPinned(scope: RequestScope, input: ThreadSetPinnedToolInput & ThreadMutationContext) {
-    const threadId = this.#requireAdmittedThread(scope, input.threadId, input.environmentAuthority);
+    const threadId = requireAdmittedThread(this.input.threads, scope, input.threadId, input.environmentAuthority);
     const current = this.input.inventory.getInventory(scope, threadId);
     if (Boolean(current.pinned) !== input.pinned) {
       await this.input.transitions.setPinned(scope, threadId, {
@@ -248,7 +249,7 @@ export class AgentThreadInventoryControlService {
   }
 
   async setGroup(scope: RequestScope, input: ThreadSetGroupToolInput & ThreadMutationContext) {
-    const threadId = this.#requireAdmittedThread(scope, input.threadId, input.environmentAuthority);
+    const threadId = requireAdmittedThread(this.input.threads, scope, input.threadId, input.environmentAuthority);
     const { groupId } = input;
     if (groupId !== null && !threadGroupIdSchema.safeParse(groupId).success) {
       throw new CanonicalAgentToolRequestError("invalid_input", "Provide a Group UUID or null.");
@@ -265,7 +266,7 @@ export class AgentThreadInventoryControlService {
   }
 
   async createGroup(scope: RequestScope, input: ThreadGroupCreateToolInput & ThreadMutationContext) {
-    const threadId = this.#requireAdmittedThread(scope, input.threadId, input.environmentAuthority);
+    const threadId = requireAdmittedThread(this.input.threads, scope, input.threadId, input.environmentAuthority);
     const current = this.input.groupAssignments.getAssignment(scope, threadId);
     const { groupId } = await this.input.groups.updateAssignment(scope, threadId, {
       action: "create",
@@ -275,28 +276,5 @@ export class AgentThreadInventoryControlService {
     });
     if (groupId === null) throw new Error("agent_thread_group_creation_missing_id");
     return { threadId, groupId };
-  }
-
-  #requireAdmittedThread(
-    scope: RequestScope,
-    requestedThreadId: string | undefined,
-    environmentAuthority: TrustedEnvironmentAuthorityGrant,
-  ): string {
-    const threadId = requestedThreadId ?? environmentAuthority.defaults.threadId;
-    if (threadId === undefined) {
-      throw new CanonicalAgentToolRequestError(
-        "invalid_input",
-        "Provide threadId when the caller has no default thread.",
-      );
-    }
-    const thread = this.input.threads.getThread(scope, threadId).thread;
-    requireAdmittedResource(environmentAuthority, {
-      kind: "thread",
-      id: thread.id,
-      environmentId: thread.environmentId,
-      projectId: thread.projectId,
-      workspaceId: thread.workspaceId,
-    });
-    return threadId;
   }
 }

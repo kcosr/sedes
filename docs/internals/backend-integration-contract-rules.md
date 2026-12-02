@@ -2616,6 +2616,11 @@ application title locally, and reconcile against that projection. Never let a
 valid application title wedge first-send creation merely because the provider
 accepts fewer characters.
 
+Agent-initiated renames use the same mailbox and receipts as browser renames.
+Recheck the target against the agent's admitted scope inside the mailbox,
+including before returning a retained receipt or dispatching a native write.
+An agent retry carries the caller's original mutation ID, target and title.
+
 Application-owned rename is an explicit action-persistence capability, separate
 from a native backend rename action. Validate the normalized title and exact
 scope, target and backing state. Atomically persist the title, its discovery

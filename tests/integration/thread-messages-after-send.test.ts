@@ -1,3 +1,4 @@
+import { AgentThreadControlService } from "../../src/server/agent-tools/application/agent-thread-control-service.js";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { createThreadMessagesToolDefinition } from "../../src/server/agent-tools/tools/thread-control-tools.js";
@@ -64,7 +65,7 @@ it("reads the consuming turn of a real sent operation while active and after a n
       expect(page.turns[0]!.messages.map(item => item.role)).not.toContain("user");
     }, { timeout: 10_000 });
     const tool = createThreadMessagesToolDefinition({
-      messages, send: h.mutations, forks: { forkAgent: vi.fn(), forkPrincipalClient: vi.fn() },
+      messages, conversations: new AgentThreadControlService(h.mutations, h.inventoryRepository), forks: { forkAgent: vi.fn(), forkPrincipalClient: vi.fn() },
       inventory: { archive: vi.fn(), restore: vi.fn(), setState: vi.fn(), setPinned: vi.fn(), setGroup: vi.fn(), createGroup: vi.fn() },
     });
     const authority = grant(caller);

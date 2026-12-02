@@ -618,6 +618,26 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (options && operation.kind !== "set_agent_tool_policy") {
       return Promise.reject(new Error("thread_policy_authority_operation_invalid"));
     }
+    return this.#dispatchMutation(scope, applicationThreadId, operation, options?.assertPolicyAuthority);
+  }
+
+  async renameForAgent(
+    scope: RequestScope,
+    applicationThreadId: string,
+    operation: RenameRequest,
+    assertAdmission: () => void,
+  ) {
+    const result = await this.#dispatchMutation(scope, applicationThreadId, operation, assertAdmission);
+    if (result.status === "accepted" || result.status === "recovery_required") return result;
+    throw new Error("unexpected_thread_rename_result");
+  }
+
+  #dispatchMutation(
+    scope: RequestScope,
+    applicationThreadId: string,
+    operation: ThreadApplicationOperation,
+    assertAuthority?: () => void,
+  ): Promise<ThreadApplicationMutationResult> {
     if (this.#closing) {
       return Promise.reject(new Error("thread_mutation_gateway_closed"));
     }
@@ -640,7 +660,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           applicationThreadId,
         ) !== undefined;
       try {
-        return await this.#mutate(scope, applicationThreadId, operation, options?.assertPolicyAuthority);
+        return await this.#mutate(scope, applicationThreadId, operation, assertAuthority);
       } finally {
         if (
           uncertaintyBlockedQueue &&
@@ -1094,8 +1114,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     scope: RequestScope,
     applicationThreadId: string,
     operation: ThreadApplicationOperation,
-    assertPolicyAuthority?: () => void,
+    assertAuthority?: () => void,
   ): Promise<ThreadApplicationMutationResult> {
+    // The target may have moved while waiting for earlier mailbox operations.
+    if (operation.kind === "rename") assertAuthority?.();
     if (operation.kind === "recover_uncertain") {
       return this.#recoverCurrent(scope, applicationThreadId);
     }
@@ -1197,7 +1219,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       );
     }
     if (operation.kind === "set_agent_tool_policy") {
-      return this.#setAgentToolPolicy(scope, applicationThreadId, operation, assertPolicyAuthority);
+      return this.#setAgentToolPolicy(scope, applicationThreadId, operation, assertAuthority);
     }
     if (operation.kind === "deliver") {
       return this.#deliver(scope, applicationThreadId, operation);
@@ -1237,7 +1259,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     if (operation.kind === "respond") {
       return this.#respond(scope, applicationThreadId, operation);
     }
-    return this.#perform(scope, applicationThreadId, operation);
+    return this.#perform(scope, applicationThreadId, operation, assertAuthority);
   }
 
   async #cancelQueuedInput(
@@ -2613,6 +2635,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     scope: RequestScope,
     applicationThreadId: string,
     request: PerformRequest | RenameRequest,
+    assertRenameAdmission?: () => void,
   ): Promise<ThreadApplicationMutationResult> {
     if (request.kind === "perform" && request.operation.action === "perform_provider_feature") {
       return this.#performProviderFeature(scope, applicationThreadId, {
@@ -2918,6 +2941,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           receipt.applicationOperationId,
         );
         if (receipt.state === "uncertain") {
+          assertRenameAdmission?.();
           let reconciliation;
           try {
             reconciliation = await runtime.actor.reconcileAction(driverAction);
@@ -2984,6 +3008,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
             "The requested action requires an idle thread.",
           );
         }
+        assertRenameAdmission?.();
         this.input.operations.markBackendActionStarted(
           scope,
           operation.mutationId,

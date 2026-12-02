@@ -390,7 +390,7 @@ The canonical catalog groups operations under:
 - **Context** — bounded source-thread/application context;
 - **Files** — source-thread linked-worktree discovery and thread worktree
   preference selection;
-- **Threads** — inventory, status, messages, creation, send, fork, pinning,
+- **Threads** — inventory, status, messages, creation, rename, send, fork, pinning,
   Group discovery, creation and membership, park/unpark, snooze/wake,
   archive/restore, and thread/template tool settings;
 - **Execution** — environment/backend configuration, runtime lifecycle,
@@ -456,6 +456,23 @@ issuing a fresh write. A fresh invocation gets its own mutation ID.
 In particular, after an uncertain create, inspect the thread and directory
 before trying again. An existing normalized name causes a conflict, and a
 rename or deletion can free that name for a different Group.
+
+`thread.rename@1` has its own grant in **Threads**. It takes a `title`, a
+caller-generated UUID `mutationId`, and an optional `threadId`. Omit the target
+to rename the calling thread or the Tool client's configured default thread.
+A client without a default must supply the ID. The target must still be within
+the caller's resource scope when the rename executes. The same title rules as
+the UI apply, including trimming, folding line breaks to spaces, and a nonblank
+title of up to 240 characters.
+
+Renaming can run during a turn. A new rename requires an available, unarchived
+thread in an active workspace. The result includes the target `threadId`, the
+original `mutationId`, and `status`. An `accepted` status confirms that specific
+rename. On `recovery_required` the result also includes `retryable`. After a
+lost reply or a retryable unconfirmed outcome, repeat the same mutation ID,
+target, and title to reconcile the original request. A replay of an accepted
+rename preserves subsequent edits. See [thread renaming](../user/conversations.md#rename-a-thread)
+for backend title behavior.
 
 `thread.set_state@1` (`sedes_thread_set_state`) changes an admitted thread's
 lifecycle to `parked`, `snoozed`, or `active`. Omit `threadId` to target the

@@ -201,7 +201,7 @@ describe("agent-tool environment authority", () => {
   });
 
   it("declares an explicit disposition for the complete canonical catalog", () => {
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(94);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(95);
     expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === "turn.publish_summary")).toMatchObject({
       callerEligibility: ["thread_agent"], environmentAuthority: { kind: "summary_delivery" },
     });
@@ -449,6 +449,7 @@ describe("agent-tool environment authority", () => {
 
   it.each([
     ["thread.set_state", { lifecycle: "parked" }],
+    ["thread.rename", { title: "Plan", mutationId: "ab724cd2-ffdd-4c99-b755-b6e5e972657d" }],
     ["thread.set_pinned", { pinned: true }],
     ["thread.set_group", { groupId: null }],
     ["thread_group.create", { name: "Planning" }],
