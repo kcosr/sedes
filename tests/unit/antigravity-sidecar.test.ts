@@ -84,7 +84,8 @@ describe("Antigravity persistent sidecar", () => {
     const signal = AbortSignal.timeout(5000);
     expect(await port.readAccountUsage({ handles: [{ handleId: "missing", generation: "missing" }] }, signal)).toBeNull();
     expect(runtime.acquire).not.toHaveBeenCalled();
-    const { handleId, generation } = await port.attach({ sessionId: "quota", cwd: f.cwd });
+    const { handleId, generation } = await port.attach({ sessionId: "quota", cwd: f.cwd,
+      executionEnvironment: { TMPDIR: { kind: "literal", value: f.cwd } } });
     const input = { handles: [{ handleId, generation }] };
     expect(await port.readAccountUsage(input, signal)).toMatchObject({ handles: input.handles,
       usage: { windows: expect.arrayContaining([expect.objectContaining({ remainingPercent: 74 })]) } });

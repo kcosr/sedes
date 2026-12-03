@@ -32,15 +32,15 @@ describe("Antigravity profile quota", () => {
     expect(() => projectAntigravityQuota({ ...report(), num_turns: 1 }, 10)).toThrow();
     expect(() => projectAntigravityQuota({ ...report(), conversation_id: "a-session" }, 10)).toThrow();
   });
-  it("matches direct ACP model slugs and leaves ambiguous or unknown models unassigned", () => {
-    for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash"]) expect(antigravityAccountUsageModelKeys(id)).toEqual(["antigravity:gemini"]);
+  it("matches the selected ACP model family, including Orchestrator variants", () => {
+    for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.8-flash",
+      "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-4-orchestrator"]) expect(antigravityAccountUsageModelKeys(id)).toEqual(["antigravity:gemini"]);
     for (const id of ["claude-sonnet-5-5", "claude-opus-5-5-high", "gpt-oss-120b", "gpt-5.4"]) {
       expect(antigravityAccountUsageModelKeys(id)).toEqual(["antigravity:third-party"]);
     }
-    for (const id of ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-4-orchestrator", "custom-gpt-5", "Claude Opus", null]) {
+    for (const id of ["my-gemini-model", "custom-gpt-5", "Claude Opus", "orchestrator", null]) {
       expect(antigravityAccountUsageModelKeys(id)).toBeUndefined();
     }
-    expect(antigravityAccountUsageModelKeys("gemini-4-neon", "Orchestrator (Neon)")).toBeUndefined();
     expect(supportsAntigravityQuota("1.5.14")).toBe(false);
     expect(supportsAntigravityQuota("1.5.15")).toBe(true);
     expect(supportsAntigravityQuota("1.5.22")).toBe(true);

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, realpath, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { antigravityQuotaContext } from "../../src/server/backends/antigravity/host/account-usage-probe.js";
 import { AntigravityHost } from "../../src/server/backends/antigravity/host/native-host.js";
 import { ANTIGRAVITY_QUOTA_REFRESH_MS, AntigravityAccountUsageSource } from "../../src/server/backends/antigravity/account-usage-source.js";
 import { AntigravityAcpConnection } from "../../src/server/backends/antigravity/acp-connection.js";
@@ -142,13 +143,32 @@ describe("Antigravity execution host", () => {
     return { sessionId: "4c8ece79-6741-451f-8aa5-e01d576ed055", cwd,
       executionEnvironment: { AGY_FIXTURE_LOAD_PERMISSION: { kind: "literal" as const, value: behavior } } };
   }
-  it("withholds profile quota from an attachment with execution overrides", async () => {
+  it.runIf(process.platform === "linux")("shares profile quota across tool settings while matching the attached native profile", async () => {
     const f = await fixture(1000, true);
-    const { handleId, generation } = await f.host.attach({ sessionId: "custom-environment", cwd: f.cwd,
-      executionEnvironment: { TZ: { kind: "literal", value: "UTC" } } });
+    const attach = async (sessionId: string, variables: Record<string, string>) => {
+      const { handleId, generation } = await f.host.attach({ sessionId, cwd: f.cwd,
+        executionEnvironment: Object.fromEntries(Object.entries(variables).map(([key, value]) => [key, { kind: "literal", value }])) });
+      return { handleId, generation };
+    };
+    const base = await attach("backend-profile", {});
+    const tools = await attach("tools", { TMPDIR: f.cwd, TZ: "UTC", BUILD_LABEL: "fixture" });
+    const api = await attach("api-key", { GEMINI_API_KEY: "fixture" });
+    const gateway = await attach("gateway", { AGY_LLM_GATEWAY_URL: "https://gateway.example", AGY_LLM_GATEWAY_API_KEY: "fixture" });
     const open = vi.spyOn(f.channels, "openOwnedProcess");
-    expect(await f.host.readAccountUsage({ handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
-    expect(open).not.toHaveBeenCalled();
+    const result = await f.host.readAccountUsage({ handles: [base, tools, api, gateway] }, AbortSignal.timeout(5000));
+    expect(result?.handles).toEqual([base, tools]);
+    expect(open).toHaveBeenCalledOnce();
+    expect(open.mock.calls[0]![1].environment).not.toHaveProperty("BUILD_LABEL");
+
+    const otherHome = path.join(f.cwd, "other-home");
+    await mkdir(path.join(otherHome, ".gemini", "antigravity-cli"), { recursive: true });
+    expect(await antigravityQuotaContext(f.configuration.executablePath!, { HOME: otherHome }, f.configuration)).toBeUndefined();
+
+    const directory = path.join(f.cwd, ".gemini", "antigravity-cli");
+    await rename(directory, directory + "-previous");
+    await mkdir(directory);
+    expect(await f.host.readAccountUsage({ handles: [tools], observationId: result!.observationId }, AbortSignal.timeout(5000))).toBeNull();
+    expect(open).toHaveBeenCalledOnce();
   });
   it("attaches to the exact replayed approval while load waits for an answer, then publishes its settings", async () => {
     const f = await fixture(), input = replayInput(f.cwd, "wait");

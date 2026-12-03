@@ -27,7 +27,7 @@ it.runIf(enabled && process.env.SEDES_LIVE_ANTIGRAVITY_SSH === "1")("reads live 
   const f = await sshFixture();
   try {
     const port = f.newPort();
-    const { attachment } = await newSession(port, f.cwd, f.setIdentity);
+    const { attachment } = await newSession(port, f.cwd, f.setIdentity, { TMPDIR: { kind: "literal", value: f.directory } });
     await verifyProfileQuota(port, attachment);
   } finally { await f.close(); }
 });

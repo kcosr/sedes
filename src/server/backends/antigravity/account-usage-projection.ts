@@ -4,11 +4,10 @@ import type { BackendAccountUsageReport } from "../../../shared/protocol/account
 const gemini = { kind: "model", label: "Gemini", key: "antigravity:gemini" } as const;
 const thirdParty = { kind: "model", label: "Claude and GPT", key: "antigravity:third-party" } as const;
 
-/** ACP config options use base model slugs. Orchestrators can use both pools. */
-export function antigravityAccountUsageModelKeys(model: string | null | undefined, label?: string): string[] | undefined {
-  if (!model || model.includes("orchestrator") || /\borchestrator\b/iu.test(label ?? "")) return undefined;
-  if (/^gemini-\d+(?:\.\d+)*-[a-z0-9]+(?:[.-][a-z0-9]+)*$/u.test(model)) return [gemini.key];
-  if (/^(?:claude-(?:[a-z]+-)?|gpt-(?:oss-)?)\d[a-z0-9]*(?:[.-][a-z0-9]+)*$/u.test(model)) return [thirdParty.key];
+/** The selected ACP model ID identifies its quota family, including Gemini Orchestrator variants. */
+export function antigravityAccountUsageModelKeys(model: string | null | undefined): string[] | undefined {
+  if (model?.startsWith("gemini-")) return [gemini.key];
+  if (model?.startsWith("claude-") || model?.startsWith("gpt-")) return [thirdParty.key];
   return undefined;
 }
 

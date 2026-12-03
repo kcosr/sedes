@@ -11,19 +11,19 @@ import type { AntigravityQuotaHandle, AntigravityQuotaObservation, AntigravityRu
 type Sample = { observationId: string; usage: BackendAccountUsageReport; context: string; measuredAt: number };
 export type QuotaProcessContext = { executablePath: string; appDataDirectory: string; environment: Readonly<Record<string, string>>; fingerprint: string };
 
-/** Compare launch contexts on the execution host, including a replaced executable or symlinked profile. */
+/** Match the admitted CLI and its native account directory across thread and backend environments. */
 export async function antigravityQuotaContext(executablePath: string, environment: Readonly<Record<string, string>>,
   configuration: AntigravityRuntimeConfiguration): Promise<QuotaProcessContext | undefined> {
   if (process.platform !== "linux") return undefined;
   if (["GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_QUOTA_PROJECT",
-    "GOOGLE_GEMINI_BASE_URL"].some(key => environment[key])) return undefined;
+    "GOOGLE_GEMINI_BASE_URL", "AGY_LLM_GATEWAY_URL"].some(key => environment[key])) return undefined;
   try {
     const profile = await realpath(configuration.geminiDirectory ?? path.join(environment.HOME!, ".gemini"));
     if (!configuration.geminiDirectory && profile !== await realpath(path.join(homedir(), ".gemini"))) return undefined;
     const appDataDirectory = await realpath(path.join(profile, "antigravity-cli"));
     const [binary, directory] = await Promise.all([stat(executablePath, { bigint: true }), stat(appDataDirectory, { bigint: true })]);
     const fingerprint = createHash("sha256").update(JSON.stringify([executablePath, binary.dev, binary.ino, binary.size, binary.ctimeNs,
-      profile, appDataDirectory, directory.dev, directory.ino, Object.entries(environment).sort(([a], [b]) => a.localeCompare(b))],
+      profile, appDataDirectory, directory.dev, directory.ino],
       (_key, value) => typeof value === "bigint" ? value.toString() : value)).digest("hex");
     return { executablePath, appDataDirectory, environment, fingerprint };
   } catch { return undefined; }

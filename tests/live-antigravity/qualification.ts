@@ -37,10 +37,11 @@ export async function localFixture() {
     } };
   } catch (error) { await host.stop({ expectedRevision: host.snapshot().revision, force: true }); channels.close(); if (identity) await removeAntigravityQualificationSession(configuration, identity, directory); await rm(directory, { recursive: true, force: true }); throw error; }
 }
-export async function newSession(port: AntigravityPort, cwd: string, created?: (identity: AntigravityIdentity) => void) {
-  const selected = gate(); const operationId = randomUUID(); const identity = await port.create({ cwd, operationId });
+export async function newSession(port: AntigravityPort, cwd: string, created?: (identity: AntigravityIdentity) => void,
+  executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"]) {
+  const selected = gate(); const operationId = randomUUID(); const identity = await port.create({ cwd, operationId, executionEnvironment });
   created?.(identity);
-  const attachment = await port.attach(identity); expect(attachment.createdByOperationId).toBe(operationId);
+  const attachment = await port.attach({ ...identity, executionEnvironment }); expect(attachment.createdByOperationId).toBe(operationId);
   await port.acknowledgeCreation({ ...identity, operationId });
   const model = select(attachment, "model");
   expect(flatten(model.options).map(option => option.value)).toContain(selected.modelId);

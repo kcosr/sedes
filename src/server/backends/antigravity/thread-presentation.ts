@@ -69,8 +69,7 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
     })).digest("base64url");
     const modelLabel = effectiveModel?.label ?? effective?.model?.id ?? desiredModel?.label ?? desired.modelId;
     const quotaModelId = desired.modelId ?? effective?.model?.id;
-    const quotaModel = input.catalog?.models.find(model => model.provider === input.connection.id && model.id === quotaModelId);
-    const accountUsageModelKeys = antigravityAccountUsageModelKeys(quotaModelId, quotaModel?.label);
+    const accountUsageModelKeys = antigravityAccountUsageModelKeys(quotaModelId);
     return {
       revision: `antigravity_${revision}`,
       backend: { label: boundDisplayText(input.backend.label), brand: BACKEND_BRANDS.antigravity,

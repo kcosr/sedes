@@ -99,7 +99,7 @@ export class AntigravityProductionFixture {
             : { id: fixture.environmentId, kind: "ssh", label: "Antigravity SSH host", hostAlias: "sedes-production-fixture", connectionCompression: true,
               workspaceRoots: [fixture.workspace], operations: { kind: "sidecar", enabledCapabilities: [...SSH_CAPABILITIES] } }],
           backends: [{ id: fixture.backendId, kind: "antigravity", label: "Antigravity", enabled: true, modelPolicy: { type: "catalog" },
-            ...(options.quotaModels ? { environmentVariables: { execution: {}, startup: { AGY_FIXTURE_QUOTA: { kind: "literal", value: "1" } } } } : {}),
+            ...(options.quotaModels ? { environmentVariables: { execution: { TMPDIR: { kind: "literal", value: fixture.directory } }, startup: { AGY_FIXTURE_QUOTA: { kind: "literal", value: "1" } } } } : {}),
             moduleConfiguration: {
               executablePath: options.executablePath ?? fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)),
               ...((options.geminiDirectory || !options.executablePath) ? { geminiDirectory: options.geminiDirectory ?? path.join(fixture.directory, "gemini") } : {}),

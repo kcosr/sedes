@@ -185,15 +185,19 @@ can prune native history at startup.
 
 The signed-in ACP catalog supplies model IDs and labels. Direct GPT IDs are
 covered by fixture tests. The live catalog used for qualification offered Gemini,
-Claude and Orchestrator models. The composer shows the tighter five-hour or weekly limit for a direct Gemini
-model or the shared Claude/GPT family. The details list both families when
-available and omit unset reset times. Unknown models, orchestrators, expired
+Claude and Orchestrator models. The composer uses the selected model ID to show
+the tighter five-hour or weekly limit for its family. Gemini IDs, including
+`gemini-pro-orchestrator` and its variants, show Gemini quota. Claude and GPT
+IDs show their shared quota. Details list both families when available and
+omit unset reset times. Unknown model families, expired
 windows and incomplete readings have no line for the affected family.
 
 The CLI reports profile quota without an account ID or plan. Stop and relaunch
-the backend after changing the CLI login. Threads with per-thread execution
-environment overrides and backends with alternative credential settings are
-ineligible. Remote reads require an attached sidecar with
+the backend after changing the CLI login. Thread tool settings such as
+`TMPDIR` and `TZ` can differ while sharing the same CLI profile. A thread
+using a different profile or alternative credentials cannot use this reading.
+For SSH, update both the Sedes server and the remote sidecar to get quota on
+threads with tool overrides. Remote reads require an attached sidecar with
 `antigravity_account_usage@1`. Detached history and offline runtimes do not
 trigger reads. The feature works independently of usage recording and Provider
 Pulse. A failed quota read leaves the conversation available.

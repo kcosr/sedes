@@ -166,8 +166,7 @@ export class AntigravityHost implements AntigravityPort {
     const config = this.input.configuration;
     const environment = await this.#environment(executionEnvironment);
     const executable = await this.#executable();
-    const quotaContext = Object.keys(executionEnvironment ?? {}).length ? undefined :
-      (await antigravityQuotaContext(executable.canonicalPath, environment, config))?.fingerprint;
+    const quotaContext = (await antigravityQuotaContext(executable.canonicalPath, environment, config))?.fingerprint;
     if (agentTools?.surface === "cli") {
       const tools = antigravityAgentToolsSchema.parse(agentTools);
       if (!path.isAbsolute(tools.executableDirectory)) throw new AntigravityError("antigravity_agent_tool_directory_invalid");

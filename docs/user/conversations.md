@@ -219,7 +219,8 @@ that the thread uses the backend's subscription.
 Antigravity shows the lower of the five-hour and weekly percentages for the
 selected model. Gemini has its own allowance. Claude and GPT share an allowance.
 Choosing another model updates the line immediately when a recent reading is
-available. Orchestrator and unrecognized models have no quota line.
+available. The Neon, Carbon, and Argon Orchestrator selections use the Gemini
+quota line.
 
 Hover, focus, click, or tap the line for all reported windows and their reset
 times. Click to keep the card open and press Escape or click outside to close

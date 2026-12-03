@@ -43,7 +43,8 @@ function configOptions() {
   return [
     { id: "model", name: "Model", category: "model", type: "select", currentValue: currentModel,
       options: [{ value: "fixture-model", name: "Fixture Model" }, { value: "fixture-alt", name: "Fixture Alternate" },
-        ...(process.env.AGY_FIXTURE_QUOTA ? [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }] : [])] },
+        ...(process.env.AGY_FIXTURE_QUOTA ? [{ value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" }, { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }] : [])] },
     { id: "thought_level", name: "Reasoning effort", category: "thought_level", type: "select", currentValue: thinking,
       options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }, { value: "xhigh", name: "xhigh" }] },
     { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: mode,

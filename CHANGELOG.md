@@ -131,7 +131,8 @@ User-facing changes are collected here before release. See the
 ### Added
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
-  for the selected Gemini or Claude/GPT model family. See
+  for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.
+  Threads can share their profile’s quota with different tool settings such as `TMPDIR`. See
   [Antigravity account quota](docs/operator/backends/antigravity.md#account-quota).
   ([#210](https://github.com/kcosr/sedes/pull/210))
 

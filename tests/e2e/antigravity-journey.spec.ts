@@ -138,6 +138,8 @@ test("Antigravity production connection streams, stops, requests permission and 
     await expect(card.locator(".account-usage-window").first()).toContainText("Weekly · Claude and GPT");
     await expect(card.locator(".account-usage-checked time")).toHaveAttribute("datetime", captured!);
     await page.keyboard.press("Escape");
+    await selectRadixOption(page, model, "Orchestrator (Neon)");
+    await expect(quota).toHaveAccessibleName(/Weekly · Gemini, 74% remaining/);
   } else {
     await expect(quota).toHaveCount(0);
   }
