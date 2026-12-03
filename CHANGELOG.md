@@ -134,7 +134,7 @@ User-facing changes are collected here before release. See the
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.
   Threads can share their profile’s quota with different tool settings such as `TMPDIR`. See
   [Antigravity account quota](docs/operator/backends/antigravity.md#account-quota).
-  ([#210](https://github.com/kcosr/sedes/pull/210))
+  ([#210](https://github.com/kcosr/sedes/pull/210), [#211](https://github.com/kcosr/sedes/pull/211))
 
 - Grant **Rename thread** to let an agent rename its own thread during a turn or another thread within its tool scope. See [thread renaming](docs/user/conversations.md#rename-a-thread).
   ([#209](https://github.com/kcosr/sedes/pull/209))
