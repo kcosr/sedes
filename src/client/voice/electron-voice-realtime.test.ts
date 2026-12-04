@@ -45,7 +45,7 @@ function fixture() {
     if (path.endsWith("/heartbeat")) return Response.json({ ...lease, standby });
     throw new Error("Unexpected request.");
   });
-  const endRequest = vi.fn(async () => {});
+  const endRequest = vi.fn(async () => ({ endedForInactivity: false }));
   const prepareRealtimeEnd = vi.fn((_callId: string) => endRequest);
   const setAudioActive = vi.fn(async () => {});
   const voice = new ElectronRealtimeVoice({ changed: vi.fn(), setAudioActive, uuid: () => callId, media, now: Date.now });
@@ -158,11 +158,36 @@ describe("Electron Realtime audio", () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(h.input.track.enabled).toBe(false);
     expect(h.input.track.stop).toHaveBeenCalledOnce();
-    expect(h.voice.state).toMatchObject({ phase: "idle", error: "The Sedes Realtime lease ended." });
+    expect(h.voice.state).toMatchObject({ phase: "idle", error: "The Sedes Realtime lease ended.", endedForInactivity: false });
     pending.resolve(Response.json({ ...lease, standby: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(h.voice.state).toMatchObject({ phase: "idle", standby: false });
     expect(h.input.track.enabled).toBe(false);
+    h.voice.bind(undefined);
+  });
+
+  it.each(["media", "heartbeat"])("stops media immediately and classifies inactivity after %s closes first", async first => {
+    const h = fixture();
+    await h.start();
+    h.connectPeer();
+    await vi.advanceTimersByTimeAsync(0);
+    const end = deferred<{ endedForInactivity: boolean }>();
+    h.endRequest.mockReturnValueOnce(end.promise);
+
+    if (first === "media") h.events.dispatchEvent(new Event("close"));
+    else {
+      h.request.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(h.voice.state.phase).toBe("ending");
+    expect(h.input.track.enabled).toBe(false);
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    expect(h.output.pause).toHaveBeenCalledOnce();
+    end.resolve({ endedForInactivity: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.voice.state).toMatchObject({ phase: "idle", availability: "available", error: null, endedForInactivity: true });
+    h.voice.start(threadId, "Default thread");
+    expect(h.voice.state.endedForInactivity).toBe(false);
     h.voice.bind(undefined);
   });
 

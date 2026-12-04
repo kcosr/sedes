@@ -21,6 +21,7 @@ import type { ClientControlService } from "./domain/client-control-service.js";
 import type { RealtimeVoiceService } from "./domain/realtime-voice-service.js";
 import {
   realtimeVoiceCallParametersSchema,
+  realtimeVoiceEndResponseSchema,
   realtimeVoiceHeartbeatSchema,
   realtimeVoiceHeartbeatResponseSchema,
   realtimeVoiceStartRequestSchema,
@@ -917,8 +918,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     const { requestScope, client } = await realtimeClient(request, response);
     const { callId } = realtimeVoiceCallParametersSchema.parse(request.params);
     z.strictObject({}).parse(request.body);
-    realtimeVoice().end(requestScope, client.clientId, callId);
-    response.status(204).end();
+    response.json(realtimeVoiceEndResponseSchema.parse(realtimeVoice().end(requestScope, client.clientId, callId)));
   });
   const attachmentRouteParametersSchema = z.strictObject({
     threadId: z.uuid(),

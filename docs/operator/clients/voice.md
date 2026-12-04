@@ -43,12 +43,19 @@ or active call on this server across its devices.
 
 The Voice bar shows **Call active** when the call connects. GPT-Live waits for
 the first speech to begin inference. The bar shows **Call standby** when
-GPT-Live reports a pause after 60 seconds without an input or output transcript.
+GPT-Live reports a pause after the standby interval without an input or output
+transcript.
 Speak to resume in the same call. A resume event or a new transcript returns
 the label to **Call active**. If the microphone is muted, unmute it and then
 speak. The call device updates its label on the next heartbeat, and other
 devices update on their next status check. Standby keeps the mute and hangup
 controls available.
+
+In **Settings → Voice → Voice session**, use **Standby** to allow GPT-Live to
+pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults
+to 60. Turning Standby off keeps the saved interval and GPT-Live continues
+inference after the first speech until the call ends. The account setting is
+shared by Android and Electron on this server and applies to new calls.
 
 While Realtime is selected, the device pauses ordinary dictation, automatic
 listening, and speech playback. Each call starts a fresh GPT-Live session
@@ -71,7 +78,10 @@ starts when the call connects. Fresh user or GPT-Live transcription resets
 it. The timer continues through standby, noise wakes, and silent audio.
 An accepted request gets the call up to two additional minutes while the
 thread prepares its reply or GPT-Live is waiting to speak it. If the call
-ends, the thread can finish its work independently.
+ends, the thread can finish its work independently. The Voice bar shows
+**Call ended due to inactivity** after the device confirms the timeout. Android
+uses the falling hangup cue on the call route if Recognition cues are enabled
+and the app still has audio focus.
 
 Sedes accepts one outstanding request per call. It sends immediately when
 the default thread is idle. When the thread is busy, it follows that thread's

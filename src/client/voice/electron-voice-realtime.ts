@@ -1,5 +1,6 @@
 import {
   realtimeVoiceHeartbeatResponseSchema, realtimeVoiceStartResponseSchema, realtimeVoiceStatusSchema,
+  type RealtimeVoiceEndResponse,
 } from "../../shared/protocol/realtime-voice.js";
 import type { ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
 import { emptyRealtimeVoiceState, type NativeRealtimeVoiceState } from "./native-voice-plugin.js";
@@ -41,7 +42,7 @@ interface LiveCall {
   expiry?: ReturnType<typeof setTimeout>;
   renewal?: ReturnType<typeof setTimeout>;
   deadline?: number;
-  endRequest?: () => Promise<void>;
+  endRequest?: () => Promise<RealtimeVoiceEndResponse>;
   answerApplied: boolean;
   renewing: boolean;
   pageHidden: () => void;
@@ -171,7 +172,8 @@ export class ElectronRealtimeVoice {
     this.#call = call;
     globalThis.window?.addEventListener("pagehide", call.pageHidden);
     call.setup = setTimeout(() => this.#stop(call, "The Realtime audio connection did not start."), setupTimeout);
-    this.#change({ phase: "connecting", generation: this.#state.generation + 1, threadId, threadTitle, muted: false, error: null });
+    this.#change({ phase: "connecting", generation: this.#state.generation + 1, threadId, threadTitle, muted: false,
+      error: null, endedForInactivity: false });
     void this.#connect(call, threadId, deviceId).catch(error => this.#stop(call,
       error instanceof RealtimeSetupError ? error.message : "Could not start the Realtime call."));
   }
@@ -310,6 +312,7 @@ export class ElectronRealtimeVoice {
 
   #stop(call: LiveCall, error?: string): void {
     if (this.#call !== call || call.abort.signal.aborted) return;
+    const automaticEnd = this.#state.phase === "active" && error !== undefined;
     // Release media synchronously. Cleanup at Sedes is bounded and best-effort.
     call.abort.abort();
     clearTimeout(call.setup); clearTimeout(call.expiry); clearTimeout(call.renewal);
@@ -321,11 +324,13 @@ export class ElectronRealtimeVoice {
     void this.options.setAudioActive(false).catch(() => undefined);
     this.#change({ phase: "ending", error: error ?? null, standby: false, muted: false });
     void (async () => {
-      try { await call.endRequest?.(); }
+      let endedForInactivity = false;
+      try { endedForInactivity = (await call.endRequest?.())?.endedForInactivity === true && automaticEnd; }
       catch { /* The Sedes lease expires without renewals. */ }
       if (this.#call !== call) return;
       this.#call = undefined;
-      this.#change({ availability: "unknown", phase: "idle", threadId: null, threadTitle: null });
+      this.#change({ availability: "unknown", phase: "idle", threadId: null, threadTitle: null,
+        endedForInactivity, ...(endedForInactivity ? { error: null } : {}) });
       this.#pollStatus();
     })();
   }

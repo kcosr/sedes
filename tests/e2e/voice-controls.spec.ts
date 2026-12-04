@@ -934,6 +934,18 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await expect(start).toBeEnabled();
   await expect(composer).toHaveText("A typed draft during the call.");
 
+  await start.click();
+  await expect(cardStatus).toHaveText("Connecting call…");
+  const secondCall = await page.evaluate(() => window.__voiceFixture.state.realtime);
+  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active" } });
+  await expect(cardStatus).toHaveText("Call active");
+  await publishVoiceState(page, { realtime: { ...base.realtime, generation: secondCall.generation,
+    availability: "available", endedForInactivity: true } });
+  await expect(cardStatus).toHaveText("Call ended due to inactivity");
+  await expect(start).toBeEnabled();
+  await expect(composer).toHaveText("A typed draft during the call.");
+  await capture(page, testInfo, "voice-realtime-inactivity-narrow.png");
+
   const voiceSettings = await openSettingsPage(page, "voice");
   const speechScope = voiceSettings.getByRole("combobox", { name: "Speech sent to thread", exact: true });
   await expect(speechScope).toBeEnabled();
@@ -953,10 +965,23 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   expect(applicationPreferencesSchema.parse(await (await inactivitySaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeInactivityMinutes: 12,
   });
+  const standby = voiceSettings.getByRole("switch", { name: "Standby", exact: true });
+  const standbySeconds = voiceSettings.getByRole("spinbutton", { name: "Standby after (seconds)", exact: true });
+  await expect(standby).toBeChecked();
+  await expect(standbySeconds).toHaveValue("60");
+  await standbySeconds.fill("20");
+  await voiceSettings.getByRole("button", { name: "Save Standby after (seconds)", exact: true }).click();
+  await expect(standby).toBeEnabled();
+  await standby.click();
+  await expect(standby).not.toBeChecked();
+  await expect(standby).toBeEnabled();
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
   await expect(inactivity).toHaveValue("12");
+  await expect(standby).not.toBeChecked();
+  await expect(standbySeconds).toHaveValue("20");
+  await expect(standbySeconds).toBeDisabled();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-speech-setting-narrow.png");
 });

@@ -89,7 +89,7 @@ function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia
         async connect() { this.registration = REGISTRATION; callbacks.registered(REGISTRATION); },
         async request(path: string, init: RequestInit = {}) { requests.push({ path, init }); return requestImpl(path, init); },
         prepareRealtimeEnd(callId: string) {
-          return async () => { await this.request(`/api/realtime-voice/calls/${callId}/end`, { method: "POST" }); };
+          return async () => (await this.request(`/api/realtime-voice/calls/${callId}/end`, { method: "POST" })).json();
         },
         earlyReplyInterest: vi.fn(),
         notifications(enabled: boolean) { this.voiceStreamId = enabled ? crypto.randomUUID() : null; if (!enabled) callbacks.notificationsChanged(false); },

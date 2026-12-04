@@ -1,5 +1,5 @@
 import type { ApplicationPreferences, RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
-import type { RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
+import type { RealtimeVoiceEndResponse, RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
 import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
@@ -10,6 +10,7 @@ const SETUP_MILLISECONDS = 25_000;
 const CLIENT_LEASE_MILLISECONDS = 15_000;
 const SERVER_LEASE_GRACE_MILLISECONDS = 1_000;
 const INACTIVITY_REPLY_GRACE_MILLISECONDS = 120_000;
+const INACTIVITY_END_RETENTION_MILLISECONDS = 60_000;
 
 type TranscriptType = "session.input_transcript.delta" | "session.output_transcript.delta";
 
@@ -30,6 +31,7 @@ type Call = {
   readonly id: string;
   readonly threadId: string;
   readonly delegationSpeech: RealtimeDelegationSpeech;
+  readonly standbySeconds: number | null;
   readonly inactivityMilliseconds: number;
   readonly transcriptEnds: Partial<Record<TranscriptType, number>>;
   readonly lifetime: AbortController;
@@ -67,12 +69,18 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 /** Authority, signaling and delegation stay at the signed-in principal's Sedes server. */
 export class RealtimeVoiceService {
   readonly #calls = new Map<string, Call>();
+  readonly #inactivityEnds = new Map<string, {
+    readonly callId: string;
+    readonly clientId: string;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }>();
   #closed = false;
 
   constructor(private readonly input: {
     readonly provider?: RealtimeVoiceProvider;
     readonly thread: RealtimeVoiceThread;
-    readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences, "realtimeDelegationSpeech" | "realtimeInactivityMinutes">;
+    readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences,
+      "realtimeDelegationSpeech" | "realtimeInactivityMinutes" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -102,10 +110,16 @@ export class RealtimeVoiceService {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
       delegationSpeech: preferences.realtimeDelegationSpeech,
+      standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
       phase: "connecting", standby: false, deadline: performance.now() + SETUP_MILLISECONDS,
       lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
+    const priorEnd = this.#inactivityEnds.get(key);
+    if (priorEnd?.callId === call.id) {
+      clearTimeout(priorEnd.timer);
+      this.#inactivityEnds.delete(key);
+    }
     this.#calls.set(key, call);
     this.#arm(call);
     const preparation = Promise.resolve().then(() => this.#prepare(call, request.offerSdp, provider));
@@ -147,15 +161,21 @@ export class RealtimeVoiceService {
     return { leaseMilliseconds, standby: false };
   }
 
-  end(scope: RequestScope, clientId: string, callId: string): void {
-    const call = this.#calls.get(scopeKey(scope));
-    if (!call || call.id !== callId) return;
-    if (call.clientId !== clientId) throw ended();
-    void this.#beginEnd(call);
+  end(scope: RequestScope, clientId: string, callId: string): RealtimeVoiceEndResponse {
+    const key = scopeKey(scope);
+    const call = this.#calls.get(key);
+    if (call?.id === callId) {
+      if (call.clientId !== clientId) throw ended();
+      void this.#beginEnd(call);
+    }
+    const inactivityEnd = this.#inactivityEnds.get(key);
+    return { endedForInactivity: inactivityEnd?.callId === callId && inactivityEnd.clientId === clientId };
   }
 
   async close(): Promise<void> {
     this.#closed = true;
+    for (const { timer } of this.#inactivityEnds.values()) clearTimeout(timer);
+    this.#inactivityEnds.clear();
     await Promise.all([...this.#calls.values()].map(call => this.#beginEnd(call)));
   }
 
@@ -166,7 +186,7 @@ export class RealtimeVoiceService {
     if (this.#expire(call)) throw ended();
     signal.throwIfAborted();
     const upstream = await provider.start({
-      offerSdp, signal,
+      offerSdp, standbySeconds: call.standbySeconds, signal,
       onEvent: event => {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
@@ -245,9 +265,20 @@ export class RealtimeVoiceService {
         call.inactivityDeadline = inactivityDeadline + INACTIVITY_REPLY_GRACE_MILLISECONDS;
         return false;
       }
+      this.#rememberInactivityEnd(call);
     }
     void this.#beginEnd(call);
     return true;
+  }
+
+  #rememberInactivityEnd(call: Call): void {
+    // Either device's media can close before it observes the failed heartbeat.
+    // Keep the reason available to the owning client's idempotent End request.
+    const { key, id, clientId } = call;
+    clearTimeout(this.#inactivityEnds.get(key)?.timer);
+    const timer = setTimeout(() => this.#inactivityEnds.delete(key), INACTIVITY_END_RETENTION_MILLISECONDS);
+    timer.unref();
+    this.#inactivityEnds.set(key, { callId: id, clientId, timer });
   }
 
   #beginEnd(call: Call): Promise<void> {

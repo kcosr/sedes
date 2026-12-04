@@ -19,7 +19,7 @@ export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech" | "
   realtime?: Partial<NativeVoiceState["realtime"]>;
 } = {}): NativeVoiceState {
   return {
-    version: 22, stateRevision: 1, connectionGeneration: 1, ...VOICE_CONNECTION, originClientId: VOICE_ORIGIN_ID, clientConnectionToken: "a".repeat(43), settingsRevision: 0,
+    version: 23, stateRevision: 1, connectionGeneration: 1, ...VOICE_CONNECTION, originClientId: VOICE_ORIGIN_ID, clientConnectionToken: "a".repeat(43), settingsRevision: 0,
     settings: voiceSettings(), phase: "off", ready: false, readiness: "off", foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, active: null,
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: voiceActions(), recordingRecovery: null, recovery: [], errors: [], ...patch,

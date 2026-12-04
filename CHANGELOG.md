@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **201**, native voice bridge **22** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **202**, native voice bridge **23** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
 
 - Remote Sedes tools require the server and sidecars to use the
@@ -133,16 +133,18 @@ User-facing changes are collected here before release. See the
 - Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken
   requests use Send, Steer, or Queue in the device's default thread, and replies
   use the Live API's 500-token budget. Calls show **Call active** on connection
-  and after waking, and **Call standby** when GPT-Live pauses after 60 seconds
-  of inactivity. Android defaults to the loudspeaker when no wired, USB, or
+  and after waking, and **Call standby** when GPT-Live pauses. Standby can be
+  turned off or set to 5–60 seconds, with 60 seconds as the default. Android
+  defaults to the loudspeaker when no wired, USB, or
   call-capable Bluetooth device is available. It plays rising and falling call
   cues and supports ending a connected call with the headset Play/Pause button.
   The shared **Speech sent to thread** preference can include all new speech
   since the last delegation, including words spoken before a pause. Realtime
   calls disconnect after a configurable period without transcription, five
-  minutes by default. Configure the
+  minutes by default. The Voice bar identifies an inactivity disconnect, and
+  Android plays the hangup cue when cues are enabled. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212))
+  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214))
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.

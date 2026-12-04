@@ -4,7 +4,7 @@ import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
-import { realtimeInactivityMinutes, type RealtimeDelegationSpeech } from "../../src/shared/protocol/application-preferences.js";
+import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech } from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
 const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", threadId: "default-thread", offerSdp: "offer" };
@@ -17,6 +17,7 @@ const delegate = (id: string, offset: number) => ({
 });
 const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance") => ({
   realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech,
+  realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
@@ -219,6 +220,50 @@ describe("Realtime voice call authority", () => {
 });
 
 describe("Realtime voice inactivity", () => {
+  it("uses the standby settings from call reservation and leaves the separate disconnect timeout on when standby is off", async () => {
+    const target = deferred<void>();
+    let saved = { ...preferences(1), realtimeStandbySeconds: 20 };
+    const f = fixture({ readPreferences: () => saved, validate: () => target.promise });
+    const starting = f.service.start(scope, request);
+    saved = { ...saved, realtimeStandbyEnabled: false };
+    target.resolve();
+    await starting;
+    expect(f.start.mock.calls[0]![0].standbySeconds).toBe(20);
+    expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ endedForInactivity: false });
+    await settle();
+
+    const next = { ...request, callId: "next" };
+    await f.service.start(scope, next);
+    expect(f.start.mock.calls[1]![0].standbySeconds).toBeNull();
+    await f.elapseConnected(60_000, next);
+    expect(f.service.end(scope, next.clientId, next.callId)).toEqual({ endedForInactivity: true });
+    await f.service.close();
+  });
+
+  it("reports confirmed inactivity to the owning client during and after provider teardown", async () => {
+    const providerClose = deferred<boolean>();
+    const f = fixture({ readPreferences: () => preferences(1), close: () => providerClose.promise });
+    const end = (clientId = request.clientId, callId = request.callId) => f.service.end(scope, clientId, callId);
+    await f.service.start(scope, request);
+    await f.elapseConnected(60_000);
+    expect(f.service.status(scope, request.clientId).call?.phase).toBe("ending");
+    expect(() => f.service.heartbeat(scope, request.clientId, request.callId, true)).toThrowError(DomainError);
+    expect(() => end("tablet")).toThrowError(DomainError);
+    expect(end()).toEqual({ endedForInactivity: true });
+    providerClose.resolve(true);
+    await settle();
+    expect(f.service.status(scope, request.clientId).call).toBeNull();
+    expect(end()).toEqual({ endedForInactivity: true });
+    expect(end("tablet")).toEqual({ endedForInactivity: false });
+    expect(f.service.end({ ...scope, principalId: "other" }, request.clientId, request.callId))
+      .toEqual({ endedForInactivity: false });
+    await f.service.start(scope, { ...request, callId: "next" });
+    expect(end()).toEqual({ endedForInactivity: true });
+    expect(f.service.status(scope, request.clientId).call?.phase).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(end()).toEqual({ endedForInactivity: false });
+  });
+
   it.each([false, true])("ends a silent call five minutes after connecting (standby %s)", async standby => {
     const f = fixture();
     await f.service.start(scope, request);

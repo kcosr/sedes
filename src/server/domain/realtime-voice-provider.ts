@@ -11,6 +11,7 @@ export interface RealtimeVoiceProviderConnection {
 export interface RealtimeVoiceProvider {
   start(input: {
     offerSdp: string;
+    standbySeconds: number | null;
     signal: AbortSignal;
     onEvent: (event: Record<string, unknown>) => void;
     onDisconnect: () => void;
@@ -204,7 +205,7 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
@@ -218,7 +219,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
             instructions: LIVE_INSTRUCTIONS,
             audio: { output: { voice: "marin" } },
             wake_policy: { type: "speech" },
-            idle_timeout_s: 60,
+            ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
             delegation: { type: "client", acknowledgement_delay_ms: 800 },
             client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } },
             store: false,

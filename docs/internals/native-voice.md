@@ -5,12 +5,15 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
-Native voice bridge v22 includes provider standby in the generation-fenced
-Realtime call snapshot introduced in v21. A connected call enters standby
+The generation-fenced Realtime call snapshot includes provider standby.
+A connected call enters standby
 status on a provider pause event. A resume event or a nonempty input or output
 transcript clears it. The server reads these events on its sideband and returns
 the latest standby state with each heartbeat.
 The connected phase continues to authorize microphone, mute and hangup.
+Client protocol 202 adds the account's Standby switch and delay to application
+preferences. The server snapshots both at call reservation and omits
+`idle_timeout_s` when Standby is off. Speech remains the initial wake policy.
 Mode selection persists as a device preference. The initiating client reads its
 default thread from the authenticated connection's preferences at **Start
 call**. A server-side lease binds the call to the principal, initiating client,
@@ -43,7 +46,13 @@ admitted delegation awaiting its reply at expiry earns one two-minute grace
 period for that interval. After the server sends the reply to GPT-Live, the
 next fresh user or assistant transcript clears its eligibility. Inactivity
 closes the provider session through the usual call teardown and releases the
-reservation after cleanup.
+reservation after cleanup. For one minute the owning client can confirm
+inactivity in the idempotent End response, even after the reservation is gone.
+Native voice bridge v23 exposes the confirmed result to the Voice bar. Android
+stops local media before resolving the cue decision. If the hangup cue can
+play, it keeps the call route and audio focus for up to two seconds while
+awaiting the End response. Otherwise it releases both as soon as media stops.
+The result updates the Voice bar even when the cue is silent.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.

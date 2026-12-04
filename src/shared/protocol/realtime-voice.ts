@@ -26,3 +26,5 @@ export const realtimeVoiceStartResponseSchema = realtimeVoiceLeaseSchema.extend(
 export const realtimeVoiceHeartbeatSchema = z.strictObject({ mediaConnected: z.boolean() });
 export const realtimeVoiceHeartbeatResponseSchema = realtimeVoiceLeaseSchema.extend({ standby: z.boolean() });
 export type RealtimeVoiceHeartbeatResponse = z.infer<typeof realtimeVoiceHeartbeatResponseSchema>;
+export const realtimeVoiceEndResponseSchema = z.strictObject({ endedForInactivity: z.boolean() });
+export type RealtimeVoiceEndResponse = z.infer<typeof realtimeVoiceEndResponseSchema>;

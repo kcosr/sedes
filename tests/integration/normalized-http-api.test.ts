@@ -1824,7 +1824,7 @@ describe("normalized HTTP application contract", () => {
       status: vi.fn(() => ({ available: true, call: null })),
       start: vi.fn(async () => ({ answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 })),
       heartbeat: vi.fn(() => ({ leaseMilliseconds: 15_000, standby: true })),
-      end: vi.fn(),
+      end: vi.fn(() => ({ endedForInactivity: true })),
     };
     const current = await fixture({ realtimeVoice });
     try {
@@ -1853,7 +1853,7 @@ describe("normalized HTTP application contract", () => {
       const call = `/api/realtime-voice/calls/${input.callId}`;
       await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000, standby: true });
       expect(realtimeVoice.heartbeat).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, true);
-      await post(`${call}/end`).send({}).expect(204);
+      await post(`${call}/end`).send({}).expect(200, { endedForInactivity: true });
       expect(realtimeVoice.end).toHaveBeenCalledWith(current.owner, device.clientId, input.callId);
     } finally { current.close(); }
   });
@@ -3755,12 +3755,14 @@ describe("normalized HTTP application contract", () => {
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
     const selected = {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
       realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
     try {
       await current
@@ -3785,6 +3787,12 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeInactivityMinutes: 0, expectedRevision: 0 })
         .expect(400);
+      for (const realtimeStandbySeconds of [0, 4, 5.5, 61]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeStandbySeconds, expectedRevision: 0 })
+          .expect(400);
+      }
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, expectedRevision: 0, principalId: "other" })

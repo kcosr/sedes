@@ -213,7 +213,7 @@ final class NativeRealtimeMedia {
         }
     }
 
-    void close(boolean hangup, Runnable finished) {
+    void close(BooleanSupplier hangup, Runnable finished) {
         synchronized (sound) {
             if (stopped) return;
             stopped = true;

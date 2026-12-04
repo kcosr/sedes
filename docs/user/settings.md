@@ -641,7 +641,7 @@ terminal**.
 On Android and Electron, **Settings → Voice** is available even when voice is Off.
 It configures [voice](../operator/clients/voice.md) for the selected server
 connection. Most voice preferences are saved on the device. Realtime speech
-selection, inactivity timeout, and thread playback overrides belong to your
+selection, standby, inactivity timeout, and thread playback overrides belong to your
 account on the Sedes server. The caret on the voice card opens a **Voice**
 sheet with Audio mode, behavior toggles, and the shared Default thread picker
 below them; its **All voice settings** row opens this page.
@@ -665,7 +665,9 @@ app does not wait for voice.
   since last delegation** to include words before pauses and other new speech
   in the handoff. This choice applies to new calls across your Android and
   Electron devices connected to this server.
-  **Disconnect after inactivity** ends a call after the configured time without
+  **Standby** keeps the call connected and lets it wake on speech. Set
+  **Standby after** to 5–60 seconds, or turn Standby off. The default is
+  60 seconds. **Disconnect after inactivity** ends a call after the configured time without
   new transcription from you or GPT-Live. The default is five minutes, and the
   per-account setting applies to new calls on both clients.
   Realtime pauses regular dictation, automatic listening, and speech playback
