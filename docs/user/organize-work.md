@@ -242,6 +242,21 @@ filter, and return to Ctrl+Shift+Up/Down sidebar navigation.
 Use [Find in thread](conversations.md#find-text-in-a-thread) for text inside one
 conversation; sidebar search and transcript search serve different purposes.
 
+### Search all threads
+
+Type in the sidebar's **Search threads** field to filter its list. Select
+**Search all threads** below the field or press Enter to search with the same
+text in the workbench.
+Search matches thread titles, location and backend labels, and saved turn
+summaries. It covers active, snoozed, parked, and archived threads across your
+projects, including forks outside the loaded sidebar. Use **Current scope** to
+apply the sidebar's Scope, or narrow by project or state in the results.
+
+Results are ordered by thread activity, newest first. Open a title to read
+the thread, or choose a highlighted summary excerpt to go to its turn.
+Archived threads open read-only. Back restores your query and filters and
+refreshes the results. Use **Show more** to continue the search.
+
 ## Switch between recent threads
 
 Press **Command+Shift+P** on macOS or **Ctrl+Shift+P** to return to the previous

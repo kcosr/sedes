@@ -130,6 +130,12 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Press Enter in the sidebar filter or choose **Search all threads** to find
+  thread details and saved turn summaries across your projects, including
+  archived threads. Summary matches open at their turns. A separate agent tool
+  searches summaries within its granted scope. See
+  [Search all threads](docs/user/organize-work.md#search-all-threads).
+
 - Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken
   requests use Send, Steer, or Queue in the device's default thread, and replies
   use the Live API's 500-token budget. Calls show **Call active** on connection

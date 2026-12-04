@@ -120,6 +120,7 @@ export type TranscriptProps = {
   readonly seekRequest?: React.RefObject<TranscriptSeekRequest | null>;
   readonly focusTurnId?: string;
   readonly focusResponse?: boolean;
+  readonly focusSummary?: boolean;
   readonly onReturnToLive?: () => void;
   readonly onHistoryPresentationChange?: (
     presentation: TranscriptHistoryPresentation,
@@ -168,6 +169,7 @@ export const Transcript = memo(function Transcript({
   seekRequest,
   focusTurnId,
   focusResponse = false,
+  focusSummary = false,
   onReturnToLive,
   onHistoryPresentationChange,
   findContentRef,
@@ -582,7 +584,7 @@ export const Transcript = memo(function Transcript({
   const summaryUnavailable = Boolean(state.terminalLoadError || state.loadFailure || seekFailed ||
     (connection === "disconnected" && !navigator.onLine));
   const waitingForSummaryStream = Boolean(snapshot && chatViewVisible && !summaryReady && !summaryUnavailable &&
-    (presentationPending || preferSummary));
+    (presentationPending || preferSummary || focusSummary));
   const [stalledSummaryStore, setStalledSummaryStore] = useState<ThreadClientStore>();
   useEffect(() => {
     if (!waitingForSummaryStream) {
@@ -1675,7 +1677,7 @@ export const Transcript = memo(function Transcript({
     setFocusDiagnostic(undefined);
     setFocusRetryable(false);
     updateFocusStatus(focusTurnId ? "loading" : "idle");
-  }, [activityDetail, focusTurnId, focusResponse, store]);
+  }, [activityDetail, focusTurnId, focusResponse, focusSummary, store]);
 
   // Register before the lookup starts so a live update racing the response is retained.
   useEffect(() => {
@@ -1695,7 +1697,7 @@ export const Transcript = memo(function Transcript({
     const targetTurn = viewTurnsById?.[focusTurnId];
     if (targetTurn && focusPageCurrent) {
       updateFocusStatus("found");
-      const handlingKey = `${activityDetail}:${focusTurnId}:${focusResponse}:${focusRetryNonce}`;
+      const handlingKey = `${activityDetail}:${focusTurnId}:${focusResponse}:${focusSummary}:${focusRetryNonce}`;
       if (handledFocusTarget.current === handlingKey) return;
       const frame = requestAnimationFrame(() => {
         const element = viewport.current;
@@ -1721,7 +1723,7 @@ export const Transcript = memo(function Transcript({
       updateFocusStatus("loading");
       return;
     }
-    const attemptKey = `${activityDetail}:${focusTurnId}:${focusResponse}:${focusRetryNonce}:${continuityEpoch}`;
+    const attemptKey = `${activityDetail}:${focusTurnId}:${focusResponse}:${focusSummary}:${focusRetryNonce}:${continuityEpoch}`;
     if (focusAttemptTarget.current?.key === attemptKey) return;
     const attempt = { key: attemptKey };
     focusAttemptTarget.current = attempt;
@@ -1761,6 +1763,7 @@ export const Transcript = memo(function Transcript({
     focusRetryNonce,
     focusTurnId,
     focusResponse,
+    focusSummary,
     snapshot,
     store,
     viewTurnsById,
@@ -2231,6 +2234,7 @@ export const Transcript = memo(function Transcript({
               const turn = viewTurnsById?.[turnId];
               if (!turn) return null;
               const summary = summaries.getDescriptor(turn.id);
+              const focusedSummary = focusSummary && turn.id === focusTurnId;
               return (
                 <TranscriptTurn
                   key={turn.id}
@@ -2252,11 +2256,11 @@ export const Transcript = memo(function Transcript({
                   summaryLive={Boolean(summary && summaries.isLive(turn.id, summary.revision))}
                   summaryReady={summaryReady}
                   summaryUnavailable={summaryUnavailable || stalledSummaryStore === store}
-                  summaryVisible={visibleTurns.has(turn.id)}
+                  summaryVisible={focusedSummary || visibleTurns.has(turn.id)}
                   canAnchorReplyFooter={canAnchorReplyFooter}
                   chatOpen={Boolean(chatViewVisible && presentationSettings)}
-                  preferSummary={preferSummary}
-                  presentationPending={presentationPending}
+                  preferSummary={focusedSummary || preferSummary}
+                  presentationPending={!focusedSummary && presentationPending}
                   notifyRecipientId={presentationSettings?.recipientThreadId !== store.threadId ? presentationSettings?.recipientThreadId ?? undefined : undefined}
                   notifyRecipientTitle={presentationSettings?.recipient?.title.text}
                   bookmarkPreview={bookmarkPreviews.get(turn.id)}

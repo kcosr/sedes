@@ -16,8 +16,10 @@ export type Route =
       threadId: string;
       focusTurnId?: string;
       focusResponse?: boolean;
+      focusSummary?: boolean;
     }
   | { name: "archived" }
+  | { name: "thread-search" }
   | { name: "usage" }
   | { name: "automations"; threadId?: string }
   | { name: "automation-create"; threadId: string }
@@ -75,6 +77,7 @@ export function parseRoute(pathname: string, hash = ""): Route {
     if (resource) return { name: "settings", page: resourcePage, ...resource };
   }
   if (pathname === "/archived") return { name: "archived" };
+  if (pathname === threadSearchPath()) return { name: "thread-search" };
   if (pathname === "/usage") return { name: "usage" };
   if (pathname === "/automations") return { name: "automations" };
   const automationPageMatch = /^\/automations\/([^/]+)(\/edit)?$/.exec(pathname);
@@ -332,6 +335,15 @@ export function threadPath(threadId: string): string {
   return `/threads/${encodeURIComponent(threadId)}`;
 }
 
+export function threadSearchPath(): string {
+  return "/search";
+}
+
+/** Identity of the current same-document entry for transient view state. */
+export function routeHistoryIndex(): number {
+  return currentIndex;
+}
+
 export function settingsPath(page?: SettingsPage, resource: SettingsResourceRoute = {}): string {
   if (!page) return "/settings";
   const base = `/settings/${settingsPageSlugs[page]}`;
@@ -358,14 +370,15 @@ export function automationEditPath(automationId: string): string {
   return `${automationPath(automationId)}/edit`;
 }
 
-export function threadTurnPath(threadId: string, turnId: string, target: "turn" | "response" = "turn"): string {
-  return `${threadPath(threadId)}#turn=${encodeURIComponent(turnId)}${target === "response" ? "&response" : ""}`;
+export function threadTurnPath(threadId: string, turnId: string, target: "turn" | "response" | "summary" = "turn"): string {
+  return `${threadPath(threadId)}#turn=${encodeURIComponent(turnId)}${target === "turn" ? "" : `&${target}`}`;
 }
 
 /** Serialize a route back to the path navigate()/history expect. */
 export function routePath(route: Route): string {
   if (route.name === "home") return "/";
   if (route.name === "archived") return "/archived";
+  if (route.name === "thread-search") return threadSearchPath();
   if (route.name === "usage") return usagePath();
   if (route.name === "automations") return automationsPath(route.threadId);
   if (route.name === "automation-create") return automationCreatePath(route.threadId);
@@ -373,7 +386,7 @@ export function routePath(route: Route): string {
     return route.edit ? automationEditPath(route.automationId) : automationPath(route.automationId);
   }
   if (route.name === "settings") return settingsPath(route.page, route);
-  if (route.focusTurnId) return threadTurnPath(route.threadId, route.focusTurnId, route.focusResponse ? "response" : "turn");
+  if (route.focusTurnId) return threadTurnPath(route.threadId, route.focusTurnId, route.focusSummary ? "summary" : route.focusResponse ? "response" : "turn");
   return threadPath(route.threadId);
 }
 
@@ -400,13 +413,17 @@ export function openExternal(url: string): void {
   window.open(parsed.href, "_blank", "noopener,noreferrer");
 }
 
-function parseTurnHash(hash: string): { focusTurnId: string; focusResponse?: boolean } | undefined {
-  const match = /^#turn=([^&]+)(&response)?$/.exec(hash);
+function parseTurnHash(hash: string): { focusTurnId: string; focusResponse?: boolean; focusSummary?: boolean } | undefined {
+  const match = /^#turn=([^&]+)(?:&(response|summary))?$/.exec(hash);
   if (!match?.[1]) return undefined;
   try {
     const turnId = decodeURIComponent(match[1]);
     return turnId.length >= 1 && turnId.length <= 160
-      ? { focusTurnId: turnId, ...(match[2] ? { focusResponse: true } : {}) }
+      ? {
+          focusTurnId: turnId,
+          ...(match[2] ? { focusResponse: true } : {}),
+          ...(match[2] === "summary" ? { focusSummary: true } : {}),
+        }
       : undefined;
   } catch {
     return undefined;

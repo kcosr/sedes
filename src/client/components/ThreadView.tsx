@@ -62,6 +62,7 @@ export const ThreadView = memo(function ThreadView({
   visible,
   focusTurnId,
   focusResponse,
+  focusSummary,
   registry,
   applicationStore,
   panelControls,
@@ -73,6 +74,7 @@ export const ThreadView = memo(function ThreadView({
   visible: boolean;
   focusTurnId?: string;
   focusResponse?: boolean;
+  focusSummary?: boolean;
   registry: ThreadStoreRegistry;
   applicationStore: ApplicationClientStore;
   panelControls?: PanelChromeControls;
@@ -729,6 +731,7 @@ export const ThreadView = memo(function ThreadView({
                   seekRequest={seekRequest}
                   focusTurnId={focusTurnId}
                   focusResponse={focusResponse}
+                  focusSummary={focusSummary}
                   onHistoryPresentationChange={updateHistoryPresentation}
                   onReturnToLive={returnToLive}
                 />

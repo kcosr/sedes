@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AgentManagementService } from "../../src/server/agent-tools/application/agent-management-service.js";
+import { AgentManagementService, type AgentThreadSummarySearchInput } from "../../src/server/agent-tools/application/agent-management-service.js";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { AutomationRepository } from "../../src/server/db/repositories/automation-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
@@ -16,7 +16,7 @@ import {
   AgentToolEnvironmentAuthorityResolver,
   createTrustedEnvironmentAuthorityGrant,
 } from "../../src/server/agent-tools/environment/environment-authority.js";
-import { CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES } from "../../src/server/agent-tools/registry/canonical-agent-tool-manifest.js";
+import { CANONICAL_AGENT_TOOL_MANIFEST, CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES } from "../../src/server/agent-tools/registry/canonical-agent-tool-manifest.js";
 
 const scope = { tenantId: "tenant-1", principalId: "principal-1" };
 
@@ -261,6 +261,81 @@ function discoveryFixture() {
 }
 
 describe("AgentManagementService discovery", () => {
+  it("searches only saved summaries and intersects project and environment grants before paging", () => {
+    const f = discoveryFixture();
+    try {
+      const remoteProfileId = randomUUID();
+      f.database.prepare(`INSERT INTO agent_connection_profiles(
+        tenant_id, owner_principal_id, id, template_id, backend_instance_id,
+        backend_kind, execution_environment_id, kind, label, enabled,
+        configuration_revision, created_at, updated_at, configuration_fingerprint
+      ) SELECT tenant_id, owner_principal_id, ?, ?, backend_instance_id, backend_kind,
+        ?, kind, label, enabled, configuration_revision, created_at, updated_at, configuration_fingerprint
+      FROM agent_connection_profiles WHERE tenant_id = ? AND owner_principal_id = ? AND execution_environment_id = ?`)
+        .run(remoteProfileId, randomUUID(), f.remoteEnvironmentId, f.scope.tenantId, f.scope.principalId, f.environment.id);
+      const remote = new ConversationBindingRepository(f.database).createUnboundThread(f.scope, {
+        workspaceId: f.remoteWorkspace.id,
+        connectionProfileId: remoteProfileId,
+        title: "Remote title",
+        now: 6_000,
+      });
+      f.database.prepare(`UPDATE thread_principal_state SET inventory_state = 'archived', state_changed_at = 7000
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?`)
+        .run(f.scope.tenantId, f.scope.principalId, f.older.id);
+      const save = f.database.prepare(`INSERT INTO turn_summaries(
+        tenant_id, principal_id, thread_id, turn_id, source_digest, origin, revision, summary_text
+      ) VALUES (?, ?, ?, ?, ?, 'manual', 1, ?)`);
+      for (const [id, turnId] of [[f.older.id, "turn-a"], [f.older.id, "turn-b"], [f.newer.id, "turn-c"], [remote.id, "turn-d"]]) {
+        save.run(f.scope.tenantId, f.scope.principalId, id, turnId, "f".repeat(64), "Published Café% result.");
+      }
+
+      const resolver = new AgentToolEnvironmentAuthorityResolver(new DatabaseAgentToolSourceAuthority(f.database, new Uint8Array(32).fill(9)));
+      const tool = CANONICAL_AGENT_TOOL_MANIFEST["thread.search_summaries"];
+      const { defaults } = f.environmentAuthority;
+      const locked = { allowOtherProjects: false, allowOtherEnvironments: false };
+      const search = (input: AgentThreadSummarySearchInput, resourceScope = locked, revision = 1) => {
+        const resolved = resolver.resolve({ tool, input, scope: f.scope, defaults, resourceScope });
+        const grant = createTrustedEnvironmentAuthorityGrant({
+          ...resolved,
+          tool,
+          callerKind: "thread_agent",
+          defaults,
+          resourceScope,
+          policyIdentity: { ownerKind: "thread", ownerId: defaults.threadId, revision },
+          admittedEnvironmentIds: resourceScope.allowOtherEnvironments
+            ? [f.environment.id, f.remoteEnvironmentId] : [f.environment.id],
+        });
+        return f.management.searchThreadSummaries(f.scope, input, grant, new AbortController().signal);
+      };
+      const base = { query: "CAFÉ%", pageSize: 1 };
+      const first = search(base);
+      expect(first.items).toEqual([expect.objectContaining({
+        threadId: f.older.id,
+        turnId: "turn-a",
+        revision: 1,
+        lifecycle: "archived",
+        excerpt: { before: "Published ", match: "Café%", after: " result." },
+      })]);
+      expect(first.nextCursor).toBeDefined();
+      const second = search({ ...base, cursor: first.nextCursor });
+      expect(second.items.map(item => item.turnId)).toEqual(["turn-b"]);
+      expect(second.nextCursor).toBeUndefined();
+      expect(() => search({ ...base, cursor: first.nextCursor }, locked, 2)).toThrow(expect.objectContaining({ code: "cursor_invalid" }));
+      expect(() => search({ ...base, pageSize: 2, cursor: first.nextCursor })).toThrow(expect.objectContaining({ code: "cursor_invalid" }));
+      expect(search({ ...base, scope: { kind: "workspace", workspaceId: f.workspaceB.id } }).items).toEqual([]);
+      expect(search({ query: "USER DOCS" }).items).toEqual([]);
+      expect(() => search({ query: "\t " })).toThrow(expect.objectContaining({ code: "bad_request" }));
+
+      const all = { query: "café%", scope: { kind: "all_allowed_environments" as const } };
+      expect(search(all, { ...locked, allowOtherEnvironments: true }).items.map(item => item.threadId))
+        .toEqual([remote.id, f.older.id, f.older.id]);
+      expect(search(all, { ...locked, allowOtherProjects: true }).items.map(item => item.threadId))
+        .toEqual([f.newer.id, f.older.id, f.older.id]);
+    } finally {
+      f.database.close();
+    }
+  });
+
   it.each([[false,false],[true,false],[false,true],[true,true]] as const)("filters workspace rows before paging for environment=%s and project=%s", (allowOtherEnvironments,allowOtherProjects)=>{
     const f=discoveryFixture();
     try {

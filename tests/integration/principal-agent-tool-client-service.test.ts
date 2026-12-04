@@ -497,8 +497,9 @@ describe("principal agent-tool client persistence and admission", () => {
       expect(new Set(optionIds)).toEqual(
         value.repository.eligibility.eligibleToolIds,
       );
-      expect(optionIds).toHaveLength(42);
+      expect(optionIds).toHaveLength(43);
       expect(optionIds).toEqual(expect.arrayContaining([
+        "thread.search_summaries",
         "thread.rename", "thread.set_state", "thread.set_pinned", "thread.set_group", "thread_group.list", "thread_group.create",
       ]));
       expect(optionIds).not.toContain("agent.context");

@@ -3,6 +3,7 @@ import {
   type ThreadPlaybackOverride, type ThreadPlaybackOverrides,
 } from "../../shared/protocol/thread-playback.js";
 import { readTurnSummaryBodiesRequestSchema, readTurnSummaryBodiesResultSchema, type ReadTurnSummaryBodiesRequest } from "../../shared/protocol/turn-summaries.js";
+import { threadSearchPageSchema, threadSearchRequestSchema, type ThreadSearchInput } from "../../shared/protocol/thread-search.js";
 import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../../shared/protocol/thread-notifications.js";
 import { threadDeliveryPreferenceSchema, threadReplyViewPreferenceSchema } from "../../shared/protocol/conversation.js";
 import {
@@ -1897,6 +1898,13 @@ export class ApiClient {
     const summary = await this.#request(`/api/threads/${encodeURIComponent(threadId)}/summary`, { signal }, normalizedApplicationThreadSummarySchema);
     if (summary.id !== threadId) throw new Error("The returned summary did not match the requested thread.");
     return summary;
+  }
+
+  searchThreads(input: ThreadSearchInput, signal: AbortSignal) {
+    const body = threadSearchRequestSchema.parse(input);
+    return this.#mutation("/api/threads/search", threadSearchPageSchema, {
+      method: "POST", cache: "no-store", body: JSON.stringify(body), signal,
+    });
   }
 
   listMentionCandidates(threadId: string, input: ListMentionCandidatesQuery, signal?: AbortSignal) {

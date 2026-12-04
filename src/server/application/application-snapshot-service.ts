@@ -1,5 +1,7 @@
 import type { ListMentionCandidatesQuery, MentionCandidatePage } from "../../shared/protocol/api.js";
+import type { ThreadSearchPage, ThreadSearchRequest } from "../../shared/protocol/thread-search.js";
 import { listMentionCandidateIds } from "./mention-candidates.js";
+import { searchThreads } from "./thread-search.js";
 import {
   normalizedApplicationSnapshotSchema,
   normalizedApplicationThreadSummarySchema,
@@ -195,6 +197,10 @@ export class ApplicationSnapshotService {
     const page = listMentionCandidateIds(this.inventory.database, scope, sourceId, query);
     const threads = await this.readThreadSummaries(scope, page.ids);
     return { threads, nextCursor: page.nextCursor };
+  }
+
+  searchThreads(scope: RequestScope, request: ThreadSearchRequest): ThreadSearchPage {
+    return searchThreads(this.inventory.database, scope, request);
   }
 
   private async readThreadSummaries(scope: RequestScope, ids: readonly string[]): Promise<NormalizedApplicationThreadSummary[]> {

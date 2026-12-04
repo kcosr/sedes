@@ -2685,6 +2685,11 @@ do not attach a dormant provider or make discovery wait for provider startup.
 All compiled backends use this shared, principal-scoped inventory and
 publication boundary; their private discovery protocols remain unchanged.
 
+Thread search uses the same Sedes inventory and published summary overlay for
+Pi SDK, native Pi, Codex, Claude, Grok, OpenCode, and Antigravity. Candidates are
+scoped before paging, and results identify exact application turns. Opening a
+summary match uses the backend's existing normalized history seek.
+
 Backends must honor the discovery abort signal. Provider operations that cannot
 actually be cancelled remain owned and awaited during shutdown.
 

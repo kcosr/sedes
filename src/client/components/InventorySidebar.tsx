@@ -466,6 +466,7 @@ export function InventorySidebar({
   threadRegistry,
   selectedThreadId,
   onSelectThread,
+  onSearchAllThreads,
   onNavigate,
   onOpenSettings,
   showFooterConnectionStatus = false,
@@ -477,6 +478,7 @@ export function InventorySidebar({
   threadRegistry?: ThreadStoreRegistry;
   selectedThreadId?: string;
   onSelectThread?: SelectThread;
+  onSearchAllThreads?: (query: string) => void;
   onNavigate: (options?: { readonly keepDrawerOpen?: boolean }) => void;
   /** Opens Settings (a page of it, when given); focus returns to `trigger` afterwards. */
   onOpenSettings: (trigger: HTMLButtonElement, page?: SettingsPage) => void;
@@ -490,6 +492,7 @@ export function InventorySidebar({
   const defaultThread = useDefaultThread();
   const threadDrag = useThreadDrag();
   const touch = useTouchDensity();
+  const threadSearchQuery = state.search.trim();
   const defaultThreadId = defaultThread?.threadId;
   const defaultSummary = state.snapshot?.threads.find(thread => thread.id === defaultThreadId) ?? defaultThread?.thread;
   const usableDefault = defaultSummary && canUseDefaultThread(defaultSummary) ? defaultSummary : undefined;
@@ -1782,16 +1785,23 @@ export function InventorySidebar({
                 className="border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
                 placeholder="Search threads"
                 data-sidebar-search=""
+                enterKeyHint={onSearchAllThreads ? "search" : undefined}
                 value={state.search}
                 onChange={(event) => store.setSearch(event.target.value)}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter" && onSearchAllThreads) {
+                    const query = event.currentTarget.value.trim();
+                    if (!query) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onSearchAllThreads(query);
+                    return;
+                  }
                   // Escape returns the keyboard to sidebar navigation without clearing the filter.
                   // It is consumed so global Escape handlers, such as Find in thread's,
                   // don't also act on the now-unfocused page.
-                  if (
-                    event.key === "Escape" &&
-                    !event.nativeEvent.isComposing
-                  ) {
+                  if (event.key === "Escape") {
                     event.preventDefault();
                     event.stopPropagation();
                     event.currentTarget.blur();
@@ -1833,6 +1843,13 @@ export function InventorySidebar({
               onOptionsOpenChange={setViewOptionsOpen}
             />
           </div>
+          {threadSearchQuery && onSearchAllThreads && (
+            <Button variant="outline" className="sidebar-search-all" onClick={() => onSearchAllThreads(threadSearchQuery)}>
+              <Search size={14} strokeWidth={1.8} aria-hidden="true" />
+              Search all threads
+              {!touch && <kbd aria-hidden="true">Enter</kbd>}
+            </Button>
+          )}
         </header>
 
         <nav

@@ -1,3 +1,4 @@
+import { turnSummarySearchTextMigration } from "./migrations/193-turn-summary-search-text.js";
 import { realtimeStandbyMigration } from "./migrations/192-realtime-standby.js";
 import { realtimeInactivityMinutesMigration } from "./migrations/191-realtime-inactivity-minutes.js";
 import { realtimeDelegationSpeechMigration } from "./migrations/190-realtime-delegation-speech.js";
@@ -102,6 +103,7 @@ import { codexRuntimeReceiptsMigration } from "./migrations/094-codex-runtime-re
 import { codexConfigurationStoreIdentityMigration } from "./migrations/096-codex-configuration-store-identity.js";
 import type { ResolvedBackendConfigurationFile } from "../config/backend-configuration.js";
 import { deriveConnectionProfileId } from "./connection-profile-id.js";
+import { registerSearchLowercase } from "./search-text.js";
 import { initialMigration } from "./migrations/001-initial.js";
 import { seedSingleUserMigration } from "./migrations/002-seed-single-user.js";
 import { automationFoundationMigration } from "./migrations/003-automation-foundation.js";
@@ -398,6 +400,7 @@ export const backendNormalizedMigrations = [
   realtimeDelegationSpeechMigration,
   realtimeInactivityMinutesMigration,
   realtimeStandbyMigration,
+  turnSummarySearchTextMigration,
 ] as const;
 
 export type DatabaseMigration = {
@@ -556,6 +559,7 @@ export function applyDatabaseMigrations(
     ) => void;
   } = {},
 ): void {
+  registerSearchLowercase(database);
   database.function(
     "harness_task_create_receipt_fingerprint",
     { deterministic: true },

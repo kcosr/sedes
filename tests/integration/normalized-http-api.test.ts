@@ -99,6 +99,8 @@ import { AutomationRepository } from "../../src/server/db/repositories/automatio
 import { executionPolicyRoots, writeExecutionPolicy } from "../../src/server/configuration-admin/configuration-execution-policy.js";
 import { convertLegacyConfiguration } from "../../src/server/config/legacy-configuration-import.js";
 import { openOverlayDatabase } from "../../src/server/db/database.js";
+import { searchThreads } from "../../src/server/application/thread-search.js";
+import type { ThreadSearchRequest } from "../../src/shared/protocol/thread-search.js";
 import {
   applyBackendNormalizationMigration,
   applyDatabaseMigrations,
@@ -950,6 +952,9 @@ async function fixture(
     tasks: taskRepository as ApplicationTaskReader,
     async readThreadSummary(scope: RequestScope, threadId: string) {
       return summary(repository, scope, threadId);
+    },
+    searchThreads(scope: RequestScope, input: ThreadSearchRequest) {
+      return searchThreads(database, scope, input);
     },
     async capture(scope: RequestScope): Promise<NormalizedApplicationSnapshot> {
       const environment = repository.getLocalEnvironment(scope);
@@ -1913,6 +1918,68 @@ describe("normalized HTTP application contract", () => {
         ).expect(404);
       expect(current.runtimeEstablishmentCaptures).not.toHaveBeenCalled();
     } finally { current.close(); }
+  });
+
+  it("searches saved summaries under the authenticated scope without attaching history", async () => {
+    const authRoot = await mkdtemp(path.join(os.tmpdir(), "sedes-thread-search-auth-"));
+    roots.push(authRoot);
+    const authRepository = new AuthenticationRepository(authRoot);
+    const authentication = new AuthenticationAdmission(authRepository, authRoot);
+    const device = authRepository.exchangePairing({
+      token: authRepository.createPairing({ kind: "management" }).token,
+      clientName: "Thread search fixture",
+      kind: "device",
+    })!;
+    const current = await fixture({ authentication });
+    try {
+      const authenticated = (test: request.Test) => current.withHost(test)
+        .auth(device.credential, { type: "bearer" });
+      const session = await authenticated(request(current.app).get("/api/application/session")).expect(200);
+      const mutate = (test: request.Test) => authenticated(test).set("X-CSRF-Token", session.body.csrfToken);
+      const workspace = await mutate(request(current.app).post("/api/workspaces/open"))
+        .send({
+          environmentId: current.environmentId,
+          path: current.workspacePath,
+          project: { kind: "new", name: "Search project" },
+        }).expect(201);
+      const created = await mutate(request(current.app).post("/api/threads"))
+        .send({
+          workspaceId: workspace.body.id,
+          configuration: { kind: "custom", targetId: current.profile.id },
+          executionWorkspace: { kind: "direct" },
+          title: "First conversation",
+        }).expect(201);
+      const threadId = created.body.threadId;
+      const { tenantId, principalId } = current.owner;
+      current.database.prepare(`INSERT INTO turn_summaries
+        (tenant_id, principal_id, thread_id, turn_id, source_digest, revision, summary_text, origin)
+        VALUES (?, ?, ?, ?, ?, 1, ?, 'manual')`)
+        .run(tenantId, principalId, threadId, "turn-old", "0".repeat(64), "Reviewed Multiplexing for the event stream.");
+      current.database.prepare(`UPDATE thread_principal_state SET inventory_state='archived', state_changed_at=?
+        WHERE tenant_id=? AND principal_id=? AND thread_id=?`)
+        .run(Date.now(), tenantId, principalId, threadId);
+
+      const endpoint = "/api/threads/search";
+      const input = { query: " multiplexing ", lifecycle: "archived" };
+      const search = () => mutate(request(current.app).post(endpoint));
+      const result = await search().send(input).expect(200).expect("Cache-Control", "no-store");
+      expect(result.body.items).toHaveLength(1);
+      expect(result.body.items[0]).toMatchObject({
+        thread: { id: threadId, title: "First conversation", lifecycle: "archived" },
+        summary: { turnId: "turn-old", revision: 1, excerpt: { match: "Multiplexing" } },
+      });
+      await search().set("X-Test-Foreign-Principal", "yes").send(input).expect(200, { items: [] });
+      await search().send({ ...input, principalId }).expect(400);
+      await current.withHost(request(current.app).post(endpoint)).send(input).expect(401);
+      await authenticated(request(current.app).post(endpoint)).send(input).expect(403);
+      expect(current.runtimeEstablishmentCaptures).not.toHaveBeenCalled();
+      expect(current.historyCalls).toHaveLength(0);
+      expect(current.historySeekCalls).toHaveLength(0);
+    } finally {
+      current.close();
+      authentication.close();
+      authRepository.close();
+    }
   });
 
   it("disables all experimental usage reports by default before parsing or reading accounting", async () => {

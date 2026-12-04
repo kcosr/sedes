@@ -37,6 +37,17 @@ provider or reads its transcript. Responses use `Cache-Control: no-store`.
 Clients use this read to resolve a saved default thread that is absent from
 their currently loaded inventory.
 
+`POST /api/threads/search` reads durable thread inventory and current published
+turn summaries under the request's tenant/principal scope. It matches text
+case-insensitively and applies inventory filters before paging. Archived threads
+and threads outside a loaded lineage page are eligible. Search results carry
+safe thread metadata and bounded excerpts keyed by application turn ID and
+summary revision. Threads sort by most recent activity, with thread IDs and
+then turn IDs breaking ties. Responses use `Cache-Control: no-store`. The
+direct SQLite read can serve cold and disconnected threads. Publication and
+invalidation maintain lowercase search text transactionally. Excerpts preserve
+the summary's original capitalization.
+
 Application snapshots and thread deltas do not carry global Active, Snoozed,
 Parked or Archived totals. Shelves and archive views retain their own scoped
 counts, and thread summaries retain their descendant, group and automation

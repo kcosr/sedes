@@ -10,10 +10,14 @@ import type {
 } from "../stores/ApplicationClientStore";
 import type { ThreadStoreRegistry } from "../stores/ThreadStoreRegistry";
 import {
+  historyStepsBackTo,
   installNavigationBlocker,
   navigate,
+  navigateOut,
+  routeHistoryIndex,
   routePath,
   settingsPath,
+  threadSearchPath,
   useRoute,
   type Route,
 } from "../app/router";
@@ -76,6 +80,7 @@ import { VoiceControls, VOICE_TARGET_PICKER_ID } from "../voice/VoiceControls.js
 import { useNativeVoice } from "../voice/VoiceProvider.js";
 import { shownAutomationUp } from "./automation/automation-navigation.js";
 import { useAutomationThreadId } from "./automation/automation-route-thread.js";
+import { ThreadSearchSession } from "../thread-search/thread-search-session.js";
 
 const voiceDrawerSurfaces = `.voice-dock, #${VOICE_TARGET_PICKER_ID}`;
 
@@ -139,6 +144,33 @@ function ApplicationShellContent({
   const voice = useNativeVoice();
   const voiceLocations = useThreadPickerLocations(voice ? state.snapshot : undefined);
   const route = useRoute();
+  const [threadSearchHistory, setThreadSearchHistory] = useState(() => ({
+    store: applicationStore,
+    entries: new Map<number, ThreadSearchSession>(),
+  }));
+  const currentPosition = routeHistoryIndex();
+  const searchPosition = route.name === "thread-search" ? currentPosition : undefined;
+  const threadSearchBack = route.name === "thread" && historyStepsBackTo(threadSearchPath()) === -1;
+  const retainedSearchPosition = searchPosition ?? (threadSearchBack ? currentPosition - 1 : undefined);
+  const emptySearch = useMemo(() => new ThreadSearchSession(), [applicationStore, searchPosition]);
+  const searchEntries = threadSearchHistory.store === applicationStore ? threadSearchHistory.entries : undefined;
+  const threadSearch = searchPosition === undefined ? undefined : searchEntries?.get(searchPosition) ?? emptySearch;
+  useLayoutEffect(() => {
+    if (!searchEntries) {
+      setThreadSearchHistory({ store: applicationStore, entries: new Map() });
+      return;
+    }
+    // Keep controls for Back/Forward. Only the active search, or the one
+    // behind an open hit, retains its loaded summary excerpts.
+    for (const [position, session] of searchEntries) {
+      if (position !== retainedSearchPosition) session.discardResults();
+    }
+    if (searchPosition === undefined) return;
+    setThreadSearchHistory(previous => previous.entries.has(searchPosition) ? previous : {
+      store: applicationStore,
+      entries: new Map(previous.entries).set(searchPosition, emptySearch),
+    });
+  }, [applicationStore, searchEntries, searchPosition, retainedSearchPosition, emptySearch]);
   // An automation's route names only the automation; its page says the thread.
   const automationThreadId = useAutomationThreadId(
     route.name === "automation" ? route.automationId : undefined,
@@ -210,7 +242,14 @@ function ApplicationShellContent({
     [applicationStore, state.snapshot, toolClientEndpoint],
   );
   const settingsPages = useSettingsPages({ ...settingsSources, toolClients });
-  const settingsReturn = () => navigate(routePath(workspaceReturnRoute.current));
+  const settingsReturn = () => {
+    const destination = workspaceReturnRoute.current;
+    if (destination.name === "thread-search") {
+      navigateOut(settingsPath(), prior => prior.name === "thread-search", threadSearchPath());
+      return;
+    }
+    navigate(routePath(destination));
+  };
   const settingsReturnLabel =
     workspaceReturnRoute.current.name === "thread" ? "Back to chat" : "Back to workspace";
   const mobileNavigationTrigger = useRef<HTMLButtonElement>(null);
@@ -311,7 +350,7 @@ function ApplicationShellContent({
     if (!isAndroidClient()) return undefined;
     return installAndroidBackButton({
       onOpenDrawer: () => setDrawerOpen(true),
-      isOnDrawerRoute: () => route.name === "thread" || route.name === "home",
+      isOnDrawerRoute: () => (route.name === "thread" && !threadSearchBack) || route.name === "home",
       isDrawerOpen: () => drawerOpenRef.current,
       isSidebarSearchActive: () =>
         applicationStore.getSnapshot().search.length > 0,
@@ -322,7 +361,7 @@ function ApplicationShellContent({
       drawerReturnsToThread: () => route.name === "thread",
       pageUp: shownAutomationUp,
     });
-  }, [applicationStore, route.name]);
+  }, [applicationStore, route.name, threadSearchBack]);
 
   const [workspaceNavConfirm, setWorkspaceNavConfirm] = useState<{
     readonly workspaceId: string;
@@ -387,6 +426,22 @@ function ApplicationShellContent({
       onSelectThread={(threadId) => {
         openThreadChatPanel(panelLayoutStore, threadId);
       }}
+      onSearchAllThreads={(query) => {
+        navigate(threadSearchPath(), {
+          replace: route.name === "thread-search",
+          onCommit: () => {
+            const position = routeHistoryIndex();
+            setThreadSearchHistory(previous => ({
+              store: applicationStore,
+              entries: new Map(previous.store === applicationStore
+                ? [...previous.entries].filter(([index]) => index < position)
+                : []).set(position, new ThreadSearchSession(query)),
+            }));
+            if (drawerOpenRef.current) drawerDismissedFromPersistentBar.current = true;
+            setDrawerOpen(false);
+          },
+        });
+      }}
       onNavigate={(options) => {
         if (!options?.keepDrawerOpen) setDrawerOpen(false);
       }}
@@ -428,6 +483,7 @@ function ApplicationShellContent({
         threadRegistry={threadRegistry}
         panelLayoutStore={routedPanelRegionStore}
         panelTenants={panelTenants}
+        threadSearch={threadSearch}
       />
     </TasksPanel>
   );

@@ -6,8 +6,8 @@ import { SubmissionCompletionRepository } from "../../src/server/db/repositories
 import { savedAgentDatabase } from "./saved-agent-fixture.js";
 
 /** Disposable current-schema database; never opens a provider or persistent state. */
-export function applicationSummaryFixture(threadCount = 4) {
-  const { database, scope } = savedAgentDatabase();
+export function applicationSummaryFixture(threadCount = 4, schemaVersion?: number) {
+  const { database, scope } = savedAgentDatabase(schemaVersion);
   const inventory = new InventoryRepository(database);
   const environment = inventory.getLocalEnvironment(scope);
   const workspace = inventory.upsertWorkspace(scope, {

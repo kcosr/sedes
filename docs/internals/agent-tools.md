@@ -390,7 +390,7 @@ The canonical catalog groups operations under:
 - **Context** — bounded source-thread/application context;
 - **Files** — source-thread linked-worktree discovery and thread worktree
   preference selection;
-- **Threads** — inventory, status, messages, creation, rename, send, fork, pinning,
+- **Threads** — inventory, status, messages, summary search, creation, rename, send, fork, pinning,
   Group discovery, creation and membership, park/unpark, snooze/wake,
   archive/restore, and thread/template tool settings;
 - **Execution** — environment/backend configuration, runtime lifecycle,
@@ -419,6 +419,18 @@ or `null` for an ungrouped thread. On `thread.list`, omit `groupId` to search
 across Groups, pass `null` to find only ungrouped threads, or pass a Group
 UUID to find its members. All three queries observe the caller's thread scope
 and other filters. Continue a page with the same filter.
+
+`thread.search_summaries@1` is a separate **Threads** read grant in every
+admitted tool presentation. It matches a case-insensitive literal substring in
+current saved turn summaries. Results contain the thread and turn IDs, the
+summary revision, and a bounded excerpt split into `before`, `match`, and
+`after`. The search reads the application overlay without attaching a thread
+or opening provider history. It defaults to the caller's configured environment
+and includes all admitted lifecycle states, including archived threads.
+Workspace scope, Group membership, and lifecycle can narrow the search. Continue
+with the same query, filters, and page size. Sedes reapplies project and
+environment authority before each page and rejects a cursor from a different
+authority context.
 
 Along with `agent.context@5`, the thread reads distinguish native `pi_native`
 from embedded `pi` in the backend field. Thread reads and `automation.list@2`,
