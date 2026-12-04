@@ -6,8 +6,10 @@ application session, with its own audio and speech transport and no durable
 recording recovery.
 
 Native voice bridge v22 includes provider standby in the generation-fenced
-Realtime call snapshot introduced in v21. The server tracks pause and resume
-on its sideband and returns the latest standby state with each heartbeat.
+Realtime call snapshot introduced in v21. A connected call enters standby
+status on a provider pause event. A resume event or a nonempty input or output
+transcript clears it. The server reads these events on its sideband and returns
+the latest standby state with each heartbeat.
 The connected phase continues to authorize microphone, mute and hangup.
 Mode selection persists as a device preference. The initiating client reads its
 default thread from the authenticated connection's preferences at **Start

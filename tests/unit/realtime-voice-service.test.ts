@@ -68,7 +68,7 @@ describe("Realtime voice call authority", () => {
     expect(() => f.service.heartbeat(otherScope, "phone", request.callId, true)).toThrowError(DomainError);
     expect(() => f.service.heartbeat(scope, "tablet", request.callId, true)).toThrowError(DomainError);
     expect(() => f.service.end(scope, "tablet", request.callId)).toThrowError(DomainError);
-    expect(f.service.heartbeat(scope, "phone", request.callId, true)).toEqual({ leaseMilliseconds: 15_000, standby: true });
+    expect(f.service.heartbeat(scope, "phone", request.callId, true)).toEqual({ leaseMilliseconds: 15_000, standby: false });
     expect(f.service.status(scope, "phone").call).toMatchObject({ phase: "active", ownedByClient: true });
     f.service.end(scope, "phone", "stale-call-id");
     expect(f.close).not.toHaveBeenCalled();
@@ -107,7 +107,7 @@ describe("Realtime voice call authority", () => {
     const http = new AbortController();
     await f.service.start(scope, request, http.signal);
     http.abort();
-    expect(f.service.heartbeat(scope, "phone", request.callId, true)).toEqual({ leaseMilliseconds: 15_000, standby: true });
+    expect(f.service.heartbeat(scope, "phone", request.callId, true)).toEqual({ leaseMilliseconds: 15_000, standby: false });
     expect(f.service.status(scope, "phone").call?.phase).toBe("active");
     await f.service.close();
   });
@@ -130,9 +130,7 @@ describe("Realtime voice call authority", () => {
     await f.service.start(scope, request);
     expect(f.service.heartbeat(scope, request.clientId, request.callId, false).standby).toBe(false);
     const heartbeat = () => f.service.heartbeat(scope, request.clientId, request.callId, true);
-    expect(heartbeat()).toEqual({ leaseMilliseconds: 15_000, standby: true });
-    f.event({ type: "session.resumed" });
-    expect(heartbeat().standby).toBe(false);
+    expect(heartbeat()).toEqual({ leaseMilliseconds: 15_000, standby: false });
     expect(f.service.status(scope, "tablet").call).toMatchObject({ phase: "active", standby: false, ownedByClient: false });
     f.event({ type: "session.paused" });
     expect(heartbeat().standby).toBe(true);
@@ -145,9 +143,27 @@ describe("Realtime voice call authority", () => {
     await f.service.close();
   });
 
+  it.each(["session.input_transcript.delta", "session.output_transcript.delta"])(
+    "clears standby on speech from %s without a resume event", async type => {
+      const f = fixture();
+      await f.service.start(scope, request);
+      const heartbeat = () => f.service.heartbeat(scope, request.clientId, request.callId, true);
+      heartbeat();
+      f.event({ type: "session.paused" });
+      f.event({ ...transcript("empty", " ", 1_000, 1_100), type });
+      expect(heartbeat().standby).toBe(true);
+
+      f.event({ ...transcript("speech", "Hello.", 1_200, 1_500), type });
+      expect(heartbeat().standby).toBe(false);
+      expect(f.service.status(scope, "tablet").call).toMatchObject({ phase: "active", standby: false });
+      await f.service.close();
+    },
+  );
+
   it("retains a pre-connect resume and ignores sideband events from a closed call", async () => {
     const f = fixture();
     await f.service.start(scope, request);
+    f.event({ type: "session.paused" });
     f.event({ type: "session.resumed" });
     expect(f.service.status(scope, request.clientId).call).toMatchObject({ phase: "connecting", standby: false });
     expect(f.service.heartbeat(scope, request.clientId, request.callId, true)).toEqual({ leaseMilliseconds: 15_000, standby: false });
@@ -161,6 +177,7 @@ describe("Realtime voice call authority", () => {
 
     const replacement = { ...request, callId: "replacement" };
     await f.service.start(scope, replacement);
+    f.start.mock.calls[1]![0].onEvent({ type: "session.paused" });
     f.event({ type: "session.resumed" });
     expect(f.service.heartbeat(scope, replacement.clientId, replacement.callId, true).standby).toBe(true);
     await f.service.close();

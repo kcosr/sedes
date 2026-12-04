@@ -41,12 +41,14 @@ The Android call notification also offers mute and end controls when
 notifications are allowed. The same signed-in identity can have one connecting
 or active call on this server across its devices.
 
-The Voice bar shows **Call standby** while GPT-Live waits for the first speech
-and after 60 seconds without an input or output transcript. Speak to wake it
-and return to **Call active** in the same call. If the microphone is muted,
-unmute it and then speak. The call device updates its label on the next
-heartbeat, and other devices update on their next status check. Standby keeps
-the mute and hangup controls available.
+The Voice bar shows **Call active** when the call connects. GPT-Live waits for
+the first speech to begin inference. The bar shows **Call standby** when
+GPT-Live reports a pause after 60 seconds without an input or output transcript.
+Speak to resume in the same call. A resume event or a new transcript returns
+the label to **Call active**. If the microphone is muted, unmute it and then
+speak. The call device updates its label on the next heartbeat, and other
+devices update on their next status check. Standby keeps the mute and hangup
+controls available.
 
 While Realtime is selected, the device pauses ordinary dictation, automatic
 listening, and speech playback. Each call starts a fresh GPT-Live session

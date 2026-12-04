@@ -90,8 +90,7 @@ export class RealtimeVoiceService {
     const call: Call = {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
-      // The speech wake policy waits for the first utterance before starting inference.
-      phase: "connecting", standby: true, deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
+      phase: "connecting", standby: false, deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
     this.#calls.set(key, call);
     this.#arm(call, performance.now() + SETUP_MILLISECONDS);
@@ -155,7 +154,16 @@ export class RealtimeVoiceService {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
           call.standby = event.type === "session.paused";
-        } else if (call.phase === "active") call.conversation?.receive(event);
+          return;
+        }
+        if (call.phase !== "active") return;
+        // A transcript also confirms activity if a resume event was missed.
+        if (call.standby &&
+          (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") &&
+          typeof event.delta === "string" && event.delta.trim()) {
+          call.standby = false;
+        }
+        call.conversation?.receive(event);
       },
       onDisconnect: () => { void this.#beginEnd(call); },
     });
