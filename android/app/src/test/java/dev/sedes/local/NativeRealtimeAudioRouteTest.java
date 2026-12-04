@@ -101,6 +101,47 @@ public final class NativeRealtimeAudioRouteTest {
         assertEquals(List.of(SCO, SPEAKER, SCO), requests);
     }
 
+    @Test public void startCueCanUseTheAlreadyActiveSpeakerImmediately() {
+        assertEquals(0, startCueDeadline(List.of(SPEAKER), SPEAKER, 100));
+    }
+
+    @Test public void startCueWaitsUpToHalfASecondForTheLocalRoute() {
+        List<Device> available = List.of(SPEAKER);
+        assertEquals(600, startCueDeadline(available, EARPIECE, 100));
+        assertEquals(600, startCueDeadline(available, EARPIECE, 599));
+        assertEquals(0, startCueDeadline(available, EARPIECE, 600));
+    }
+
+    @Test public void startCueWaitsForBluetoothToBecomeActive() {
+        List<Device> available = List.of(SPEAKER, BLE);
+        assertEquals(5_100, startCueDeadline(available, EARPIECE, 100));
+        assertEquals(5_100, startCueDeadline(available, EARPIECE, 599));
+        assertEquals(0, startCueDeadline(available, BLE, 600));
+    }
+
+    @Test public void startCueWaitsForTheSpeakerAfterBluetoothTimesOut() {
+        List<Device> available = List.of(SPEAKER, SCO);
+        long deadline = startCueDeadline(available, EARPIECE, 100);
+        assertEquals(5_100, deadline);
+        assertEquals(5_600, startCueDeadline(available, EARPIECE, deadline));
+        assertEquals(0, startCueDeadline(available, SPEAKER, 5_200));
+        assertEquals(List.of(SCO, SPEAKER), requests);
+    }
+
+    @Test public void bluetoothInterruptingLocalSelectionGivesTheFallbackSpeakerAFreshWait() {
+        assertEquals(600, startCueDeadline(List.of(SPEAKER), EARPIECE, 100));
+        List<Device> available = List.of(SPEAKER, SCO);
+        long bluetoothDeadline = startCueDeadline(available, EARPIECE, 150);
+        assertEquals(5_150, bluetoothDeadline);
+        assertEquals(5_650, startCueDeadline(available, EARPIECE, bluetoothDeadline));
+        assertEquals(0, startCueDeadline(available, SPEAKER, 5_200));
+        assertEquals(List.of(SPEAKER, SCO, SPEAKER), requests);
+    }
+
+    private long startCueDeadline(List<Device> available, Device active, long now) {
+        return route.startCueDeadline(refresh(available, active, now), () -> active, now);
+    }
+
     @Test public void bluetoothDropKeepsTheCurrentWiredRouteEvenWhenBluetoothStaysConnected() {
         List<Device> available = List.of(SPEAKER, BLE);
         assertTrue(refresh(available, EARPIECE, 100) > 100);
@@ -117,9 +158,11 @@ public final class NativeRealtimeAudioRouteTest {
         long deadline = legacy.refresh(SCO.id(), false, true, false, false, 100);
         assertTrue(deadline > 100);
         assertEquals(deadline, legacy.refresh(SCO.id(), false, true, false, false, 200));
+        assertTrue(legacy.connectingSco());
         assertEquals(1, audio.starts);
 
         assertEquals(0, legacy.refresh(SCO.id(), false, true, false, true, 300));
+        assertFalse(legacy.connectingSco());
         assertTrue(audio.speakerphone);
         assertEquals(1, audio.stops);
         assertEquals(0, legacy.refresh(SCO.id(), false, true, false, false, 400));
@@ -141,6 +184,7 @@ public final class NativeRealtimeAudioRouteTest {
         legacy.close();
         long recheck = legacy.refresh(SCO.id(), true, true, true, false, 100);
         assertTrue(recheck > 100);
+        assertFalse(legacy.connectingSco());
         assertEquals(0, legacy.refresh(SCO.id(), true, true, false, false, recheck));
         assertFalse(audio.speakerphone);
         legacy.close();

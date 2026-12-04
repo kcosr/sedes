@@ -43,7 +43,7 @@ const toggles = [
   ["recognizeStopCommand", "Recognize stop command", "Say “stop” or “stop listening” to cancel."],
   ["announceRecordingThread", "Announce recording thread", "Read the destination before a new headset or notification recording. Skip in-app starts, playback interruptions to reply, and automatic follow-up recording."],
   ["recognitionCues", "Recognition cues", "Play tones for recording and recognition results."],
-  ["headsetControls", "Headset controls", "Use headset buttons to record, skip speech, or stop recording."],
+  ["headsetControls", "Headset controls", "Use headset buttons to control recording and speech or end an active Realtime call."],
 ] as const;
 const numbers = [
   ["speechTextLimit", "Speech chunk limit", 2, 4096, "Characters per request; longer speech is split into chunks."],
@@ -168,7 +168,8 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
     <SettingsSection title="Targets and behavior" card>
       {!realtime ? defaultThreadField : null}
       {toggles.filter(([key]) => !desktop || (key !== "headsetControls" && key !== "announceRecordingThread")).map(([key, label, description]) => <SwitchField key={key} label={label}
-        description={key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread." : description}
+        description={key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread."
+          : key === "recognitionCues" && !desktop ? "Play tones for recording, recognition results, and Realtime calls." : description}
         checked={settings[key]} disabled={state.pending}
         onCheckedChange={value => update({ [key]: value })} />)}
     </SettingsSection>
@@ -195,7 +196,8 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
         : "Maximum time after Keep listening is first enabled. Pauses and toggling it do not restart this limit."}
         value={String(settings.longDictationTimeoutMs / 60_000)} min={1} max={1440} disabled={state.pending || recordingWork}
         onSave={value => store.update({ longDictationTimeoutMs: Number(value) * 60_000 })} />
-      {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label} description={description} value={String(settings[key])} min={min} max={max}
+      {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label}
+        description={key === "cueGain" && !desktop ? "Volume of recognition and Realtime call cues." : description} value={String(settings[key])} min={min} max={max}
         disabled={state.pending || (recordingWork && key.startsWith("recognition"))} onSave={value => store.update({ [key]: Number(value) })} />)}
     </SettingsSection>
     {!desktop && native.recovery.length ? <SettingsSection title="Pending input recovery" card>

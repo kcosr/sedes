@@ -31,9 +31,19 @@ from the visible app, then continues it through the foreground voice service
 when the app moves to the background. Android prefers a wired, USB, or
 call-capable Bluetooth audio device and uses the loudspeaker when none can
 carry the call. It rechecks the route on device changes or Bluetooth link loss.
+With **Headset controls** enabled, an Android headset-hook or Play/Pause press
+ends an active Realtime call.
+Android uses the **Recognition cues** and **Cue gain** settings at the start of
+each call. The start tone plays on the call route before the microphone opens.
+On a normal hangup, the success tone plays after call audio stops and before
+Android releases the route and audio focus.
 The Android call notification also offers mute and end controls when
 notifications are allowed. The same signed-in identity can have one connecting
 or active call on this server across its devices.
+
+GPT-Live enters standby after 60 seconds without an input or output transcript.
+Speak to wake it in the same call. If the microphone is muted, unmute it first.
+The call stays connected during standby.
 
 While Realtime is selected, the device pauses ordinary dictation, automatic
 listening, and speech playback. Each call starts a fresh GPT-Live session
@@ -44,9 +54,10 @@ retains its usual history and tools.
 Sedes accepts one outstanding request per call. It sends immediately when
 the default thread is idle. When the thread is busy, it follows that thread's
 saved Steer or Queue preference and the backend's available delivery modes.
-GPT-Live acknowledges a queued request or a steering request and speaks the
-reply when the turn that processed it finishes. Sedes sends the original reply
-text to GPT-Live up to the 500-token limit. The full reply, progress, and
+GPT-Live acknowledges a queued or steering request. When the turn that processed
+it finishes, Sedes sends the original reply text to GPT-Live for speech, up to
+the 500-token limit. A reply that arrives during standby
+may wait for speech to wake the session. The full reply, progress, and
 approval controls are available in the thread. Admitted work and its reply stay
 in the thread when the call ends.
 

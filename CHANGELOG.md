@@ -132,8 +132,10 @@ User-facing changes are collected here before release. See the
 
 - Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken
   requests use Send, Steer, or Queue in the device's default thread, and replies
-  use the Live API's 500-token budget. Android defaults to the loudspeaker when
-  no wired, USB, or call-capable Bluetooth device is available. Configure the
+  use the Live API's 500-token budget. Calls enter standby after 60 seconds
+  of inactivity and wake on speech. Android defaults to the loudspeaker when
+  no wired, USB, or call-capable Bluetooth device is available, plays call cues,
+  and supports ending an active call with the headset Play/Pause button. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   to enable it.
 

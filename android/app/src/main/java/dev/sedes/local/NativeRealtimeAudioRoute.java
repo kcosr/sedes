@@ -18,11 +18,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
 /** Owns the Android routing requests made by one Realtime call, on its media worker. */
 final class NativeRealtimeAudioRoute implements AutoCloseable {
     private static final long ROUTE_TIMEOUT_MS = 5000;
+    private static final long LOCAL_ROUTE_TIMEOUT_MS = 500;
     private final Context context;
     private final AudioManager manager;
     private final Executor worker;
@@ -35,7 +37,7 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { devicesChanged(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { devicesChanged(); }
     };
-    private Runnable unregisterLinkObserver;
+    private Runnable unregisterLinkObserver, onReady;
     private boolean observing;
 
     NativeRealtimeAudioRoute(Context context, AudioManager manager, Executor worker) {
@@ -50,10 +52,11 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
         });
     }
 
-    void start() {
+    void start(Runnable onReady) {
         if (observing) return;
         manager.registerAudioDeviceCallback(devices, main);
         observing = true;
+        this.onReady = onReady;
         unregisterLinkObserver = Build.VERSION.SDK_INT >= 31 ? observeCommunicationDevice() : observeLegacySco();
         refresh(false);
     }
@@ -89,18 +92,25 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
         long deadline = Build.VERSION.SDK_INT >= 31 ? refreshCommunicationRoute(outputs) : refreshLegacyRoute(outputs, scoEnded);
         main.removeCallbacks(verifyRoute);
         if (deadline != 0) main.postDelayed(verifyRoute, Math.max(0, deadline - SystemClock.elapsedRealtime()));
+        if (onReady != null && (legacy == null ? deadline == 0 : !legacy.connectingSco())) {
+            Runnable ready = onReady;
+            onReady = null;
+            ready.run();
+        }
     }
 
     @RequiresApi(31)
     private long refreshCommunicationRoute(AudioDeviceInfo[] outputs) {
-        return communication.refresh(manager.getAvailableCommunicationDevices(), Arrays.asList(outputs),
-            manager.getCommunicationDevice(), SystemClock.elapsedRealtime(), device -> {
+        long now = SystemClock.elapsedRealtime();
+        long deadline = communication.refresh(manager.getAvailableCommunicationDevices(), Arrays.asList(outputs),
+            manager.getCommunicationDevice(), now, device -> {
                 try { return manager.setCommunicationDevice(device); }
                 catch (IllegalArgumentException disconnected) {
                     // A device can disappear between enumeration and the route request.
                     return false;
                 }
             }, manager::clearCommunicationDevice);
+        return onReady == null ? deadline : communication.startCueDeadline(deadline, manager::getCommunicationDevice, now);
     }
 
     private long refreshLegacyRoute(AudioDeviceInfo[] outputs, boolean scoEnded) {
@@ -117,6 +127,7 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
     }
 
     @Override public void close() {
+        onReady = null;
         main.removeCallbacks(verifyRoute);
         try {
             if (observing) {
@@ -148,7 +159,7 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
         private final ToIntFunction<Device> id, type;
         private final Set<Integer> failedBluetooth = new HashSet<>();
         private int requestedDeviceId, watchedBluetoothId;
-        private long bluetoothDeadline;
+        private long bluetoothDeadline, localRouteDeadline;
 
         CommunicationRoute(ToIntFunction<Device> id, ToIntFunction<Device> type) {
             this.id = id;
@@ -214,6 +225,26 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
             clearRequest.run();
             requestedDeviceId = 0;
         }
+
+        long startCueDeadline(long routeDeadline, Supplier<Device> activeDevice, long now) {
+            if (routeDeadline != 0) {
+                // A Bluetooth attempt supersedes any previous speaker or wired request.
+                localRouteDeadline = 0;
+                return routeDeadline;
+            }
+            if (selectionConfirmed(activeDevice.get())) return 0;
+            // A new speaker or wired route may also take a moment to apply.
+            if (localRouteDeadline == 0) localRouteDeadline = now + LOCAL_ROUTE_TIMEOUT_MS;
+            return now < localRouteDeadline ? localRouteDeadline : 0;
+        }
+
+        private boolean selectionConfirmed(Device active) {
+            if (requestedDeviceId == 0) return true;
+            if (active == null) return false;
+            int activeType = type.applyAsInt(active);
+            return id.applyAsInt(active) == requestedDeviceId || wiredHeadset(activeType) ||
+                bluetoothCommunicationDevice(activeType);
+        }
     }
 
     interface LegacyAudio {
@@ -234,6 +265,8 @@ final class NativeRealtimeAudioRoute implements AutoCloseable {
             this.audio = audio;
             originalSpeakerphone = audio.speakerphoneOn();
         }
+
+        boolean connectingSco() { return scoDeadline != 0; }
 
         long refresh(int scoId, boolean wiredOrHearingAid, boolean scoSupported, boolean scoActive, boolean scoEnded, long now) {
             if (failedScoId != scoId) failedScoId = 0;

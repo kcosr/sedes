@@ -47,6 +47,16 @@ public final class NativeRealtimeVoiceTest {
         }
     }
 
+    @Test public void onlyANormalEndOfAnActiveCallQualifiesForTheHangupCue() {
+        assertTrue(NativeRealtimeVoice.normalHangup("active", null));
+        assertFalse(NativeRealtimeVoice.normalHangup("connecting", null));
+        assertFalse(NativeRealtimeVoice.normalHangup("ending", null));
+        for (String failure : new String[] { "audio_focus_lost", "realtime_lease_expired", "realtime_media_disconnected" }) {
+            assertFalse(NativeRealtimeVoice.normalHangup("active", failure));
+        }
+        assertFalse(NativeRealtimeVoice.normalHangup("connecting", "realtime_start_timeout"));
+    }
+
     @Test public void foregroundNotificationTracksTheCapturedThreadAndKeepsTheCallAwake() {
         JSONObject state = NativeVoiceJson.object("phase", "off", "active", null, "realtime",
             NativeVoiceJson.object("phase", "connecting", "threadId", "captured", "threadTitle", "Captured thread"));

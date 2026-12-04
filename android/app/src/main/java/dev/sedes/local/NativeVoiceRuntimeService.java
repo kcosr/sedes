@@ -29,6 +29,7 @@ import org.json.JSONObject;
 public final class NativeVoiceRuntimeService extends Service {
     static final String ACTION_START = "dev.sedes.local.voice.START";
     static final String ACTION_OPEN = "dev.sedes.local.voice.OPEN";
+    static final String REALTIME_HEADSET_END = "realtime_headset_end";
     private static final String CHANNEL = "sedes.voice";
     private static final int NOTIFICATION = 3107;
     private NativeVoiceRuntime runtime;
@@ -124,14 +125,14 @@ public final class NativeVoiceRuntimeService extends Service {
     void render(JSONObject state) {
         if (!foreground) return;
         getSystemService(NotificationManager.class).notify(NOTIFICATION, build(state));
-        JSONObject settings = state.optJSONObject("settings");
-        String mode = settings == null ? "off" : settings.optString("audioMode");
-        boolean enabled = settings != null && settings.optBoolean("headsetControls") && (mode.equals("input") || mode.equals("speak"));
-        mediaSession.setActive(enabled);
+        String headsetAction = mediaActionForState(state, "headset");
+        boolean realtimeHeadset = REALTIME_HEADSET_END.equals(headsetAction);
+        mediaSession.setActive(headsetAction != null);
         String phase = state.optString("phase");
-        mediaSession.setPlaybackState(new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE |
-            PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SKIP_TO_NEXT)
-            .setState(phase.equals("speaking") ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, 0, 1f).build());
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE;
+        if (!realtimeHeadset) actions |= PlaybackState.ACTION_STOP | PlaybackState.ACTION_SKIP_TO_NEXT;
+        mediaSession.setPlaybackState(new PlaybackState.Builder().setActions(actions)
+            .setState(realtimeHeadset || phase.equals("speaking") ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, 0, 1f).build());
         boolean nextWorking = wakeLockNeeded(state);
         if (nextWorking != working) {
             working = nextWorking; main.removeCallbacks(renewWakeLock);
@@ -145,12 +146,29 @@ public final class NativeVoiceRuntimeService extends Service {
         return state.optJSONObject("active") != null && !phase.equals("recordingRecovery") &&
             !phase.equals("idle") && !phase.equals("off") && !phase.equals("error");
     }
+    static String mediaActionForState(JSONObject state, String action) {
+        JSONObject settings = state.optJSONObject("settings");
+        if (settings == null || !settings.optBoolean("headsetControls")) return null;
+        String mode = settings.optString("audioMode");
+        if (mode.equals("input") || mode.equals("speak")) return action;
+        JSONObject call = realtimeCall(state);
+        return mode.equals("realtime") && action.equals("headset") && call != null && call.optString("phase").equals("active")
+            ? REALTIME_HEADSET_END : null;
+    }
     private void mediaAction(String action) {
         if (!foreground) return;
-        JSONObject state = runtime.snapshot(), active = state.optJSONObject("active");
+        JSONObject state = runtime.snapshot();
+        String command = mediaActionForState(state, action);
+        if (command == null) return;
+        if (command.equals(REALTIME_HEADSET_END)) {
+            runtime.realtimeNotificationAction(command, state.optLong("connectionGeneration", -1),
+                state.optJSONObject("realtime").optLong("generation", -1));
+            return;
+        }
+        JSONObject active = state.optJSONObject("active");
         JSONObject recording = active == null ? null : active.optJSONObject("recording");
         JSONObject retained = state.optJSONObject("retainedVoiceTarget");
-        runtime.notificationAction(action, state.optLong("connectionGeneration"),
+        runtime.notificationAction(command, state.optLong("connectionGeneration"),
             active == null ? null : nullable(active, "id"), recording == null ? null : nullable(recording, "id"),
             state.optLong("idleTargetRevision"), retained == null ? -1 : retained.optLong("revision"));
     }

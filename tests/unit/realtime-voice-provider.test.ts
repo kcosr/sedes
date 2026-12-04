@@ -56,9 +56,9 @@ describe("OpenAI Live server transport", () => {
   it("exchanges SDP with server-only credentials, excludes reflected media, and confirms finalization", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
-    const onEvent = vi.fn();
+    const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", signal: new AbortController().signal, onEvent, onDisconnect: vi.fn(),
+      offerSdp: "offer", signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
     expect(fetch.mock.calls[0]![0]).toBe("https://api.openai.com/v1/live/sessions");
@@ -67,7 +67,8 @@ describe("OpenAI Live server transport", () => {
     expect(JSON.parse(String(init.body))).toEqual({
       session: {
         model: "gpt-live-1.1", instructions: expect.stringContaining("Delegate every substantive question"),
-        audio: { output: { voice: "marin" } }, delegation: { type: "client", acknowledgement_delay_ms: 800 },
+        audio: { output: { voice: "marin" } }, wake_policy: { type: "speech" }, idle_timeout_s: 60,
+        delegation: { type: "client", acknowledgement_delay_ms: 800 },
         client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } }, store: false,
       },
       transport: { type: "webrtc", sdp: "offer" },
@@ -79,11 +80,17 @@ describe("OpenAI Live server transport", () => {
     expect(session.answerSdp).toBe("answer");
     client.receive({ type: "session.input_audio.append", audio: "reflected" });
     client.receive({ type: "session.output_audio.delta", delta: "reflected" });
+    client.receive({ type: "session.paused" });
+    const reply = { type: "session.commentary.append", event_id: "result", delegation_id: "job", content: "The build passed." };
+    session.send(reply);
+    client.receive({ type: "session.resumed" });
     const text = { type: "session.input_transcript.delta", delta: "Hello" };
     client.receive(text);
     expect(onEvent).toHaveBeenCalledExactlyOnceWith(text);
+    expect(onDisconnect).not.toHaveBeenCalled();
     const finishing = session.close();
-    expect(client.messages).toEqual([{ type: "session.close", event_id: expect.any(String) }]);
+    expect(client.messages).toEqual([reply, { type: "session.close", event_id: expect.any(String) }]);
+    client.receive({ type: "error", error: { client_event_id: reply.event_id } });
     client.receive({ type: "session.closed" });
     await expect(finishing).resolves.toBe(true);
     expect(sockets).toHaveLength(1);
@@ -105,5 +112,24 @@ describe("OpenAI Live server transport", () => {
     await vi.waitFor(() => expect(client.messages[0]?.type).toBe("session.close"), { interval: 5 });
     client.receive({ type: "session.closed" });
     await cancelled;
+  });
+
+  it("signals loss once on a provider error during an open call in standby", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
+    const onDisconnect = vi.fn();
+    const start = createOpenAiLiveProvider("server-key").start({
+      offerSdp: "offer", signal: new AbortController().signal, onEvent: vi.fn(), onDisconnect,
+    });
+    const client = await waitForSocket();
+    client.open();
+    const session = await start;
+    client.receive({ type: "session.paused" });
+    expect(onDisconnect).not.toHaveBeenCalled();
+    client.receive({ type: "error" });
+    client.receive({ type: "error" });
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    const finishing = session.close();
+    client.receive({ type: "session.closed" });
+    await expect(finishing).resolves.toBe(true);
   });
 });

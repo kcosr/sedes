@@ -218,6 +218,32 @@ describe("Realtime voice delegation", () => {
     await f.service.close();
   });
 
+  it("keeps a long-running delegation on its original call while the client renews the lease", async () => {
+    const result = deferred<RealtimeVoiceTurnOutcome>();
+    const f = fixture({ submit: async ({ onAdmitted }) => {
+      onAdmitted("queue");
+      return result.promise;
+    } });
+    await f.service.start(scope, request);
+    const renewLease = () => f.service.heartbeat(scope, request.clientId, request.callId, true);
+    renewLease();
+    f.event(transcript("request", "Build the project.", 100, 280));
+    f.event(delegate("build", 300));
+    for (let elapsed = 0; elapsed < 90_000; elapsed += 10_000) {
+      await vi.advanceTimersByTimeAsync(10_000);
+      renewLease();
+    }
+    result.resolve({ status: "completed", text: "The build passed." });
+    await settle();
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: "build", content: "The build passed.",
+    }));
+    expect(f.service.status(scope, request.clientId).call?.phase).toBe("active");
+    expect(f.close).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
   it("reports Busy without saying an unaccepted turn started and drops replies after disconnection", async () => {
     const f = fixture({ submit: async () => ({ status: "busy" }) });
     await f.service.start(scope, request);

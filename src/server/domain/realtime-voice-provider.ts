@@ -172,7 +172,8 @@ class OpenAiLiveSideband {
       this.#finalized = true;
       this.#lost();
     } else if (event?.type === "error") {
-      this.#lost();
+      // Closing can reject appends that were still waiting on the session timeline.
+      if (!this.#finishClose) this.#lost();
     } else if (event?.type === "session.input_transcript.delta" || event?.type === "session.output_transcript.delta" ||
       event?.type === "session.delegation.created") {
       this.handlers?.onEvent(event);
@@ -216,6 +217,8 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
             model: "gpt-live-1.1",
             instructions: LIVE_INSTRUCTIONS,
             audio: { output: { voice: "marin" } },
+            wake_policy: { type: "speech" },
+            idle_timeout_s: 60,
             delegation: { type: "client", acknowledgement_delay_ms: 800 },
             client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } },
             store: false,

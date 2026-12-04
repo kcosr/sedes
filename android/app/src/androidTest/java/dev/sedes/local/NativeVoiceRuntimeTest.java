@@ -5014,6 +5014,46 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void realtimeHeadsetEndRechecksTheCallAndSettingsOnTheOwnerThread() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            long connection = f.runtime.snapshot().getLong("connectionGeneration");
+            NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+            NativeVoiceSettings enabled = NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "realtime"));
+            f.onOwner(() -> {
+                f.store.removeEntry(f.binding, f.mutation);
+                set(f.runtime, "active", null);
+                set(f.runtime, "settings", enabled);
+                realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"), f.target, "Target", 0);
+                f.invoke("publish", new Class<?>[0]);
+            });
+            long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");
+            String end = NativeVoiceRuntimeService.REALTIME_HEADSET_END;
+            f.runtime.realtimeNotificationAction(end, connection, generation);
+            f.flush();
+            assertEquals("connecting", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+
+            f.onOwner(() -> {
+                // Set up an active coordinator without starting a real WebRTC peer.
+                set(field(realtime, "session"), "phase", "active");
+                set(f.runtime, "settings", enabled.patch(enabled.revision, NativeVoiceJson.object("headsetControls", false)));
+                f.invoke("publish", new Class<?>[0]);
+            });
+            f.runtime.realtimeNotificationAction(end, connection, generation);
+            f.flush();
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+
+            f.onOwner(() -> set(f.runtime, "settings", enabled));
+            f.runtime.realtimeNotificationAction(end, connection, generation - 1);
+            f.runtime.realtimeNotificationAction(end, connection + 1, generation);
+            f.flush();
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+
+            f.runtime.realtimeNotificationAction(end, connection, generation);
+            f.flush();
+            assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+        }
+    }
+
     @Test public void disabledHeadsetControlsDoNotCancelHeldCapture() throws Exception {
         for (String action : new String[] { "headset", "headset_stop" }) for (boolean cues : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {

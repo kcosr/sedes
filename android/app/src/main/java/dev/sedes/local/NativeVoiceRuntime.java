@@ -866,7 +866,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
         if (settings.text("voiceThreadId") == null) throw new IllegalStateException("realtime_default_thread_required");
         String threadId = NativeVoiceProtocol.uuid(settings.value, "voiceThreadId");
-        realtime.prepare(connectionGeneration, originId, threadId, settings.text("voiceThreadTitle"));
+        int cueGain = settings.flag("recognitionCues") ? settings.number("cueGain") : 0;
+        realtime.prepare(connectionGeneration, originId, threadId, settings.text("voiceThreadTitle"), cueGain);
         scheduleSessionStart();
     }
     void realtimeNotificationAction(String action, long connection, long generation) {
@@ -875,9 +876,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             try {
                 if (action.equals("realtime_mute") || action.equals("realtime_unmute"))
                     realtime.mute(generation, action.equals("realtime_mute"));
-                else if (action.equals("realtime_end")) realtime.end(generation);
+                else if (action.equals("realtime_end") ||
+                    (action.equals(NativeVoiceRuntimeService.REALTIME_HEADSET_END) &&
+                        settings.flag("headsetControls") && realtime.active())) realtime.end(generation);
             } catch (IllegalStateException ignored) {
-                // A stale notification cannot act on a replacement call.
+                // A stale control cannot act on a replacement call.
             }
         });
     }

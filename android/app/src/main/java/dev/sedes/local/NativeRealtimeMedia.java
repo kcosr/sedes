@@ -3,15 +3,18 @@ package dev.sedes.local;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.SystemClock;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 import org.webrtc.AudioSource;
-import org.webrtc.AudioTrack;
 import org.webrtc.DataChannel;
 import org.webrtc.IceCandidate;
 import org.webrtc.MediaConstraints;
@@ -29,15 +32,20 @@ final class NativeRealtimeMedia {
         void connected();
         void failed(String code);
     }
+    private static final long CUE_DRAIN_TIMEOUT_MS = 2000;
     private static boolean initialized;
     private final Context context;
     private final Listener listener;
     private final AudioManager manager;
+    private final NativeRealtimeCallCues cues;
     private final AudioAttributes callAudio = new AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
     private final AudioManager.OnAudioFocusChangeListener focusListener = change -> {
         if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) fail("audio_focus_lost");
+            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            focusLost = true;
+            fail("audio_focus_lost");
+        }
     };
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> new Thread(task, "sedes-realtime-media"));
     /** Serializes immediate device mute with changes to the audio module and media authorization. */
@@ -48,17 +56,19 @@ final class NativeRealtimeMedia {
     private PeerConnectionFactory factory;
     private PeerConnection peer;
     private AudioSource source;
-    private AudioTrack microphone;
+    private org.webrtc.AudioTrack microphone;
     private DataChannel events;
     private AudioFocusRequest focusRequest;
     private NativeRealtimeAudioRoute audioRoute;
     private boolean audioFocus, communicationMode;
+    private volatile boolean focusLost;
     private boolean setLocal, gathered, offered, answered, connected, reportedConnected;
 
-    NativeRealtimeMedia(Context context, Listener listener) {
+    NativeRealtimeMedia(Context context, int cueGain, Listener listener) {
         this.context = context;
         this.listener = listener;
         manager = context.getSystemService(AudioManager.class);
+        cues = new NativeRealtimeCallCues(cueGain, this::playCue);
     }
 
     void start() { run(this::open); }
@@ -159,7 +169,12 @@ final class NativeRealtimeMedia {
             authorized = true;
             setMutedLocked(muted);
         }
-        run(this::applySound);
+        run(() -> {
+            if (!soundAuthorized()) return;
+            // Start the route deadline with authorized audio, after WebRTC negotiation.
+            audioRoute.start(cues.enabled() ? this::startSound : null);
+            if (!cues.enabled()) startSound();
+        });
     }
 
     void mute(boolean muted) {
@@ -167,7 +182,7 @@ final class NativeRealtimeMedia {
             if (stopped) return;
             setMutedLocked(muted);
         }
-        run(this::applySound);
+        run(() -> { if (cues.started()) applySound(); });
     }
 
     private void setMutedLocked(boolean muted) {
@@ -176,26 +191,29 @@ final class NativeRealtimeMedia {
         if (muted && device != null) device.setMicrophoneMute(true);
     }
 
+    private boolean soundAuthorized() {
+        synchronized (sound) { return authorized && !stopped && !focusLost; }
+    }
+
+    private void startSound() { cues.start(this::soundAuthorized, this::applySound); }
+
     private void applySound() {
-        final boolean play, capture;
+        final boolean capture;
         synchronized (sound) {
-            play = authorized && !stopped;
-            capture = play && !muted;
+            if (stopped || !authorized || focusLost) return;
+            capture = !muted;
         }
-        if (!play) return;
-        // Start the routing deadline with authorized audio, after WebRTC negotiation.
-        audioRoute.start();
         peer.setAudioPlayout(true);
         microphone.setEnabled(capture);
         peer.setAudioRecording(capture);
         synchronized (sound) {
-            if (stopped || !authorized) return;
+            if (stopped || !authorized || focusLost) return;
             device.setSpeakerMute(false);
             device.setMicrophoneMute(!capture || muted);
         }
     }
 
-    void close(Runnable finished) {
+    void close(boolean hangup, Runnable finished) {
         synchronized (sound) {
             if (stopped) return;
             stopped = true;
@@ -203,27 +221,55 @@ final class NativeRealtimeMedia {
         }
         worker.execute(() -> {
             try {
-                if (microphone != null) release(() -> microphone.setEnabled(false));
-                if (peer != null) {
-                    release(() -> peer.setAudioRecording(false));
-                    release(() -> peer.setAudioPlayout(false));
-                }
-                if (events != null) release(events::dispose);
-                if (peer != null) release(peer::dispose);
-                if (microphone != null) release(microphone::dispose);
-                if (source != null) release(source::dispose);
-                if (factory != null) release(factory::dispose);
-                synchronized (sound) {
-                    if (device != null) { release(device::release); device = null; }
-                }
-                if (audioRoute != null) release(audioRoute::close);
-                release(this::releaseAudioMode);
-                release(this::releaseFocus);
+                cues.finish(hangup, () -> audioFocus && !focusLost, this::closePeer, this::releaseCallAudio);
             } finally {
                 worker.shutdown();
                 finished.run();
             }
         });
+    }
+
+    private void closePeer() {
+        if (microphone != null) release(() -> microphone.setEnabled(false));
+        if (peer != null) {
+            release(() -> peer.setAudioRecording(false));
+            release(() -> peer.setAudioPlayout(false));
+        }
+        if (events != null) release(events::dispose);
+        if (peer != null) release(peer::dispose);
+        if (microphone != null) release(microphone::dispose);
+        if (source != null) release(source::dispose);
+        if (factory != null) release(factory::dispose);
+        synchronized (sound) {
+            if (device != null) { release(device::release); device = null; }
+        }
+    }
+
+    private void releaseCallAudio() {
+        if (audioRoute != null) release(audioRoute::close);
+        release(this::releaseAudioMode);
+        release(this::releaseFocus);
+    }
+
+    private void playCue(NativeVoiceCue.Kind kind, int gain, BooleanSupplier mayPlay) {
+        byte[] pcm = NativeVoiceCue.pcm(kind, gain);
+        AudioTrack track = null;
+        try {
+            track = new AudioTrack.Builder().setAudioAttributes(callAudio)
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(NativeVoiceCue.SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(pcm.length).setTransferMode(AudioTrack.MODE_STATIC).build();
+            if (track.write(pcm, 0, pcm.length) != pcm.length || !mayPlay.getAsBoolean()) return;
+            track.play();
+            long deadline = SystemClock.elapsedRealtime() + CUE_DRAIN_TIMEOUT_MS;
+            int frames = pcm.length / Short.BYTES;
+            while (mayPlay.getAsBoolean() && track.getPlaybackHeadPosition() < frames && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(10);
+        } catch (RuntimeException | LinkageError ignored) {
+            // A cue output failure should not block the call or prevent cleanup.
+        } finally {
+            if (track != null) release(track::release);
+        }
     }
 
     private static void release(Runnable cleanup) {

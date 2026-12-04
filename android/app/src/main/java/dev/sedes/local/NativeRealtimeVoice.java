@@ -36,6 +36,7 @@ final class NativeRealtimeVoice {
     private final class Session {
         final long connectionGeneration;
         final String clientId, threadId, threadTitle;
+        final int cueGain;
         final String id = UUID.randomUUID().toString();
         final Runnable setupTimeout = () -> fail(this, "realtime_start_timeout");
         final Runnable leaseTimer = () -> checkLease(this);
@@ -46,11 +47,12 @@ final class NativeRealtimeVoice {
         Call startCall, heartbeatCall;
         NativeRealtimeMedia media;
 
-        Session(long connectionGeneration, String clientId, String threadId, String threadTitle) {
+        Session(long connectionGeneration, String clientId, String threadId, String threadTitle, int cueGain) {
             this.connectionGeneration = connectionGeneration;
             this.clientId = clientId;
             this.threadId = threadId;
             this.threadTitle = threadTitle;
+            this.cueGain = cueGain;
         }
         String path(String suffix) { return ROOT + "/calls/" + id + suffix; }
     }
@@ -74,11 +76,11 @@ final class NativeRealtimeVoice {
     boolean starting() { return connecting() && session.media == null; }
     boolean active() { return session != null && session.phase.equals("active"); }
 
-    void prepare(long connectionGeneration, String clientId, String threadId, String threadTitle) {
+    void prepare(long connectionGeneration, String clientId, String threadId, String threadTitle, int cueGain) {
         if (session != null || otherCall != null) throw new IllegalStateException("realtime_call_in_progress");
         if (!owner.registered(connectionGeneration, clientId)) throw new IllegalStateException("realtime_registration_required");
         if (availability.equals("unavailable")) throw new IllegalStateException("realtime_call_unavailable");
-        session = new Session(connectionGeneration, clientId, threadId, threadTitle);
+        session = new Session(connectionGeneration, clientId, threadId, threadTitle, cueGain);
         generation++;
         error = null;
         stopStatusRequest();
@@ -89,7 +91,7 @@ final class NativeRealtimeVoice {
     void startMedia() {
         Session current = session;
         if (!starting()) return;
-        current.media = new NativeRealtimeMedia(context, new NativeRealtimeMedia.Listener() {
+        current.media = new NativeRealtimeMedia(context, current.cueGain, new NativeRealtimeMedia.Listener() {
             @Override public void offered(String offerSdp) { handler.post(() -> offer(current, offerSdp)); }
             @Override public void connected() { handler.post(() -> connectedPeer(current)); }
             @Override public void failed(String code) { handler.post(() -> fail(current, code)); }
@@ -231,15 +233,18 @@ final class NativeRealtimeVoice {
 
     private void fail(Session candidate, String code) { if (current(candidate)) stop(code); }
 
+    static boolean normalHangup(String phase, String code) { return code == null && phase.equals("active"); }
+
     void stop(String code) {
         Session current = session;
         if (current == null || current.phase.equals("ending")) return;
+        boolean hangup = normalHangup(current.phase, code);
         current.phase = "ending";
         if (code != null) error = NativeVoiceRuntime.message(code);
         handler.removeCallbacks(current.setupTimeout);
         handler.removeCallbacks(current.leaseTimer);
         handler.removeCallbacks(current.heartbeatTimer);
-        if (current.media != null) current.media.close(() -> handler.post(() -> finish(current)));
+        if (current.media != null) current.media.close(hangup, () -> handler.post(() -> finish(current)));
         if (current.startCall != null) current.startCall.cancel();
         if (current.heartbeatCall != null) current.heartbeatCall.cancel();
         endRemote(current);
