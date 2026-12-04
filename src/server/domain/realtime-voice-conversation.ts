@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Tiktoken } from "tiktoken";
 import type { RealtimeVoiceDeliveryMode, RealtimeVoiceTurnOutcome } from "./realtime-voice-thread-port.js";
 
 const SAME_UTTERANCE_PAUSE_MS = 1_000;
@@ -9,6 +10,8 @@ const MAX_TEXT_LENGTH = 4_000;
 const MAX_FRAGMENTS = 112;
 const MAX_DELEGATIONS = 8_192;
 const PROGRESS_NOTICE_MS = 20_000;
+const MAX_COMMENTARY_TOKENS = 500;
+let commentaryEncoding: Promise<Tiktoken> | undefined;
 
 type Fragment = {
   readonly startMs: number;
@@ -25,19 +28,30 @@ function isOffset(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function boundedResult(text: string): string {
-  const bytes = Buffer.from(text.trim());
-  const suffix = " … The full reply is in the thread.";
-  // A UTF-8 byte ceiling also bounds commentary tokens across tokenizers.
-  const limit = 500;
-  if (bytes.length <= limit) return bytes.toString("utf8");
-  const prefix = new TextDecoder().decode(bytes.subarray(0, limit - Buffer.byteLength(suffix)), { stream: true });
-  return `${prefix.trimEnd()}${suffix}`;
+async function boundedResult(text: string): Promise<string> {
+  // Ordinary BPE tokens occupy at least one UTF-8 byte, so short replies
+  // already fit. Only load the tokenizer when the fast check is inconclusive.
+  if (Buffer.byteLength(text, "utf8") <= MAX_COMMENTARY_TOKENS) return text;
+  const encoding = await (commentaryEncoding ??= import("tiktoken")
+    .then(({ get_encoding }) => get_encoding("o200k_base")));
+  const tokens = encoding.encode_ordinary(text);
+  if (tokens.length <= MAX_COMMENTARY_TOKENS) return text;
+  for (let count = MAX_COMMENTARY_TOKENS; count > 0; count--) {
+    // Streaming decode drops an incomplete final character. Slice the original
+    // text and recount since tokenization at the new boundary can change.
+    const decoded = new TextDecoder("utf-8", { ignoreBOM: true })
+      .decode(encoding.decode(tokens.subarray(0, count)), { stream: true });
+    const prefix = text.slice(0, decoded.length);
+    if (encoding.encode_ordinary(prefix).length <= MAX_COMMENTARY_TOKENS) return prefix;
+  }
+  return "";
 }
 
-function replyText(outcome: RealtimeVoiceTurnOutcome, admitted: boolean): string {
+async function replyText(outcome: RealtimeVoiceTurnOutcome, admitted: boolean): Promise<string> {
   switch (outcome.status) {
-    case "completed": return boundedResult(outcome.text) || "The thread finished without a spoken reply.";
+    case "completed": return outcome.text.trim()
+      ? boundedResult(outcome.text)
+      : "The thread finished without a spoken reply.";
     case "busy": return "Your default thread is busy. Please try again in a moment.";
     case "not_sent": return "I couldn't send that request. Check that your default thread is available.";
     case "resolution_required": return "I couldn't send that request. Open your default thread and resolve the pending input before trying again.";
@@ -205,9 +219,9 @@ export class RealtimeVoiceConversation {
         }, PROGRESS_NOTICE_MS);
         this.#progressTimer.unref();
       });
-      this.#send(delegation.id, replyText(outcome, admitted));
+      this.#send(delegation.id, await replyText(outcome, admitted));
     } catch {
-      this.#send(delegation.id, replyText({ status: "unconfirmed" }, admitted));
+      this.#send(delegation.id, await replyText({ status: "unconfirmed" }, admitted));
     } finally {
       clearTimeout(this.#progressTimer);
       this.#working = undefined;

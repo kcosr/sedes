@@ -1,3 +1,4 @@
+import { get_encoding } from "tiktoken";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
@@ -144,6 +145,42 @@ describe("Realtime voice call authority", () => {
 });
 
 describe("Realtime voice delegation", () => {
+  const fivePointReply = `
+1. Confirm the current settings and identify the defaults that each environment should use after the change.
+2. Review the source data with its owner and document which fields are required for the initial rollout.
+3. Apply the migration to a test workspace and compare the generated results against the baseline.
+4. Ask the support team to verify the updated workflow with representative accounts and capture their feedback.
+5. Write down the approval criteria, the rollout order, and the steps to recover if any of the checks fail.
+`;
+  const atTokenLimit = " check".repeat(500);
+  const beforeSplitCharacter = " note".repeat(499);
+  it.each([
+    { scenario: "forwards all five points above the old byte cap", text: fivePointReply, expected: fivePointReply, fits: true },
+    { scenario: "forwards a reply at the token limit", text: atTokenLimit, expected: atTokenLimit, fits: true },
+    { scenario: "clips a reply above the token limit", text: atTokenLimit + " check", expected: atTokenLimit, fits: false },
+    { scenario: "clips at a complete UTF-8 character", text: beforeSplitCharacter + "🛠️ continued", expected: beforeSplitCharacter, fits: false },
+  ])("$scenario", async ({ text, expected, fits }) => {
+    const encoding = get_encoding("o200k_base");
+    try {
+      expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(500);
+      expect(encoding.encode_ordinary(text).length <= 500).toBe(fits);
+      expect(encoding.encode_ordinary(expected).length).toBeLessThanOrEqual(500);
+    } finally {
+      encoding.free();
+    }
+
+    const f = fixture({ submit: async () => ({ status: "completed", text }) });
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, "phone", request.callId, true);
+    f.event(transcript("one", "Please read the reply.", 100, 200));
+    f.event(delegate("test", 220));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: "test", content: expected,
+    }));
+    await f.service.close();
+  });
+
   it("assembles late fragments, accepts one delegation, and replies only to its owning call", async () => {
     const result = deferred<RealtimeVoiceTurnOutcome>();
     const f = fixture({ submit: () => result.promise });

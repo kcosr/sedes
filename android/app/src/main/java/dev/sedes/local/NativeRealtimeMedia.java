@@ -51,8 +51,8 @@ final class NativeRealtimeMedia {
     private AudioTrack microphone;
     private DataChannel events;
     private AudioFocusRequest focusRequest;
+    private NativeRealtimeAudioRoute audioRoute;
     private boolean audioFocus, communicationMode;
-    private int originalAudioMode;
     private boolean setLocal, gathered, offered, answered, connected, reportedConnected;
 
     NativeRealtimeMedia(Context context, Listener listener) {
@@ -65,7 +65,7 @@ final class NativeRealtimeMedia {
 
     private void open() {
         if (!requestFocus()) { fail("audio_focus_unavailable"); return; }
-        originalAudioMode = manager.getMode();
+        audioRoute = new NativeRealtimeAudioRoute(context, manager, this::run);
         manager.setMode(AudioManager.MODE_IN_COMMUNICATION);
         communicationMode = true;
         initialize(context);
@@ -183,6 +183,8 @@ final class NativeRealtimeMedia {
             capture = play && !muted;
         }
         if (!play) return;
+        // Start the routing deadline with authorized audio, after WebRTC negotiation.
+        audioRoute.start();
         peer.setAudioPlayout(true);
         microphone.setEnabled(capture);
         peer.setAudioRecording(capture);
@@ -214,6 +216,8 @@ final class NativeRealtimeMedia {
                 synchronized (sound) {
                     if (device != null) { release(device::release); device = null; }
                 }
+                if (audioRoute != null) release(audioRoute::close);
+                release(this::releaseAudioMode);
                 release(this::releaseFocus);
             } finally {
                 worker.shutdown();
@@ -249,8 +253,12 @@ final class NativeRealtimeMedia {
         return audioFocus;
     }
 
+    private void releaseAudioMode() {
+        // MODE_NORMAL relinquishes our request so Android can restore its previous mode owner.
+        if (communicationMode) manager.setMode(AudioManager.MODE_NORMAL);
+    }
+
     private void releaseFocus() {
-        if (communicationMode && manager.getMode() == AudioManager.MODE_IN_COMMUNICATION) manager.setMode(originalAudioMode);
         if (!audioFocus) return;
         if (Build.VERSION.SDK_INT >= 26) manager.abandonAudioFocusRequest(focusRequest);
         else manager.abandonAudioFocus(focusListener);

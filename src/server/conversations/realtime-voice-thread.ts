@@ -81,9 +81,11 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
               finish({ status: completion.completionOutcome });
               return;
             }
-            const text = completion.classifiedResult?.final?.text.trim() ||
-              completion.classifiedResult?.unclassified?.text.trim() ||
-              completion.assistantResult?.text.trim() || "";
+            const text = [
+              completion.classifiedResult?.final?.text,
+              completion.classifiedResult?.unclassified?.text,
+              completion.assistantResult?.text,
+            ].find(candidate => candidate?.trim()) ?? "";
             finish({ status: "completed", text });
           } else {
             if (!item && !completion) finish({ status: "unconfirmed" });

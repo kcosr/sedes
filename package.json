@@ -191,6 +191,7 @@
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",
     "tailwind-merge": "3.6.0",
+    "tiktoken": "1.0.22",
     "typebox": "1.3.7",
     "unified": "11.0.5",
     "ws": "8.21.1",

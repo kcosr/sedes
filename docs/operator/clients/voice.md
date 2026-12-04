@@ -26,12 +26,14 @@ Choose **Realtime** under **Audio mode** and select a **Default thread** for
 this device and connection. Use an available thread that has already started
 and can accept user turns. Use the microphone at the right edge of the
 **Voice bar** to start Realtime. The square Stop button appears in the same
-position and **Mute microphone** appears beside it. Android starts the call from the visible app,
-then continues it through the foreground voice service when the app moves to
-the background. Realtime uses Android's communication audio route. The
-Android call notification also offers mute and end controls when notifications
-are allowed. The same signed-in identity can have one connecting or active
-call on this server across its devices.
+position and **Mute microphone** appears beside it. Android starts the call
+from the visible app, then continues it through the foreground voice service
+when the app moves to the background. Android prefers a wired, USB, or
+call-capable Bluetooth audio device and uses the loudspeaker when none can
+carry the call. It rechecks the route on device changes or Bluetooth link loss.
+The Android call notification also offers mute and end controls when
+notifications are allowed. The same signed-in identity can have one connecting
+or active call on this server across its devices.
 
 While Realtime is selected, the device pauses ordinary dictation, automatic
 listening, and speech playback. Each call starts a fresh GPT-Live session
@@ -43,9 +45,10 @@ Sedes accepts one outstanding request per call. It sends immediately when
 the default thread is idle. When the thread is busy, it follows that thread's
 saved Steer or Queue preference and the backend's available delivery modes.
 GPT-Live acknowledges a queued request or a steering request and speaks the
-reply when the turn that processed it finishes. Progress and approval controls
-are available in the thread. Admitted work and its reply stay in the thread
-when the call ends.
+reply when the turn that processed it finishes. Sedes sends the original reply
+text to GPT-Live up to the 500-token limit. The full reply, progress, and
+approval controls are available in the thread. Admitted work and its reply stay
+in the thread when the call ends.
 
 ## Agent controls
 
