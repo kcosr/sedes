@@ -144,7 +144,7 @@ User-facing changes are collected here before release. See the
   minutes by default. The Voice bar identifies an inactivity disconnect, and
   Android plays the hangup cue when cues are enabled. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212))
+  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212), [#214](https://github.com/kcosr/sedes/pull/214))
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.
