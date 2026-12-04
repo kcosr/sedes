@@ -36,6 +36,7 @@ import {
   type AgentThreadCreationService,
   createThreadCreateToolDefinition,
   createThreadListToolDefinition,
+  createThreadSearchSummariesToolDefinition,
 } from "../tools/thread-management-tools.js";
 import {
   type AgentThreadControlToolServices,
@@ -155,6 +156,7 @@ export function createCanonicalAgentToolDefinitions(input: {
           createWorkspaceListToolDefinition(input.management),
           createWorkspaceOpenToolDefinition(input.management),
           createThreadListToolDefinition(input.management),
+          createThreadSearchSummariesToolDefinition(input.management),
           createThreadCreateToolDefinition(input.threadCreation),
           createSavedAgentListToolDefinition(input.savedAgents),
           createSavedAgentGetToolDefinition(input.savedAgents),

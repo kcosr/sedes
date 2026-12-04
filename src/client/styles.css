@@ -1089,6 +1089,17 @@ textarea:disabled {
   flex: 1;
 }
 
+.sidebar-search-all {
+  justify-content: flex-start;
+}
+
+.sidebar-search-all kbd {
+  margin-inline-start: auto;
+  color: var(--muted-foreground-2);
+  font-family: inherit;
+  font-size: var(--text-meta);
+}
+
 .inventory-scroll {
   min-height: 0;
   flex: 1;

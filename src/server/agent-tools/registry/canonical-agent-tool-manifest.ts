@@ -542,6 +542,15 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
     catalog: { groupId: "threads", label: "List threads", order: 20 },
     effects: { application: "read", modelUsage: "none", external: "none" },
   }),
+  "thread.search_summaries": manifestEntry({
+    environmentAuthority: { kind: "scoped_query", resource: "thread" },
+    id: "thread.search_summaries",
+    schemaVersion: 1,
+    description:
+      "Searches current saved turn summaries in admitted Sedes threads. Returns a matching excerpt and its thread, turn, and summary revision. Defaults to the caller's configured environment and includes all admitted thread states.",
+    catalog: { groupId: "threads", label: "Search thread summaries", order: 25 },
+    effects: { application: "read", modelUsage: "none", external: "none" },
+  }),
   "thread.create": manifestEntry({
     environmentAuthority: {
       kind: "scope_transition",

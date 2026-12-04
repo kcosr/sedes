@@ -363,6 +363,35 @@ describe("leaving a page", () => {
 });
 
 describe("resumable navigation", () => {
+  it("runs an in-app Back callback after the guarded history entry is published", async () => {
+    navigate("/threads/source#turn=x", { replace: true });
+    navigate("/search");
+    let resume: (() => void) | undefined;
+    const block = vi.fn<NavigationBlocker>((_, __, proceed) => {
+      resume = proceed;
+      return false;
+    });
+    const remove = installNavigationBlocker(block);
+    const onCommit = vi.fn(() => window.location.pathname + window.location.hash);
+    try {
+      navigateBack("/", { onCommit, autoFocus: false });
+      expect(block).toHaveBeenCalledWith(
+        { name: "thread-search" },
+        { name: "thread", threadId: "source", focusTurnId: "x", autoFocus: false },
+        expect.any(Function),
+      );
+      expect(resume).toBeTypeOf("function");
+      expect(window.location.pathname).toBe("/search");
+      expect(onCommit).not.toHaveBeenCalled();
+
+      resume?.();
+      await vi.waitFor(() => expect(onCommit).toHaveReturnedWith("/threads/source#turn=x"));
+      expect(onCommit).toHaveBeenCalledOnce();
+    } finally {
+      remove();
+    }
+  });
+
   it("resumes the original replace and preserves every other guard", () => {
     navigate("/settings/general", { replace: true });
     const initialLength = window.history.length;

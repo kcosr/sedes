@@ -213,6 +213,7 @@ beforeEach(() => {
     },
   );
   window.localStorage.clear();
+  window.sessionStorage.clear();
   delete document.documentElement.dataset.sidebarCollapsed;
   stubMediaQueries(false);
   window.history.replaceState(null, "", "/");
@@ -1665,6 +1666,40 @@ describe("application endpoint startup", () => {
     expect(document.querySelector(".application-shell")).not.toHaveAttribute(
       "data-sidebar-collapsed",
     );
+  });
+
+  it("returns from Settings to the same search query and filters", async () => {
+    const searchRequests = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (new URL(input, window.location.href).pathname === "/api/threads/search") {
+        searchRequests(JSON.parse(String(init?.body)));
+        return Response.json({ items: [] });
+      }
+      return Response.json(applicationBootstrap);
+    }));
+    render(<App />);
+    await screen.findByRole("heading", { name: "What should the agent work on?" });
+
+    const sidebar = screen.getByTestId("desktop-sidebar");
+    const filter = within(sidebar).getByRole("searchbox", { name: "Search threads" });
+    fireEvent.change(filter, { target: { value: "backpressure" } });
+    fireEvent.keyDown(filter, { key: "Enter" });
+    const state = await screen.findByRole("combobox", { name: "State" });
+    fireEvent.change(state, { target: { value: "archived" } });
+    const archivedSearch = expect.objectContaining({ query: "backpressure", lifecycle: "archived" });
+    await waitFor(() => expect(searchRequests).toHaveBeenCalledWith(archivedSearch));
+    const callsBeforeSettings = searchRequests.mock.calls.length;
+
+    fireEvent.click(within(sidebar).getByTestId("settings-trigger"));
+    const nav = await within(sidebar).findByRole("navigation", { name: "Settings pages" });
+    fireEvent.click(within(nav).getByRole("link", { name: "Terminal" }));
+    expect(window.location.pathname).toBe("/settings/terminal");
+    fireEvent.click(within(nav).getByTestId("settings-return"));
+
+    expect(await screen.findByRole("searchbox", { name: "Search titles, labels, and summaries" })).toHaveValue("backpressure");
+    expect(screen.getByRole("combobox", { name: "State" })).toHaveValue("archived");
+    await waitFor(() => expect(searchRequests).toHaveBeenCalledTimes(callsBeforeSettings + 1));
+    expect(searchRequests).toHaveBeenLastCalledWith(archivedSearch);
   });
 
   it("shows the settings nav in the retained sidebar slot while Settings is open", async () => {

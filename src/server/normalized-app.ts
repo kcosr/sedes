@@ -1,6 +1,7 @@
 import { setThreadPlaybackOverrideSchema, resetThreadPlaybackOverridesSchema } from "../shared/protocol/thread-playback.js";
 import type { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
 import { notifyTurnRequestSchema, notifyTurnResultSchema } from "../shared/protocol/thread-notifications.js";
+import { threadSearchPageSchema, threadSearchRequestSchema } from "../shared/protocol/thread-search.js";
 import { readTurnSummaryBodiesRequestSchema, readTurnSummaryBodiesResultSchema } from "../shared/protocol/turn-summaries.js";
 import type { TurnSummaryService } from "./domain/turn-summary-service.js";
 import { earlyReplyInterestSchema } from "../shared/protocol/early-reply.js";
@@ -1942,6 +1943,14 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     const query = listMentionCandidatesQuerySchema.parse(request.query);
     response.setHeader("Cache-Control", "no-store");
     response.json(await dependencies.applicationSnapshots.snapshots.listMentionCandidates(requestScope, threadId, query));
+  });
+
+  routes.post("/api/threads/search", async (request, response) => {
+    const requestScope = await scope(request);
+    const body = threadSearchRequestSchema.parse(request.body);
+    const page = dependencies.applicationSnapshots.snapshots.searchThreads(requestScope, body);
+    response.setHeader("Cache-Control", "no-store");
+    await sendJson(request, response, threadSearchPageSchema.parse(page));
   });
 
   routes.get("/api/threads/:threadId/summary", async (request, response) => {

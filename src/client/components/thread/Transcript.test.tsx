@@ -1219,7 +1219,7 @@ describe("Transcript history positioning", () => {
     expect(viewport.scrollTop).toBe(184);
   });
 
-  it("seeks an unloaded response after targeted history loads without changing source-turn navigation", async () => {
+  it.each([true, false])("seeks an unloaded response after targeted history loads with autofocus %s", async (autoFocus) => {
     const flushFrames = controllableAnimationFrames();
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
     const fake = new FakeTranscriptStore(userMessageSnapshot(["turn-3"]));
@@ -1228,7 +1228,13 @@ describe("Transcript history positioning", () => {
     page.itemsById.reply = { id: "reply", turnId: "turn-1", revision: 1, kind: "assistant_message", status: "completed", markdown: { text: "Response" } };
     page.turnsById["turn-1"]!.orderedItemIds = ["turn-1-message", "reply"];
     fake.fetchHistoryTurn.mockResolvedValueOnce({ status: "found", targetTurnId: "turn-1", page });
-    render(<Transcript store={fake as unknown as ThreadClientStore} focusTurnId="turn-1" focusResponse />);
+    const content = (shouldFocus?: boolean) => <>
+      <input aria-label="Sidebar filter" />
+      <Transcript store={fake as unknown as ThreadClientStore} focusTurnId="turn-1" focusResponse autoFocus={shouldFocus} />
+    </>;
+    const view = render(content(autoFocus));
+    const sidebar = screen.getByRole("textbox", { name: "Sidebar filter" });
+    sidebar.focus();
     await waitFor(() => expect(document.querySelector('[data-item-id="reply"]')).toBeInTheDocument());
     const viewport = screen.getByRole("region", { name: "Messages" });
     const reply = document.querySelector<HTMLElement>('[data-item-id="reply"]')!;
@@ -1241,7 +1247,14 @@ describe("Transcript history positioning", () => {
     vi.spyOn(reply, "getBoundingClientRect").mockImplementation(() => ({ top: 240 - viewport.scrollTop } as DOMRect));
     act(flushFrames);
     expect(viewport.scrollTop).toBe(184);
-    expect(document.querySelector('[data-turn-id="turn-1"]')).toHaveFocus();
+    expect(autoFocus ? document.querySelector('[data-turn-id="turn-1"]') : sidebar).toHaveFocus();
+    if (!autoFocus) {
+      viewport.scrollTop = 220;
+      view.rerender(content());
+      act(flushFrames);
+      expect(viewport.scrollTop).toBe(220);
+      expect(sidebar).toHaveFocus();
+    }
     expect(fake.fetchHistoryTurn).toHaveBeenCalledExactlyOnceWith("turn-1");
   });
 

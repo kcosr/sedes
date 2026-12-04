@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { OPEN_OVERLAY_SELECTOR } from "../../app/android-back.js";
 import { navigateUp, settingsPath } from "../../app/router.js";
 import {
@@ -155,8 +155,13 @@ export function useSettingsEscape({
  * the non-cancelable Escape Android Back dispatches). The decision runs in
  * the window's bubble phase, after Radix's document-level handling and
  * every control's own handlers, so a handled event is already marked.
+ * A scoped page handles Escape for its own controls and when focus is on the
+ * document body. Focus in other regions is left to those regions.
  */
-export function useEscapeUp(onUp: (() => void) | undefined): void {
+export function useEscapeUp(
+  onUp: (() => void) | undefined,
+  scope?: RefObject<HTMLElement | null>,
+): void {
   const handler = useRef(onUp);
   handler.current = onUp;
   const enabled = onUp !== undefined;
@@ -173,9 +178,10 @@ export function useEscapeUp(onUp: (() => void) | undefined): void {
       const state = arrival?.event === event ? arrival : { layerOpen: hasOpenLayer(), active: document.activeElement };
       arrival = undefined;
       const { active } = state;
+      if (scope && (!scope.current || (active !== document.body && !scope.current.contains(active)))) return;
       const action = settingsEscapeAction(event, {
         layerOpen: state.layerOpen,
-        editing: isEditingElement(active),
+        editing: !scope && isEditingElement(active),
       });
       if (action === "none") return;
       if (action === "blur") {
@@ -192,5 +198,5 @@ export function useEscapeUp(onUp: (() => void) | undefined): void {
       window.removeEventListener("keydown", onArrival, { capture: true });
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [enabled]);
+  }, [enabled, scope]);
 }

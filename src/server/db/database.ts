@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { migrateDatabase } from "./migrate.js";
+import { registerSearchLowercase } from "./search-text.js";
 
 export type OpenOverlayDatabaseOptions = {
   migrate?: boolean;
@@ -9,8 +10,7 @@ export type OpenOverlayDatabaseOptions = {
 
 /** Applies the functions and pragmas every overlay connection needs, whatever opened it. */
 export function configureOverlayDatabaseConnection(database: Database.Database): void {
-  // SQLite's built-in lower() only folds ASCII. Match JavaScript search text for human names.
-  database.function("sedes_lower", { deterministic: true }, (text) => String(text).toLowerCase());
+  registerSearchLowercase(database);
   database.pragma("foreign_keys = ON");
   database.pragma("journal_mode = WAL");
   database.pragma("busy_timeout = 5000");

@@ -1,11 +1,20 @@
+import { randomUUID } from "node:crypto";
+import type { Response } from "@playwright/test";
+import { threadArchiveImpactSchema } from "../../src/shared/protocol/api.js";
+import { normalizedApplicationThreadSummarySchema } from "../../src/shared/protocol/application.js";
+import { threadSearchPageSchema } from "../../src/shared/protocol/thread-search.js";
 import { test, expect } from "./fixtures";
 import {
   capture,
   createDraftThread,
   expectNoPageOverflow,
+  fillAndPersistDraft,
   openSedesWorkspace,
   openSettingsPage,
+  returnFromSettings,
+  sendCurrentDraft,
 } from "./helpers";
+import { configureSummaryRecipient, publishForTurn } from "./turn-summary-fixture";
 import { openPanelIn, quickButton, stagePanel } from "./workspace-panel-helpers";
 
 test("Home opens the default chat and connection changes leave the toolbar in place", async ({
@@ -95,4 +104,173 @@ test("Home opens the default chat and connection changes leave the toolbar in pl
   await page.getByRole("region", { name: "Default thread", exact: true })
     .getByRole("button", { name: "Clear", exact: true }).click();
   await expect(page.getByRole("button", { name: "Home", exact: true, includeHidden: true })).toHaveCount(0);
+});
+
+test("sidebar filter launches all-thread search and opens an archived summary at its turn", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openSedesWorkspace(page);
+  const { recipientId, headers } = await configureSummaryRecipient(page);
+  const archivedTitle = "Pipeline migration notes";
+  const activeTitle = "Backpressure threshold runbook";
+  const query = "backpressure threshold";
+  const summaryText = "Keep the backpressure threshold below the queue window.";
+  const archivedPath = await createDraftThread(page, archivedTitle);
+  await fillAndPersistDraft(page, "Measure turn throughput");
+  await sendCurrentDraft(page);
+  const completedTurns = page.locator('.conversation-turn[data-turn-status="completed"]');
+  await expect(completedTurns).toHaveCount(1, { timeout: 15_000 });
+  const turnId = (await completedTurns.getAttribute("data-turn-id"))!;
+  const publication = await publishForTurn(page, archivedPath, turnId, recipientId, headers, {
+    kind: "summary", text: summaryText,
+  });
+  await fillAndPersistDraft(page, "Record the rollout date");
+  await sendCurrentDraft(page);
+  await expect(completedTurns).toHaveCount(2, { timeout: 15_000 });
+
+  const [inventoryResponse, impactResponse] = await Promise.all([
+    page.request.get(`/api${archivedPath}/summary`),
+    page.request.get(`/api${archivedPath}/inventory/archive-impact`),
+  ]);
+  await expect(inventoryResponse).toBeOK();
+  await expect(impactResponse).toBeOK();
+  const inventory = normalizedApplicationThreadSummarySchema.parse(await inventoryResponse.json());
+  const impact = threadArchiveImpactSchema.parse(await impactResponse.json());
+  const archived = await page.request.patch(`/api${archivedPath}/inventory`, { headers, data: {
+    action: "archive",
+    expectedRevision: inventory.inventoryRevision,
+    expectedStashedPromptCount: impact.stashedPrompts.root,
+    expectedPendingQuestionCount: impact.pendingQuestions.root,
+    expectedOpenTaskSnapshot: impact.openTasks.root.snapshot,
+    mutationId: randomUUID(),
+    executionWorkspaceDisposition: { kind: "keep" },
+  } });
+  await expect(archived).toBeOK();
+  expect(await archived.json()).toEqual({ archivedThreadIds: [inventory.id] });
+  const activePath = await createDraftThread(page, activeTitle);
+
+  const sidebar = page.getByTestId("desktop-sidebar");
+  const sidebarFilter = sidebar.getByRole("searchbox", { name: "Search threads", exact: true });
+  const launch = sidebar.getByRole("button", { name: "Search all threads", exact: true });
+  const threadRow = (title: string) => sidebar.getByTestId("thread-row-link").filter({ hasText: title });
+  await expect(launch).toBeHidden();
+  await expect(threadRow("Summary recipient")).toBeVisible();
+  await sidebarFilter.fill(query);
+  await expect(launch).toBeVisible();
+  await expect(threadRow(activeTitle)).toBeVisible();
+  await expect(threadRow(archivedTitle)).toHaveCount(0);
+  await expect(threadRow("Summary recipient")).toHaveCount(0);
+  await expect(page).toHaveURL(activePath);
+
+  const targetFilter = sidebar.getByTestId("target-filter");
+  await targetFilter.click();
+  await page.getByRole("combobox", { name: "Search targets", exact: true }).fill("alternate");
+  await page.keyboard.press("Enter");
+  await expect(targetFilter).toContainText("Alternate scripted agent");
+  await expect(threadRow(activeTitle)).toHaveCount(0);
+
+  const isSearch = (response: Response) =>
+    response.request().method() === "POST" && new URL(response.url()).pathname === "/api/threads/search";
+  const firstSearch = page.waitForResponse(isSearch);
+  await sidebarFilter.press("Enter");
+  const response = await firstSearch;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toMatchObject({ query });
+  const results = threadSearchPageSchema.parse(await response.json());
+  expect(results.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ thread: expect.objectContaining({ title: activeTitle }), summary: null }),
+    expect.objectContaining({
+      thread: expect.objectContaining({ id: inventory.id, title: archivedTitle, lifecycle: "archived" }),
+      summary: expect.objectContaining({ turnId, revision: publication.revision }),
+    }),
+  ]));
+
+  await expect(page).toHaveURL("/search");
+  await expect(page.getByRole("heading", { name: "Search all threads", exact: true })).toBeVisible();
+  const search = page.getByRole("searchbox", { name: "Search titles, labels, and summaries", exact: true });
+  await expect(search).toHaveValue(query);
+  await expect(page.getByRole("combobox", { name: "Scope", exact: true }).locator("option:checked")).toHaveText("All threads");
+  const activeResult = page.getByRole("link", { name: activeTitle, exact: true });
+  const summaryResult = page.getByRole("list", { name: `Matching summaries for ${archivedTitle}`, exact: true }).getByRole("link");
+  await expect(activeResult).toBeVisible();
+  await expect(summaryResult).toContainText(summaryText);
+  await expect(summaryResult.locator("mark")).toHaveText(query);
+  await capture(page, testInfo, "search-all-threads-desktop.png");
+
+  const state = page.getByRole("combobox", { name: "State", exact: true });
+  await state.selectOption({ label: "Archived" });
+  const summaryPath = `${archivedPath}#turn=${encodeURIComponent(turnId)}&summary`;
+  await expect(summaryResult).toHaveAttribute("href", summaryPath);
+  await expect(activeResult).toHaveCount(0);
+  await summaryResult.click();
+  await expect(page).toHaveURL(summaryPath);
+  const matchedTurn = page.locator(`[data-turn-id="${turnId}"]`);
+  await expect(matchedTurn.getByLabel("Turn summary", { exact: true })).toHaveText(summaryText);
+  await expect(page.getByRole("textbox", { name: "Message Scripted agent", exact: true })).toBeDisabled();
+
+  await sidebarFilter.press("Enter");
+  await expect(search).toHaveValue(query);
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await search.press("Escape");
+  await expect(page).toHaveURL(summaryPath);
+  await expect(matchedTurn).toHaveClass(/source-turn-highlight/);
+  // Let the ready turn's reduced-motion seek settle before checking focus.
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await expect(sidebarFilter).toBeFocused();
+  expect(await sidebarFilter.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, query.length]);
+
+  const refreshed = page.waitForResponse(isSearch);
+  await page.getByRole("button", { name: "Back to search", exact: true }).click();
+  const refresh = await refreshed;
+  expect(refresh.ok()).toBe(true);
+  expect(refresh.request().postDataJSON()).toMatchObject({ query, lifecycle: "archived" });
+  await expect(page).toHaveURL("/search");
+  await expect(search).toHaveValue(query);
+  await expect(state).toHaveValue("archived");
+  await expect(summaryResult).toBeVisible();
+
+  await openSettingsPage(page, "terminal");
+  const settingsReturnSearch = page.waitForResponse(isSearch);
+  await returnFromSettings(page);
+  expect((await settingsReturnSearch).request().postDataJSON()).toMatchObject({ query, lifecycle: "archived" });
+  await expect(search).toHaveValue(query);
+  await expect(state).toHaveValue("archived");
+  await expect(summaryResult).toBeVisible();
+
+  await state.focus();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/search");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await expect(state).toHaveValue("archived");
+  await expect(sidebarFilter).toHaveValue(query);
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(activePath);
+  await expect(sidebarFilter).toBeFocused();
+  expect(await sidebarFilter.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, query.length]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const openNavigation = page.getByRole("button", { name: "Open thread navigation", exact: true });
+  await openNavigation.click();
+  const drawer = page.getByRole("dialog", { name: "Thread navigation", exact: true });
+  await expect(drawer.getByRole("searchbox", { name: "Search threads", exact: true })).toHaveValue(query);
+  await drawer.getByRole("button", { name: "Search all threads", exact: true }).click();
+  await expect(drawer).toBeHidden();
+  await expect(search).toHaveValue(query);
+  await expect(activeResult).toBeVisible();
+  await expect(summaryResult).toBeVisible();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "search-all-threads-mobile.png");
+
+  await openNavigation.click();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(search).toHaveValue(query);
+  await page.getByRole("button", { name: "Back to thread", exact: true }).click();
+  await expect(page).toHaveURL(activePath);
+  await expect(openNavigation).toBeFocused();
 });

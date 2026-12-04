@@ -17,6 +17,7 @@ import {
 import {
   createThreadCreateToolDefinition,
   createThreadListToolDefinition,
+  createThreadSearchSummariesToolDefinition,
 } from "../../src/server/agent-tools/tools/thread-management-tools.js";
 import { createEnvironmentListToolDefinition } from "../../src/server/agent-tools/tools/environment-list-tool.js";
 import { createWorkspaceListToolDefinition } from "../../src/server/agent-tools/tools/workspace-list-tool.js";
@@ -29,6 +30,7 @@ describe("agent management tool definitions", () => {
     createWorkspaceListToolDefinition(service),
     createWorkspaceOpenToolDefinition(service),
     createThreadListToolDefinition(service),
+    createThreadSearchSummariesToolDefinition(service),
     createThreadCreateToolDefinition({ createThread: vi.fn() }),
     createTaskListToolDefinition(service),
     createTaskGetToolDefinition(service),
@@ -45,6 +47,7 @@ describe("agent management tool definitions", () => {
       "workspace.list",
       "workspace.open",
       "thread.list",
+      "thread.search_summaries",
       "thread.create",
       "task.list",
       "task.get",
@@ -75,6 +78,54 @@ describe("agent management tool definitions", () => {
     }
     expect(registry.get("workspace.open", 3).schemaVersion).toBe(3);
     expect(registry.get("task.delete", 1).schemaVersion).toBe(1);
+  });
+
+  it("registers separately grantable summary search with bounded inputs and safe matches", async () => {
+    const items = [{
+      threadId: "thread-a",
+      title: "A title",
+      lifecycle: "archived" as const,
+      lastActivityAt: "2026-10-03T00:00:00.000Z",
+      project: { id: "project-a", name: "Project A" },
+      workspace: { id: "workspace-a", label: "Workspace A" },
+      environment: { id: "environment-a", label: "Local" },
+      turnId: "turn-a",
+      revision: 2,
+      excerpt: { before: "A ", match: "saved phrase", after: "." },
+    }];
+    const searchThreadSummaries = vi.fn().mockReturnValue({ items });
+    const definition = createThreadSearchSummariesToolDefinition({ searchThreadSummaries });
+    const registry = new AgentToolRegistry();
+    registry.register(definition);
+    const toolId = "thread.search_summaries";
+    const input = {
+      query: "saved phrase",
+      scope: { kind: "default_workspace" as const },
+      groupId: null,
+      lifecycle: "archived" as const,
+      pageSize: 50,
+    };
+    expect(registry.validatesInput(toolId, 1, input)).toBe(true);
+    for (const invalid of [
+      {}, { ...input, query: "" }, { ...input, query: "X".repeat(241) },
+      { ...input, pageSize: 51 }, { ...input, scope: { kind: "workspace" } },
+      { ...input, tenantId: "someone-else" },
+    ]) {
+      expect(registry.validatesInput(toolId, 1, invalid)).toBe(false);
+    }
+    expect(registry.validatesOutput(toolId, 1, { items })).toBe(true);
+    expect(registry.validatesOutput(toolId, 1, { items: [{ ...items[0], summaryText: "full body" }] })).toBe(false);
+    expect(definition.environmentAuthority).toEqual({ kind: "scoped_query", resource: "thread" });
+    expect(sedesMcpToolAnnotations(definition.effects)).toEqual({ readOnlyHint: true, openWorldHint: false });
+    expect(definition.adapters.mcp?.name).toBe("sedes_thread_search_summaries");
+    const context = invocationContext();
+    await expect(definition.execute(input, context)).resolves.toEqual({ items });
+    expect(searchThreadSummaries).toHaveBeenCalledWith(
+      { tenantId: context.tenantId, principalId: context.principalId },
+      input,
+      context.environmentAuthority,
+      context.abortSignal,
+    );
   });
 
   it("bounds completed-task deletion and forwards trusted authority", async () => {

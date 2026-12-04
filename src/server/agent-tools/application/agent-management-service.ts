@@ -8,7 +8,13 @@ import type {
   TaskScopeMode,
   UpdateTaskRequest,
 } from "../../../shared/protocol/tasks.js";
+import {
+  threadSearchRequestSchema,
+  type ThreadSearchInput,
+  type ThreadSearchSummaryMatch,
+} from "../../../shared/protocol/thread-search.js";
 import type { ApplicationThreadSummaryReader } from "../../application/application-snapshot-service.js";
+import { searchThreads } from "../../application/thread-search.js";
 import type {
   OpenedWorkspaceSummary,
   WorkspaceApplicationService,
@@ -31,6 +37,7 @@ import {
   requireAdmittedResources,
   requireExactScopeQuery,
   requireThreadResourceScope,
+  resourceWithinScope,
   scopeAuthorityRefs,
   type AgentToolEnvironmentAuthorityReader,
   type TrustedEnvironmentAuthorityGrant,
@@ -53,6 +60,7 @@ export const AGENT_MANAGEMENT_MAXIMUM_CURSOR_LENGTH = 2_048;
 
 const WORKSPACE_LIST_TOOL = CANONICAL_AGENT_TOOL_MANIFEST["workspace.list"];
 const THREAD_LIST_TOOL = CANONICAL_AGENT_TOOL_MANIFEST["thread.list"];
+const THREAD_SEARCH_SUMMARIES_TOOL = CANONICAL_AGENT_TOOL_MANIFEST["thread.search_summaries"];
 const TASK_LIST_TOOL = CANONICAL_AGENT_TOOL_MANIFEST["task.list"];
 
 export type AgentManagementPage<T> = {
@@ -109,6 +117,20 @@ export type AgentThreadListScope =
   | { readonly kind: "default_workspace" }
   | { readonly kind: "workspace"; readonly workspaceId: string }
   | { readonly kind: "all_allowed_environments" };
+
+export type AgentThreadSummarySearchInput = Pick<ThreadSearchInput, "query" | "groupId" | "lifecycle" | "cursor" | "pageSize"> & {
+  readonly scope?: AgentThreadListScope;
+};
+
+export interface AgentThreadSummarySearchHit extends ThreadSearchSummaryMatch {
+  readonly threadId: string;
+  readonly title: string;
+  readonly lifecycle: AgentThreadSummary["lifecycle"];
+  readonly lastActivityAt: string;
+  readonly project: AgentWorkspaceSummary["project"];
+  readonly workspace: AgentThreadSummary["workspace"];
+  readonly environment: AgentThreadSummary["environment"];
+}
 
 export type AgentTaskSummary = {
   readonly id: string;
@@ -594,6 +616,59 @@ export class AgentManagementService {
             }),
           }
         : {}),
+    };
+  }
+
+  searchThreadSummaries(
+    scope: RequestScope,
+    input: AgentThreadSummarySearchInput,
+    authority: TrustedEnvironmentAuthorityGrant,
+    signal: AbortSignal,
+  ): AgentManagementPage<AgentThreadSummarySearchHit> {
+    throwIfAborted(signal);
+    requireThreadResourceScope(authority);
+    const { scope: requestedScope = { kind: "default_environment" }, ...filters } = input;
+    const workspaceId = requestedScope.kind === "default_workspace"
+      ? authority.defaults.workspaceId
+      : requestedScope.kind === "workspace" ? requestedScope.workspaceId : undefined;
+    if (requestedScope.kind === "default_workspace" && !workspaceId) {
+      throw new DomainError("workspace_missing", "The caller has no configured default workspace.");
+    }
+    const request = threadSearchRequestSchema.safeParse({ ...filters, workspaceId });
+    if (!request.success) throw new DomainError("bad_request", "The summary-search input is invalid.");
+
+    const workspaceAdmitted = !workspaceId || authority.resolvedResourceRefs.some(
+      (ref) => ref.kind === "workspace" && ref.id === workspaceId,
+    );
+    const environmentIds = workspaceAdmitted
+      ? authority.targetEnvironmentIds.filter((id) => authority.admittedEnvironmentIds.includes(id) &&
+        resourceWithinScope({ kind: "environment", id, environmentId: id }, authority))
+      : [];
+    const projectId = authority.defaults.kind === "thread_agent" && !authority.resourceScope!.allowOtherProjects
+      ? authority.defaults.projectId : undefined;
+    const page = searchThreads(this.input.database, scope, request.data, {
+      environmentIds,
+      ...(projectId === undefined ? {} : { projectId }),
+      continuationScope: JSON.stringify([
+        requestedScope.kind,
+        environmentAuthorityContinuationDigest(authority, THREAD_SEARCH_SUMMARIES_TOOL),
+      ]),
+    });
+    return {
+      ...page,
+      items: page.items.map(({ thread, summary }) => {
+        if (!summary) throw new Error("agent_summary_search_match_missing");
+        return {
+          ...summary,
+          threadId: thread.id,
+          title: thread.title,
+          lifecycle: thread.lifecycle,
+          lastActivityAt: thread.lastActivityAt,
+          project: { id: thread.projectId, name: thread.projectName },
+          workspace: { id: thread.workspaceId, label: thread.workspaceLabel },
+          environment: { id: thread.environmentId, label: thread.environmentLabel },
+        };
+      }),
     };
   }
 

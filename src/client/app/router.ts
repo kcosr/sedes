@@ -16,8 +16,11 @@ export type Route =
       threadId: string;
       focusTurnId?: string;
       focusResponse?: boolean;
+      focusSummary?: boolean;
+      autoFocus?: false;
     }
   | { name: "archived" }
+  | { name: "thread-search" }
   | { name: "usage" }
   | { name: "automations"; threadId?: string }
   | { name: "automation-create"; threadId: string }
@@ -39,10 +42,15 @@ window.history.replaceState(indexedState(window.history.state, currentIndex), ""
  * position, so an in-app "up" link can tell where Back leads. */
 const entryLocations = new Map<number, string>([[currentIndex, currentLocation]]);
 
-interface NavigateOptions {
-  readonly replace?: boolean;
+interface NavigationCommitOptions {
   /** Runs after this navigation has passed all guards and published its route. */
   readonly onCommit?: () => void;
+  /** The caller restores focus while the destination thread opens and scrolls. */
+  readonly autoFocus?: false;
+}
+
+interface NavigateOptions extends NavigationCommitOptions {
+  readonly replace?: boolean;
 }
 
 interface NavigationIntent {
@@ -75,6 +83,7 @@ export function parseRoute(pathname: string, hash = ""): Route {
     if (resource) return { name: "settings", page: resourcePage, ...resource };
   }
   if (pathname === "/archived") return { name: "archived" };
+  if (pathname === threadSearchPath()) return { name: "thread-search" };
   if (pathname === "/usage") return { name: "usage" };
   if (pathname === "/automations") return { name: "automations" };
   const automationPageMatch = /^\/automations\/([^/]+)(\/edit)?$/.exec(pathname);
@@ -204,10 +213,17 @@ function locationRoute(location: string): Route {
   return parseRoute(parsed.pathname, parsed.hash);
 }
 
-function intentFor(path: string, mode: NavigationIntent["mode"], targetIndex?: number): NavigationIntent {
+function intentFor(
+  path: string,
+  mode: NavigationIntent["mode"],
+  targetIndex?: number,
+  options?: NavigationCommitOptions,
+): NavigationIntent {
+  const next = locationRoute(path);
   return {
     current: currentRoute, originLocation: currentLocation, originIndex: currentIndex,
-    next: locationRoute(path), path, mode, targetIndex,
+    next: next.name === "thread" && options?.autoFocus === false ? { ...next, autoFocus: false } : next,
+    path, mode, targetIndex, onCommit: options?.onCommit,
     approved: new Set(), ready: false,
   };
 }
@@ -255,7 +271,7 @@ window.addEventListener("popstate", (event: PopStateEvent) => {
 });
 
 export function navigate(path: string, options?: NavigateOptions): void {
-  pendingIntent = { ...intentFor(path, options?.replace ? "replace" : "push"), onCommit: options?.onCommit };
+  pendingIntent = intentFor(path, options?.replace ? "replace" : "push", undefined, options);
   admit(pendingIntent);
 }
 
@@ -290,9 +306,17 @@ export function navigateUp(path: string): void {
  * document opened it, otherwise (a deep link or a reload) this entry is
  * replaced with `fallback`. Guards run either way.
  */
-export function navigateBack(fallback: string): void {
-  if (entryLocations.has(currentIndex - 1)) window.history.back();
-  else navigate(fallback, { replace: true });
+export function navigateBack(fallback: string, options?: NavigationCommitOptions): void {
+  const targetIndex = currentIndex - 1;
+  const location = entryLocations.get(targetIndex);
+  if (location === undefined) {
+    navigate(fallback, { ...options, replace: true });
+  } else if (options) {
+    pendingIntent = intentFor(location, "traverse", targetIndex, options);
+    admit(pendingIntent);
+  } else {
+    window.history.back();
+  }
 }
 
 /**
@@ -332,6 +356,15 @@ export function threadPath(threadId: string): string {
   return `/threads/${encodeURIComponent(threadId)}`;
 }
 
+export function threadSearchPath(): string {
+  return "/search";
+}
+
+/** Identity of the current same-document entry for transient view state. */
+export function routeHistoryIndex(): number {
+  return currentIndex;
+}
+
 export function settingsPath(page?: SettingsPage, resource: SettingsResourceRoute = {}): string {
   if (!page) return "/settings";
   const base = `/settings/${settingsPageSlugs[page]}`;
@@ -358,14 +391,15 @@ export function automationEditPath(automationId: string): string {
   return `${automationPath(automationId)}/edit`;
 }
 
-export function threadTurnPath(threadId: string, turnId: string, target: "turn" | "response" = "turn"): string {
-  return `${threadPath(threadId)}#turn=${encodeURIComponent(turnId)}${target === "response" ? "&response" : ""}`;
+export function threadTurnPath(threadId: string, turnId: string, target: "turn" | "response" | "summary" = "turn"): string {
+  return `${threadPath(threadId)}#turn=${encodeURIComponent(turnId)}${target === "turn" ? "" : `&${target}`}`;
 }
 
 /** Serialize a route back to the path navigate()/history expect. */
 export function routePath(route: Route): string {
   if (route.name === "home") return "/";
   if (route.name === "archived") return "/archived";
+  if (route.name === "thread-search") return threadSearchPath();
   if (route.name === "usage") return usagePath();
   if (route.name === "automations") return automationsPath(route.threadId);
   if (route.name === "automation-create") return automationCreatePath(route.threadId);
@@ -373,7 +407,7 @@ export function routePath(route: Route): string {
     return route.edit ? automationEditPath(route.automationId) : automationPath(route.automationId);
   }
   if (route.name === "settings") return settingsPath(route.page, route);
-  if (route.focusTurnId) return threadTurnPath(route.threadId, route.focusTurnId, route.focusResponse ? "response" : "turn");
+  if (route.focusTurnId) return threadTurnPath(route.threadId, route.focusTurnId, route.focusSummary ? "summary" : route.focusResponse ? "response" : "turn");
   return threadPath(route.threadId);
 }
 
@@ -400,13 +434,17 @@ export function openExternal(url: string): void {
   window.open(parsed.href, "_blank", "noopener,noreferrer");
 }
 
-function parseTurnHash(hash: string): { focusTurnId: string; focusResponse?: boolean } | undefined {
-  const match = /^#turn=([^&]+)(&response)?$/.exec(hash);
+function parseTurnHash(hash: string): { focusTurnId: string; focusResponse?: boolean; focusSummary?: boolean } | undefined {
+  const match = /^#turn=([^&]+)(?:&(response|summary))?$/.exec(hash);
   if (!match?.[1]) return undefined;
   try {
     const turnId = decodeURIComponent(match[1]);
     return turnId.length >= 1 && turnId.length <= 160
-      ? { focusTurnId: turnId, ...(match[2] ? { focusResponse: true } : {}) }
+      ? {
+          focusTurnId: turnId,
+          ...(match[2] ? { focusResponse: true } : {}),
+          ...(match[2] === "summary" ? { focusSummary: true } : {}),
+        }
       : undefined;
   } catch {
     return undefined;

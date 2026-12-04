@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { normalizedThreadSnapshotSchema, type NormalizedThreadSnapshot } from "../../src/shared/protocol/conversation.js";
 import { notificationSettingsSchema } from "../../src/shared/protocol/notification.js";
 import { summarySourceDigest } from "../../src/server/conversations/turn-summary-source.js";
+import { configureOverlayDatabaseConnection } from "../../src/server/db/database.js";
 import { test, expect } from "../e2e/fixtures";
 import { createDraftThread, fillAndPersistDraft, openSedesWorkspace, sendCurrentDraft } from "../e2e/helpers";
 import { loadE2ERunContext } from "../e2e/run-context";
@@ -183,6 +184,7 @@ test("cold and retained display of ten turn summaries", async ({ page }, testInf
     const { stateDirectory } = loadE2ERunContext();
     const db = new Database(path.join(stateDirectory, "overlay.sqlite"), { fileMustExist: true });
     try {
+      configureOverlayDatabaseConnection(db);
       const insert = db.prepare(`INSERT INTO turn_summaries
         (tenant_id, principal_id, thread_id, turn_id, source_digest, origin, revision, summary_text)
         SELECT tenant_id, principal_id, thread_id, ?, ?, 'automatic', 1, ?

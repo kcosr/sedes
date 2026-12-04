@@ -4,15 +4,23 @@ import type { AgentToolPresentation } from "../../../shared/protocol/conversatio
 import { z } from "zod";
 import { threadGroupIdSchema } from "../../../shared/protocol/thread-groups.js";
 import { createThreadTitleSchema } from "../../../shared/protocol/api.js";
+import {
+  MAX_THREAD_SEARCH_PAGE_SIZE,
+  MAX_THREAD_SEARCH_QUERY_LENGTH,
+  threadSearchLifecycleSchema,
+} from "../../../shared/protocol/thread-search.js";
 import type { AgentToolDefinition } from "../contracts/agent-tool-contracts.js";
 import {
   AGENT_TOOL_JSON_SCHEMA_DIALECT,
   normalizeCanonicalAgentToolSchema,
 } from "../schema/canonical-json-schema.js";
 import type {
+  AgentManagementPage,
   AgentManagementService,
   AgentThreadListScope,
   AgentThreadSummary,
+  AgentThreadSummarySearchHit,
+  AgentThreadSummarySearchInput,
 } from "../application/agent-management-service.js";
 import {
   cursorSchema,
@@ -40,6 +48,7 @@ import type { ToolInitiator } from "../contracts/tool-initiator.js";
 import { CanonicalAgentToolRequestError } from "../invocation/canonical-inline-agent-tool-service.js";
 
 const threadListManifest = CANONICAL_AGENT_TOOL_MANIFEST["thread.list"];
+const threadSearchSummariesManifest = CANONICAL_AGENT_TOOL_MANIFEST["thread.search_summaries"];
 const threadCreateManifest = CANONICAL_AGENT_TOOL_MANIFEST["thread.create"];
 const threadListLastActivityAfterSchema = z.iso.datetime();
 
@@ -329,6 +338,90 @@ export function createThreadListToolDefinition(
           ...(lastActivityAfter === undefined ? {} : { lastActivityAfter }),
           pageSize: input.pageSize ?? 50,
         },
+        context.environmentAuthority,
+        context.abortSignal,
+      );
+    },
+  };
+}
+
+export function createThreadSearchSummariesToolDefinition(
+  service: Pick<AgentManagementService, "searchThreadSummaries">,
+): AgentToolDefinition<AgentThreadSummarySearchInput, AgentManagementPage<AgentThreadSummarySearchHit>> {
+  const resultId = Type.String({ minLength: 1, maxLength: 160 });
+  const label = Type.String({ maxLength: 512 });
+  const location = Type.Object({ id: resultId, label }, { additionalProperties: false, maxProperties: 2 });
+  const lifecycle = Type.String({ enum: threadSearchLifecycleSchema.options, maxLength: 8 });
+  return {
+    ...threadSearchSummariesManifest,
+    inputSchema: normalizeCanonicalAgentToolSchema(Type.Object({
+      query: Type.String({
+        minLength: 1,
+        maxLength: MAX_THREAD_SEARCH_QUERY_LENGTH,
+        description: "Case-insensitive literal substring of saved summary text.",
+      }),
+      scope: Type.Optional(threadListScopeSchema),
+      lifecycle: Type.Optional(lifecycle),
+      groupId: Type.Optional(Type.Union([threadGroupIdToolSchema, Type.Null()], {
+        description: "Match one Group UUID. Use null for ungrouped threads.",
+      })),
+      cursor: Type.Optional(Type.String({
+        minLength: 1,
+        maxLength: 2_048,
+        description: "Continue the exact query and filters with the same page size.",
+      })),
+      pageSize: Type.Optional(Type.Integer({
+        minimum: 1,
+        maximum: MAX_THREAD_SEARCH_PAGE_SIZE,
+        description: "Maximum matching turns to return. Defaults to 25.",
+      })),
+    }, { $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT, additionalProperties: false, maxProperties: 6 })),
+    outputSchema: normalizeCanonicalAgentToolSchema(Type.Object({
+      items: Type.Array(Type.Object({
+        threadId: resultId,
+        title: label,
+        lifecycle,
+        lastActivityAt: isoDateSchema,
+        project: Type.Object({ id: resultId, name: label }, { additionalProperties: false, maxProperties: 2 }),
+        workspace: location,
+        environment: location,
+        turnId: resultId,
+        revision: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        excerpt: Type.Object({
+          before: Type.String({ maxLength: 160 }),
+          match: Type.String({ minLength: 1, maxLength: 512 }),
+          after: Type.String({ maxLength: 160 }),
+        }, { additionalProperties: false, maxProperties: 3 }),
+      }, { additionalProperties: false, maxProperties: 10 }), { maxItems: MAX_THREAD_SEARCH_PAGE_SIZE }),
+      nextCursor: Type.Optional(cursorSchema),
+    }, { $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT, additionalProperties: false, maxProperties: 2 })),
+    requiredCapabilities: [],
+    execution: {
+      form: "inline",
+      adapterWaitCeilingMilliseconds: sharedAdapters,
+      supportsCancellation: true,
+      idempotency: "not_applicable",
+      progress: "none",
+      maximumInputBytes: 8_192,
+      maximumOutputBytes: 1_536 * 1_024,
+      concurrencyClass: "thread_summary_search_read",
+      uncertainExternalOutcome: false,
+    },
+    exposure: { adapters: ["pi_sdk", "pi_rpc", "mcp", "http", "cli"] },
+    adapters: {
+      pi: {
+        name: "sedes_thread_search_summaries",
+        label: "Search Sedes thread summaries",
+        promptSnippet: "Find text in saved turn summaries from admitted Sedes threads.",
+      },
+      mcp: { name: "sedes_thread_search_summaries" },
+      http: { invocation: "inline" },
+      cli: { command: threadSearchSummariesManifest.id },
+    },
+    async execute(input, context) {
+      return service.searchThreadSummaries(
+        { tenantId: context.tenantId, principalId: context.principalId },
+        input,
         context.environmentAuthority,
         context.abortSignal,
       );

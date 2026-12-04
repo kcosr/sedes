@@ -1,13 +1,17 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
 } from "react";
-import type { Route } from "../app/router";
+import { historyEntryBefore, historyStepsBackTo, navigateBack, routeHistoryIndex, threadSearchPath, type Route } from "../app/router";
+import { NavigationControlsContext } from "../app/navigation-controls.js";
+import { focusSidebarSearch } from "../app/sidebar-search-shortcut.js";
 import type {
   ApplicationClientState,
   ApplicationClientStore,
@@ -20,7 +24,7 @@ import type { ThreadStoreRegistry } from "../stores/ThreadStoreRegistry";
 import { AutomationEditor } from "./automation/AutomationEditor";
 import { AutomationPage } from "./automation/AutomationPage";
 import { AutomationsView } from "./automation/AutomationsView";
-import { Plus } from "lucide-react";
+import { ArrowLeft, Plus } from "lucide-react";
 import { SedesMark } from "./brand-icons";
 import { Button } from "@client/components/ui/button";
 import { NewThreadControl } from "./NewThreadControl";
@@ -39,6 +43,7 @@ import { useSidebarInventoryScope } from "../app/use-sidebar-inventory-scope";
 import { useEnvironmentColorsEnabled } from "../app/use-environment-colors-enabled";
 import { openThreadRoute } from "../workspace-panels/thread-panel-navigation.js";
 import { lazyView } from "./LazyView.js";
+import type { ThreadSearchSession } from "../thread-search/thread-search-session.js";
 
 const ArchivedView = lazyView(
   "archived threads",
@@ -52,6 +57,10 @@ const UsageDisabledView = lazyView(
   "usage",
   async () => (await import("../usage/UsageView")).UsageDisabledView,
 );
+const ThreadSearchView = lazyView(
+  "thread search",
+  async () => (await import("../thread-search/ThreadSearchView.js")).ThreadSearchView,
+);
 
 // Memoized with field-level application subscriptions: sidebar search and
 // other inventory-only changes re-render the shell, not the workbench.
@@ -62,6 +71,7 @@ export const Workbench = memo(function Workbench({
   threadRegistry,
   panelLayoutStore,
   panelTenants,
+  threadSearch,
 }: {
   route: Route;
   active?: boolean;
@@ -69,6 +79,7 @@ export const Workbench = memo(function Workbench({
   threadRegistry: ThreadStoreRegistry;
   panelLayoutStore: PanelRegionStore;
   panelTenants: WorkspacePanelTenantRegistry;
+  threadSearch?: ThreadSearchSession;
 }): React.JSX.Element {
   // Only the welcome view's Continue recent follows the sidebar's search.
   const welcome = route.name === "home" || route.name === "settings";
@@ -95,13 +106,14 @@ export const Workbench = memo(function Workbench({
   const executionTargets = application.snapshot?.executionTargets ?? [];
   // The sidebar's scope as it applies to this snapshot; stale persisted
   // selections resolve to All, so creation never narrows by them.
-  const { scope: sidebarScope } = useSidebarInventoryScope({
+  const sidebarInventory = useSidebarInventoryScope({
     environments,
     executionTargets,
     projects,
     workspaces,
     groups: application.snapshot?.groups ?? [],
   });
+  const sidebarScope = sidebarInventory.scope;
   const environmentColorsEnabled = useEnvironmentColorsEnabled();
   const lastThreadRoute = useRef<string | undefined>(
     route.name === "thread" ? route.threadId : undefined,
@@ -154,10 +166,16 @@ export const Workbench = memo(function Workbench({
     const previousThreadId = lastThreadRoute.current;
     const changed = threadId !== previousThreadId;
     lastThreadRoute.current = threadId;
-    if (changed && threadId) {
+    if (route.name !== "thread") return;
+    const autoFocus = route.autoFocus !== false;
+    if (!autoFocus) {
+      const pendingFocus = panelLayoutStore.getSnapshot().focusRequest;
+      if (pendingFocus) panelLayoutStore.consumeFocusRequest(pendingFocus.sequence);
+    }
+    if (changed) {
       panelLayoutStore.open("chat", {
-        focus: true,
-        focusScope: { kind: "thread", threadId },
+        focus: autoFocus,
+        focusScope: { kind: "thread", threadId: route.threadId },
       });
     }
   }, [panelLayoutStore, route]);
@@ -172,6 +190,11 @@ export const Workbench = memo(function Workbench({
           <ArchivedView store={applicationStore} />
         </div>
       </main>
+    );
+  }
+  if (route.name === "thread-search" && threadSearch) {
+    return (
+      <ThreadSearchPane api={applicationStore.api} session={threadSearch} sidebar={sidebarInventory} projects={projects} />
     );
   }
   if (route.name === "usage") {
@@ -195,9 +218,15 @@ export const Workbench = memo(function Workbench({
     </AutomationsPane>;
   }
   if (route.name === "thread") {
+    const backToSearch = historyStepsBackTo(threadSearchPath()) === -1;
     const panelLayout = (
       <main className="workbench">
-        <div className="pane-host">
+        <div className={backToSearch ? "pane-host pane-host-nav-header thread-search-hit-host" : "pane-host"}>
+          {backToSearch && <div className="thread-search-hit-back">
+            <Button variant="ghost" size="sm" onClick={() => navigateBack(threadSearchPath())}>
+              <ArrowLeft aria-hidden="true" /> Back to search
+            </Button>
+          </div>}
           <PanelLayout
             active={active}
             store={panelLayoutStore}
@@ -216,6 +245,8 @@ export const Workbench = memo(function Workbench({
                 threadActive={active}
                 focusTurnId={route.focusTurnId}
                 focusResponse={route.focusResponse}
+                focusSummary={route.focusSummary}
+                autoFocus={route.autoFocus}
                 registry={threadRegistry}
                 applicationStore={applicationStore}
                 panelControls={panelControls}
@@ -289,6 +320,40 @@ export const Workbench = memo(function Workbench({
     </main>
   );
 });
+
+function ThreadSearchPane(props: Omit<ComponentProps<typeof ThreadSearchView>, "onClose" | "escapeRegion">): React.JSX.Element {
+  const controls = useContext(NavigationControlsContext);
+  const fromThread = historyEntryBefore(threadSearchPath())?.route.name === "thread";
+  const escapeRegion = useRef<HTMLElement>(null);
+
+  function closeSearch() {
+    navigateBack("/", {
+      autoFocus: false,
+      onCommit: () => {
+        const position = routeHistoryIndex();
+        const destination = window.location.href;
+        window.requestAnimationFrame(() => {
+          if (routeHistoryIndex() !== position || window.location.href !== destination) return;
+          if (!focusSidebarSearch(window, 0)) controls?.triggerRef.current?.focus({ preventScroll: true });
+        });
+      },
+    });
+  }
+
+  return (
+    <main className="workbench" ref={escapeRegion}>
+      <div className="pane-host pane-host-nav-header">
+        <div className="pane-nav-header thread-search-nav-header">
+          <SidebarNavTrigger />
+          <Button variant="ghost" size="sm" onClick={closeSearch}>
+            <ArrowLeft aria-hidden="true" /> {fromThread ? "Back to thread" : "Back"}
+          </Button>
+        </div>
+        <ThreadSearchView {...props} onClose={closeSearch} escapeRegion={escapeRegion} />
+      </div>
+    </main>
+  );
+}
 
 /**
  * The automation pages' pane. Its bar shows where the sidebar does not

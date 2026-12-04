@@ -77,6 +77,8 @@ export const test = base.extend<{
               // Each query or scope change cancels the superseded mention search.
               (request.method() === "GET" &&
                 /^\/api\/threads\/[^/]+\/mention-candidates$/u.test(new URL(request.url()).pathname)) ||
+              // Leaving thread search or changing its query cancels the pending read.
+              (request.method() === "POST" && new URL(request.url()).pathname === "/api/threads/search") ||
               // Exact input-abandonment lookup is read-only. Materialization,
               // loss of authority, or closing the thread aborts the stale read.
               (request.method() === "POST" &&

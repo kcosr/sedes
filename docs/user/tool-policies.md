@@ -101,6 +101,11 @@ and do not reveal hidden result counts. A direct request outside scope fails
 with an explanation; it does not create an approval popup or retry against a
 different resource. Broader access requires your explicit policy edit.
 
+Enable **Search thread summaries** to let an agent search saved summary text.
+The tool returns matching excerpts and turn IDs within the thread's admitted
+project and environment scope, including archived threads. Grant summary
+search separately from **List threads**.
+
 An agent cannot create or configure another Agent/thread with a broader tool
 policy than its own and then use it to bypass this boundary. Existing
 independently configured destination threads keep their own policy.
