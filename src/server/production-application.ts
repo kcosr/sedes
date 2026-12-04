@@ -2179,7 +2179,7 @@ export async function startProductionApplication(
       { mode: "ownership_critical" },
     );
     threads.bindMutations(mutations);
-    realtimeVoiceThread = new RealtimeVoiceThreadService({ mutations, completions: completion });
+    realtimeVoiceThread = new RealtimeVoiceThreadService({ mutations, completions: completion, queue: queueDispatcher });
     const realtimeVoice = new RealtimeVoiceService({
       thread: realtimeVoiceThread,
       ...(realtimeVoiceKey ? { provider: createOpenAiLiveProvider(realtimeVoiceKey) } : {}),

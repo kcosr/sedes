@@ -658,7 +658,8 @@ app does not wait for voice.
 - **Realtime** uses the saved default thread on a server with GPT-Live
   configured. Use the microphone at the right edge of the Voice bar to start,
   then use the square Stop in the same position to end the call. A call
-  accepts one spoken request at a time when the thread can start a turn.
+  accepts one outstanding spoken request at a time. Busy threads use their
+  saved Steer or Queue preference.
   Realtime pauses regular dictation, automatic listening, and speech playback
   while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.

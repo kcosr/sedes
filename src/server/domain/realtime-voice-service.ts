@@ -162,12 +162,12 @@ export class RealtimeVoiceService {
         if (call.phase === "active" && !this.#expire(call)) upstream.send(event);
       },
       disconnect: () => { void this.#beginEnd(call); },
-      submit: (text, onSubmitted) => {
+      submit: (text, onAdmitted) => {
         if (call.phase !== "active" || this.#expire(call)) throw ended();
         return this.input.thread.submit({
           scope: call.scope, threadId: call.threadId, clientId: call.clientId, text, signal,
           isCurrent: () => call.phase === "active" && performance.now() < call.deadline,
-          onSubmitted,
+          onAdmitted,
         });
       },
     });

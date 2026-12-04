@@ -39,11 +39,13 @@ with a built-in prompt to stay brief and delegate substantive requests. Sedes
 uses the caller's current speech to form the request. The default thread
 retains its usual history and tools.
 
-Sedes accepts one request at a time when the thread is idle and ready to start
-a turn. GPT-Live speaks a short update when work is already in progress or
-when a pending input needs your attention in the thread. Progress and
-approval controls are available in the thread. Once the thread accepts a
-request, its work continues independently of the call.
+Sedes accepts one outstanding request per call. It sends immediately when
+the default thread is idle. When the thread is busy, it follows that thread's
+saved Steer or Queue preference and the backend's available delivery modes.
+GPT-Live acknowledges a queued request or a steering request and speaks the
+reply when the turn that processed it finishes. Progress and approval controls
+are available in the thread. Admitted work and its reply stay in the thread
+when the call ends.
 
 ## Agent controls
 

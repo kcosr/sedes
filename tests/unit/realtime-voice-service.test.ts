@@ -166,8 +166,8 @@ describe("Realtime voice delegation", () => {
       scope, threadId: "default-thread", clientId: "phone", text: "Build the project.",
     }));
     expect(f.send).toHaveBeenCalledTimes(1);
-    f.submit.mock.calls[0]![0].onSubmitted();
-    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "session.thinking.append", delegation_id: "first", content: expect.stringContaining("started") }));
+    f.submit.mock.calls[0]![0].onAdmitted("submit");
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "session.thinking.append", delegation_id: "first", content: expect.stringContaining("received") }));
     f.event(transcript("c", "Run the tests too.", 6_700, 7_200));
     f.event(delegate("second", 7_300));
     expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "session.commentary.append", delegation_id: "second", content: expect.stringContaining("still working") }));
@@ -198,7 +198,7 @@ describe("Realtime voice delegation", () => {
     f.start.mock.calls[0]![0].onDisconnect();
     expect(input.signal.aborted).toBe(true);
     const updates = f.send.mock.calls.length;
-    input.onSubmitted();
+    input.onAdmitted("submit");
     late.resolve({ status: "completed", text: "Late reply." });
     await settle();
     expect(f.send).toHaveBeenCalledTimes(updates);

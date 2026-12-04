@@ -2129,19 +2129,20 @@ describe("Realtime immediate Submit", () => {
         checkRealtimeInputTarget: async () => {},
         submitRealtimeInput: (scope, threadId, { signal, isCurrent, ...input }) => dispatcher.submitImmediate(scope, threadId,
           { ...input, runningPolicy: { mode: "immediate" } }, { signal, isCurrent, eligibleRevision: () => revision(fixture, threadId) }),
+        admitRealtimeInput: async () => { throw new Error("Unexpected deferred Realtime admission"); },
       },
-      completions,
+      completions, queue: dispatcher,
     });
     const call = new AbortController();
-    const onSubmitted = vi.fn();
+    const onAdmitted = vi.fn();
     let completed = false;
     try {
       await dispatcher.recover(scope);
       const clientId = randomUUID();
       const result = service.submit({ scope, threadId, clientId, text: "Open the reported task", signal: call.signal,
-        isCurrent: () => true, onSubmitted });
+        isCurrent: () => true, onAdmitted });
       void result.then(() => { completed = true; });
-      await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(onAdmitted).toHaveBeenCalledExactlyOnceWith("submit"));
       const { applicationOperationId } = gateway.submitted[0]!;
       expect(origin.lookup(scope, applicationOperationId)).toMatchObject({ receipt: { status: "accepted", admittedMode: "submit" } });
       expect(origin.turnOrigin(scope, threadId, applicationOperationId, { operationId: applicationOperationId })).toEqual({ clientId });

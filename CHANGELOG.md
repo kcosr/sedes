@@ -130,7 +130,7 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
-- Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken requests start turns in the device's default thread when it is idle. Configure the [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron) to enable it.
+- Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken requests use Send, Steer, or Queue in the device's default thread. Configure the [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron) to enable it.
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.

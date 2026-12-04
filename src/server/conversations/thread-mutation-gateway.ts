@@ -353,6 +353,14 @@ export interface RecipientInputDelivery {
 
 export type RecipientInputReplay<T> = { result: T } | { resumeFirstSend: () => Promise<T> };
 
+type RealtimeInput = {
+  readonly mutationId: string;
+  readonly text: string;
+  readonly origin: ClientOrigin;
+  readonly signal: AbortSignal;
+  readonly isCurrent: () => boolean;
+};
+
 export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   readonly #mailboxes = new Map<string, SerializedMailbox>();
   readonly #interruptDeadlines = new Map<string, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>();
@@ -463,13 +471,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
   }
 
-  submitRealtimeInput(scope: RequestScope, threadId: string, input: {
-    readonly mutationId: string;
-    readonly text: string;
-    readonly origin: ClientOrigin;
-    readonly signal: AbortSignal;
-    readonly isCurrent: () => boolean;
-  }): Promise<ImmediateSubmitOutcome> {
+  submitRealtimeInput(scope: RequestScope, threadId: string, input: RealtimeInput): Promise<ImmediateSubmitOutcome> {
     if (this.#closing) return Promise.resolve("not_sent");
     const parsed = directInputRequestSchema.safeParse({
       mutationId: input.mutationId, origin: input.origin, text: input.text, runningPolicy: { mode: "queue" },
@@ -530,6 +532,54 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         } catch (error) { this.#reportPublicationError(error); }
       }
     });
+  }
+
+  /** Admit a Realtime request that could not claim an immediate Submit. */
+  async admitRealtimeInput(scope: RequestScope, threadId: string, input: RealtimeInput): Promise<
+    RecipientInputDelivery["resolvedDeliveryMode"] | "busy" | "not_sent" | "resolution_required"
+  > {
+    const parsed = directInputRequestSchema.safeParse({
+      mutationId: input.mutationId, origin: input.origin, text: input.text, runningPolicy: { mode: "queue" },
+    });
+    if (!parsed.success || this.#closing || input.signal.aborted || !input.isCurrent()) return "not_sent";
+    const request = parsed.data;
+    const database = this.input.bindings.database;
+    const receipts = new DirectInputRepository(database);
+    const queue = new QueuedInputRepository(database);
+    try {
+      return await this.admitRecipientInput<RecipientInputDelivery["resolvedDeliveryMode"] | "busy">(scope, threadId, {
+        // An attempted immediate Submit can report busy after a durable claim.
+        // That operation already owns its outcome and must not be queued again.
+        replay: () => receipts.find(scope, request.mutationId) ? { result: "busy" } : undefined,
+        firstSend: async () => { throw new DomainError("invalid_transition", "The default thread must already be started."); },
+        enqueue: delivery => {
+          if (this.#closing || input.signal.aborted || !input.isCurrent()) {
+            throw new DomainError("invalid_transition", "The Realtime call has ended.");
+          }
+          this.#validateRealtimeInputTarget(scope, threadId);
+          if (queue.findActiveHead(scope, threadId)?.state === "failed") {
+            throw new DomainError("operation_outcome_uncertain", "Resolve the pending input before sending a new request.");
+          }
+          const now = this.#now();
+          const { item } = this.input.queue.enqueueAdmitted(scope, threadId, {
+            mutationId: request.mutationId, text: request.text, origin: request.origin,
+            contextExcerpts: [], attachmentIds: [], taskReferences: [],
+            source: { kind: "direct_input", ...delivery },
+            now,
+          });
+          const runningPolicy = delivery.resolvedSteerTarget
+            ? { mode: "steer", target: delivery.resolvedSteerTarget, onUnavailable: "queue" } as const
+            : request.runningPolicy;
+          receipts.record(scope, threadId, { ...request, runningPolicy }, {
+            admittedMode: delivery.resolvedDeliveryMode, queuedInputId: item.id, now,
+          });
+          return delivery.resolvedDeliveryMode;
+        },
+      });
+    } catch (error) {
+      if (receipts.find(scope, request.mutationId)) throw error;
+      return immediatePreAdmissionOutcome(error);
+    }
   }
 
   #validateRealtimeInputTarget(scope: RequestScope, threadId: string) {

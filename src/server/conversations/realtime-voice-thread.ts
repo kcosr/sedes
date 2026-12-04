@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { queuedSendDisposition } from "../db/repositories/queued-input-repository.js";
 import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
 import type { RealtimeVoiceThread, RealtimeVoiceTurnOutcome } from "../domain/realtime-voice-thread-port.js";
 import type { RequestScope } from "../identity/identity-provider.js";
+import type { QueuedInputDispatcher } from "./queued-input-dispatcher.js";
 import type { ThreadMutationGateway } from "./thread-mutation-gateway.js";
+
+const SETTLEMENT_CHECK_INTERVAL_MS = 1_000;
 
 function operationKey(scope: RequestScope, threadId: string, operationId: string): string {
   return JSON.stringify([scope.tenantId, scope.principalId, threadId, operationId]);
@@ -13,8 +17,9 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
   readonly #waiters = new Map<string, () => void>();
 
   constructor(readonly input: {
-    readonly mutations: Pick<ThreadMutationGateway, "checkRealtimeInputTarget" | "submitRealtimeInput">;
+    readonly mutations: Pick<ThreadMutationGateway, "checkRealtimeInputTarget" | "submitRealtimeInput" | "admitRealtimeInput">;
     readonly completions: Pick<SubmissionCompletionRepository, "find">;
+    readonly queue: Pick<QueuedInputDispatcher, "findAdmittedInput">;
   }) {}
 
   checkTarget(scope: RequestScope, threadId: string): Promise<void> {
@@ -27,14 +32,20 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
 
   async submit(input: Parameters<RealtimeVoiceThread["submit"]>[0]): Promise<RealtimeVoiceTurnOutcome> {
     const { scope, threadId, clientId, text, signal, isCurrent } = input;
-    if (signal.aborted || !isCurrent()) return { status: "interrupted" };
+    const current = () => !signal.aborted && isCurrent();
+    if (!current()) return { status: "interrupted" };
     const operationId = randomUUID();
-    const admission = await this.input.mutations.submitRealtimeInput(scope, threadId, {
+    const request = {
       mutationId: operationId, origin: { clientId }, text, signal, isCurrent,
-    });
-    if (signal.aborted || !isCurrent()) return { status: "interrupted" };
-    if (admission !== "accepted") return { status: admission };
-    input.onSubmitted();
+    };
+    const immediate = await this.input.mutations.submitRealtimeInput(scope, threadId, request);
+    if (!current()) return { status: "interrupted" };
+    const admission = immediate === "accepted" ? "submit"
+      : immediate === "busy" ? await this.input.mutations.admitRealtimeInput(scope, threadId, request)
+      : immediate;
+    if (!current()) return { status: "interrupted" };
+    if (admission !== "submit" && admission !== "steer" && admission !== "queue") return { status: admission };
+    input.onAdmitted(admission);
     return this.#waitForCompletion(scope, threadId, operationId, signal, isCurrent);
   }
 
@@ -43,34 +54,48 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
     const key = operationKey(scope, threadId, operationId);
     return new Promise((resolve, reject) => {
       const cleanup = () => {
+        clearInterval(timer);
         this.#waiters.delete(key);
         signal.removeEventListener("abort", abort);
       };
-      const abort = () => {
+      const finish = (outcome: RealtimeVoiceTurnOutcome) => {
         cleanup();
-        resolve({ status: "interrupted" });
+        resolve(outcome);
+      };
+      const abort = () => {
+        finish({ status: "interrupted" });
       };
       const read = () => {
         try {
           if (signal.aborted || !isCurrent()) { abort(); return; }
           const completion = this.input.completions.find(scope, threadId, operationId);
-          if (!completion?.completionOutcome || !completion.applicationTurnId) return;
-          cleanup();
-          if (completion.completionOutcome !== "completed") {
-            resolve({ status: completion.completionOutcome });
-            return;
+          if (completion?.completionOutcome && completion.applicationTurnId) {
+            if (completion.completionOutcome !== "completed") {
+              finish({ status: completion.completionOutcome });
+              return;
+            }
+            const text = completion.classifiedResult?.final?.text.trim() ||
+              completion.classifiedResult?.unclassified?.text.trim() ||
+              completion.assistantResult?.text.trim() || "";
+            finish({ status: "completed", text });
+          } else {
+            const item = this.input.queue.findAdmittedInput(scope, threadId, operationId);
+            if (!item && !completion) finish({ status: "unconfirmed" });
+            else if (item?.state === "cancelled") finish({ status: "cancelled" });
+            else if (item?.state === "failed") {
+              finish({ status: queuedSendDisposition(item) === "aborted" ? "failed" : "unconfirmed" });
+            }
           }
-          const text = completion.classifiedResult?.final?.text.trim() ||
-            completion.classifiedResult?.unclassified?.text.trim() ||
-            completion.assistantResult?.text.trim() || "";
-          resolve({ status: "completed", text });
         } catch (error) {
           cleanup();
           reject(error);
         }
       };
 
-      // Subscribe before reading to cover a completion that followed a fast Submit.
+      // Input cancellation or rejection may settle the request without a turn event.
+      const timer = setInterval(read, SETTLEMENT_CHECK_INTERVAL_MS);
+      timer.unref();
+      // Subscribe before reading to cover a completion that followed fast admission.
       this.#waiters.set(key, read);
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();

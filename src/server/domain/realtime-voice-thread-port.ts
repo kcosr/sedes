@@ -1,8 +1,10 @@
 import type { RequestScope } from "../identity/identity-provider.js";
 
+export type RealtimeVoiceDeliveryMode = "submit" | "steer" | "queue";
+
 export type RealtimeVoiceTurnOutcome =
   | { readonly status: "completed"; readonly text: string }
-  | { readonly status: "busy" | "failed" | "interrupted" | "unconfirmed" | "not_sent" | "resolution_required" };
+  | { readonly status: "busy" | "cancelled" | "failed" | "interrupted" | "unconfirmed" | "not_sent" | "resolution_required" };
 
 export interface RealtimeVoiceThread {
   checkTarget(scope: RequestScope, threadId: string): Promise<void>;
@@ -13,6 +15,6 @@ export interface RealtimeVoiceThread {
     text: string;
     signal: AbortSignal;
     isCurrent: () => boolean;
-    onSubmitted: () => void;
+    onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void;
   }): Promise<RealtimeVoiceTurnOutcome>;
 }

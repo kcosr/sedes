@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { RealtimeVoiceTurnOutcome } from "./realtime-voice-thread-port.js";
+import type { RealtimeVoiceDeliveryMode, RealtimeVoiceTurnOutcome } from "./realtime-voice-thread-port.js";
 
 const SAME_UTTERANCE_PAUSE_MS = 1_000;
 const TRANSCRIPT_SETTLE_MS = 500;
@@ -35,15 +35,16 @@ function boundedResult(text: string): string {
   return `${prefix.trimEnd()}${suffix}`;
 }
 
-function replyText(outcome: RealtimeVoiceTurnOutcome, submitted: boolean): string {
+function replyText(outcome: RealtimeVoiceTurnOutcome, admitted: boolean): string {
   switch (outcome.status) {
     case "completed": return boundedResult(outcome.text) || "The thread finished without a spoken reply.";
     case "busy": return "Your default thread is busy. Please try again in a moment.";
     case "not_sent": return "I couldn't send that request. Check that your default thread is available.";
     case "resolution_required": return "I couldn't send that request. Open your default thread and resolve the pending input before trying again.";
+    case "cancelled": return "The request was cancelled in your default thread.";
     case "interrupted": return "The thread was interrupted. You can check it for details.";
-    case "unconfirmed": return submitted
-      ? "The request started, and I could not confirm its reply. Open the thread to check its status."
+    case "unconfirmed": return admitted
+      ? "The default thread received the request, and I could not confirm its reply. Open the thread to check its status."
       : "I could not confirm what happened to that request. Please check the thread before trying again.";
     case "failed": return "The thread could not complete that request. Please check the thread for details.";
   }
@@ -64,7 +65,7 @@ export class RealtimeVoiceConversation {
 
   constructor(private readonly input: {
     readonly signal: AbortSignal;
-    readonly submit: (text: string, onSubmitted: () => void) => Promise<RealtimeVoiceTurnOutcome>;
+    readonly submit: (text: string, onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void) => Promise<RealtimeVoiceTurnOutcome>;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
   }) {}
@@ -187,25 +188,26 @@ export class RealtimeVoiceConversation {
   }
 
   async #handle(delegation: Delegation, request: Utterance | undefined): Promise<void> {
-    let submitted = false;
+    let admitted = false;
     try {
       if (!request || request.truncated) {
         this.#send(delegation.id, "I did not catch the whole request. Could you repeat it?");
         return;
       }
-      const outcome = await this.input.submit(request.text.trim(), () => {
-        if (submitted || this.input.signal.aborted || this.#working !== delegation) return;
-        submitted = true;
-        this.#send(delegation.id, "The default thread started processing the request.", "session.thinking.append");
+      const outcome = await this.input.submit(request.text.trim(), mode => {
+        if (admitted || this.input.signal.aborted || this.#working !== delegation) return;
+        admitted = true;
+        if (mode === "submit") this.#send(delegation.id, "The default thread received the request.", "session.thinking.append");
+        else this.#send(delegation.id, mode === "queue" ? "Queued in your default thread." : "Your steering request is in the default thread.");
         if (this.input.signal.aborted) return;
         this.#progressTimer = setTimeout(() => {
           this.#send(delegation.id, "I’m still waiting for your thread’s reply. Open the thread to check its status.");
         }, PROGRESS_NOTICE_MS);
         this.#progressTimer.unref();
       });
-      this.#send(delegation.id, replyText(outcome, submitted));
+      this.#send(delegation.id, replyText(outcome, admitted));
     } catch {
-      this.#send(delegation.id, replyText({ status: "unconfirmed" }, submitted));
+      this.#send(delegation.id, replyText({ status: "unconfirmed" }, admitted));
     } finally {
       clearTimeout(this.#progressTimer);
       this.#working = undefined;
