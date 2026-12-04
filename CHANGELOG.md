@@ -590,6 +590,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Sedes accepts bounded assistant and generated-image metadata from Codex
+  0.174.0 in live transcripts and saved history. See
+  [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
+  ([#213](https://github.com/kcosr/sedes/pull/213))
+
 - Antigravity threads return to idle after Stop withdraws a Steer and a later message finishes.
   ([#208](https://github.com/kcosr/sedes/pull/208))
 

@@ -154,12 +154,17 @@ function assertRecord(value: unknown, label: string): asserts value is Record<st
   }
 }
 
-function assertExactKeys(value: unknown, keys: readonly string[], label: string): void {
+function assertExactKeys(
+  value: unknown,
+  keys: readonly string[],
+  label: string,
+): Record<string, unknown> {
   assertRecord(value, label);
   const allowed = new Set(keys);
   if (Object.keys(value).some((key) => !allowed.has(key))) {
     throw new Error(`${label}_unexpected_field`);
   }
+  return value;
 }
 
 function assertNativeString(value: string, label: string): void {
@@ -266,8 +271,34 @@ function assertUserInputClosed(input: Extract<OfficialThreadItem, { type: "userM
   }
 }
 
+function assertPromptWellbeingResults(results: unknown): void {
+  if (!Array.isArray(results)) throw new Error("prompt_wellbeing_results_invalid");
+  for (const result of results as readonly unknown[]) {
+    const { inputItemId, labels, scores } = assertExactKeys(
+      result, ["inputItemId", "labels", "scores"], "prompt_wellbeing_result",
+    );
+    if (
+      typeof inputItemId !== "string" ||
+      !Array.isArray(labels) ||
+      labels.some((label) => typeof label !== "string")
+    ) {
+      throw new Error("prompt_wellbeing_result_invalid");
+    }
+    assertRecord(scores, "prompt_wellbeing_scores");
+    if (Object.values(scores).some((score) => !Number.isFinite(score))) {
+      throw new Error("prompt_wellbeing_scores_invalid");
+    }
+  }
+}
+
 function assertAgentMessageModerationClosed(moderation: OfficialAgentMessageModeration): void {
-  assertExactKeys(moderation, ["moderated", "display"], "agent_message_moderation");
+  // Codex 0.174.0 adds this member to live items and rehydrated moderation.
+  const { promptWellbeingResults } = assertExactKeys(
+    moderation, ["moderated", "display", "promptWellbeingResults"], "agent_message_moderation",
+  );
+  if (promptWellbeingResults != null) {
+    assertPromptWellbeingResults(promptWellbeingResults);
+  }
   const display = moderation.display;
   switch (display?.mode) {
     case "show":
@@ -296,7 +327,9 @@ function assertThreadItemClosed(item: OfficialThreadItem): void {
     userMessage: ["type", "id", "clientId", "content"], hookPrompt: ["type", "id", "fragments"], agentMessage: ["type", "id", "text", "phase", "memoryCitation", "delivery", "questions", "moderation"], functionCallOutput: ["type", "id", "name", "namespace", "output"], plan: ["type", "id", "text"], reasoning: ["type", "id", "summary", "content"],
     commandExecution: ["type", "id", "pluginId", "scriptPath", "command", "cwd", "processId", "source", "status", "commandActions", "aggregatedOutput", "exitCode", "durationMs"], fileChange: ["type", "id", "changes", "status"],
     mcpToolCall: ["type", "id", "server", "environmentId", "tool", "status", "arguments", "appContext", "mcpAppResourceUri", "mcpAppUi", "pluginId", "readOnlyHint", "result", "error", "durationMs"], dynamicToolCall: ["type", "id", "namespace", "tool", "arguments", "status", "contentItems", "success", "durationMs"],
-    collabAgentToolCall: ["type", "id", "tool", "status", "senderThreadId", "receiverThreadIds", "prompt", "model", "reasoningEffort", "agentsStates"], subAgentActivity: ["type", "id", "kind", "agentThreadId", "agentPath", "model", "reasoningEffort"], webSearch: ["type", "id", "query", "action", "results"], imageView: ["type", "id", "path"], sleep: ["type", "id", "durationMs"], imageGeneration: ["type", "id", "status", "revisedPrompt", "result", "fileId", "transparentBackground", "failure", "savedPath", "inputImages", "generationId"], enteredReviewMode: ["type", "id", "review"], exitedReviewMode: ["type", "id", "review"], contextCompaction: ["type", "id"],
+    collabAgentToolCall: ["type", "id", "tool", "status", "senderThreadId", "receiverThreadIds", "prompt", "model", "reasoningEffort", "agentsStates"], subAgentActivity: ["type", "id", "kind", "agentThreadId", "agentPath", "model", "reasoningEffort"], webSearch: ["type", "id", "query", "action", "results"], imageView: ["type", "id", "path"], sleep: ["type", "id", "durationMs"],
+    imageGeneration: ["type", "id", "status", "revisedPrompt", "result", "fileId", "transparentBackground", "failure", "savedPath", "inputImages", "generationId", "imageMetadata"],
+    enteredReviewMode: ["type", "id", "review"], exitedReviewMode: ["type", "id", "review"], contextCompaction: ["type", "id"],
   } as const satisfies Record<OfficialThreadItem["type"], readonly string[]>;
   assertExactKeys(item, [...keysByType[item.type], "startedAtMs", "completedAtMs"], "thread_item");
   switch (item.type) {
@@ -424,12 +457,13 @@ function assertThreadItem(item: OfficialThreadItem): void {
   refineCodexItemLifecycleTimestamps(item);
   assertNativeId(item.id, "thread_item_id");
   assertNativeValueBounds(item, "thread_item", (container, key) => {
+    // Opaque image metadata uses the binding's bounded JSON snapshot.
     if (
       container === item &&
       ((item.type === "mcpToolCall" && key === "arguments") ||
         (item.type === "dynamicToolCall" && key === "arguments") ||
         (item.type === "webSearch" && key === "results") ||
-        (item.type === "imageGeneration" && key === "result"))
+        (item.type === "imageGeneration" && (key === "result" || key === "imageMetadata")))
     ) {
       return false;
     }
@@ -509,6 +543,9 @@ function assertThreadItem(item: OfficialThreadItem): void {
       assertSafeCount(item.durationMs, "sleep_duration");
       break;
     case "imageGeneration":
+      if ("imageMetadata" in item) {
+        assertRecord(item.imageMetadata, "image_generation_metadata");
+      }
       if (Object.hasOwn(item, "result") === Object.hasOwn(item, "fileId")) {
         throw new Error("image_generation_reference_invalid");
       }

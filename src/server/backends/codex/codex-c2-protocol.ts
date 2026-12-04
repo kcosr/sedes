@@ -123,29 +123,25 @@ function assertRecordIds(
   }
 }
 
-function isImageGenerationResultPath(
-  path: readonly (string | number)[],
-): boolean {
+function isImageGenerationItemPath(path: readonly (string | number)[]): boolean {
   return (
-    (path.length === 2 && path[0] === "item" && path[1] === "result") ||
-    (path.length === 4 &&
+    (path.length === 1 && path[0] === "item") ||
+    (path.length === 3 &&
       path[0] === "turn" &&
       path[1] === "items" &&
-      typeof path[2] === "number" &&
-      path[3] === "result") ||
-    (path.length === 6 &&
+      typeof path[2] === "number") ||
+    (path.length === 5 &&
       path[0] === "thread" &&
       path[1] === "turns" &&
       typeof path[2] === "number" &&
       path[3] === "items" &&
-      typeof path[4] === "number" &&
-      path[5] === "result")
+      typeof path[4] === "number")
   );
 }
 
 function assertBounds(
   value: unknown,
-  allowImageGenerationResult = false,
+  allowImageGenerationPayload = false,
   path: readonly (string | number)[] = [],
 ): void {
   if (typeof value === "string") {
@@ -163,28 +159,29 @@ function assertBounds(
       throw new Error("collection_bound");
     }
     value.forEach((entry, index) =>
-      assertBounds(entry, allowImageGenerationResult, [...path, index]),
+      assertBounds(entry, allowImageGenerationPayload, [...path, index]),
     );
     return;
   }
   if (value === null || typeof value !== "object") return;
   for (const [key, entry] of Object.entries(value)) {
     if (
-      allowImageGenerationResult &&
-      key === "result" &&
+      allowImageGenerationPayload &&
+      (key === "result" || key === "imageMetadata") &&
       "type" in value &&
       value.type === "imageGeneration" &&
-      isImageGenerationResultPath([...path, key])
+      isImageGenerationItemPath(path)
     ) {
+      // The binding snapshot bounds the opaque metadata object.
       if (
-        typeof entry !== "string" ||
-        entry.length > CODEX_C2_MAX_IMAGE_GENERATION_RESULT_CHARACTERS
+        key === "result" &&
+        (typeof entry !== "string" || entry.length > CODEX_C2_MAX_IMAGE_GENERATION_RESULT_CHARACTERS)
       ) {
         throw new Error("text_bound");
       }
       continue;
     }
-    assertBounds(entry, allowImageGenerationResult, [...path, key]);
+    assertBounds(entry, allowImageGenerationPayload, [...path, key]);
   }
 }
 
