@@ -69,6 +69,8 @@ async function setAutomaticModelRetry(
       autoRetryModelFailures: enabled,
       realtimeDelegationSpeech: current.realtimeDelegationSpeech,
       realtimeInactivityMinutes: current.realtimeInactivityMinutes,
+      realtimeStandbyEnabled: current.realtimeStandbyEnabled,
+      realtimeStandbySeconds: current.realtimeStandbySeconds,
       expectedRevision: current.revision,
     },
   });

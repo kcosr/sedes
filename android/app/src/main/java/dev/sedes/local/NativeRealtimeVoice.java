@@ -4,6 +4,11 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.SystemClock;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import okhttp3.Call;
 import org.json.JSONObject;
 
@@ -13,6 +18,7 @@ final class NativeRealtimeVoice {
     private static final int MAX_SDP = 96 * 1024;
     private static final long STATUS_INTERVAL_MS = 2500;
     private static final long START_TIMEOUT_MS = 45_000;
+    private static final long END_REASON_WAIT_MS = 2_000;
 
     interface Owner {
         boolean registered(long connectionGeneration, String clientId);
@@ -28,6 +34,7 @@ final class NativeRealtimeVoice {
     private Session session;
     private long generation, statusGeneration, statusRequest;
     private boolean observing;
+    private boolean endedForInactivity;
     private Call statusCall;
     private String availability = "unknown", error;
     private JSONObject otherCall;
@@ -69,7 +76,7 @@ final class NativeRealtimeVoice {
             "generation", generation, "muted", current != null && current.muted,
             "standby", current != null && current.phase.equals("active") && current.standby,
             "threadId", current == null ? null : current.threadId, "threadTitle", current == null ? null : current.threadTitle,
-            "otherCall", otherCall, "error", error);
+            "otherCall", otherCall, "error", error, "endedForInactivity", endedForInactivity);
     }
 
     boolean running() { return session != null; }
@@ -84,6 +91,7 @@ final class NativeRealtimeVoice {
         session = new Session(connectionGeneration, clientId, threadId, threadTitle, cueGain);
         generation++;
         error = null;
+        endedForInactivity = false;
         stopStatusRequest();
         handler.postDelayed(session.setupTimeout, START_TIMEOUT_MS);
     }
@@ -122,7 +130,7 @@ final class NativeRealtimeVoice {
         candidate.startCall = null;
         if (!current(candidate)) {
             // Hangup can reach Sedes before the offer has arrived. Retire a late successful reservation too.
-            if (status >= 200 && status < 300) endRemote(candidate);
+            if (status >= 200 && status < 300) endRemote(candidate, ignored -> {});
             return;
         }
         if (status == 401) { owner.authenticationLost(candidate.connectionGeneration); return; }
@@ -237,36 +245,76 @@ final class NativeRealtimeVoice {
 
     static boolean normalHangup(String phase, String code) { return code == null && phase.equals("active"); }
 
+    static boolean canConfirmInactivity(String phase, String code) {
+        return phase.equals("active") && ("realtime_call_ended".equals(code) ||
+            "realtime_media_disconnected".equals(code) || "realtime_lease_expired".equals(code));
+    }
+
     void stop(String code) {
         Session current = session;
         if (current == null || current.phase.equals("ending")) return;
         boolean hangup = normalHangup(current.phase, code);
+        CompletableFuture<Boolean> inactivity = new CompletableFuture<>();
+        Runnable inactivityExpired = () -> inactivity.complete(false);
+        if (canConfirmInactivity(current.phase, code)) handler.postDelayed(inactivityExpired, END_REASON_WAIT_MS);
+        else inactivityExpired.run();
         current.phase = "ending";
         if (code != null) error = NativeVoiceRuntime.message(code);
         handler.removeCallbacks(current.setupTimeout);
         handler.removeCallbacks(current.leaseTimer);
         handler.removeCallbacks(current.heartbeatTimer);
-        if (current.media != null) current.media.close(hangup, () -> handler.post(() -> finish(current)));
+        if (current.media != null) {
+            current.media.close(() -> hangup || awaitInactivity(inactivity),
+                () -> inactivity.thenAccept(inactive -> handler.post(() -> {
+                    handler.removeCallbacks(inactivityExpired);
+                    finish(current, inactive);
+                })));
+        }
         if (current.startCall != null) current.startCall.cancel();
         if (current.heartbeatCall != null) current.heartbeatCall.cancel();
-        endRemote(current);
-        if (current.media == null) finish(current);
+        endRemote(current, inactivity::complete);
+        if (current.media == null) finish(current, false);
         else owner.changed();
     }
 
-    private void finish(Session candidate) {
+    private void finish(Session candidate, boolean inactive) {
         if (session != candidate) return;
         session = null;
+        if (inactive && owner.registered(candidate.connectionGeneration, candidate.clientId)) {
+            endedForInactivity = true;
+            error = null;
+        }
         owner.ended();
         readStatus();
     }
 
-    private void endRemote(Session candidate) {
-        if (!candidate.hasOffer || !owner.registered(candidate.connectionGeneration, candidate.clientId)) return;
-        try { owner.request("POST", candidate.path("/end"), new JSONObject(), (status, value, failure) -> {}); }
-        catch (RuntimeException ignored) {
-            // The server's expiring lease owns cleanup if the app cannot signal End.
+    private void endRemote(Session candidate, Consumer<Boolean> result) {
+        if (candidate.hasOffer && owner.registered(candidate.connectionGeneration, candidate.clientId)) {
+            try {
+                owner.request("POST", candidate.path("/end"), new JSONObject(),
+                    (status, value, failure) -> result.accept(inactivityEnd(status, value)));
+                return;
+            } catch (RuntimeException ignored) {
+                // The server's expiring lease owns cleanup if the app cannot signal End.
+            }
         }
+        result.accept(false);
+    }
+
+    static boolean inactivityEnd(int status, JSONObject value) {
+        if (status != 200 || value == null) return false;
+        try {
+            NativeVoiceJson.keys(value, "endedForInactivity");
+            return NativeVoiceJson.bool(value, "endedForInactivity");
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
+
+    private static boolean awaitInactivity(CompletableFuture<Boolean> result) {
+        try { return result.get(END_REASON_WAIT_MS, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        catch (ExecutionException | TimeoutException unavailable) { /* Fall back to the local closure status. */ }
+        result.complete(false);
+        return result.getNow(false);
     }
 
     void observe(boolean enabled, long connectionGeneration) {
@@ -276,6 +324,7 @@ final class NativeRealtimeVoice {
             availability = "unknown";
             otherCall = null;
             error = null;
+            endedForInactivity = false;
         }
         observing = enabled;
         statusGeneration = connectionGeneration;

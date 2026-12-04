@@ -69,6 +69,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 0,
     });
     await expect(toggle).toBeEnabled();
@@ -85,6 +86,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 1,
     });
     await returnFromSettings(page);
@@ -119,6 +121,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 2,
     });
     await expect(retryToggle).toBeEnabled();
@@ -134,6 +137,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
       realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 3,
     });
     await returnFromSettings(page);

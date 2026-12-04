@@ -118,8 +118,8 @@ describe("Electron voice application connection", () => {
     expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("csrf");
     expect(new Headers(init.headers).get("X-Sedes-Client")).toBe(registration.connectionToken);
     expect(init.signal?.aborted).toBe(false);
-    reply.resolve(new Response(null, { status: 204 }));
-    await ending;
+    reply.resolve(Response.json({ endedForInactivity: true }));
+    await expect(ending).resolves.toEqual({ endedForInactivity: true });
   });
 
   it("resumes the same anonymous client identity with a new connection token and no action replay", async () => {

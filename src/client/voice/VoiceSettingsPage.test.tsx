@@ -293,12 +293,13 @@ describe("voice settings page", () => {
   it.each([
     { client: "Android", saved: "latest_utterance", next: "all_since_last_delegation" },
     { client: "Electron", saved: "all_since_last_delegation", next: "latest_utterance" },
-  ] as const)("reads and saves speech sent to the default thread on $client", async ({ client, saved, next }) => {
+  ] as const)("reads and saves shared Realtime preferences on $client", async ({ client, saved, next }) => {
     platform.electron = client === "Electron";
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved,
-      realtimeInactivityMinutes: 5, revision: 7,
+      realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
     }));
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
       ...preferences, revision: expectedRevision + 1,
@@ -316,7 +317,8 @@ describe("voice settings page", () => {
     expect(select).toHaveValue(next);
     expect(update).toHaveBeenCalledExactlyOnceWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
-      realtimeInactivityMinutes: 5, expectedRevision: 7,
+      realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
     });
     const timeout = screen.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)" });
     expect(timeout).toHaveValue(5);
@@ -326,7 +328,32 @@ describe("voice settings page", () => {
     expect(timeout).toHaveValue(12);
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
-      realtimeInactivityMinutes: 12, expectedRevision: 8,
+      realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
+    });
+
+    const standby = screen.getByRole("switch", { name: "Standby" });
+    const seconds = screen.getByRole("spinbutton", { name: "Standby after (seconds)" });
+    expect(standby).toBeChecked();
+    expect(seconds).toHaveValue(60);
+    fireEvent.change(seconds, { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Standby after (seconds)" }));
+    await waitFor(() => expect(standby).toBeEnabled());
+    expect(update).toHaveBeenLastCalledWith({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
+    });
+    fireEvent.click(standby);
+    await waitFor(() => expect(standby).not.toBeChecked());
+    await waitFor(() => expect(standby).toBeEnabled());
+    expect(seconds).toBeDisabled();
+    expect(seconds).toHaveValue(20);
+    expect(timeout).toBeEnabled();
+    expect(update).toHaveBeenLastCalledWith({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
     });
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
@@ -337,7 +364,8 @@ describe("voice settings page", () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const oldPreferences: ApplicationPreferences = {
       showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
-      realtimeInactivityMinutes: 5, revision: 8,
+      realtimeInactivityMinutes: 5,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
     };
     let finishOldSave!: (preferences: ApplicationPreferences) => void;
     const oldSave = new Promise<ApplicationPreferences>(resolve => { finishOldSave = resolve; });
@@ -352,7 +380,8 @@ describe("voice settings page", () => {
 
     const currentPreferences: ApplicationPreferences = {
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
-      realtimeInactivityMinutes: 12, revision: 4,
+      realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
     };
     let finishCurrentRead!: (preferences: ApplicationPreferences) => void;
     const currentRead = new Promise<ApplicationPreferences>(resolve => { finishCurrentRead = resolve; });
@@ -373,7 +402,8 @@ describe("voice settings page", () => {
     await waitFor(() => expect(select).toBeEnabled());
     expect(update).toHaveBeenCalledExactlyOnceWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
-      realtimeInactivityMinutes: 12, expectedRevision: 4,
+      realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });
     store.dispose();
   });

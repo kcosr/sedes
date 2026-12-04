@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import {
   realtimeInactivityMinutes,
+  realtimeStandbySeconds,
   type ApplicationPreferences,
   type RealtimeDelegationSpeech,
   type UpdateApplicationPreferencesRequest,
@@ -13,6 +14,8 @@ type PreferenceRow = {
   readonly autoRetryModelFailures: 0 | 1;
   readonly realtimeDelegationSpeech: RealtimeDelegationSpeech;
   readonly realtimeInactivityMinutes: number;
+  readonly realtimeStandbyEnabled: 0 | 1;
+  readonly realtimeStandbySeconds: number;
   readonly revision: number;
 };
 
@@ -22,6 +25,8 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
     autoRetryModelFailures: true,
     realtimeDelegationSpeech: "latest_utterance",
     realtimeInactivityMinutes: realtimeInactivityMinutes.default,
+    realtimeStandbyEnabled: true,
+    realtimeStandbySeconds: realtimeStandbySeconds.default,
     revision: 0,
   });
 
@@ -37,6 +42,8 @@ export class PrincipalApplicationPreferenceRepository {
             auto_retry_model_failures AS autoRetryModelFailures,
             realtime_delegation_speech AS realtimeDelegationSpeech,
             realtime_inactivity_minutes AS realtimeInactivityMinutes,
+            realtime_standby_enabled AS realtimeStandbyEnabled,
+            realtime_standby_seconds AS realtimeStandbySeconds,
             revision
           FROM principal_application_preferences
           WHERE tenant_id = ? AND owner_principal_id = ?
@@ -49,6 +56,8 @@ export class PrincipalApplicationPreferenceRepository {
           autoRetryModelFailures: row.autoRetryModelFailures === 1,
           realtimeDelegationSpeech: row.realtimeDelegationSpeech,
           realtimeInactivityMinutes: row.realtimeInactivityMinutes,
+          realtimeStandbyEnabled: row.realtimeStandbyEnabled === 1,
+          realtimeStandbySeconds: row.realtimeStandbySeconds,
           revision: row.revision,
         }
       : DEFAULT_APPLICATION_PREFERENCES;
@@ -76,10 +85,11 @@ export class PrincipalApplicationPreferenceRepository {
                 INSERT INTO principal_application_preferences(
                   tenant_id, owner_principal_id,
                   show_openai_composer_skills, auto_retry_model_failures,
-                  realtime_delegation_speech, realtime_inactivity_minutes, revision,
+                  realtime_delegation_speech, realtime_inactivity_minutes,
+                  realtime_standby_enabled, realtime_standby_seconds, revision,
                   created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -89,6 +99,8 @@ export class PrincipalApplicationPreferenceRepository {
               input.autoRetryModelFailures ? 1 : 0,
               input.realtimeDelegationSpeech,
               input.realtimeInactivityMinutes,
+              input.realtimeStandbyEnabled ? 1 : 0,
+              input.realtimeStandbySeconds,
               input.now,
               input.now,
             );
@@ -112,6 +124,8 @@ export class PrincipalApplicationPreferenceRepository {
                   auto_retry_model_failures = ?,
                   realtime_delegation_speech = ?,
                   realtime_inactivity_minutes = ?,
+                  realtime_standby_enabled = ?,
+                  realtime_standby_seconds = ?,
                   revision = revision + 1,
                   updated_at = max(updated_at, ?)
               WHERE tenant_id = ? AND owner_principal_id = ?
@@ -123,6 +137,8 @@ export class PrincipalApplicationPreferenceRepository {
             input.autoRetryModelFailures ? 1 : 0,
             input.realtimeDelegationSpeech,
             input.realtimeInactivityMinutes,
+            input.realtimeStandbyEnabled ? 1 : 0,
+            input.realtimeStandbySeconds,
             input.now,
             scope.tenantId,
             scope.principalId,

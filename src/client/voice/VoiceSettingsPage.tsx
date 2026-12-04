@@ -1,7 +1,7 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
-import { realtimeInactivityMinutes, type RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
+import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
@@ -244,6 +244,15 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         <option value="all_since_last_delegation">All speech since last delegation</option>
       </NativeSelect>
     </SettingsField>
+    <SwitchField label="Standby" checked={account.preferences?.realtimeStandbyEnabled ?? false}
+      description="Pause GPT-Live during quiet periods. Speak to resume the same call. Applies to new calls on this server."
+      disabled={!account.preferences || account.saving}
+      onCheckedChange={realtimeStandbyEnabled => void account.update({ realtimeStandbyEnabled })} />
+    <VoiceTextSetting label="Standby after (seconds)"
+      value={account.preferences ? String(account.preferences.realtimeStandbySeconds) : ""}
+      disabled={!account.preferences?.realtimeStandbyEnabled || account.saving}
+      min={realtimeStandbySeconds.minimum} max={realtimeStandbySeconds.maximum}
+      onSave={value => account.update({ realtimeStandbySeconds: Number(value) })} />
     <VoiceTextSetting label="Disconnect after inactivity (minutes)"
       description="Time without new transcription from you or GPT-Live. Applies to new calls on this server."
       value={account.preferences ? String(account.preferences.realtimeInactivityMinutes) : ""}

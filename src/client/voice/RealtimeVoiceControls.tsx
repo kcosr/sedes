@@ -54,8 +54,10 @@ export function useRealtimeVoiceView(
   if (thread.backingState !== "bound") return blocked("The default thread is not ready for a call.");
   if (!native.clientConnectionToken) return blocked("Connect to Sedes to start a call.");
   if (realtime.availability === "unavailable") return blocked(realtime.error ?? "Realtime is unavailable on this server.");
-  if (realtime.availability === "unknown") return realtime.error ? blocked(realtime.error) : blocked("Checking Realtime availability…", "info");
-  return { ...target, status: realtime.error ?? "Ready · Realtime", tone: realtime.error ? "warning" : "success", canStart: true };
+  const endNotice = realtime.endedForInactivity ? "Call ended due to inactivity" : null;
+  const status = realtime.error ?? endNotice;
+  if (realtime.availability === "unknown") return blocked(status ?? "Checking Realtime availability…", realtime.error ? "warning" : "info");
+  return { ...target, status: status ?? "Ready · Realtime", tone: realtime.error ? "warning" : endNotice ? "info" : "success", canStart: true };
 }
 
 export function RealtimeVoiceActions({ store, native, pending, view }: {

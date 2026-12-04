@@ -6,7 +6,7 @@ import {
 } from "../../shared/protocol/client-controls.js";
 import { earlyReplySessionSchema, type EarlyReplySession } from "../../shared/protocol/early-reply.js";
 import { notificationPolicySchema, progressParkedSchema, voiceNotificationSchema } from "../../shared/protocol/notification.js";
-import { realtimeVoiceCallParametersSchema } from "../../shared/protocol/realtime-voice.js";
+import { realtimeVoiceCallParametersSchema, realtimeVoiceEndResponseSchema, type RealtimeVoiceEndResponse } from "../../shared/protocol/realtime-voice.js";
 import { threadPlaybackChangedSchema } from "../../shared/protocol/thread-playback.js";
 import { configuredSedesServer, type SedesServerEndpoint } from "../app/server-endpoint.js";
 import { authenticatedFetch, getEndpointCredential, getEndpointProfile } from "../authentication/auth-transport.js";
@@ -25,7 +25,7 @@ export interface ElectronVoiceConnectionLike {
   readonly voiceStreamId: string | null;
   connect(): Promise<void>;
   request(path: string, init?: RequestInit): Promise<Response>;
-  prepareRealtimeEnd(callId: string): () => Promise<void>;
+  prepareRealtimeEnd(callId: string): () => Promise<RealtimeVoiceEndResponse>;
   earlyReplyInterest(enabled: boolean): void;
   notifications(enabled: boolean): void;
   close(): void;
@@ -118,7 +118,7 @@ export class ElectronVoiceConnection implements ElectronVoiceConnectionLike {
 
   /** Capture authority for one teardown before starting the call. Closing the
    * control transport must not cancel or redirect this best-effort request. */
-  prepareRealtimeEnd(callId: string): () => Promise<void> {
+  prepareRealtimeEnd(callId: string): () => Promise<RealtimeVoiceEndResponse> {
     this.#check();
     const csrf = this.#csrf, token = this.registration?.connectionToken;
     if (!csrf || !token) throw new Error("client_session_unavailable");
@@ -129,7 +129,11 @@ export class ElectronVoiceConnection implements ElectronVoiceConnectionLike {
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Sedes-Client": token },
         signal: AbortSignal.timeout(5_000),
       }, this.#credential ?? null);
-      await response.body?.cancel();
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error("realtime_end_failed");
+      }
+      return realtimeVoiceEndResponseSchema.parse(await response.json());
     };
   }
 

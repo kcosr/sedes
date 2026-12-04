@@ -67,6 +67,20 @@ public final class NativeRealtimeVoiceTest {
         assertFalse(NativeRealtimeVoice.normalHangup("connecting", "realtime_start_timeout"));
     }
 
+    @Test public void aClosedMediaConnectionOrLeaseCanBeConfirmedAsAnInactivityEnd() {
+        for (String code : new String[] { "realtime_call_ended", "realtime_media_disconnected", "realtime_lease_expired" }) {
+            assertTrue(NativeRealtimeVoice.canConfirmInactivity("active", code));
+            assertFalse(NativeRealtimeVoice.canConfirmInactivity("connecting", code));
+        }
+        assertFalse(NativeRealtimeVoice.canConfirmInactivity("active", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmInactivity("active", null));
+        JSONObject inactive = NativeVoiceJson.object("endedForInactivity", true);
+        assertTrue(NativeRealtimeVoice.inactivityEnd(200, inactive));
+        assertFalse(NativeRealtimeVoice.inactivityEnd(404, inactive));
+        assertFalse(NativeRealtimeVoice.inactivityEnd(200, NativeVoiceJson.object("endedForInactivity", false)));
+        assertFalse(NativeRealtimeVoice.inactivityEnd(200, NativeVoiceJson.object("endedForInactivity", "true")));
+    }
+
     @Test public void foregroundNotificationTracksTheCapturedThreadAndKeepsTheCallAwake() {
         JSONObject state = NativeVoiceJson.object("phase", "off", "active", null, "realtime",
             NativeVoiceJson.object("phase", "connecting", "threadId", "captured", "threadTitle", "Captured thread"));

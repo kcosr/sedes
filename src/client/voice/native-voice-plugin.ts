@@ -72,16 +72,17 @@ export const nativeRealtimeVoiceStateSchema = z.strictObject({
   threadTitle: z.string().nullable(),
   otherCall: realtimeVoiceCallOwnerSchema.nullable(),
   error: z.string().nullable(),
+  endedForInactivity: z.boolean(),
 });
 export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSchema>;
 export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
   return {
     availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
-    threadId: null, threadTitle: null, otherCall: null, error: null,
+    threadId: null, threadTitle: null, otherCall: null, error: null, endedForInactivity: false,
   };
 }
 export const nativeVoiceStateSchema = z.strictObject({
-  version: z.literal(22), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
+  version: z.literal(23), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
   realtime: nativeRealtimeVoiceStateSchema,

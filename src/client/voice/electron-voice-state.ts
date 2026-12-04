@@ -132,7 +132,7 @@ export class ElectronVoicePreferences {
 
 export function emptyElectronVoiceState(settings = electronVoiceDefaults(), early: Pick<NativeVoiceState["speech"], "earlyReplyRevision" | "earlyReplyPlayback"> = { earlyReplyPlayback: "off", earlyReplyRevision: 0 }): NativeVoiceState {
   return {
-    version: 22, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
+    version: 23, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
     originClientId: null, clientConnectionToken: null, settingsRevision: 0, settings,
     realtime: emptyRealtimeVoiceState(),
     speech: { ...early, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null },
