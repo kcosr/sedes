@@ -142,7 +142,7 @@ User-facing changes are collected here before release. See the
   calls disconnect after a configurable period without transcription, five
   minutes by default. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
-  to enable it.
+  to enable it. ([#212](https://github.com/kcosr/sedes/pull/212))
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.
