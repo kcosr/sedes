@@ -1,11 +1,13 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
+import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
+import { useAccountPreferences, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { Button } from "../components/ui/button.js";
 import { Callout } from "../components/ui/callout.js";
 import { useFieldControl } from "../components/ui/control.js";
@@ -56,7 +58,11 @@ const numbers = [
   ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and responses."],
 ] as const;
 
-export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVoiceStore; applicationStore: ApplicationClientStore }): React.JSX.Element {
+export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
+  store: NativeVoiceStore;
+  applicationStore: ApplicationClientStore;
+  applicationPreferences?: ApplicationPreferenceControls;
+}): React.JSX.Element {
   const desktop = isElectronClient();
   const state = useVoiceState(store);
   const application = useApplicationStore(applicationStore);
@@ -134,7 +140,10 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
           onCheckedChange={announceEvents => update({ announceEvents })} />
         <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
       </> : null}
-      {realtime ? defaultThreadField : resetOverrides}
+      {realtime ? <>
+        {defaultThreadField}
+        {applicationPreferences ? <RealtimeDelegationSpeechSetting controls={applicationPreferences} /> : null}
+      </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
         description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
         <Select value={native.speech.earlyReplyPlayback} disabled={state.pending}
@@ -221,6 +230,25 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
       description={defaultThreadHelp}
       selectedThreadId={settings.voiceThreadId} pinned={{ threadId: settings.voiceThreadId, label: "Current default thread" }} onSelect={thread => update({ voiceThreadId: thread.id, voiceThreadTitle: nativeThreadTitle(thread.title.text) })} />
   </SettingsPage>;
+}
+
+function RealtimeDelegationSpeechSetting({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
+  const account = useAccountPreferences(controls);
+  return <>
+    <SettingsField label="Speech sent to thread" description="Applies to new calls on all your devices connected to this server.">
+      <NativeSelect className="max-[359px]:[&_select]:text-sm"
+        value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => void account.update({ realtimeDelegationSpeech: event.currentTarget.value as RealtimeDelegationSpeech })}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <option value="latest_utterance">Latest utterance</option>
+        <option value="all_since_last_delegation">All speech since last delegation</option>
+      </NativeSelect>
+    </SettingsField>
+    {account.error ? <Callout tone="danger" role="alert"
+      action={<Button variant="outline" size="sm" onClick={() => void account.load()}>Retry</Button>}>
+      {account.error}
+    </Callout> : null}
+  </>;
 }
 
 function SpeechProviderSettings({ store, native, pending, recordingWork }: { store: NativeVoiceStore; native: NativeVoiceState; pending: boolean; recordingWork: boolean }) {

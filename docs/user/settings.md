@@ -640,8 +640,9 @@ terminal**.
 
 On Android and Electron, **Settings → Voice** is available even when voice is Off.
 It configures [voice](../operator/clients/voice.md) for the selected server
-connection. Its settings are saved on this device for
-that connection and Sedes user. The caret on the voice card opens a **Voice**
+connection. Most voice preferences are saved on the device. Realtime speech
+selection and thread playback overrides belong to your account on the Sedes
+server. The caret on the voice card opens a **Voice**
 sheet with Audio mode, behavior toggles, and the shared Default thread picker
 below them; its **All voice settings** row opens this page.
 
@@ -660,6 +661,10 @@ app does not wait for voice.
   then use the square Stop in the same position to end the call. A call
   accepts one outstanding spoken request at a time. Busy threads use their
   saved Steer or Queue preference.
+  **Speech sent to thread** defaults to **Latest utterance**. Select **All speech
+  since last delegation** to include words before pauses and other new speech
+  in the handoff. This choice applies to new calls across your Android and
+  Electron devices connected to this server.
   Realtime pauses regular dictation, automatic listening, and speech playback
   while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.

@@ -5,7 +5,7 @@ import { PrincipalApplicationPreferenceRepository } from "../../src/server/db/re
 import { PrincipalApplicationPreferenceService } from "../../src/server/domain/principal-application-preference-service.js";
 import { savedAgentDatabase } from "../support/saved-agent-fixture.js";
 
-describe("automatic model retry account preference", () => {
+describe("principal application preferences", () => {
   it("enables retry for existing preferences without changing their revision or skill visibility", () => {
     const current = savedAgentDatabase(154);
     try {
@@ -19,13 +19,43 @@ describe("automatic model retry account preference", () => {
         current.database,
         backendNormalizedMigrations.filter((migration) => migration.version <= automaticModelRetryMigration.version),
       );
-      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
-        showOpenAIComposerSkills: true,
-        autoRetryModelFailures: true,
+      expect(current.database.prepare(`
+        SELECT show_openai_composer_skills AS showOpenAIComposerSkills,
+               auto_retry_model_failures AS autoRetryModelFailures, revision
+        FROM principal_application_preferences
+        WHERE tenant_id = ? AND owner_principal_id = ?
+      `).get(current.scope.tenantId, current.scope.principalId)).toEqual({
+        showOpenAIComposerSkills: 1,
+        autoRetryModelFailures: 1,
         revision: 7,
       });
       expect(() => current.database.prepare(`
         UPDATE principal_application_preferences SET auto_retry_model_failures = 2
+      `).run()).toThrow(/CHECK constraint failed/);
+      expect(current.database.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults existing preferences to latest utterance at migration", () => {
+    const current = savedAgentDatabase(189);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills,
+          auto_retry_model_failures, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 0, 7, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
+        showOpenAIComposerSkills: true,
+        autoRetryModelFailures: false,
+        realtimeDelegationSpeech: "latest_utterance",
+        revision: 7,
+      });
+      expect(() => current.database.prepare(`
+        UPDATE principal_application_preferences SET realtime_delegation_speech = 'invalid'
       `).run()).toThrow(/CHECK constraint failed/);
       expect(current.database.pragma("foreign_key_check")).toEqual([]);
     } finally {
@@ -46,33 +76,39 @@ describe("automatic model retry account preference", () => {
       `);
       insertPrincipal.run(foreignPrincipal.tenantId, foreignPrincipal.principalId);
       insertPrincipal.run(foreignTenant.tenantId, foreignTenant.principalId);
-      const defaults = { showOpenAIComposerSkills: false, autoRetryModelFailures: true, revision: 0 };
-      expect(service.read(current.scope)).toEqual(defaults);
-      expect(service.update(current.scope, {
-        showOpenAIComposerSkills: true,
-        autoRetryModelFailures: false,
-        expectedRevision: 0,
-      })).toEqual({ showOpenAIComposerSkills: true, autoRetryModelFailures: false, revision: 1 });
-      for (const otherScope of [foreignPrincipal, foreignTenant]) {
-        expect(service.read(otherScope)).toEqual(defaults);
-        expect(() => service.update(otherScope, {
-          showOpenAIComposerSkills: false,
-          autoRetryModelFailures: true,
-          expectedRevision: 1,
-        })).toThrow(/changed before this update/);
-        expect(service.read(otherScope)).toEqual(defaults);
-      }
-      expect(() => service.update(current.scope, {
+      const defaults = {
         showOpenAIComposerSkills: false,
         autoRetryModelFailures: true,
+        realtimeDelegationSpeech: "latest_utterance",
+      } as const;
+      const selected = {
+        showOpenAIComposerSkills: true,
+        autoRetryModelFailures: false,
+        realtimeDelegationSpeech: "all_since_last_delegation",
+      } as const;
+      expect(service.read(current.scope)).toEqual({ ...defaults, revision: 0 });
+      expect(service.update(current.scope, {
+        ...selected,
+        expectedRevision: 0,
+      })).toEqual({ ...selected, revision: 1 });
+      for (const otherScope of [foreignPrincipal, foreignTenant]) {
+        expect(service.read(otherScope)).toEqual({ ...defaults, revision: 0 });
+        expect(() => service.update(otherScope, {
+          ...defaults,
+          expectedRevision: 1,
+        })).toThrow(/changed before this update/);
+        expect(service.read(otherScope)).toEqual({ ...defaults, revision: 0 });
+      }
+      expect(() => service.update(current.scope, {
+        ...defaults,
         expectedRevision: 0,
       })).toThrow(/changed before this update/);
-      expect(service.read(current.scope)).toEqual({ showOpenAIComposerSkills: true, autoRetryModelFailures: false, revision: 1 });
+      expect(service.read(current.scope)).toEqual({ ...selected, revision: 1 });
+      const retryEnabled = { ...selected, autoRetryModelFailures: true };
       expect(service.update(current.scope, {
-        showOpenAIComposerSkills: true,
-        autoRetryModelFailures: true,
+        ...retryEnabled,
         expectedRevision: 1,
-      })).toEqual({ showOpenAIComposerSkills: true, autoRetryModelFailures: true, revision: 2 });
+      })).toEqual({ ...retryEnabled, revision: 2 });
     } finally {
       current.database.close();
     }

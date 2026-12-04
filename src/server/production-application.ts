@@ -2182,6 +2182,7 @@ export async function startProductionApplication(
     realtimeVoiceThread = new RealtimeVoiceThreadService({ mutations, completions: completion, queue: queueDispatcher });
     const realtimeVoice = new RealtimeVoiceService({
       thread: realtimeVoiceThread,
+      readDelegationSpeech: scope => principalPreferences.read(scope).realtimeDelegationSpeech,
       ...(realtimeVoiceKey ? { provider: createOpenAiLiveProvider(realtimeVoiceKey) } : {}),
       ...(authentication.required ? { trackOwner: (id, revoke) => authentication.trackClient(id, revoke) } : {}),
     });

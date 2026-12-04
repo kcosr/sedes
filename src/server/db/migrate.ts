@@ -1,3 +1,4 @@
+import { realtimeDelegationSpeechMigration } from "./migrations/190-realtime-delegation-speech.js";
 import { immediateSubmitOnlyMigration } from "./migrations/189-immediate-submit-only.js";
 import { notificationRecipientClaimMigration } from "./migrations/188-notification-recipient-claim.js";
 import { threadReplyViewPreferenceMigration } from "./migrations/187-thread-reply-view-preference.js";
@@ -392,6 +393,7 @@ export const backendNormalizedMigrations = [
   threadReplyViewPreferenceMigration,
   notificationRecipientClaimMigration,
   immediateSubmitOnlyMigration,
+  realtimeDelegationSpeechMigration,
 ] as const;
 
 export type DatabaseMigration = {

@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
+import type { ApplicationPreferences, UpdateApplicationPreferencesRequest } from "../../shared/protocol/application-preferences.js";
+import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
@@ -17,7 +19,11 @@ const thread = (id: string, title: string) => normalizedApplicationThreadSummary
 const application = { snapshot: { threads: [thread("long", "T".repeat(600)), thread("untitled", ""), thread("named", "Release review")] } };
 const applicationStore = { threadPlayback: testThreadPlaybackStore(), subscribe: () => () => undefined, getSnapshot: () => application } as unknown as ApplicationClientStore;
 const actions = voiceActions();
-async function renderPage(state: NativeVoiceState | Error, setup?: (fake: ReturnType<typeof fakeVoicePlugin>) => void) {
+async function renderPage(
+  state: NativeVoiceState | Error,
+  setup?: (fake: ReturnType<typeof fakeVoicePlugin>) => void,
+  applicationPreferences?: ApplicationPreferenceControls,
+) {
   const fake = fakeVoicePlugin();
   if (state instanceof Error) fake.plugin.setConnection.mockRejectedValue(state);
   else {
@@ -27,7 +33,7 @@ async function renderPage(state: NativeVoiceState | Error, setup?: (fake: Return
   }
   setup?.(fake);
   const store = new NativeVoiceStore(fake.asPlugin, VOICE_CONNECTION, () => undefined);
-  const view = render(<VoiceSettingsPage store={store} applicationStore={applicationStore} />);
+  const view = render(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={applicationPreferences} />);
   await act(async () => { await store.initialize(); });
   return { fake, store, view };
 }
@@ -282,6 +288,78 @@ describe("voice settings page", () => {
       phase: "active", generation: 6, muted: true, threadId: "named", threadTitle: "Release review" } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call active · Muted · Release review");
     expect(screen.queryByRole("button", { name: /^(?:Unmute microphone|End Realtime)$/ })).not.toBeInTheDocument();
+    store.dispose();
+  });
+  it.each([
+    { client: "Android", saved: "latest_utterance", next: "all_since_last_delegation" },
+    { client: "Electron", saved: "all_since_last_delegation", next: "latest_utterance" },
+  ] as const)("reads and saves speech sent to the default thread on $client", async ({ client, saved, next }) => {
+    platform.electron = client === "Electron";
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
+    const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved, revision: 7,
+    }));
+    const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
+      ...preferences, revision: expectedRevision + 1,
+    }));
+    const { fake, store } = await renderPage(native, undefined, { read, update });
+    const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(select).toHaveValue(saved);
+    expect(select).toHaveAccessibleDescription("Applies to new calls on all your devices connected to this server.");
+    expect(screen.getByRole("option", { name: "Latest utterance" })).toHaveValue("latest_utterance");
+    expect(screen.getByRole("option", { name: "All speech since last delegation" })).toHaveValue("all_since_last_delegation");
+
+    fireEvent.change(select, { target: { value: next } });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(select).toHaveValue(next);
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next, expectedRevision: 7,
+    });
+    expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
+    expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
+    store.dispose();
+  });
+  it("keeps a save from the previous server from replacing the current speech preference", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
+    const oldPreferences: ApplicationPreferences = {
+      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance", revision: 8,
+    };
+    let finishOldSave!: (preferences: ApplicationPreferences) => void;
+    const oldSave = new Promise<ApplicationPreferences>(resolve => { finishOldSave = resolve; });
+    const { store, view } = await renderPage(native, undefined, {
+      read: async () => oldPreferences,
+      update: () => oldSave,
+    });
+    const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
+    await waitFor(() => expect(select).toBeEnabled());
+    fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
+    expect(select).toBeDisabled();
+
+    const currentPreferences: ApplicationPreferences = {
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance", revision: 4,
+    };
+    let finishCurrentRead!: (preferences: ApplicationPreferences) => void;
+    const currentRead = new Promise<ApplicationPreferences>(resolve => { finishCurrentRead = resolve; });
+    const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
+      ...preferences, revision: expectedRevision + 1,
+    }));
+    view.rerender(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={{
+      read: () => currentRead, update,
+    }} />);
+    expect(select).toBeDisabled();
+    expect(select).toHaveValue("");
+    await act(async () => finishCurrentRead(currentPreferences));
+    await act(async () => finishOldSave({ ...oldPreferences, realtimeDelegationSpeech: "all_since_last_delegation", revision: 9 }));
+    expect(select).toBeEnabled();
+    expect(select).toHaveValue("latest_utterance");
+
+    fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(update).toHaveBeenCalledExactlyOnceWith({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation", expectedRevision: 4,
+    });
     store.dispose();
   });
   it("keeps Show voice bar when off on this device, without a native write", async () => {

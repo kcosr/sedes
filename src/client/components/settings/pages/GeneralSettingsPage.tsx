@@ -1,11 +1,7 @@
 import { DefaultThreadSetting } from "../DefaultThreadSetting.js";
 import type { ApplicationClientStore } from "../../../stores/ApplicationClientStore.js";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ActivityDetailMode } from "../../../../shared/protocol/conversation.js";
-import type {
-  ApplicationPreferences,
-  UpdateApplicationPreferencesRequest,
-} from "../../../../shared/protocol/application-preferences.js";
 import {
   getActivityDetail,
   getClickNamesToFilter,
@@ -31,13 +27,7 @@ import { Tag } from "@client/components/ui/tag";
 import { SettingsField, SwitchField } from "../SettingsField.js";
 import { SettingsPage } from "../SettingsPage.js";
 import { SettingsSection } from "../SettingsSection.js";
-
-export interface ApplicationPreferenceControls {
-  read(): Promise<ApplicationPreferences>;
-  update(
-    request: UpdateApplicationPreferencesRequest,
-  ): Promise<ApplicationPreferences>;
-}
+import { useAccountPreferences, type ApplicationPreferenceControls } from "../use-account-preferences.js";
 
 /** Device-local behavior and account-wide application preferences. */
 export function GeneralSettingsPage({
@@ -195,51 +185,4 @@ export function GeneralSettingsPage({
       ) : null}
     </SettingsPage>
   );
-}
-
-/** Both controls share one snapshot so updates preserve the other preference. */
-function useAccountPreferences(controls?: ApplicationPreferenceControls) {
-  const [preferences, setPreferences] = useState<ApplicationPreferences>();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    if (!controls) return;
-    setError("");
-    setPreferences(undefined);
-    try {
-      setPreferences(await controls.read());
-    } catch {
-      setError("Could not load account preferences.");
-    }
-  }, [controls]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const update = (
-    change: Partial<
-      Pick<ApplicationPreferences, "showOpenAIComposerSkills" | "autoRetryModelFailures">
-    >,
-  ) => {
-    if (!controls || !preferences || saving) return;
-    const previous = preferences;
-    const next = { ...previous, ...change };
-    setPreferences(next);
-    setSaving(true);
-    setError("");
-    void controls
-      .update({
-        showOpenAIComposerSkills: next.showOpenAIComposerSkills,
-        autoRetryModelFailures: next.autoRetryModelFailures,
-        expectedRevision: previous.revision,
-      })
-      .then(setPreferences)
-      .catch(() => {
-        setPreferences(previous);
-        setError("Could not save account preferences.");
-      })
-      .finally(() => setSaving(false));
-  };
-
-  return { preferences, saving, error, load, update };
 }

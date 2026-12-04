@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Tiktoken } from "tiktoken";
+import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { RealtimeVoiceDeliveryMode, RealtimeVoiceTurnOutcome } from "./realtime-voice-thread-port.js";
 
 const SAME_UTTERANCE_PAUSE_MS = 1_000;
@@ -7,6 +8,7 @@ const TRANSCRIPT_SETTLE_MS = 500;
 const TRANSCRIPT_WAIT_MS = 2_000;
 const MAX_SPEECH_LAG_MS = 1_500;
 const MAX_TEXT_LENGTH = 4_000;
+const MAX_RETAINED_SPEECH_LENGTH = 2 * MAX_TEXT_LENGTH;
 const MAX_FRAGMENTS = 112;
 const MAX_DELEGATIONS = 8_192;
 const PROGRESS_NOTICE_MS = 20_000;
@@ -18,14 +20,33 @@ type Fragment = {
   readonly endMs: number;
   readonly receivedAt: number;
 } & (
-  | { readonly role: "user"; readonly text: string; readonly truncated: boolean }
+  | { readonly role: "user"; readonly text: string; readonly tooLong: boolean }
   | { readonly role: "assistant"; readonly endsTurn: boolean }
 );
-type Utterance = { startMs: number; endMs: number; receivedAt: number; text: string; truncated: boolean };
+type Utterance = { startMs: number; endMs: number; receivedAt: number; text: string; tooLong: boolean; incomplete?: boolean };
 type Delegation = { readonly id: string; readonly offsetMs: number; readonly receivedAt: number; nextOffsetMs?: number };
+type DeclinedSpeech = {
+  readonly startMs: number;
+  readonly offsetMs: number;
+  readonly deadline: number;
+  readonly preceding: Delegation | undefined;
+  endMs: number;
+};
 
 function isOffset(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isCloseContinuation(startMs: number, offsetMs: number, endMs: number): boolean {
+  return startMs - offsetMs <= SAME_UTTERANCE_PAUSE_MS && startMs - endMs <= SAME_UTTERANCE_PAUSE_MS;
+}
+
+function appendTranscript(utterance: Utterance, fragment: Extract<Fragment, { role: "user" }>): void {
+  const text = utterance.text + fragment.text;
+  utterance.tooLong ||= fragment.tooLong || text.length > MAX_TEXT_LENGTH;
+  utterance.text = text.slice(0, MAX_TEXT_LENGTH);
+  utterance.endMs = Math.max(utterance.endMs, fragment.endMs);
+  utterance.receivedAt = fragment.receivedAt;
 }
 
 async function boundedResult(text: string): Promise<string> {
@@ -52,9 +73,9 @@ async function replyText(outcome: RealtimeVoiceTurnOutcome, admitted: boolean): 
     case "completed": return outcome.text.trim()
       ? boundedResult(outcome.text)
       : "The thread finished without a spoken reply.";
-    case "busy": return "Your default thread is busy. Please try again in a moment.";
-    case "not_sent": return "I couldn't send that request. Check that your default thread is available.";
-    case "resolution_required": return "I couldn't send that request. Open your default thread and resolve the pending input before trying again.";
+    case "busy": return "Your default thread is busy, so this request wasn't sent. Please repeat it in a moment.";
+    case "not_sent": return "I couldn't send that request. Check that your default thread is available, then repeat it.";
+    case "resolution_required": return "I couldn't send that request. Open your default thread and resolve the pending input, then repeat it.";
     case "cancelled": return "The request was cancelled in your default thread.";
     case "interrupted": return "The thread was interrupted. You can check it for details.";
     case "unconfirmed": return admitted
@@ -64,14 +85,17 @@ async function replyText(outcome: RealtimeVoiceTurnOutcome, admitted: boolean): 
   }
 }
 
-/** Match delegation offsets to fresh user speech. Assistant audio is only a turn boundary. */
+/** Match each delegation to fresh user speech on the call timeline. */
 export class RealtimeVoiceConversation {
-  readonly #fragments: Fragment[] = [];
+  readonly #fragments = new Map<string, Fragment>();
   readonly #fragmentIds = new Set<string>();
   readonly #delegationIds = new Set<string>();
   #handledThrough = 0;
   #evictedThrough = 0;
   #declinedThrough = 0;
+  #declinedSpeech: DeclinedSpeech | undefined;
+  #overlappingThrough = 0;
+  #retainedSpeechLength = 0;
   #pending: Delegation | undefined;
   #working: Delegation | undefined;
   #settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,16 +103,21 @@ export class RealtimeVoiceConversation {
 
   constructor(private readonly input: {
     readonly signal: AbortSignal;
+    readonly delegationSpeech: RealtimeDelegationSpeech;
     readonly submit: (text: string, onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void) => Promise<RealtimeVoiceTurnOutcome>;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
   }) {}
 
+  get #allSpeech(): boolean {
+    return this.input.delegationSpeech === "all_since_last_delegation";
+  }
+
   receive(event: Record<string, unknown>): void {
     if (this.input.signal.aborted) return;
     if (event.type === "session.delegation.created") {
       this.#receiveDelegation(event);
-    } else if (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") {
+    } else if (event.type === "session.input_transcript.delta" || (!this.#allSpeech && event.type === "session.output_transcript.delta")) {
       this.#receiveFragment(event, event.type === "session.input_transcript.delta" ? "user" : "assistant");
     }
   }
@@ -96,9 +125,11 @@ export class RealtimeVoiceConversation {
   close(): void {
     clearTimeout(this.#settleTimer);
     clearTimeout(this.#progressTimer);
-    this.#fragments.length = 0;
+    this.#fragments.clear();
+    this.#retainedSpeechLength = 0;
     this.#fragmentIds.clear();
     this.#delegationIds.clear();
+    this.#declinedSpeech = undefined;
     this.#pending = undefined;
     this.#working = undefined;
   }
@@ -106,24 +137,53 @@ export class RealtimeVoiceConversation {
   #receiveFragment(event: Record<string, unknown>, role: Fragment["role"]): void {
     const { delta, start_ms: startMs, end_ms: endMs, event_id: id } = event;
     if (typeof delta !== "string" || !delta || !isOffset(startMs) || !isOffset(endMs) || endMs <= startMs ||
-      typeof id !== "string" || !id || id.length > 512 || this.#fragmentIds.has(id) || endMs <= this.#handledThrough) return;
+      typeof id !== "string" || !id || id.length > 512 || this.#fragmentIds.has(id) || this.#fragments.has(id)) return;
+    const receivedAt = performance.now();
+    if (this.#discardDeclinedContinuation(startMs, endMs, receivedAt) || endMs <= this.#handledThrough) return;
+    if (this.#allSpeech && startMs < this.#handledThrough) {
+      this.#overlappingThrough = Math.max(this.#overlappingThrough, endMs);
+      this.#settle();
+      return;
+    }
     this.#fragmentIds.add(id);
     if (this.#fragmentIds.size > 512) this.#fragmentIds.delete(this.#fragmentIds.values().next().value!);
-    if (this.#working && role === "user") {
+    if (!this.#allSpeech && this.#working && role === "user") {
       this.#declinedThrough = Math.max(this.#declinedThrough, endMs);
       return;
     }
-    const timing = { startMs, endMs, receivedAt: performance.now() };
-    this.#fragments.push(role === "user" ? {
-      ...timing, role, text: delta.slice(0, MAX_TEXT_LENGTH), truncated: delta.length > MAX_TEXT_LENGTH,
+    const timing = { startMs, endMs, receivedAt };
+    const fragment: Fragment = role === "user" ? {
+      ...timing, role, text: delta.slice(0, MAX_TEXT_LENGTH), tooLong: delta.length > MAX_TEXT_LENGTH,
     } : {
       ...timing, role, endsTurn: endMs - startMs > 400 || /[.!?]\s*$/.test(delta),
-    });
-    if (this.#fragments.length > MAX_FRAGMENTS) {
-      const evicted = this.#fragments.shift()!;
-      if (evicted.role === "user") this.#evictedThrough = Math.max(this.#evictedThrough, evicted.endMs);
+    };
+    this.#fragments.set(id, fragment);
+    if (this.#allSpeech && fragment.role === "user") {
+      this.#retainedSpeechLength += fragment.text.length;
+      while (this.#retainedSpeechLength > MAX_RETAINED_SPEECH_LENGTH) this.#evictFirstFragment();
+    } else if (this.#fragments.size > MAX_FRAGMENTS) {
+      this.#evictFirstFragment();
     }
     this.#settle();
+  }
+
+  #discardDeclinedContinuation(startMs: number, endMs: number, receivedAt: number): boolean {
+    const declined = this.#declinedSpeech;
+    if (!declined) return false;
+    if (receivedAt > declined.deadline) {
+      this.#declinedSpeech = undefined;
+      return false;
+    }
+    if (startMs < declined.offsetMs) {
+      if (startMs >= declined.startMs) declined.endMs = Math.max(declined.endMs, endMs);
+      return false;
+    }
+    if (!isCloseContinuation(startMs, declined.offsetMs, declined.endMs)) return false;
+    declined.endMs = Math.max(declined.endMs, endMs);
+    this.#declinedThrough = Math.max(this.#declinedThrough, endMs);
+    // Keep the earlier pending handoff's speech available until its match settles.
+    if (!this.#pending || this.#pending !== declined.preceding) this.#forgetSpeechThrough(this.#declinedThrough);
+    return true;
   }
 
   #receiveDelegation(event: Record<string, unknown>): void {
@@ -133,17 +193,26 @@ export class RealtimeVoiceConversation {
     if (target !== "client" || typeof id !== "string" || !id.trim() || id.length > 512 || this.#delegationIds.has(id)) return;
     if (this.#delegationIds.size >= MAX_DELEGATIONS) { this.input.disconnect(); return; }
     this.#delegationIds.add(id);
+    const request = { id, offsetMs, receivedAt: performance.now() };
     if (this.#pending || this.#working) {
       // A declined utterance must not become eligible for a subsequent delegation.
-      const declined = this.#match({ id, offsetMs, receivedAt: performance.now() });
+      const declined = this.#match(request);
+      const startMs = Math.max(this.#handledThrough, this.#declinedThrough, this.#pending?.offsetMs ?? 0);
+      if (this.#allSpeech && offsetMs > startMs) {
+        this.#declinedSpeech = {
+          startMs, offsetMs, deadline: request.receivedAt + TRANSCRIPT_WAIT_MS, preceding: this.#pending,
+          endMs: declined && declined.endMs > startMs ? declined.endMs : offsetMs,
+        };
+      }
       this.#declinedThrough = Math.max(this.#declinedThrough, offsetMs, declined?.endMs ?? 0);
-      if (this.#pending && offsetMs > this.#pending.offsetMs) {
+      if (this.#pending && (this.#allSpeech ? offsetMs > this.#handledThrough : offsetMs > this.#pending.offsetMs)) {
         this.#pending.nextOffsetMs = Math.min(this.#pending.nextOffsetMs ?? offsetMs, offsetMs);
       }
-      this.#send(id, "I am still working on the previous request. Please repeat this one when it finishes.");
+      if (this.#allSpeech && this.#working) this.#forgetSpeechThrough(this.#declinedThrough);
+      this.#send(id, "I am still working on the previous request. This request wasn't sent. Please repeat it when the previous one finishes.");
       return;
     }
-    this.#pending = { id, offsetMs, receivedAt: performance.now() };
+    this.#pending = request;
     this.#send(id, "", "session.thinking.append");
     this.#settle();
   }
@@ -151,10 +220,11 @@ export class RealtimeVoiceConversation {
   #match(delegation: Delegation): Utterance | undefined {
     const { offsetMs, nextOffsetMs } = delegation;
     if (offsetMs < this.#handledThrough) return undefined;
+    if (this.#allSpeech) return this.#matchAllSpeech(delegation);
     let current: Utterance | undefined;
     let latest: Utterance | undefined;
     let output: Extract<Fragment, { role: "assistant" }> | undefined;
-    for (const fragment of this.#fragments) {
+    for (const fragment of this.#fragments.values()) {
       if (fragment.startMs < this.#handledThrough || fragment.startMs > offsetMs + SAME_UTTERANCE_PAUSE_MS) continue;
       if (fragment.role === "assistant") {
         if (fragment.endsTurn) output = fragment;
@@ -162,24 +232,45 @@ export class RealtimeVoiceConversation {
       }
       if (current && fragment.startMs - current.endMs <= SAME_UTTERANCE_PAUSE_MS &&
         !(output && output.startMs >= current.startMs && output.endMs > current.endMs && output.startMs <= fragment.startMs)) {
-        current.text += fragment.text;
-        current.truncated ||= fragment.truncated || current.text.length > MAX_TEXT_LENGTH || fragment.startMs < current.startMs;
-        current.text = current.text.slice(0, MAX_TEXT_LENGTH);
-        current.endMs = Math.max(current.endMs, fragment.endMs);
-        current.receivedAt = fragment.receivedAt;
+        appendTranscript(current, fragment);
+        current.incomplete ||= fragment.startMs < current.startMs;
       } else {
         current = { ...fragment };
         if (current.startMs <= offsetMs) latest = current;
       }
     }
     if (!latest || !latest.text.trim() || offsetMs - latest.endMs > MAX_SPEECH_LAG_MS ||
-      (nextOffsetMs !== undefined && latest.endMs >= nextOffsetMs) ||
-      this.#fragments.some(fragment => fragment.role === "assistant" && fragment.endsTurn &&
-        fragment.startMs >= latest!.endMs && fragment.startMs <= offsetMs)) return undefined;
+      (nextOffsetMs !== undefined && latest.endMs >= nextOffsetMs)) return undefined;
+    for (const fragment of this.#fragments.values()) {
+      if (fragment.role === "assistant" && fragment.endsTurn && fragment.startMs >= latest.endMs && fragment.startMs <= offsetMs) {
+        return undefined;
+      }
+    }
     if (this.#evictedThrough > this.#handledThrough && latest.startMs - this.#evictedThrough <= SAME_UTTERANCE_PAUSE_MS) {
-      return { ...latest, truncated: true };
+      return { ...latest, incomplete: true };
     }
     return latest;
+  }
+
+  #matchAllSpeech({ offsetMs, receivedAt, nextOffsetMs }: Delegation): Utterance | undefined {
+    const deadline = receivedAt + TRANSCRIPT_WAIT_MS;
+    let utterance: Utterance | undefined;
+    // Audio timestamps select the batch. Live transcript text appends in delivery order.
+    for (const fragment of this.#fragments.values()) {
+      if (fragment.role !== "user" || fragment.startMs < this.#handledThrough) continue;
+      const continuation = fragment.startMs >= offsetMs;
+      if (continuation && (!utterance || !isCloseContinuation(fragment.startMs, offsetMs, utterance.endMs) ||
+        (nextOffsetMs !== undefined && fragment.startMs >= nextOffsetMs))) continue;
+      if (utterance) appendTranscript(utterance, fragment);
+      else utterance = { ...fragment };
+      // The two handoffs could both refer to a continuation received between their offsets.
+      utterance.incomplete ||= fragment.receivedAt > deadline || (continuation && nextOffsetMs !== undefined);
+    }
+    if (!utterance?.text.trim()) return undefined;
+    utterance.tooLong ||= this.#evictedThrough > this.#handledThrough;
+    utterance.incomplete ||= this.#overlappingThrough > this.#handledThrough ||
+      (nextOffsetMs !== undefined && (nextOffsetMs <= offsetMs || utterance.endMs > nextOffsetMs));
+    return utterance;
   }
 
   #settle(): void {
@@ -197,14 +288,22 @@ export class RealtimeVoiceConversation {
     }
     this.#pending = undefined;
     this.#working = pending;
+    const closesNewSpeech = pending.offsetMs > this.#handledThrough;
     this.#handledThrough = Math.max(this.#handledThrough, pending.offsetMs, request?.endMs ?? 0);
+    if (this.#allSpeech) {
+      this.#forgetSpeechThrough(Math.max(this.#declinedThrough, closesNewSpeech ? this.#overlappingThrough : 0));
+    }
     void this.#handle(pending, request);
   }
 
   async #handle(delegation: Delegation, request: Utterance | undefined): Promise<void> {
     let admitted = false;
     try {
-      if (!request || request.truncated) {
+      if (request?.tooLong) {
+        this.#send(delegation.id, "This request was too long to send. Please repeat it in a shorter message.");
+        return;
+      }
+      if (!request || request.incomplete) {
         this.#send(delegation.id, "I did not catch the whole request. Could you repeat it?");
         return;
       }
@@ -225,11 +324,29 @@ export class RealtimeVoiceConversation {
     } finally {
       clearTimeout(this.#progressTimer);
       this.#working = undefined;
-      this.#handledThrough = Math.max(this.#handledThrough, this.#declinedThrough);
-      for (let index = this.#fragments.length - 1; index >= 0; index--) {
-        if (this.#fragments[index]!.endMs <= this.#handledThrough) this.#fragments.splice(index, 1);
+      this.#forgetSpeechThrough(this.#declinedThrough);
+    }
+  }
+
+  #forgetSpeechThrough(offsetMs: number): void {
+    this.#handledThrough = Math.max(this.#handledThrough, offsetMs);
+    for (const [id, fragment] of this.#fragments) {
+      if (this.#allSpeech ? fragment.startMs < this.#handledThrough : fragment.endMs <= this.#handledThrough) {
+        if (this.#allSpeech) this.#overlappingThrough = Math.max(this.#overlappingThrough, fragment.endMs);
+        this.#removeFragment(id, fragment);
       }
     }
+  }
+
+  #evictFirstFragment(): void {
+    const [id, fragment] = this.#fragments.entries().next().value!;
+    if (fragment.role === "user") this.#evictedThrough = Math.max(this.#evictedThrough, fragment.endMs);
+    this.#removeFragment(id, fragment);
+  }
+
+  #removeFragment(id: string, fragment: Fragment): void {
+    this.#fragments.delete(id);
+    if (this.#allSpeech && fragment.role === "user") this.#retainedSpeechLength -= fragment.text.length;
   }
 
   #send(id: string, content: string, type = "session.commentary.append"): void {

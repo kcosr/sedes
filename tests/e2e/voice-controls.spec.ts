@@ -1,8 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { NativeRecordingRecovery } from "../../src/client/voice/native-voice-plugin.js";
+import { applicationPreferencesSchema } from "../../src/shared/protocol/application-preferences.js";
 import { expect, test } from "./fixtures.js";
-import { capture, createDraftThread, expectNoPageOverflow, fillAndPersistDraft, openWorkspaceDirectory, sendCurrentDraft } from "./helpers.js";
+import { capture, createDraftThread, expectNoPageOverflow, fillAndPersistDraft, openSettingsPage, openWorkspaceDirectory, returnFromSettings, sendCurrentDraft } from "./helpers.js";
 import { loadE2ERunContext } from "./run-context.js";
 import { installVoiceFixture, publishVoiceState, voiceFixtureState } from "./voice-controls-fixture.js";
 
@@ -932,4 +933,19 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await end.click();
   await expect(start).toBeEnabled();
   await expect(composer).toHaveText("A typed draft during the call.");
+
+  const voiceSettings = await openSettingsPage(page, "voice");
+  const speechScope = voiceSettings.getByRole("combobox", { name: "Speech sent to thread", exact: true });
+  await expect(speechScope).toBeEnabled();
+  await expect(speechScope).toHaveValue("latest_utterance");
+  const settingSaved = page.waitForResponse(response =>
+    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  await speechScope.selectOption("all_since_last_delegation");
+  expect(applicationPreferencesSchema.parse(await (await settingSaved).json()).realtimeDelegationSpeech)
+    .toBe("all_since_last_delegation");
+  await returnFromSettings(page);
+  await openSettingsPage(page, "voice");
+  await expect(speechScope).toHaveValue("all_since_last_delegation");
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-speech-setting-narrow.png");
 });

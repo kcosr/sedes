@@ -900,14 +900,16 @@ describe("SettingsView", () => {
   });
 
   it("loads and CAS-updates the account-wide OpenAI skill visibility", async () => {
-    const read = vi.fn(async () => ({
+    const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
+      realtimeDelegationSpeech: "all_since_last_delegation",
       revision: 0,
     }));
-    const update = vi.fn(async () => ({
+    const update = vi.fn(async (): Promise<ApplicationPreferences> => ({
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
+      realtimeDelegationSpeech: "all_since_last_delegation",
       revision: 1,
     }));
     renderSettings({ applicationPreferences: { read, update } });
@@ -928,6 +930,7 @@ describe("SettingsView", () => {
       expect(update).toHaveBeenCalledWith({
         showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
+        realtimeDelegationSpeech: "all_since_last_delegation",
         expectedRevision: 0,
       }),
     );
@@ -936,15 +939,17 @@ describe("SettingsView", () => {
     );
   });
 
-  it("shares the account preference revision and preserves both toggle values", async () => {
-    const read = vi.fn(async () => ({
+  it("shares the account preference revision and preserves the other preferences", async () => {
+    const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
+      realtimeDelegationSpeech: "all_since_last_delegation",
       revision: 4,
     }));
     const update = vi.fn(async (request: UpdateApplicationPreferencesRequest) => ({
       showOpenAIComposerSkills: request.showOpenAIComposerSkills,
       autoRetryModelFailures: request.autoRetryModelFailures,
+      realtimeDelegationSpeech: request.realtimeDelegationSpeech,
       revision: request.expectedRevision + 1,
     }));
     renderSettings({ applicationPreferences: { read, update } });
@@ -963,6 +968,7 @@ describe("SettingsView", () => {
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
+      realtimeDelegationSpeech: "all_since_last_delegation",
       expectedRevision: 4,
     });
     expect(skillsToggle).toHaveAttribute("data-state", "checked");
@@ -972,6 +978,7 @@ describe("SettingsView", () => {
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
+      realtimeDelegationSpeech: "all_since_last_delegation",
       expectedRevision: 5,
     });
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");
@@ -991,7 +998,9 @@ describe("SettingsView", () => {
     const skillsToggle = screen.getByTestId("show-openai-composer-skills-toggle");
     expect(retryToggle).toBeDisabled();
     expect(skillsToggle).toBeDisabled();
-    await act(async () => completeRead({ showOpenAIComposerSkills: false, autoRetryModelFailures: true, revision: 2 }));
+    await act(async () => completeRead({
+      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance", revision: 2,
+    }));
 
     fireEvent.click(retryToggle);
     expect(retryToggle).toBeDisabled();
@@ -1003,7 +1012,9 @@ describe("SettingsView", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Could not save account preferences.");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(read).toHaveBeenCalledTimes(2);
-    await act(async () => completeRead({ showOpenAIComposerSkills: true, autoRetryModelFailures: false, revision: 3 }));
+    await act(async () => completeRead({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance", revision: 3,
+    }));
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");
     expect(skillsToggle).toHaveAttribute("data-state", "checked");
   });

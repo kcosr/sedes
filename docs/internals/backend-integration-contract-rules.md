@@ -881,6 +881,12 @@ Client protocol 199 adds provider standby to the Realtime heartbeat and call
 status. The principal's call reservation and connected controls remain in
 effect through standby.
 
+Client protocol 200 adds the principal's Realtime speech selection to the
+revisioned application preferences contract. The server snapshots it at call
+start and assembles the current user text before ordinary input admission.
+Both selections use the same normalized delivery capabilities and operation
+identity for every compiled backend.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

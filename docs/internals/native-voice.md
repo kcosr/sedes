@@ -21,6 +21,20 @@ authenticated sideband. It retains only the transcript fragments needed to
 identify the current request. Delegated inputs and replies appear in the
 ordinary thread transcript.
 
+The server reads the authenticated principal's **Speech sent to thread**
+preference when reserving a Realtime call. Client protocol 200 carries it on
+the revisioned application preferences API. **Latest utterance** uses the
+existing pause and assistant-turn boundaries. **All speech since last
+delegation** selects new user fragments by the delegation's audio offset and
+includes a fragment crossing its end once. It can also include a continuation
+that starts within one second of both the delegation and the collected speech.
+The mode retains up to 8,000 UTF-16 code units of transcript and accepts up to
+4,000 units in one request. Both selections wait briefly for transcripts.
+An overlap with a closed speech range or a second delegation can make the
+all-speech request incomplete, prompting the caller to repeat it. For two
+seconds after a declined handoff, the server closes its late continuations
+with the declined speech range.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

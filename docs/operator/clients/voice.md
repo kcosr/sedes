@@ -56,6 +56,14 @@ with a built-in prompt to stay brief and delegate substantive requests. Sedes
 uses the caller's current speech to form the request. The default thread
 retains its usual history and tools.
 
+Under **Settings → Voice → Voice session**, choose **Speech sent to thread**
+next to **Default thread**. **Latest utterance** uses the most recent group of
+words and is the default. **All speech since last delegation** includes new
+user speech from the start of the call or after the last handoff, including
+words before pauses and asides before GPT-Live delegates. The setting belongs
+to your signed-in account on this Sedes server. It applies to new Android and
+Electron calls.
+
 Sedes accepts one outstanding request per call. It sends immediately when
 the default thread is idle. When the thread is busy, it follows that thread's
 saved Steer or Queue preference and the backend's available delivery modes.

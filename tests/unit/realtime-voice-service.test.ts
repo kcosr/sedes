@@ -4,6 +4,7 @@ import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
+import type { RealtimeDelegationSpeech } from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
 const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", threadId: "default-thread", offerSdp: "offer" };
@@ -25,6 +26,7 @@ function fixture(options?: {
   prepare?: Promise<RealtimeVoiceProviderConnection>;
   submit?: RealtimeVoiceThread["submit"];
   validate?: RealtimeVoiceThread["checkTarget"];
+  readDelegationSpeech?: ConstructorParameters<typeof RealtimeVoiceService>[0]["readDelegationSpeech"];
 }) {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const send = vi.fn<RealtimeVoiceProviderConnection["send"]>();
@@ -35,9 +37,10 @@ function fixture(options?: {
   const checkTarget = vi.fn<RealtimeVoiceThread["checkTarget"]>(options?.validate ?? (async () => undefined));
   const untrack = vi.fn();
   const trackOwner = vi.fn((_id: string, _onRevoked: () => void) => untrack);
-  const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, trackOwner });
+  const readDelegationSpeech = vi.fn(options?.readDelegationSpeech ?? (() => "latest_utterance" as const));
+  const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, readDelegationSpeech, trackOwner });
   const event = (value: Record<string, unknown>) => start.mock.calls[0]![0].onEvent(value);
-  return { service, send, close, connection, start, checkTarget, submit, untrack, trackOwner, event };
+  return { service, send, close, connection, start, checkTarget, submit, untrack, trackOwner, event, readDelegationSpeech };
 }
 
 afterEach(() => { vi.useRealTimers(); });
@@ -45,10 +48,12 @@ afterEach(() => { vi.useRealTimers(); });
 describe("Realtime voice call authority", () => {
   it("reports a disabled installation without validating a target or allocating a call", async () => {
     const checkTarget = vi.fn();
-    const service = new RealtimeVoiceService({ thread: { checkTarget, submit: vi.fn() } });
+    const readDelegationSpeech = vi.fn(() => "latest_utterance" as const);
+    const service = new RealtimeVoiceService({ thread: { checkTarget, submit: vi.fn() }, readDelegationSpeech });
     expect(service.status(scope, "phone")).toEqual({ available: false, call: null });
     await expect(service.start(scope, request)).rejects.toMatchObject({ code: "runtime_unavailable" });
     expect(checkTarget).not.toHaveBeenCalled();
+    expect(readDelegationSpeech).not.toHaveBeenCalled();
   });
 
   it("reserves before target validation and rejects foreign device, scope, and call commands", async () => {
@@ -203,6 +208,40 @@ describe("Realtime voice call authority", () => {
 });
 
 describe("Realtime voice delegation", () => {
+  it("uses the signed-in user's setting at call start and applies edits to the next device call", async () => {
+    const target = deferred<void>();
+    let preference: RealtimeDelegationSpeech = "latest_utterance";
+    const f = fixture({ readDelegationSpeech: () => preference, validate: () => target.promise });
+    const starting = f.service.start(scope, request);
+    preference = "all_since_last_delegation";
+    target.resolve();
+    await starting;
+    const speak = (event: typeof f.event) => {
+      event(transcript("opening", "Check the build ", 100, 300));
+      event(transcript("ending", "and run the tests.", 1_600, 1_900));
+      event(delegate("request", 2_000));
+    };
+
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    speak(f.event);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.readDelegationSpeech.mock.calls).toEqual([[scope]]);
+    expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "and run the tests." }));
+    f.service.end(scope, request.clientId, request.callId);
+    await settle();
+
+    const next = { ...request, clientId: "desktop", deviceName: "Desktop", callId: "next" };
+    await f.service.start(scope, next);
+    f.service.heartbeat(scope, next.clientId, next.callId, true);
+    speak(f.start.mock.calls[1]![0].onEvent);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.readDelegationSpeech.mock.calls).toEqual([[scope], [scope]]);
+    expect(f.submit).toHaveBeenLastCalledWith(expect.objectContaining({
+      clientId: "desktop", text: "Check the build and run the tests.",
+    }));
+    await f.service.close();
+  });
+
   const fivePointReply = `
 1. Confirm the current settings and identify the defaults that each environment should use after the change.
 2. Review the source data with its owner and document which fields are required for the initial rollout.

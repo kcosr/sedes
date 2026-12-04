@@ -1,3 +1,4 @@
+import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
@@ -25,6 +26,7 @@ type Call = {
   readonly deviceName: string;
   readonly id: string;
   readonly threadId: string;
+  readonly delegationSpeech: RealtimeDelegationSpeech;
   readonly lifetime: AbortController;
   phase: "connecting" | "active" | "ending";
   standby: boolean;
@@ -63,6 +65,7 @@ export class RealtimeVoiceService {
   constructor(private readonly input: {
     readonly provider?: RealtimeVoiceProvider;
     readonly thread: RealtimeVoiceThread;
+    readonly readDelegationSpeech: (scope: RequestScope) => RealtimeDelegationSpeech;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -90,6 +93,7 @@ export class RealtimeVoiceService {
     const call: Call = {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
+      delegationSpeech: this.input.readDelegationSpeech(scope),
       phase: "connecting", standby: false, deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
     this.#calls.set(key, call);
@@ -172,6 +176,7 @@ export class RealtimeVoiceService {
     signal.throwIfAborted();
     call.conversation = new RealtimeVoiceConversation({
       signal,
+      delegationSpeech: call.delegationSpeech,
       send: event => {
         if (call.phase === "active" && !this.#expire(call)) upstream.send(event);
       },
