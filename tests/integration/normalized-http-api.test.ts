@@ -1823,7 +1823,7 @@ describe("normalized HTTP application contract", () => {
     const realtimeVoice = {
       status: vi.fn(() => ({ available: true, call: null })),
       start: vi.fn(async () => ({ answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 })),
-      heartbeat: vi.fn(() => ({ leaseMilliseconds: 15_000 })),
+      heartbeat: vi.fn(() => ({ leaseMilliseconds: 15_000, standby: true })),
       end: vi.fn(),
     };
     const current = await fixture({ realtimeVoice });
@@ -1851,7 +1851,7 @@ describe("normalized HTTP application contract", () => {
         ...input, clientId: device.clientId, deviceName: "Anonymous android",
       }, expect.any(AbortSignal));
       const call = `/api/realtime-voice/calls/${input.callId}`;
-      await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000 });
+      await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000, standby: true });
       expect(realtimeVoice.heartbeat).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, true);
       await post(`${call}/end`).send({}).expect(204);
       expect(realtimeVoice.end).toHaveBeenCalledWith(current.owner, device.clientId, input.callId);

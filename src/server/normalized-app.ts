@@ -22,7 +22,7 @@ import type { RealtimeVoiceService } from "./domain/realtime-voice-service.js";
 import {
   realtimeVoiceCallParametersSchema,
   realtimeVoiceHeartbeatSchema,
-  realtimeVoiceLeaseSchema,
+  realtimeVoiceHeartbeatResponseSchema,
   realtimeVoiceStartRequestSchema,
   realtimeVoiceStartResponseSchema,
   realtimeVoiceStatusSchema,
@@ -911,7 +911,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
     const { requestScope, client } = await realtimeClient(request, response);
     const { callId } = realtimeVoiceCallParametersSchema.parse(request.params);
     const { mediaConnected } = realtimeVoiceHeartbeatSchema.parse(request.body);
-    response.json(realtimeVoiceLeaseSchema.parse(realtimeVoice().heartbeat(requestScope, client.clientId, callId, mediaConnected)));
+    response.json(realtimeVoiceHeartbeatResponseSchema.parse(realtimeVoice().heartbeat(requestScope, client.clientId, callId, mediaConnected)));
   });
   routes.post("/api/realtime-voice/calls/:callId/end", async (request, response) => {
     const { requestScope, client } = await realtimeClient(request, response);

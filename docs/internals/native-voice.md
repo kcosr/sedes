@@ -5,7 +5,10 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
-Native voice bridge v21 adds Realtime and a generation-fenced call snapshot.
+Native voice bridge v22 includes provider standby in the generation-fenced
+Realtime call snapshot introduced in v21. The server tracks pause and resume
+on its sideband and returns the latest standby state with each heartbeat.
+The connected phase continues to authorize microphone, mute and hangup.
 Mode selection persists as a device preference. The initiating client reads its
 default thread from the authenticated connection's preferences at **Start
 call**. A server-side lease binds the call to the principal, initiating client,

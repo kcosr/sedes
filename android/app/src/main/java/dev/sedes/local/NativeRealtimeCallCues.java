@@ -30,8 +30,10 @@ final class NativeRealtimeCallCues {
     void finish(boolean hangup, BooleanSupplier ownsFocus, Runnable stopMedia, Runnable releaseCallAudio) {
         try {
             stopMedia.run();
-            if (hangup && started && enabled() && ownsFocus.getAsBoolean())
-                player.play(NativeVoiceCue.Kind.SUCCESS, gain, ownsFocus);
+            if (hangup && started && enabled() && ownsFocus.getAsBoolean()) {
+                // Reuse the falling recognition tone for a normal hangup.
+                player.play(NativeVoiceCue.Kind.FAILURE, gain, ownsFocus);
+            }
         } finally {
             releaseCallAudio.run();
         }

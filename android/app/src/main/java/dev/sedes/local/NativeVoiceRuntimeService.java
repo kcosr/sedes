@@ -216,8 +216,7 @@ public final class NativeVoiceRuntimeService extends Service {
         if (realtime != null) {
             String callPhase = realtime.optString("phase");
             boolean muted = realtime.optBoolean("muted");
-            builder.setContentText(callPhase.equals("active") ? (muted ? "Realtime call muted" : "Realtime call active")
-                : callPhase.equals("ending") ? "Ending Realtime call" : "Connecting Realtime call");
+            builder.setContentText(realtimeLabel(realtime));
             if (callPhase.equals("active")) builder.addAction(action(muted ? "Unmute" : "Mute",
                 muted ? "realtime_unmute" : "realtime_mute", android.R.drawable.ic_lock_silent_mode, state));
             if (!callPhase.equals("ending")) builder.addAction(action("End call", "realtime_end", android.R.drawable.ic_menu_close_clear_cancel, state));
@@ -290,6 +289,14 @@ public final class NativeVoiceRuntimeService extends Service {
     private static JSONObject realtimeCall(JSONObject state) {
         JSONObject realtime = state.optJSONObject("realtime");
         return realtime != null && !realtime.optString("phase", "idle").equals("idle") ? realtime : null;
+    }
+    static String realtimeLabel(JSONObject call) {
+        return switch (call.optString("phase")) {
+            case "active" -> (call.optBoolean("standby") ? "Call standby" : "Call active") +
+                (call.optBoolean("muted") ? " · Muted" : "");
+            case "ending" -> "Ending Realtime call";
+            default -> "Connecting Realtime call";
+        };
     }
     private static String nullable(JSONObject object, String key) { return object.isNull(key) ? null : object.optString(key, null); }
     private static String label(String phase) {

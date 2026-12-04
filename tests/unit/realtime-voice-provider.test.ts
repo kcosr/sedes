@@ -80,13 +80,15 @@ describe("OpenAI Live server transport", () => {
     expect(session.answerSdp).toBe("answer");
     client.receive({ type: "session.input_audio.append", audio: "reflected" });
     client.receive({ type: "session.output_audio.delta", delta: "reflected" });
-    client.receive({ type: "session.paused" });
+    const paused = { type: "session.paused" };
+    client.receive(paused);
     const reply = { type: "session.commentary.append", event_id: "result", delegation_id: "job", content: "The build passed." };
     session.send(reply);
-    client.receive({ type: "session.resumed" });
+    const resumed = { type: "session.resumed" };
+    client.receive(resumed);
     const text = { type: "session.input_transcript.delta", delta: "Hello" };
     client.receive(text);
-    expect(onEvent).toHaveBeenCalledExactlyOnceWith(text);
+    expect(onEvent.mock.calls).toEqual([[paused], [resumed], [text]]);
     expect(onDisconnect).not.toHaveBeenCalled();
     const finishing = session.close();
     expect(client.messages).toEqual([reply, { type: "session.close", event_id: expect.any(String) }]);

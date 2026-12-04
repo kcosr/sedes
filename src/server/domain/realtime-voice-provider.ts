@@ -175,7 +175,7 @@ class OpenAiLiveSideband {
       // Closing can reject appends that were still waiting on the session timeline.
       if (!this.#finishClose) this.#lost();
     } else if (event?.type === "session.input_transcript.delta" || event?.type === "session.output_transcript.delta" ||
-      event?.type === "session.delegation.created") {
+      event?.type === "session.delegation.created" || event?.type === "session.paused" || event?.type === "session.resumed") {
       this.handlers?.onEvent(event);
     }
     // Reflected mic and speaker audio stay off the application event path.

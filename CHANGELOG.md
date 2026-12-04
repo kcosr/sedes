@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **198**, native voice bridge **21** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **199**, native voice bridge **22** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
 
 - Remote Sedes tools require the server and sidecars to use the
@@ -132,10 +132,12 @@ User-facing changes are collected here before release. See the
 
 - Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken
   requests use Send, Steer, or Queue in the device's default thread, and replies
-  use the Live API's 500-token budget. Calls enter standby after 60 seconds
-  of inactivity and wake on speech. Android defaults to the loudspeaker when
-  no wired, USB, or call-capable Bluetooth device is available, plays call cues,
-  and supports ending an active call with the headset Play/Pause button. Configure the
+  use the Live API's 500-token budget. Calls show **Call standby** before first
+  speech and after 60 seconds of inactivity, and **Call active** after waking.
+  Android defaults to the loudspeaker
+  when no wired, USB, or call-capable Bluetooth device is available. It plays
+  rising and falling call cues and supports ending a connected call with the
+  headset Play/Pause button. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   to enable it.
 

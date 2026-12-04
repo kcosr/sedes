@@ -1,4 +1,4 @@
-import type { RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
+import type { RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
 import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
@@ -27,6 +27,7 @@ type Call = {
   readonly threadId: string;
   readonly lifetime: AbortController;
   phase: "connecting" | "active" | "ending";
+  standby: boolean;
   deadline: number;
   lastLeaseDeadline: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -70,7 +71,8 @@ export class RealtimeVoiceService {
     if (call) this.#expire(call);
     return {
       available: this.input.provider !== undefined && !this.#closed,
-      call: call ? { phase: call.phase, deviceName: call.deviceName, ownedByClient: clientId === call.clientId } : null,
+      call: call ? { phase: call.phase, standby: call.phase === "active" && call.standby,
+        deviceName: call.deviceName, ownedByClient: clientId === call.clientId } : null,
     };
   }
 
@@ -88,7 +90,8 @@ export class RealtimeVoiceService {
     const call: Call = {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
-      phase: "connecting", deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
+      // The speech wake policy waits for the first utterance before starting inference.
+      phase: "connecting", standby: true, deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
     this.#calls.set(key, call);
     this.#arm(call, performance.now() + SETUP_MILLISECONDS);
@@ -110,12 +113,12 @@ export class RealtimeVoiceService {
     }
   }
 
-  heartbeat(scope: RequestScope, clientId: string, callId: string, mediaConnected: boolean): Lease {
+  heartbeat(scope: RequestScope, clientId: string, callId: string, mediaConnected: boolean): RealtimeVoiceHeartbeatResponse {
     const call = this.#calls.get(scopeKey(scope));
     if (!call || call.id !== callId || call.clientId !== clientId || call.phase === "ending" || this.#expire(call) || !call.provider) throw ended();
     if (mediaConnected) {
       call.phase = "active";
-      return this.#grantLease(call);
+      return { ...this.#grantLease(call), standby: call.standby };
     }
     if (call.phase === "active") {
       void this.#beginEnd(call);
@@ -125,7 +128,7 @@ export class RealtimeVoiceService {
     const leaseMilliseconds = Math.min(CLIENT_LEASE_MILLISECONDS,
       Math.floor(call.deadline - SERVER_LEASE_GRACE_MILLISECONDS - performance.now()));
     if (leaseMilliseconds <= 0) throw ended();
-    return { leaseMilliseconds };
+    return { leaseMilliseconds, standby: false };
   }
 
   end(scope: RequestScope, clientId: string, callId: string): void {
@@ -149,7 +152,10 @@ export class RealtimeVoiceService {
     const upstream = await provider.start({
       offerSdp, signal,
       onEvent: event => {
-        if (call.phase === "active" && !this.#expire(call)) call.conversation?.receive(event);
+        if (this.#expire(call)) return;
+        if (event.type === "session.paused" || event.type === "session.resumed") {
+          call.standby = event.type === "session.paused";
+        } else if (call.phase === "active") call.conversation?.receive(event);
       },
       onDisconnect: () => { void this.#beginEnd(call); },
     });

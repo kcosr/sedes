@@ -31,12 +31,22 @@ public final class NativeRealtimeVoiceTest {
     @Test public void callStatusTreatsAnEndingReservationAsOccupiedEvenForItsOwner() {
         assertNull(NativeRealtimeVoice.callSummary(NativeVoiceJson.object("available", true, "call", null)));
         JSONObject summary = NativeRealtimeVoice.callSummary(NativeVoiceJson.object("available", true, "call",
-            NativeVoiceJson.object("phase", "ending", "deviceName", "Pixel", "ownedByClient", true)));
+            NativeVoiceJson.object("phase", "ending", "standby", false, "deviceName", "Pixel", "ownedByClient", true)));
         assertEquals("ending", summary.optString("phase"));
         assertEquals("Pixel", summary.optString("deviceName"));
-        assertEquals(2, summary.length());
+        assertFalse(NativeVoiceJson.bool(summary, "standby"));
+        assertEquals(3, summary.length());
         assertThrows(IllegalArgumentException.class, () -> NativeRealtimeVoice.callSummary(NativeVoiceJson.object(
-            "available", true, "call", NativeVoiceJson.object("phase", "idle", "deviceName", "Pixel", "ownedByClient", true))));
+            "available", true, "call", NativeVoiceJson.object("phase", "idle", "standby", false, "deviceName", "Pixel", "ownedByClient", true))));
+    }
+
+    @Test public void heartbeatCarriesProviderStandbyWithTheLease() {
+        for (boolean standby : new boolean[] { false, true }) {
+            assertEquals(new NativeRealtimeVoice.HeartbeatLease(15000L, standby),
+                NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", standby)));
+        }
+        assertThrows(IllegalArgumentException.class,
+            () -> NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000)));
     }
 
     @Test public void onlyBoundedPositiveServerLeasesAreAccepted() {
@@ -65,5 +75,18 @@ public final class NativeRealtimeVoiceTest {
         assertEquals("Captured thread", NativeVoiceRuntimeService.notificationTarget(state).optString("threadTitle"));
         NativeVoiceJson.put(state.optJSONObject("realtime"), "phase", "idle");
         assertFalse(NativeVoiceRuntimeService.wakeLockNeeded(state));
+    }
+
+    @Test public void foregroundNotificationReflectsStandbyAndMuteOnlyWhileConnected() {
+        JSONObject call = NativeVoiceJson.object("phase", "active", "standby", true, "muted", false);
+        assertEquals("Call standby", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "muted", true);
+        assertEquals("Call standby · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "standby", false);
+        assertEquals("Call active · Muted", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "phase", "connecting");
+        assertEquals("Connecting Realtime call", NativeVoiceRuntimeService.realtimeLabel(call));
+        NativeVoiceJson.put(call, "phase", "ending");
+        assertEquals("Ending Realtime call", NativeVoiceRuntimeService.realtimeLabel(call));
     }
 }

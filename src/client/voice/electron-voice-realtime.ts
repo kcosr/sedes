@@ -1,5 +1,5 @@
 import {
-  realtimeVoiceLeaseSchema, realtimeVoiceStartResponseSchema, realtimeVoiceStatusSchema,
+  realtimeVoiceHeartbeatResponseSchema, realtimeVoiceStartResponseSchema, realtimeVoiceStatusSchema,
 } from "../../shared/protocol/realtime-voice.js";
 import type { ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
 import { emptyRealtimeVoiceState, type NativeRealtimeVoiceState } from "./native-voice-plugin.js";
@@ -141,7 +141,7 @@ export class ElectronRealtimeVoice {
         const status = realtimeVoiceStatusSchema.parse(await response.json());
         if (!current() || signal.aborted) return;
         // An owner with no local peer may have started in a previous renderer.
-        const otherCall = status.call && { phase: status.call.phase, deviceName: status.call.deviceName };
+        const otherCall = status.call && { phase: status.call.phase, standby: status.call.standby, deviceName: status.call.deviceName };
         this.#change({
           availability: status.available ? "available" : "unavailable", otherCall,
           ...(this.#state.error === statusError ? { error: null } : {}),
@@ -262,7 +262,7 @@ export class ElectronRealtimeVoice {
       const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(controlTimeout)]);
       const response = await call.connection.request(`${callsPath}/${call.id}/heartbeat`, post({ mediaConnected }, signal));
       if (!response.ok) { await response.body?.cancel(); throw new Error(); }
-      const { leaseMilliseconds } = realtimeVoiceLeaseSchema.parse(await response.json());
+      const { leaseMilliseconds, standby } = realtimeVoiceHeartbeatResponseSchema.parse(await response.json());
       this.#assertCurrent(call);
       signal.throwIfAborted();
       // Measure from sending, not receipt. A delayed response never extends an expired local lease.
@@ -274,9 +274,11 @@ export class ElectronRealtimeVoice {
       call.expiry = setTimeout(() => this.#stop(call, "The Sedes Realtime lease ended."), deadline - now);
       if (mediaConnected && call.peer?.connectionState === "connected" && this.#state.phase === "connecting") {
         clearTimeout(call.setup);
-        this.#change({ phase: "active" });
+        this.#change({ phase: "active", standby });
         this.#applyMute(call);
         this.#playOutput(call);
+      } else if (this.#state.phase === "active" && this.#state.standby !== standby) {
+        this.#change({ standby });
       }
       const connectedSinceRequest = !mediaConnected && call.peer?.connectionState === "connected";
       if (!call.abort.signal.aborted) call.renewal = setTimeout(() => void this.#renew(call),
@@ -317,7 +319,7 @@ export class ElectronRealtimeVoice {
     call.peer?.close();
     if (call.output) { call.output.pause(); call.output.srcObject = null; }
     void this.options.setAudioActive(false).catch(() => undefined);
-    this.#change({ phase: "ending", error: error ?? null, muted: false });
+    this.#change({ phase: "ending", error: error ?? null, standby: false, muted: false });
     void (async () => {
       try { await call.endRequest?.(); }
       catch { /* The Sedes lease expires without renewals. */ }

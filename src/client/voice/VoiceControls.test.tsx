@@ -142,8 +142,8 @@ describe("voice controls card", () => {
     fireEvent.click(start);
     expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 2, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
-      realtime: { availability: "available", otherCall: { phase: "active", deviceName: "Pixel" } } })));
-    expect(lines()).toEqual(["Release review", "Call active on Pixel"]);
+      realtime: { availability: "available", otherCall: { phase: "active", standby: true, deviceName: "Pixel" } } })));
+    expect(lines()).toEqual(["Release review", "Call standby on Pixel"]);
     expect(start).toBeDisabled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
       realtime: { availability: "available" } })));
@@ -194,19 +194,20 @@ describe("voice controls card", () => {
     fireEvent.click(start);
     await waitFor(() => expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedSettingsRevision: 4 }));
   });
-  it("targets the active call in Realtime controls and keeps saved dictation accessible", async () => {
+  it("keeps Realtime controls and saved dictation accessible through standby and resume", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "long", voiceThreadTitle: longTitle }),
-      realtime: { availability: "available", phase: "active", threadId: "named", threadTitle: "Release review", generation: 6 },
+      realtime: { availability: "available", phase: "active", standby: true, threadId: "named", threadTitle: "Release review", generation: 6 },
       recordingRecovery: recordingRecovery() });
+    const muted = { ...native, stateRevision: 2, realtime: { ...native.realtime, muted: true } };
     voice.fake.plugin.setConnection.mockResolvedValue(native);
-    voice.fake.plugin.setRealtimeMuted.mockResolvedValue({ ...native, stateRevision: 2, realtime: { ...native.realtime, muted: true } });
-    voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...native, stateRevision: 3,
-      realtime: { ...native.realtime, phase: "idle", muted: false, threadId: null, threadTitle: null } });
+    voice.fake.plugin.setRealtimeMuted.mockResolvedValue(muted);
+    voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...native, stateRevision: 5,
+      realtime: { ...native.realtime, phase: "idle", standby: false, muted: false, threadId: null, threadTitle: null } });
     navigate(threadPath("long"), { replace: true });
     renderControls();
     const bar = within(await findCard());
     const microphone = bar.getByRole("button", { name: "Mute microphone" });
-    expect(lines()).toEqual(["Release review", "Call active"]);
+    expect(lines()).toEqual(["Release review", "Call standby"]);
     expect(within(card()).getByRole("button", { name: "Saved dictation" })).toBeEnabled();
     fireEvent.click(within(card()).getByRole("button", { name: "Open thread: Release review" }));
     expect(location.pathname).toBe(threadPath("named"));
@@ -214,8 +215,14 @@ describe("voice controls card", () => {
     fireEvent.click(microphone);
     const unmute = await bar.findByRole("button", { name: "Unmute microphone" });
     expect(unmute).toHaveFocus();
-    expect(lines()[1]).toBe("Call active · Muted");
+    expect(lines()[1]).toBe("Call standby · Muted");
     expect(voice.fake.plugin.setRealtimeMuted).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6, muted: true });
+    act(() => voice.fake.emit("stateChanged", { ...muted, stateRevision: 3, realtime: { ...muted.realtime, standby: false } }));
+    expect(lines()[1]).toBe("Call active · Muted");
+    expect(unmute).toHaveFocus();
+    act(() => voice.fake.emit("stateChanged", { ...muted, stateRevision: 4 }));
+    expect(lines()[1]).toBe("Call standby · Muted");
+    expect(unmute).toHaveFocus();
     fireEvent.click(bar.getByRole("button", { name: "End Realtime" }));
     await waitFor(() => expect(bar.getByRole("button", { name: "Start Realtime" })).toBeEnabled());
     expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6 });

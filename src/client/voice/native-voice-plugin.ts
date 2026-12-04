@@ -66,6 +66,7 @@ export const nativeRealtimeVoiceStateSchema = z.strictObject({
   availability: z.enum(["unknown", "available", "unavailable"]),
   phase: z.enum(["idle", "connecting", "active", "ending"]),
   generation: z.number().int().nonnegative(),
+  standby: z.boolean(),
   muted: z.boolean(),
   threadId: z.string().nullable(),
   threadTitle: z.string().nullable(),
@@ -75,12 +76,12 @@ export const nativeRealtimeVoiceStateSchema = z.strictObject({
 export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSchema>;
 export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
   return {
-    availability: "unknown", phase: "idle", generation: 0, muted: false,
+    availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
     threadId: null, threadTitle: null, otherCall: null, error: null,
   };
 }
 export const nativeVoiceStateSchema = z.strictObject({
-  version: z.literal(21), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
+  version: z.literal(22), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
   realtime: nativeRealtimeVoiceStateSchema,

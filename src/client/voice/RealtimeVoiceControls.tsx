@@ -21,11 +21,12 @@ export function useRealtimeVoiceView(
   const { realtime, settings } = native;
   if (realtime.phase !== "idle") {
     const thread = threads.find(thread => thread.id === realtime.threadId);
+    const connectedStatus = realtime.standby ? "Call standby" : "Call active";
     return {
       threadId: realtime.threadId,
       threadTitle: thread ? thread.title.text.trim() || "Untitled thread" : realtime.threadTitle ?? "Untitled thread",
       status: realtime.phase === "connecting" ? "Connecting call…" : realtime.phase === "ending" ? "Ending call…"
-        : realtime.muted ? "Call active · Muted" : "Call active",
+        : `${connectedStatus}${realtime.muted ? " · Muted" : ""}`,
       tone: "info",
       canStart: false,
     };
@@ -41,8 +42,9 @@ export function useRealtimeVoiceView(
   };
   const blocked = (status: string, tone: "info" | "warning" = "warning"): RealtimeVoiceView => ({ ...target, status, tone, canStart: false });
   if (realtime.otherCall) {
-    const { phase, deviceName } = realtime.otherCall;
-    return blocked(phase === "connecting" ? `Connecting on ${deviceName}…` : phase === "ending" ? `Ending call on ${deviceName}…` : `Call active on ${deviceName}`, "info");
+    const { phase, standby, deviceName } = realtime.otherCall;
+    return blocked(phase === "connecting" ? `Connecting on ${deviceName}…` : phase === "ending" ? `Ending call on ${deviceName}…`
+      : `Call ${standby ? "standby" : "active"} on ${deviceName}`, "info");
   }
   if (native.readiness === "storageUnavailable") return blocked("Voice storage is unavailable.");
   if (!selectedId) return blocked("Choose a default thread to start a call.");

@@ -41,7 +41,7 @@ final class NativeRealtimeVoice {
         final Runnable setupTimeout = () -> fail(this, "realtime_start_timeout");
         final Runnable leaseTimer = () -> checkLease(this);
         final Runnable heartbeatTimer = () -> heartbeat(this);
-        boolean hasOffer, mediaConnected, muted;
+        boolean hasOffer, mediaConnected, standby, muted;
         long leaseDeadline;
         String phase = "connecting";
         Call startCall, heartbeatCall;
@@ -67,6 +67,7 @@ final class NativeRealtimeVoice {
         Session current = session;
         return NativeVoiceJson.object("availability", availability, "phase", current == null ? "idle" : current.phase,
             "generation", generation, "muted", current != null && current.muted,
+            "standby", current != null && current.phase.equals("active") && current.standby,
             "threadId", current == null ? null : current.threadId, "threadTitle", current == null ? null : current.threadTitle,
             "otherCall", otherCall, "error", error);
     }
@@ -178,17 +179,18 @@ final class NativeRealtimeVoice {
         }
         if (status != 200 || value == null) { fail(candidate, "realtime_call_ended"); return; }
         try {
-            NativeVoiceJson.keys(value, "leaseMilliseconds");
-            long duration = leaseMilliseconds(value);
-            long deadline = requestedAt + duration;
+            HeartbeatLease lease = heartbeatLease(value);
+            long deadline = requestedAt + lease.milliseconds();
             if (now >= deadline) { fail(candidate, "realtime_lease_expired"); return; }
             startLease(candidate, deadline);
+            boolean standbyChanged = candidate.standby != lease.standby();
+            candidate.standby = lease.standby();
             if (mediaConnected && candidate.phase.equals("connecting")) {
                 handler.removeCallbacks(candidate.setupTimeout);
                 candidate.phase = "active";
                 candidate.media.authorize(candidate.muted);
                 owner.changed();
-            }
+            } else if (standbyChanged && candidate.phase.equals("active")) owner.changed();
             if (!mediaConnected && candidate.mediaConnected) heartbeat(candidate);
             else handler.postDelayed(candidate.heartbeatTimer, Math.min(3000, Math.max(1, (deadline - now) / 3)));
         } catch (RuntimeException failure) {
@@ -337,10 +339,17 @@ final class NativeRealtimeVoice {
         if (!status.has("call")) throw new IllegalArgumentException("invalid_call");
         if (status.isNull("call")) return null;
         JSONObject call = NativeVoiceJson.requiredObject(status, "call");
-        NativeVoiceJson.keys(call, "phase", "deviceName", "ownedByClient");
+        NativeVoiceJson.keys(call, "phase", "standby", "deviceName", "ownedByClient");
         NativeVoiceJson.bool(call, "ownedByClient");
         return NativeVoiceJson.object("phase", NativeVoiceProtocol.choice(call, "phase", "connecting", "active", "ending"),
-            "deviceName", NativeVoiceJson.string(call, "deviceName", 256));
+            "standby", NativeVoiceJson.bool(call, "standby"), "deviceName", NativeVoiceJson.string(call, "deviceName", 256));
+    }
+
+    record HeartbeatLease(long milliseconds, boolean standby) {}
+
+    static HeartbeatLease heartbeatLease(JSONObject value) {
+        NativeVoiceJson.keys(value, "leaseMilliseconds", "standby");
+        return new HeartbeatLease(leaseMilliseconds(value), NativeVoiceJson.bool(value, "standby"));
     }
 
     static long leaseMilliseconds(JSONObject value) {

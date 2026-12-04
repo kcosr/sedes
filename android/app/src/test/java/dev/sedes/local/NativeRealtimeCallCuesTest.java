@@ -22,7 +22,7 @@ public final class NativeRealtimeCallCuesTest {
         cues.start(() -> true, () -> events.add("enable media again"));
         cues.finish(true, () -> true, () -> events.add("stop media"), () -> events.add("release call audio"));
         assertEquals(List.of("START", "START drained", "enable media", "stop media",
-            "SUCCESS", "SUCCESS drained", "release call audio"), events);
+            "FAILURE", "FAILURE drained", "release call audio"), events);
     }
 
     @Test public void revokingAuthorizationDuringTheStartCueKeepsTheMicrophoneClosed() {

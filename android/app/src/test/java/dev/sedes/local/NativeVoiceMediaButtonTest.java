@@ -10,6 +10,8 @@ public final class NativeVoiceMediaButtonTest {
     @Test public void headsetPressEndsOnlyAnActiveRealtimeCall() {
         JSONObject active = state("realtime", true, "active");
         assertEquals(NativeVoiceRuntimeService.REALTIME_HEADSET_END, NativeVoiceRuntimeService.mediaActionForState(active, "headset"));
+        NativeVoiceJson.put(active.optJSONObject("realtime"), "standby", true);
+        assertEquals(NativeVoiceRuntimeService.REALTIME_HEADSET_END, NativeVoiceRuntimeService.mediaActionForState(active, "headset"));
         assertNull(NativeVoiceRuntimeService.mediaActionForState(active, "headset_stop"));
         assertNull(NativeVoiceRuntimeService.mediaActionForState(active, "headset_skip"));
         for (String phase : new String[] { "idle", "connecting", "ending" }) {

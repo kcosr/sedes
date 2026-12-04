@@ -877,6 +877,10 @@ ends. The ordinary admission capabilities apply to Pi SDK, native Pi, Codex,
 Claude, Grok, OpenCode v2, and Antigravity, including Queue on backends without
 Steer. Threads require interactive input authority.
 
+Client protocol 199 adds provider standby to the Realtime heartbeat and call
+status. The principal's call reservation and connected controls remain in
+effect through standby.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

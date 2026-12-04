@@ -32,18 +32,21 @@ when the app moves to the background. Android prefers a wired, USB, or
 call-capable Bluetooth audio device and uses the loudspeaker when none can
 carry the call. It rechecks the route on device changes or Bluetooth link loss.
 With **Headset controls** enabled, an Android headset-hook or Play/Pause press
-ends an active Realtime call.
+ends a connected Realtime call, including in standby.
 Android uses the **Recognition cues** and **Cue gain** settings at the start of
-each call. The start tone plays on the call route before the microphone opens.
-On a normal hangup, the success tone plays after call audio stops and before
-Android releases the route and audio focus.
+each call. The rising two-note start tone plays on the call route before the
+microphone opens. On a normal hangup, the falling two-note tone plays after
+call audio stops and before Android releases the route and audio focus.
 The Android call notification also offers mute and end controls when
 notifications are allowed. The same signed-in identity can have one connecting
 or active call on this server across its devices.
 
-GPT-Live enters standby after 60 seconds without an input or output transcript.
-Speak to wake it in the same call. If the microphone is muted, unmute it first.
-The call stays connected during standby.
+The Voice bar shows **Call standby** while GPT-Live waits for the first speech
+and after 60 seconds without an input or output transcript. Speak to wake it
+and return to **Call active** in the same call. If the microphone is muted,
+unmute it and then speak. The call device updates its label on the next
+heartbeat, and other devices update on their next status check. Standby keeps
+the mute and hangup controls available.
 
 While Realtime is selected, the device pauses ordinary dictation, automatic
 listening, and speech playback. Each call starts a fresh GPT-Live session
