@@ -1,4 +1,4 @@
-import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
+import type { ApplicationPreferences, RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
@@ -9,6 +9,9 @@ import type { RealtimeVoiceThread } from "./realtime-voice-thread-port.js";
 const SETUP_MILLISECONDS = 25_000;
 const CLIENT_LEASE_MILLISECONDS = 15_000;
 const SERVER_LEASE_GRACE_MILLISECONDS = 1_000;
+const INACTIVITY_REPLY_GRACE_MILLISECONDS = 120_000;
+
+type TranscriptType = "session.input_transcript.delta" | "session.output_transcript.delta";
 
 type StartCall = {
   readonly clientId: string;
@@ -27,11 +30,15 @@ type Call = {
   readonly id: string;
   readonly threadId: string;
   readonly delegationSpeech: RealtimeDelegationSpeech;
+  readonly inactivityMilliseconds: number;
+  readonly transcriptEnds: Partial<Record<TranscriptType, number>>;
   readonly lifetime: AbortController;
   phase: "connecting" | "active" | "ending";
   standby: boolean;
   deadline: number;
   lastLeaseDeadline: number;
+  inactivityDeadline?: number;
+  inactivityGraceUsed?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   preparation?: Promise<StartAnswer>;
   cleanup?: Promise<void>;
@@ -65,7 +72,7 @@ export class RealtimeVoiceService {
   constructor(private readonly input: {
     readonly provider?: RealtimeVoiceProvider;
     readonly thread: RealtimeVoiceThread;
-    readonly readDelegationSpeech: (scope: RequestScope) => RealtimeDelegationSpeech;
+    readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences, "realtimeDelegationSpeech" | "realtimeInactivityMinutes">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -90,14 +97,17 @@ export class RealtimeVoiceService {
       throw new DomainError("conflict", `A Realtime call is in progress on ${existing.deviceName}.`);
     }
     // Reserve synchronously before thread validation or the first upstream request.
+    const preferences = this.input.readPreferences(scope);
     const call: Call = {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
-      delegationSpeech: this.input.readDelegationSpeech(scope),
-      phase: "connecting", standby: false, deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
+      delegationSpeech: preferences.realtimeDelegationSpeech,
+      inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
+      phase: "connecting", standby: false, deadline: performance.now() + SETUP_MILLISECONDS,
+      lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
     this.#calls.set(key, call);
-    this.#arm(call, performance.now() + SETUP_MILLISECONDS);
+    this.#arm(call);
     const preparation = Promise.resolve().then(() => this.#prepare(call, request.offerSdp, provider));
     call.preparation = preparation;
     const cancel = () => { void this.#beginEnd(call); };
@@ -120,7 +130,10 @@ export class RealtimeVoiceService {
     const call = this.#calls.get(scopeKey(scope));
     if (!call || call.id !== callId || call.clientId !== clientId || call.phase === "ending" || this.#expire(call) || !call.provider) throw ended();
     if (mediaConnected) {
-      call.phase = "active";
+      if (call.phase === "connecting") {
+        call.phase = "active";
+        call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
+      }
       return { ...this.#grantLease(call), standby: call.standby };
     }
     if (call.phase === "active") {
@@ -161,12 +174,7 @@ export class RealtimeVoiceService {
           return;
         }
         if (call.phase !== "active") return;
-        // A transcript also confirms activity if a resume event was missed.
-        if (call.standby &&
-          (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") &&
-          typeof event.delta === "string" && event.delta.trim()) {
-          call.standby = false;
-        }
+        this.#observeTranscript(call, event);
         call.conversation?.receive(event);
       },
       onDisconnect: () => { void this.#beginEnd(call); },
@@ -185,7 +193,7 @@ export class RealtimeVoiceService {
         if (call.phase !== "active" || this.#expire(call)) throw ended();
         return this.input.thread.submit({
           scope: call.scope, threadId: call.threadId, clientId: call.clientId, text, signal,
-          isCurrent: () => call.phase === "active" && performance.now() < call.deadline,
+          isCurrent: () => call.phase === "active" && !this.#expire(call),
           onAdmitted,
         });
       },
@@ -193,23 +201,51 @@ export class RealtimeVoiceService {
     return { answerSdp: upstream.answerSdp, ...this.#grantLease(call) };
   }
 
+  #observeTranscript(call: Call, event: Record<string, unknown>): void {
+    const { type, delta, start_ms: startMs, end_ms: endMs } = event;
+    if ((type !== "session.input_transcript.delta" && type !== "session.output_transcript.delta") ||
+      typeof delta !== "string" || !delta.trim()) return;
+    // Transcription also confirms activity if a resume event was missed.
+    call.standby = false;
+    if (typeof startMs !== "number" || !Number.isSafeInteger(startMs) || startMs < 0 ||
+      typeof endMs !== "number" || !Number.isSafeInteger(endMs) || endMs <= startMs ||
+      endMs <= (call.transcriptEnds[type] ?? 0)) return;
+    call.transcriptEnds[type] = endMs;
+    call.conversation?.observeFreshTranscript();
+    call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
+    call.inactivityGraceUsed = false;
+    this.#arm(call);
+  }
+
   #grantLease(call: Call): Lease {
     const deadline = performance.now() + CLIENT_LEASE_MILLISECONDS + SERVER_LEASE_GRACE_MILLISECONDS;
+    call.deadline = deadline;
     call.lastLeaseDeadline = deadline;
-    this.#arm(call, deadline);
+    this.#arm(call);
     return { leaseMilliseconds: CLIENT_LEASE_MILLISECONDS };
   }
 
-  #arm(call: Call, deadline: number): void {
+  #arm(call: Call): void {
     clearTimeout(call.timer);
-    call.deadline = deadline;
-    call.timer = setTimeout(() => { void this.#beginEnd(call); }, Math.ceil(deadline - performance.now()));
+    const deadline = Math.min(call.deadline, call.inactivityDeadline ?? call.deadline);
+    call.timer = setTimeout(() => {
+      if (!this.#expire(call)) this.#arm(call);
+    }, Math.ceil(deadline - performance.now()));
     call.timer.unref();
   }
 
   #expire(call: Call): boolean {
     if (call.phase === "ending") return true;
-    if (performance.now() < call.deadline) return false;
+    const now = performance.now();
+    if (now < call.deadline) {
+      const inactivityDeadline = call.inactivityDeadline;
+      if (inactivityDeadline === undefined || now < inactivityDeadline) return false;
+      if (!call.inactivityGraceUsed && call.conversation?.awaitingReply && now < inactivityDeadline + INACTIVITY_REPLY_GRACE_MILLISECONDS) {
+        call.inactivityGraceUsed = true;
+        call.inactivityDeadline = inactivityDeadline + INACTIVITY_REPLY_GRACE_MILLISECONDS;
+        return false;
+      }
+    }
     void this.#beginEnd(call);
     return true;
   }

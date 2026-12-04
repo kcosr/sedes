@@ -1,7 +1,7 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
-import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
+import { realtimeInactivityMinutes, type RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
@@ -142,7 +142,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       </> : null}
       {realtime ? <>
         {defaultThreadField}
-        {applicationPreferences ? <RealtimeDelegationSpeechSetting controls={applicationPreferences} /> : null}
+        {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
         description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
@@ -232,7 +232,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   </SettingsPage>;
 }
 
-function RealtimeDelegationSpeechSetting({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
+function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
   const account = useAccountPreferences(controls);
   return <>
     <SettingsField label="Speech sent to thread" description="Applies to new calls on all your devices connected to this server.">
@@ -244,6 +244,11 @@ function RealtimeDelegationSpeechSetting({ controls }: { controls: ApplicationPr
         <option value="all_since_last_delegation">All speech since last delegation</option>
       </NativeSelect>
     </SettingsField>
+    <VoiceTextSetting label="Disconnect after inactivity (minutes)"
+      description="Time without new transcription from you or GPT-Live. Applies to new calls on this server."
+      value={account.preferences ? String(account.preferences.realtimeInactivityMinutes) : ""}
+      disabled={!account.preferences || account.saving} min={realtimeInactivityMinutes.minimum} max={realtimeInactivityMinutes.maximum}
+      onSave={value => account.update({ realtimeInactivityMinutes: Number(value) })} />
     {account.error ? <Callout tone="danger" role="alert"
       action={<Button variant="outline" size="sm" onClick={() => void account.load()}>Retry</Button>}>
       {account.error}

@@ -904,12 +904,14 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12,
       revision: 0,
     }));
     const update = vi.fn(async (): Promise<ApplicationPreferences> => ({
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12,
       revision: 1,
     }));
     renderSettings({ applicationPreferences: { read, update } });
@@ -931,6 +933,7 @@ describe("SettingsView", () => {
         showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
         realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeInactivityMinutes: 12,
         expectedRevision: 0,
       }),
     );
@@ -944,12 +947,14 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12,
       revision: 4,
     }));
     const update = vi.fn(async (request: UpdateApplicationPreferencesRequest) => ({
       showOpenAIComposerSkills: request.showOpenAIComposerSkills,
       autoRetryModelFailures: request.autoRetryModelFailures,
       realtimeDelegationSpeech: request.realtimeDelegationSpeech,
+      realtimeInactivityMinutes: request.realtimeInactivityMinutes,
       revision: request.expectedRevision + 1,
     }));
     renderSettings({ applicationPreferences: { read, update } });
@@ -969,6 +974,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12,
       expectedRevision: 4,
     });
     expect(skillsToggle).toHaveAttribute("data-state", "checked");
@@ -979,6 +985,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12,
       expectedRevision: 5,
     });
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");
@@ -999,7 +1006,8 @@ describe("SettingsView", () => {
     expect(retryToggle).toBeDisabled();
     expect(skillsToggle).toBeDisabled();
     await act(async () => completeRead({
-      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance", revision: 2,
+      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5, revision: 2,
     }));
 
     fireEvent.click(retryToggle);
@@ -1013,7 +1021,8 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(read).toHaveBeenCalledTimes(2);
     await act(async () => completeRead({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance", revision: 3,
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5, revision: 3,
     }));
     expect(retryToggle).toHaveAttribute("data-state", "unchecked");
     expect(skillsToggle).toHaveAttribute("data-state", "checked");

@@ -3754,11 +3754,13 @@ describe("normalized HTTP application contract", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
     };
     const selected = {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12,
     };
     try {
       await current
@@ -3778,6 +3780,10 @@ describe("normalized HTTP application contract", () => {
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeDelegationSpeech: "invalid", expectedRevision: 0 })
+        .expect(400);
+      await current
+        .mutate(request(current.app).put("/api/application/preferences"))
+        .send({ ...selected, realtimeInactivityMinutes: 0, expectedRevision: 0 })
         .expect(400);
       await current
         .mutate(request(current.app).put("/api/application/preferences"))

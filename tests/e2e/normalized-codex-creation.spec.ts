@@ -68,6 +68,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 0,
     });
     await expect(toggle).toBeEnabled();
@@ -83,6 +84,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 1,
     });
     await returnFromSettings(page);
@@ -116,6 +118,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 2,
     });
     await expect(retryToggle).toBeEnabled();
@@ -130,6 +133,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 3,
     });
     await returnFromSettings(page);

@@ -64,6 +64,15 @@ words before pauses and asides before GPT-Live delegates. The setting belongs
 to your signed-in account on this Sedes server. It applies to new Android and
 Electron calls.
 
+Set **Disconnect after inactivity** in the same section to 1–60 minutes. The
+default is five minutes. Your account shares the setting across devices on
+this server, and new calls use the value saved when they start. The timer
+starts when the call connects. Fresh user or GPT-Live transcription resets
+it. The timer continues through standby, noise wakes, and silent audio.
+An accepted request gets the call up to two additional minutes while the
+thread prepares its reply or GPT-Live is waiting to speak it. If the call
+ends, the thread can finish its work independently.
+
 Sedes accepts one outstanding request per call. It sends immediately when
 the default thread is idle. When the thread is busy, it follows that thread's
 saved Steer or Queue preference and the backend's available delivery modes.

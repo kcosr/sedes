@@ -4,7 +4,7 @@ import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
-import type { RealtimeDelegationSpeech } from "../../src/shared/protocol/application-preferences.js";
+import { realtimeInactivityMinutes, type RealtimeDelegationSpeech } from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
 const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", threadId: "default-thread", offerSdp: "offer" };
@@ -14,6 +14,9 @@ const transcript = (id: string, delta: string, start: number, end: number) => ({
 });
 const delegate = (id: string, offset: number) => ({
   type: "session.delegation.created", offset_ms: offset, delegation: { target: "client", id },
+});
+const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance") => ({
+  realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech,
 });
 function deferred<Value>() {
   let resolve!: (value: Value) => void;
@@ -26,7 +29,7 @@ function fixture(options?: {
   prepare?: Promise<RealtimeVoiceProviderConnection>;
   submit?: RealtimeVoiceThread["submit"];
   validate?: RealtimeVoiceThread["checkTarget"];
-  readDelegationSpeech?: ConstructorParameters<typeof RealtimeVoiceService>[0]["readDelegationSpeech"];
+  readPreferences?: ConstructorParameters<typeof RealtimeVoiceService>[0]["readPreferences"];
 }) {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const send = vi.fn<RealtimeVoiceProviderConnection["send"]>();
@@ -37,10 +40,18 @@ function fixture(options?: {
   const checkTarget = vi.fn<RealtimeVoiceThread["checkTarget"]>(options?.validate ?? (async () => undefined));
   const untrack = vi.fn();
   const trackOwner = vi.fn((_id: string, _onRevoked: () => void) => untrack);
-  const readDelegationSpeech = vi.fn(options?.readDelegationSpeech ?? (() => "latest_utterance" as const));
-  const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, readDelegationSpeech, trackOwner });
+  const readPreferences = vi.fn(options?.readPreferences ?? (() => preferences()));
+  const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, readPreferences, trackOwner });
   const event = (value: Record<string, unknown>) => start.mock.calls[0]![0].onEvent(value);
-  return { service, send, close, connection, start, checkTarget, submit, untrack, trackOwner, event, readDelegationSpeech };
+  const elapseConnected = async (milliseconds: number, call = request) => {
+    for (let remaining = milliseconds; remaining > 0;) {
+      service.heartbeat(scope, call.clientId, call.callId, true);
+      const interval = Math.min(remaining, 10_000);
+      await vi.advanceTimersByTimeAsync(interval);
+      remaining -= interval;
+    }
+  };
+  return { service, send, close, connection, start, checkTarget, submit, untrack, trackOwner, event, readPreferences, elapseConnected };
 }
 
 afterEach(() => { vi.useRealTimers(); });
@@ -48,12 +59,12 @@ afterEach(() => { vi.useRealTimers(); });
 describe("Realtime voice call authority", () => {
   it("reports a disabled installation without validating a target or allocating a call", async () => {
     const checkTarget = vi.fn();
-    const readDelegationSpeech = vi.fn(() => "latest_utterance" as const);
-    const service = new RealtimeVoiceService({ thread: { checkTarget, submit: vi.fn() }, readDelegationSpeech });
+    const readPreferences = vi.fn(() => preferences());
+    const service = new RealtimeVoiceService({ thread: { checkTarget, submit: vi.fn() }, readPreferences });
     expect(service.status(scope, "phone")).toEqual({ available: false, call: null });
     await expect(service.start(scope, request)).rejects.toMatchObject({ code: "runtime_unavailable" });
     expect(checkTarget).not.toHaveBeenCalled();
-    expect(readDelegationSpeech).not.toHaveBeenCalled();
+    expect(readPreferences).not.toHaveBeenCalled();
   });
 
   it("reserves before target validation and rejects foreign device, scope, and call commands", async () => {
@@ -207,13 +218,128 @@ describe("Realtime voice call authority", () => {
   });
 });
 
+describe("Realtime voice inactivity", () => {
+  it.each([false, true])("ends a silent call five minutes after connecting (standby %s)", async standby => {
+    const f = fixture();
+    await f.service.start(scope, request);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await f.elapseConnected(60_000);
+    f.event({ type: "session.paused" });
+    await f.elapseConnected(5_000);
+    f.event({ type: "session.resumed" });
+    f.event({ type: "session.input_audio.append", audio: "noise" });
+    f.event(transcript("blank", " ", 64_000, 65_000));
+    if (standby) f.event({ type: "session.paused" });
+    await f.elapseConnected(234_999);
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.service.status(scope, request.clientId).call).toMatchObject({ phase: "active", standby });
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(f.service.status(scope, request.clientId).call).toBeNull();
+    expect(() => f.service.heartbeat(scope, request.clientId, request.callId, true)).toThrowError(DomainError);
+  });
+
+  it.each(["session.input_transcript.delta", "session.output_transcript.delta"])("renews inactivity only for fresh %s", async type => {
+    const f = fixture({ readPreferences: () => preferences(1) });
+    await f.service.start(scope, request);
+    await f.elapseConnected(50_000);
+    const speech = { ...transcript("speech", "New words.", 49_000, 50_000), type };
+    f.event(speech);
+    await f.elapseConnected(50_000);
+    f.event(speech);
+    f.event({ ...transcript("replayed", "Earlier words.", 48_000, 49_000), type });
+    f.event({ ...transcript("blank", " ", 99_000, 100_000), type });
+    await f.elapseConnected(9_999);
+    expect(f.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("gives only an admitted delegation a bounded reply grace period (admitted %s)", async admitted => {
+    const reply = deferred<RealtimeVoiceTurnOutcome>();
+    const f = fixture({
+      readPreferences: () => preferences(1),
+      submit: ({ onAdmitted }) => {
+        if (admitted) onAdmitted("queue");
+        return reply.promise;
+      },
+    });
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event(transcript("request", "Review the build.", 100, 350));
+    f.event(delegate("review", 400));
+    await f.elapseConnected(59_999 + (admitted ? 120_000 : 0));
+    expect(f.submit).toHaveBeenCalledOnce();
+    const [{ signal }] = f.submit.mock.calls[0]!;
+    expect(signal.aborted).toBe(false);
+    expect(f.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(signal.aborted).toBe(true);
+    reply.resolve({ status: "completed", text: "Done." });
+    await settle();
+    expect(f.send).not.toHaveBeenCalledWith(expect.objectContaining({ content: "Done." }));
+  });
+
+  it("keeps an earned grace period when the reply finishes and renews on spoken output", async () => {
+    const reply = deferred<RealtimeVoiceTurnOutcome>();
+    const f = fixture({
+      readPreferences: () => preferences(1),
+      submit: ({ onAdmitted }) => { onAdmitted("steer"); return reply.promise; },
+    });
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event(transcript("request", "Review the build.", 100, 350));
+    f.event(delegate("review", 400));
+    await f.elapseConnected(160_000);
+    reply.resolve({ status: "completed", text: "Done." });
+    await settle();
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ content: "Done." }));
+    await f.elapseConnected(15_000);
+    f.event({ ...transcript("reply", "Done.", 174_000, 175_000), type: "session.output_transcript.delta" });
+    await f.elapseConnected(59_999);
+    expect(f.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(["session.input_transcript.delta", "session.output_transcript.delta"])("gives a reply sent just before the deadline time to be spoken and resets on %s", async type => {
+    const reply = deferred<RealtimeVoiceTurnOutcome>();
+    const f = fixture({
+      readPreferences: () => preferences(1),
+      submit: ({ onAdmitted }) => { onAdmitted("submit"); return reply.promise; },
+    });
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event(transcript("request", "Review the build.", 100, 350));
+    f.event(delegate("review", 400));
+    await f.elapseConnected(59_900);
+    reply.resolve({ status: "completed", text: "Done." });
+    await settle();
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({ content: "Done." }));
+
+    await f.elapseConnected(200);
+    expect(f.close).not.toHaveBeenCalled();
+    f.event({ ...transcript("speech", "New words.", 60_000, 60_100), type });
+    await f.elapseConnected(59_999);
+    expect(f.close).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.close).toHaveBeenCalledOnce();
+  });
+});
+
 describe("Realtime voice delegation", () => {
-  it("uses the signed-in user's setting at call start and applies edits to the next device call", async () => {
+  it("uses the signed-in user's settings at call start and applies edits to the next device call", async () => {
     const target = deferred<void>();
-    let preference: RealtimeDelegationSpeech = "latest_utterance";
-    const f = fixture({ readDelegationSpeech: () => preference, validate: () => target.promise });
+    let saved = preferences();
+    const f = fixture({ readPreferences: () => saved, validate: () => target.promise });
     const starting = f.service.start(scope, request);
-    preference = "all_since_last_delegation";
+    saved = preferences(1, "all_since_last_delegation");
     target.resolve();
     await starting;
     const speak = (event: typeof f.event) => {
@@ -225,8 +351,10 @@ describe("Realtime voice delegation", () => {
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     speak(f.event);
     await vi.advanceTimersByTimeAsync(500);
-    expect(f.readDelegationSpeech.mock.calls).toEqual([[scope]]);
+    expect(f.readPreferences.mock.calls).toEqual([[scope]]);
     expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "and run the tests." }));
+    await f.elapseConnected(60_000);
+    expect(f.close).not.toHaveBeenCalled();
     f.service.end(scope, request.clientId, request.callId);
     await settle();
 
@@ -235,10 +363,13 @@ describe("Realtime voice delegation", () => {
     f.service.heartbeat(scope, next.clientId, next.callId, true);
     speak(f.start.mock.calls[1]![0].onEvent);
     await vi.advanceTimersByTimeAsync(500);
-    expect(f.readDelegationSpeech.mock.calls).toEqual([[scope], [scope]]);
+    expect(f.readPreferences.mock.calls).toEqual([[scope], [scope]]);
     expect(f.submit).toHaveBeenLastCalledWith(expect.objectContaining({
       clientId: "desktop", text: "Check the build and run the tests.",
     }));
+    await f.elapseConnected(59_500, next);
+    expect(f.close).toHaveBeenCalledTimes(2);
+    expect(f.service.status(scope, next.clientId).call).toBeNull();
     await f.service.close();
   });
 

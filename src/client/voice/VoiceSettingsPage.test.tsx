@@ -297,7 +297,8 @@ describe("voice settings page", () => {
     platform.electron = client === "Electron";
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved, revision: 7,
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved,
+      realtimeInactivityMinutes: 5, revision: 7,
     }));
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
       ...preferences, revision: expectedRevision + 1,
@@ -314,7 +315,18 @@ describe("voice settings page", () => {
     await waitFor(() => expect(select).toBeEnabled());
     expect(select).toHaveValue(next);
     expect(update).toHaveBeenCalledExactlyOnceWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next, expectedRevision: 7,
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      realtimeInactivityMinutes: 5, expectedRevision: 7,
+    });
+    const timeout = screen.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)" });
+    expect(timeout).toHaveValue(5);
+    fireEvent.change(timeout, { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Disconnect after inactivity (minutes)" }));
+    await waitFor(() => expect(timeout).toBeEnabled());
+    expect(timeout).toHaveValue(12);
+    expect(update).toHaveBeenLastCalledWith({
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
+      realtimeInactivityMinutes: 12, expectedRevision: 8,
     });
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
@@ -324,7 +336,8 @@ describe("voice settings page", () => {
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const oldPreferences: ApplicationPreferences = {
-      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance", revision: 8,
+      showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5, revision: 8,
     };
     let finishOldSave!: (preferences: ApplicationPreferences) => void;
     const oldSave = new Promise<ApplicationPreferences>(resolve => { finishOldSave = resolve; });
@@ -338,7 +351,8 @@ describe("voice settings page", () => {
     expect(select).toBeDisabled();
 
     const currentPreferences: ApplicationPreferences = {
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance", revision: 4,
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 12, revision: 4,
     };
     let finishCurrentRead!: (preferences: ApplicationPreferences) => void;
     const currentRead = new Promise<ApplicationPreferences>(resolve => { finishCurrentRead = resolve; });
@@ -358,7 +372,8 @@ describe("voice settings page", () => {
     fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
     await waitFor(() => expect(select).toBeEnabled());
     expect(update).toHaveBeenCalledExactlyOnceWith({
-      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation", expectedRevision: 4,
+      showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeInactivityMinutes: 12, expectedRevision: 4,
     });
     store.dispose();
   });

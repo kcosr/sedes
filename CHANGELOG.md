@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **200**, native voice bridge **22** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **201**, native voice bridge **22** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
 
 - Remote Sedes tools require the server and sidecars to use the
@@ -138,7 +138,9 @@ User-facing changes are collected here before release. See the
   call-capable Bluetooth device is available. It plays rising and falling call
   cues and supports ending a connected call with the headset Play/Pause button.
   The shared **Speech sent to thread** preference can include all new speech
-  since the last delegation, including words spoken before a pause. Configure the
+  since the last delegation, including words spoken before a pause. Realtime
+  calls disconnect after a configurable period without transcription, five
+  minutes by default. Configure the
   [server-side OpenAI key](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
   to enable it.
 

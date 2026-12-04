@@ -1,3 +1,4 @@
+import { realtimeInactivityMinutesMigration } from "./migrations/191-realtime-inactivity-minutes.js";
 import { realtimeDelegationSpeechMigration } from "./migrations/190-realtime-delegation-speech.js";
 import { immediateSubmitOnlyMigration } from "./migrations/189-immediate-submit-only.js";
 import { notificationRecipientClaimMigration } from "./migrations/188-notification-recipient-claim.js";
@@ -394,6 +395,7 @@ export const backendNormalizedMigrations = [
   notificationRecipientClaimMigration,
   immediateSubmitOnlyMigration,
   realtimeDelegationSpeechMigration,
+  realtimeInactivityMinutesMigration,
 ] as const;
 
 export type DatabaseMigration = {

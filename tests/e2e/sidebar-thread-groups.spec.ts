@@ -68,6 +68,7 @@ async function setAutomaticModelRetry(
       showOpenAIComposerSkills: current.showOpenAIComposerSkills,
       autoRetryModelFailures: enabled,
       realtimeDelegationSpeech: current.realtimeDelegationSpeech,
+      realtimeInactivityMinutes: current.realtimeInactivityMinutes,
       expectedRevision: current.revision,
     },
   });

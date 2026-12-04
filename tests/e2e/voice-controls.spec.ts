@@ -943,9 +943,20 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await speechScope.selectOption("all_since_last_delegation");
   expect(applicationPreferencesSchema.parse(await (await settingSaved).json()).realtimeDelegationSpeech)
     .toBe("all_since_last_delegation");
+  const inactivity = voiceSettings.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)", exact: true });
+  await expect(inactivity).toHaveValue("5");
+  await expect(inactivity).toBeEnabled();
+  await inactivity.fill("12");
+  const inactivitySaved = page.waitForResponse(response =>
+    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  await voiceSettings.getByRole("button", { name: "Save Disconnect after inactivity (minutes)", exact: true }).click();
+  expect(applicationPreferencesSchema.parse(await (await inactivitySaved).json())).toMatchObject({
+    realtimeDelegationSpeech: "all_since_last_delegation", realtimeInactivityMinutes: 12,
+  });
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
+  await expect(inactivity).toHaveValue("12");
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-speech-setting-narrow.png");
 });

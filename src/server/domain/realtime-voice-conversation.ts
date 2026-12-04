@@ -98,6 +98,8 @@ export class RealtimeVoiceConversation {
   #retainedSpeechLength = 0;
   #pending: Delegation | undefined;
   #working: Delegation | undefined;
+  #awaitingThreadReply = false;
+  #awaitingReplySpeech = false;
   #settleTimer: ReturnType<typeof setTimeout> | undefined;
   #progressTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -112,6 +114,10 @@ export class RealtimeVoiceConversation {
   get #allSpeech(): boolean {
     return this.input.delegationSpeech === "all_since_last_delegation";
   }
+
+  get awaitingReply(): boolean { return this.#awaitingThreadReply || this.#awaitingReplySpeech; }
+
+  observeFreshTranscript(): void { this.#awaitingReplySpeech = false; }
 
   receive(event: Record<string, unknown>): void {
     if (this.input.signal.aborted) return;
@@ -132,6 +138,8 @@ export class RealtimeVoiceConversation {
     this.#declinedSpeech = undefined;
     this.#pending = undefined;
     this.#working = undefined;
+    this.#awaitingThreadReply = false;
+    this.#awaitingReplySpeech = false;
   }
 
   #receiveFragment(event: Record<string, unknown>, role: Fragment["role"]): void {
@@ -310,6 +318,7 @@ export class RealtimeVoiceConversation {
       const outcome = await this.input.submit(request.text.trim(), mode => {
         if (admitted || this.input.signal.aborted || this.#working !== delegation) return;
         admitted = true;
+        this.#awaitingThreadReply = true;
         if (mode === "submit") this.#send(delegation.id, "The default thread received the request.", "session.thinking.append");
         else this.#send(delegation.id, mode === "queue" ? "Queued in your default thread." : "Your steering request is in the default thread.");
         if (this.input.signal.aborted) return;
@@ -318,14 +327,23 @@ export class RealtimeVoiceConversation {
         }, PROGRESS_NOTICE_MS);
         this.#progressTimer.unref();
       });
-      this.#send(delegation.id, await replyText(outcome, admitted));
+      await this.#deliverReply(delegation.id, outcome, admitted);
     } catch {
-      this.#send(delegation.id, await replyText({ status: "unconfirmed" }, admitted));
+      await this.#deliverReply(delegation.id, { status: "unconfirmed" }, admitted);
     } finally {
       clearTimeout(this.#progressTimer);
       this.#working = undefined;
+      this.#awaitingThreadReply = false;
       this.#forgetSpeechThrough(this.#declinedThrough);
     }
+  }
+
+  async #deliverReply(id: string, outcome: RealtimeVoiceTurnOutcome, admitted: boolean): Promise<void> {
+    const content = await replyText(outcome, admitted);
+    if (this.input.signal.aborted) return;
+    // Commentary can reach GPT-Live before it begins speaking the reply.
+    if (admitted && content.trim()) this.#awaitingReplySpeech = true;
+    this.#send(id, content);
   }
 
   #forgetSpeechThrough(offsetMs: number): void {

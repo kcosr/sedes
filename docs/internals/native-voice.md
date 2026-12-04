@@ -35,6 +35,16 @@ all-speech request incomplete, prompting the caller to repeat it. For two
 seconds after a declined handoff, the server closes its late continuations
 with the declined speech range.
 
+Client protocol 201 adds **Disconnect after inactivity** to the same
+principal-scoped preferences API. The server snapshots the setting at call
+start, then starts its inactivity deadline on the first connected heartbeat.
+New nonblank input or output transcript deltas advance the deadline. An
+admitted delegation awaiting its reply at expiry earns one two-minute grace
+period for that interval. After the server sends the reply to GPT-Live, the
+next fresh user or assistant transcript clears its eligibility. Inactivity
+closes the provider session through the usual call teardown and releases the
+reservation after cleanup.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

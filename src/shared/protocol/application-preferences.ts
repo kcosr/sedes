@@ -6,10 +6,13 @@ export const realtimeDelegationSpeechSchema = z.enum([
 ]);
 export type RealtimeDelegationSpeech = z.infer<typeof realtimeDelegationSpeechSchema>;
 
+export const realtimeInactivityMinutes = { minimum: 1, maximum: 60, default: 5 } as const;
+
 const applicationPreferenceFields = {
   showOpenAIComposerSkills: z.boolean(),
   autoRetryModelFailures: z.boolean(),
   realtimeDelegationSpeech: realtimeDelegationSpeechSchema,
+  realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),
 };
 
 export const applicationPreferencesSchema = z.strictObject({

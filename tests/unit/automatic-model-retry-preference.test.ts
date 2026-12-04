@@ -52,12 +52,34 @@ describe("principal application preferences", () => {
         showOpenAIComposerSkills: true,
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "latest_utterance",
+        realtimeInactivityMinutes: 5,
         revision: 7,
       });
       expect(() => current.database.prepare(`
         UPDATE principal_application_preferences SET realtime_delegation_speech = 'invalid'
       `).run()).toThrow(/CHECK constraint failed/);
       expect(current.database.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults the inactivity timeout for existing preferences at migration", () => {
+    const current = savedAgentDatabase(190);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, auto_retry_model_failures,
+          realtime_delegation_speech, revision, created_at, updated_at
+        ) VALUES (?, ?, 0, 1, 'all_since_last_delegation', 3, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
+        showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeInactivityMinutes: 5, revision: 3,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_inactivity_minutes = 61")
+        .run()).toThrow(/CHECK constraint failed/);
     } finally {
       current.database.close();
     }
@@ -80,11 +102,13 @@ describe("principal application preferences", () => {
         showOpenAIComposerSkills: false,
         autoRetryModelFailures: true,
         realtimeDelegationSpeech: "latest_utterance",
+        realtimeInactivityMinutes: 5,
       } as const;
       const selected = {
         showOpenAIComposerSkills: true,
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeInactivityMinutes: 12,
       } as const;
       expect(service.read(current.scope)).toEqual({ ...defaults, revision: 0 });
       expect(service.update(current.scope, {
