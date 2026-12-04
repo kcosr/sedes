@@ -63,6 +63,7 @@ export const ThreadView = memo(function ThreadView({
   focusTurnId,
   focusResponse,
   focusSummary,
+  autoFocus = true,
   registry,
   applicationStore,
   panelControls,
@@ -75,6 +76,7 @@ export const ThreadView = memo(function ThreadView({
   focusTurnId?: string;
   focusResponse?: boolean;
   focusSummary?: boolean;
+  autoFocus?: boolean;
   registry: ThreadStoreRegistry;
   applicationStore: ApplicationClientStore;
   panelControls?: PanelChromeControls;
@@ -379,6 +381,7 @@ export const ThreadView = memo(function ThreadView({
   const activeElement =
     typeof document === "undefined" ? null : document.activeElement;
   const shouldAutofocusChat =
+    autoFocus &&
     visible &&
     desktopChatAutofocus &&
     (activeElement === document.body ||
@@ -732,6 +735,7 @@ export const ThreadView = memo(function ThreadView({
                   focusTurnId={focusTurnId}
                   focusResponse={focusResponse}
                   focusSummary={focusSummary}
+                  autoFocus={autoFocus}
                   onHistoryPresentationChange={updateHistoryPresentation}
                   onReturnToLive={returnToLive}
                 />

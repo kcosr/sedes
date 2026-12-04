@@ -257,6 +257,11 @@ the thread, or choose a highlighted summary excerpt to go to its turn.
 Archived threads open read-only. Back restores your query and filters and
 refreshes the results. Use **Show more** to continue the search.
 
+Press Escape to clear the search query and keep the filters. Press Escape again
+with the field empty to return to the previous page. Leaving with Escape or
+**Back** focuses the sidebar filter and selects its text. When the sidebar is
+closed, focus goes to its navigation toggle.
+
 ## Switch between recent threads
 
 Press **Command+Shift+P** on macOS or **Ctrl+Shift+P** to return to the previous

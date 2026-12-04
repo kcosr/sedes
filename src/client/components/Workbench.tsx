@@ -1,13 +1,17 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
 } from "react";
-import { historyEntryBefore, historyStepsBackTo, navigateBack, threadSearchPath, type Route } from "../app/router";
+import { historyEntryBefore, historyStepsBackTo, navigateBack, routeHistoryIndex, threadSearchPath, type Route } from "../app/router";
+import { NavigationControlsContext } from "../app/navigation-controls.js";
+import { focusSidebarSearch } from "../app/sidebar-search-shortcut.js";
 import type {
   ApplicationClientState,
   ApplicationClientStore,
@@ -162,10 +166,16 @@ export const Workbench = memo(function Workbench({
     const previousThreadId = lastThreadRoute.current;
     const changed = threadId !== previousThreadId;
     lastThreadRoute.current = threadId;
-    if (changed && threadId) {
+    if (route.name !== "thread") return;
+    const autoFocus = route.autoFocus !== false;
+    if (!autoFocus) {
+      const pendingFocus = panelLayoutStore.getSnapshot().focusRequest;
+      if (pendingFocus) panelLayoutStore.consumeFocusRequest(pendingFocus.sequence);
+    }
+    if (changed) {
       panelLayoutStore.open("chat", {
-        focus: true,
-        focusScope: { kind: "thread", threadId },
+        focus: autoFocus,
+        focusScope: { kind: "thread", threadId: route.threadId },
       });
     }
   }, [panelLayoutStore, route]);
@@ -183,19 +193,8 @@ export const Workbench = memo(function Workbench({
     );
   }
   if (route.name === "thread-search" && threadSearch) {
-    const fromThread = historyEntryBefore(threadSearchPath())?.route.name === "thread";
     return (
-      <main className="workbench">
-        <div className="pane-host pane-host-nav-header">
-          <div className="pane-nav-header thread-search-nav-header">
-            <SidebarNavTrigger />
-            <Button variant="ghost" size="sm" onClick={() => navigateBack("/")}>
-              <ArrowLeft aria-hidden="true" /> {fromThread ? "Back to thread" : "Back"}
-            </Button>
-          </div>
-          <ThreadSearchView api={applicationStore.api} session={threadSearch} sidebar={sidebarInventory} projects={projects} />
-        </div>
-      </main>
+      <ThreadSearchPane api={applicationStore.api} session={threadSearch} sidebar={sidebarInventory} projects={projects} />
     );
   }
   if (route.name === "usage") {
@@ -247,6 +246,7 @@ export const Workbench = memo(function Workbench({
                 focusTurnId={route.focusTurnId}
                 focusResponse={route.focusResponse}
                 focusSummary={route.focusSummary}
+                autoFocus={route.autoFocus}
                 registry={threadRegistry}
                 applicationStore={applicationStore}
                 panelControls={panelControls}
@@ -320,6 +320,40 @@ export const Workbench = memo(function Workbench({
     </main>
   );
 });
+
+function ThreadSearchPane(props: Omit<ComponentProps<typeof ThreadSearchView>, "onClose" | "escapeRegion">): React.JSX.Element {
+  const controls = useContext(NavigationControlsContext);
+  const fromThread = historyEntryBefore(threadSearchPath())?.route.name === "thread";
+  const escapeRegion = useRef<HTMLElement>(null);
+
+  function closeSearch() {
+    navigateBack("/", {
+      autoFocus: false,
+      onCommit: () => {
+        const position = routeHistoryIndex();
+        const destination = window.location.href;
+        window.requestAnimationFrame(() => {
+          if (routeHistoryIndex() !== position || window.location.href !== destination) return;
+          if (!focusSidebarSearch(window, 0)) controls?.triggerRef.current?.focus({ preventScroll: true });
+        });
+      },
+    });
+  }
+
+  return (
+    <main className="workbench" ref={escapeRegion}>
+      <div className="pane-host pane-host-nav-header">
+        <div className="pane-nav-header thread-search-nav-header">
+          <SidebarNavTrigger />
+          <Button variant="ghost" size="sm" onClick={closeSearch}>
+            <ArrowLeft aria-hidden="true" /> {fromThread ? "Back to thread" : "Back"}
+          </Button>
+        </div>
+        <ThreadSearchView {...props} onClose={closeSearch} escapeRegion={escapeRegion} />
+      </div>
+    </main>
+  );
+}
 
 /**
  * The automation pages' pane. Its bar shows where the sidebar does not

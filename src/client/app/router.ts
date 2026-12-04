@@ -17,6 +17,7 @@ export type Route =
       focusTurnId?: string;
       focusResponse?: boolean;
       focusSummary?: boolean;
+      autoFocus?: false;
     }
   | { name: "archived" }
   | { name: "thread-search" }
@@ -41,10 +42,15 @@ window.history.replaceState(indexedState(window.history.state, currentIndex), ""
  * position, so an in-app "up" link can tell where Back leads. */
 const entryLocations = new Map<number, string>([[currentIndex, currentLocation]]);
 
-interface NavigateOptions {
-  readonly replace?: boolean;
+interface NavigationCommitOptions {
   /** Runs after this navigation has passed all guards and published its route. */
   readonly onCommit?: () => void;
+  /** The caller restores focus while the destination thread opens and scrolls. */
+  readonly autoFocus?: false;
+}
+
+interface NavigateOptions extends NavigationCommitOptions {
+  readonly replace?: boolean;
 }
 
 interface NavigationIntent {
@@ -207,10 +213,17 @@ function locationRoute(location: string): Route {
   return parseRoute(parsed.pathname, parsed.hash);
 }
 
-function intentFor(path: string, mode: NavigationIntent["mode"], targetIndex?: number): NavigationIntent {
+function intentFor(
+  path: string,
+  mode: NavigationIntent["mode"],
+  targetIndex?: number,
+  options?: NavigationCommitOptions,
+): NavigationIntent {
+  const next = locationRoute(path);
   return {
     current: currentRoute, originLocation: currentLocation, originIndex: currentIndex,
-    next: locationRoute(path), path, mode, targetIndex,
+    next: next.name === "thread" && options?.autoFocus === false ? { ...next, autoFocus: false } : next,
+    path, mode, targetIndex, onCommit: options?.onCommit,
     approved: new Set(), ready: false,
   };
 }
@@ -258,7 +271,7 @@ window.addEventListener("popstate", (event: PopStateEvent) => {
 });
 
 export function navigate(path: string, options?: NavigateOptions): void {
-  pendingIntent = { ...intentFor(path, options?.replace ? "replace" : "push"), onCommit: options?.onCommit };
+  pendingIntent = intentFor(path, options?.replace ? "replace" : "push", undefined, options);
   admit(pendingIntent);
 }
 
@@ -293,9 +306,17 @@ export function navigateUp(path: string): void {
  * document opened it, otherwise (a deep link or a reload) this entry is
  * replaced with `fallback`. Guards run either way.
  */
-export function navigateBack(fallback: string): void {
-  if (entryLocations.has(currentIndex - 1)) window.history.back();
-  else navigate(fallback, { replace: true });
+export function navigateBack(fallback: string, options?: NavigationCommitOptions): void {
+  const targetIndex = currentIndex - 1;
+  const location = entryLocations.get(targetIndex);
+  if (location === undefined) {
+    navigate(fallback, { ...options, replace: true });
+  } else if (options) {
+    pendingIntent = intentFor(location, "traverse", targetIndex, options);
+    admit(pendingIntent);
+  } else {
+    window.history.back();
+  }
 }
 
 /**

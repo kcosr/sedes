@@ -121,6 +121,7 @@ export type TranscriptProps = {
   readonly focusTurnId?: string;
   readonly focusResponse?: boolean;
   readonly focusSummary?: boolean;
+  readonly autoFocus?: boolean;
   readonly onReturnToLive?: () => void;
   readonly onHistoryPresentationChange?: (
     presentation: TranscriptHistoryPresentation,
@@ -170,6 +171,7 @@ export const Transcript = memo(function Transcript({
   focusTurnId,
   focusResponse = false,
   focusSummary = false,
+  autoFocus = true,
   onReturnToLive,
   onHistoryPresentationChange,
   findContentRef,
@@ -599,6 +601,8 @@ export const Transcript = memo(function Transcript({
   chatViewVisibleRef.current = chatViewVisible;
   const focusTurnIdRef = useRef(focusTurnId);
   focusTurnIdRef.current = focusTurnId;
+  const autoFocusRef = useRef(autoFocus);
+  autoFocusRef.current = autoFocus;
 
   const traceSeek = (
     event: SeekDiagnosticEvent,
@@ -1712,9 +1716,9 @@ export const Transcript = memo(function Transcript({
           ? element.scrollTop + anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - seekTopOffset
           : target.offsetTop - 24);
         if (focusResponse) reserveResponseSeek(element, target, top);
-        animateSeekScroll(element, top, () =>
-          target.focus({ preventScroll: true }),
-        );
+        animateSeekScroll(element, top, autoFocusRef.current ? () => {
+          if (autoFocusRef.current) target.focus({ preventScroll: true });
+        } : undefined);
         updateLiveEdge(false);
       });
       return () => cancelAnimationFrame(frame);

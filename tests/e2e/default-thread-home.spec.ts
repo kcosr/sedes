@@ -108,6 +108,7 @@ test("Home opens the default chat and connection changes leave the toolbar in pl
 
 test("sidebar filter launches all-thread search and opens an archived summary at its turn", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await openSedesWorkspace(page);
   const { recipientId, headers } = await configureSummaryRecipient(page);
   const archivedTitle = "Pipeline migration notes";
@@ -206,6 +207,21 @@ test("sidebar filter launches all-thread search and opens an archived summary at
   const matchedTurn = page.locator(`[data-turn-id="${turnId}"]`);
   await expect(matchedTurn.getByLabel("Turn summary", { exact: true })).toHaveText(summaryText);
   await expect(page.getByRole("textbox", { name: "Message Scripted agent", exact: true })).toBeDisabled();
+
+  await sidebarFilter.press("Enter");
+  await expect(search).toHaveValue(query);
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await search.press("Escape");
+  await expect(page).toHaveURL(summaryPath);
+  await expect(matchedTurn).toHaveClass(/source-turn-highlight/);
+  // Let the ready turn's reduced-motion seek settle before checking focus.
+  await page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  await expect(sidebarFilter).toBeFocused();
+  expect(await sidebarFilter.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, query.length]);
+
   const refreshed = page.waitForResponse(isSearch);
   await page.getByRole("button", { name: "Back to search", exact: true }).click();
   const refresh = await refreshed;
@@ -224,10 +240,21 @@ test("sidebar filter launches all-thread search and opens an archived summary at
   await expect(state).toHaveValue("archived");
   await expect(summaryResult).toBeVisible();
 
-  await page.getByRole("button", { name: "Back to thread", exact: true }).click();
+  await state.focus();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("/search");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await expect(state).toHaveValue("archived");
+  await expect(sidebarFilter).toHaveValue(query);
+  await page.keyboard.press("Escape");
   await expect(page).toHaveURL(activePath);
+  await expect(sidebarFilter).toBeFocused();
+  expect(await sidebarFilter.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, query.length]);
+
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
+  const openNavigation = page.getByRole("button", { name: "Open thread navigation", exact: true });
+  await openNavigation.click();
   const drawer = page.getByRole("dialog", { name: "Thread navigation", exact: true });
   await expect(drawer.getByRole("searchbox", { name: "Search threads", exact: true })).toHaveValue(query);
   await drawer.getByRole("button", { name: "Search all threads", exact: true }).click();
@@ -237,4 +264,13 @@ test("sidebar filter launches all-thread search and opens an archived summary at
   await expect(summaryResult).toBeVisible();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "search-all-threads-mobile.png");
+
+  await openNavigation.click();
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(search).toHaveValue(query);
+  await page.getByRole("button", { name: "Back to thread", exact: true }).click();
+  await expect(page).toHaveURL(activePath);
+  await expect(openNavigation).toBeFocused();
 });

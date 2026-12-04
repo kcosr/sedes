@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent, type RefObject } from "react";
 import { Archive, ChevronRight, FileText, Search } from "lucide-react";
 import { Button } from "@client/components/ui/button";
 import { EmptyState } from "@client/components/ui/empty-state";
@@ -18,6 +18,7 @@ import type { SidebarScopeCatalog } from "../app/sidebar-scope.js";
 import { useMinuteClock } from "../app/use-minute-clock.js";
 import type { SidebarInventoryScopeView } from "../app/use-sidebar-inventory-scope.js";
 import { BackendBrandIcon } from "../components/brand-icons.js";
+import { useEscapeUp } from "../components/settings/settings-escape.js";
 import { shortRelativeTime } from "../lib/time.js";
 import { isPlainClick } from "../workbench/lib/dom.js";
 import { requestThreadChatPanel } from "../workspace-panels/thread-panel-navigation.js";
@@ -63,11 +64,13 @@ function highlightDetail(text: string, pattern: RegExp): React.ReactNode {
   return match ? <>{text.slice(0, match.index)}<mark>{match[0]}</mark>{text.slice(match.index + match[0].length)}</> : text;
 }
 
-export function ThreadSearchView({ api, session, sidebar, projects }: {
+export function ThreadSearchView({ api, session, sidebar, projects, onClose, escapeRegion }: {
   readonly api: Pick<ApiClient, "searchThreads">;
   readonly session: ThreadSearchSession;
   readonly sidebar: SidebarInventoryScopeView;
   readonly projects: SidebarScopeCatalog["projects"];
+  readonly onClose: () => void;
+  readonly escapeRegion: RefObject<HTMLElement | null>;
 }): React.JSX.Element {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const query = state.query.trim();
@@ -93,6 +96,15 @@ export function ThreadSearchView({ api, session, sidebar, projects }: {
   const pageStart = useRef<number>(undefined);
   const restoredFocus = useRef<HTMLAnchorElement>(null);
   const now = useMinuteClock();
+
+  useEscapeUp(() => {
+    if (session.getSnapshot().query) {
+      session.updateCriteria({ query: "" });
+      queryInput.current?.focus({ preventScroll: true });
+    } else {
+      onClose();
+    }
+  }, escapeRegion);
 
   useEffect(() => {
     if (selectedProject !== state.projectId) session.updateCriteria({ projectId: selectedProject });

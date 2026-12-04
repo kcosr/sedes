@@ -64,15 +64,17 @@ function insideTerminal(target: EventTarget | null): boolean {
 /**
  * Focuses and selects the rendered sidebar search. A revealed sidebar or drawer
  * renders on a later frame, so this waits a few frames for a visible input.
+ * Returns true if the input was available to focus immediately.
  */
-export function focusSidebarSearch(target: Window, frames = REVEAL_FRAMES): void {
+export function focusSidebarSearch(target: Window, frames = REVEAL_FRAMES): boolean {
   const input = visibleSidebarSearch(target.document);
   if (input) {
     input.focus();
     input.select();
-    return;
+    return true;
   }
   if (frames > 0) target.requestAnimationFrame(() => focusSidebarSearch(target, frames - 1));
+  return false;
 }
 
 function visibleSidebarSearch(document: Document): HTMLInputElement | undefined {

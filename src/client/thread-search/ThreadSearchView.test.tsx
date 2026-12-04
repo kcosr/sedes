@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
+import { useRef, type ComponentProps } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadSearchPage, ThreadSearchResultThread } from "../../shared/protocol/thread-search.js";
 import { ApiError, type ApiClient } from "../api/ApiClient.js";
 import { deriveSidebarInventoryScope } from "../app/sidebar-scope.js";
 import { SIDEBAR_VIEW_DEFAULTS } from "../app/sidebar-view-model.js";
-import { ThreadSearchView } from "./ThreadSearchView.js";
+import { ThreadSearchView as SearchView } from "./ThreadSearchView.js";
 import { ThreadSearchSession } from "./thread-search-session.js";
 
 const catalog = { projects: [], workspaces: [], environments: [], executionTargets: [], groups: [] };
@@ -17,6 +18,12 @@ const sidebar = {
   summary: { fullLabel: "", visibleLabel: "All threads" },
   clearScope: () => undefined,
 };
+const ignoreClose = () => undefined;
+
+function ThreadSearchView(props: Omit<ComponentProps<typeof SearchView>, "escapeRegion">) {
+  const escapeRegion = useRef<HTMLElement>(null);
+  return <main ref={escapeRegion}><SearchView {...props} escapeRegion={escapeRegion} /></main>;
+}
 
 function thread(id: string, title: string): ThreadSearchResultThread {
   return {
@@ -38,12 +45,51 @@ afterEach(() => {
 });
 
 describe("thread search workbench", () => {
+  it("clears the query and closes search on separate Escape presses", () => {
+    const searchThreads = vi.fn<ApiClient["searchThreads"]>();
+    const onClose = vi.fn();
+    const session = new ThreadSearchSession("timeout");
+    session.updateCriteria({ lifecycle: "archived" });
+    render(<>
+      <button type="button">Sidebar thread</button>
+      <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} onClose={onClose} />
+    </>);
+    const query = screen.getByRole("searchbox", { name: "Search titles, labels, and summaries" });
+    query.focus();
+
+    fireEvent.keyDown(query, { key: "Escape", isComposing: true });
+    expect(query).toHaveValue("timeout");
+    expect(onClose).not.toHaveBeenCalled();
+
+    const sidebarThread = screen.getByRole("button", { name: "Sidebar thread" });
+    sidebarThread.focus();
+    fireEvent.keyDown(sidebarThread, { key: "Escape" });
+    expect(query).toHaveValue("timeout");
+    expect(sidebarThread).toHaveFocus();
+
+    const state = screen.getByRole("combobox", { name: "State" });
+    state.focus();
+    fireEvent.keyDown(state, { key: "Escape" });
+    expect(query).toHaveValue("");
+    expect(query).toHaveFocus();
+    expect(state).toHaveValue("archived");
+    sidebarThread.focus();
+    fireEvent.keyDown(sidebarThread, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    query.focus();
+    fireEvent.keyDown(query, { key: "Escape", repeat: true });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(query, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("cancels a superseded read and ignores its stale results", async () => {
     let settleFirst: (page: ThreadSearchPage) => void = () => undefined;
     const searchThreads = vi.fn<ApiClient["searchThreads"]>()
       .mockImplementationOnce(() => new Promise(resolve => { settleFirst = resolve; }))
       .mockResolvedValueOnce({ items: [{ thread: thread("new", "New result"), summary: null }] });
-    render(<ThreadSearchView api={{ searchThreads }} session={new ThreadSearchSession("old")} sidebar={sidebar} projects={[]} />);
+    render(<ThreadSearchView api={{ searchThreads }} session={new ThreadSearchSession("old")} sidebar={sidebar} projects={[]} onClose={ignoreClose} />);
     await debounce();
     const firstSignal = searchThreads.mock.calls[0]![1];
     fireEvent.change(screen.getByRole("searchbox", { name: "Search titles, labels, and summaries" }), { target: { value: "new" } });
@@ -64,7 +110,7 @@ describe("thread search workbench", () => {
     const searchThreads = vi.fn<ApiClient["searchThreads"]>()
       .mockResolvedValueOnce({ items: [hit("first")], nextCursor: "next" })
       .mockResolvedValueOnce({ items: [hit("second")] });
-    render(<ThreadSearchView api={{ searchThreads }} session={new ThreadSearchSession("timeout")} sidebar={sidebar} projects={[]} />);
+    render(<ThreadSearchView api={{ searchThreads }} session={new ThreadSearchSession("timeout")} sidebar={sidebar} projects={[]} onClose={ignoreClose} />);
     await debounce();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show more" })));
     expect(searchThreads.mock.calls[1]?.[0]).toMatchObject({ query: "timeout", cursor: "next" });
@@ -92,7 +138,7 @@ describe("thread search workbench", () => {
       .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
     const session = new ThreadSearchSession("timeout");
     session.updateCriteria({ lifecycle: "archived" });
-    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} />;
+    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} onClose={ignoreClose} />;
     const firstVisit = render(view());
     await debounce();
     const summaries = () => screen.getByRole("list", { name: "Matching summaries for Timeout investigation" });
@@ -119,7 +165,7 @@ describe("thread search workbench", () => {
       .mockRejectedValueOnce(new Error("Search was interrupted"))
       .mockResolvedValueOnce({ items: [] });
     const session = new ThreadSearchSession("timeout");
-    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} />;
+    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} onClose={ignoreClose} />;
     const firstVisit = render(view());
     await debounce();
     firstVisit.unmount();
@@ -147,7 +193,7 @@ describe("thread search workbench", () => {
       .mockResolvedValueOnce({ items: [newHead], nextCursor: "new-next" })
       .mockImplementationOnce(() => new Promise(resolve => { finishOlderPage = resolve; }));
     const session = new ThreadSearchSession("timeout");
-    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} />;
+    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} onClose={ignoreClose} />;
     const firstVisit = render(view());
     await debounce();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show more" })));
@@ -172,12 +218,12 @@ describe("thread search workbench", () => {
     const session = new ThreadSearchSession("timeout");
     session.updateCriteria({ projectId: "removed" });
     const view = render(<ThreadSearchView api={api} session={session} sidebar={sidebar}
-      projects={[{ id: "removed", name: "Retired project", revision: 1 }]} />);
+      projects={[{ id: "removed", name: "Retired project", revision: 1 }]} onClose={ignoreClose} />);
     await debounce();
     expect(searchThreads.mock.calls[0]?.[0].projectId).toBe("removed");
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue("removed");
 
-    view.rerender(<ThreadSearchView api={api} session={session} sidebar={sidebar} projects={[]} />);
+    view.rerender(<ThreadSearchView api={api} session={session} sidebar={sidebar} projects={[]} onClose={ignoreClose} />);
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue("");
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     await debounce();
@@ -189,7 +235,7 @@ describe("thread search workbench", () => {
       .mockImplementationOnce(() => new Promise(() => undefined))
       .mockResolvedValueOnce({ items: [] });
     const session = new ThreadSearchSession("timeout");
-    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} />;
+    const view = () => <ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} onClose={ignoreClose} />;
     const firstVisit = render(view());
     await debounce();
     firstVisit.unmount();
@@ -206,7 +252,7 @@ describe("thread search workbench", () => {
       .mockResolvedValueOnce({ items: [{ thread: thread("head", "First result"), summary: null }], nextCursor: "next" })
       .mockRejectedValueOnce(new Error("Search was interrupted"))
       .mockResolvedValueOnce({ items: [{ thread: thread("next", "Second result"), summary: null }] });
-    render(<ThreadSearchView api={{ searchThreads }} session={new ThreadSearchSession("result")} sidebar={sidebar} projects={[]} />);
+    render(<ThreadSearchView api={{ searchThreads }} session={new ThreadSearchSession("result")} sidebar={sidebar} projects={[]} onClose={ignoreClose} />);
     await debounce();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show more" })));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
@@ -221,7 +267,7 @@ describe("thread search workbench", () => {
       .mockResolvedValueOnce({ items: [{ thread: thread("new", "New result"), summary: null }] });
     const session = new ThreadSearchSession("result");
     session.updateCriteria({ lifecycle: "archived" });
-    render(<ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} />);
+    render(<ThreadSearchView api={{ searchThreads }} session={session} sidebar={sidebar} projects={[]} onClose={ignoreClose} />);
     await debounce();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Show more" })));
     expect(searchThreads.mock.calls.map(([{ cursor, query, lifecycle }]) => ({ cursor, query, lifecycle }))).toEqual([
