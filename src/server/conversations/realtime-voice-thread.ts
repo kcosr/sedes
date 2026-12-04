@@ -68,7 +68,14 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
       const read = () => {
         try {
           if (signal.aborted || !isCurrent()) { abort(); return; }
-          const completion = this.input.completions.find(scope, threadId, operationId);
+          let completion = this.input.completions.find(scope, threadId, operationId);
+          const item = !completion?.completionOutcome || !completion.applicationTurnId
+            ? this.input.queue.findAdmittedInput(scope, threadId, operationId) : undefined;
+          if (item?.state === "accepted" && item.backendCorrelation && item.backendCorrelation !== operationId) {
+            // A manual Steer of this queue item records the sole completion
+            // under the Steer's operation ID and links it to this exact row.
+            completion = this.input.completions.find(scope, threadId, item.backendCorrelation);
+          }
           if (completion?.completionOutcome && completion.applicationTurnId) {
             if (completion.completionOutcome !== "completed") {
               finish({ status: completion.completionOutcome });
@@ -79,7 +86,6 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
               completion.assistantResult?.text.trim() || "";
             finish({ status: "completed", text });
           } else {
-            const item = this.input.queue.findAdmittedInput(scope, threadId, operationId);
             if (!item && !completion) finish({ status: "unconfirmed" });
             else if (item?.state === "cancelled") finish({ status: "cancelled" });
             else if (item?.state === "failed") {

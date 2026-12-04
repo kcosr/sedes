@@ -206,6 +206,38 @@ describe("Realtime voice delegation", () => {
   });
 
   it.each([
+    ["queue", "Queued in your default thread."],
+    ["steer", "Your steering request is in the default thread."],
+  ] as const)("acknowledges %s and keeps the single slot through its final reply", async (mode, acknowledgement) => {
+    const result = deferred<RealtimeVoiceTurnOutcome>();
+    const f = fixture({ submit: async ({ onAdmitted }) => {
+      onAdmitted(mode);
+      return result.promise;
+    } });
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, "phone", request.callId, true);
+    f.event(transcript("one", "Revise the draft.", 100, 200));
+    f.event(delegate("first", 220));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: "first", content: acknowledgement,
+    }));
+
+    f.event(transcript("two", "Read the draft.", 2_000, 2_400));
+    f.event(delegate("second", 2_500));
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      delegation_id: "second", content: expect.stringContaining("still working"),
+    }));
+    result.resolve({ status: "completed", text: "The draft is updated." });
+    await settle();
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: "first", content: "The draft is updated.",
+    }));
+    await f.service.close();
+  });
+
+  it.each([
     ["not_sent", /couldn.t send.*available/iu],
     ["resolution_required", /resolve the pending input/iu],
     ["unconfirmed", /could not confirm.*check the thread/iu],
