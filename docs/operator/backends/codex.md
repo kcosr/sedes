@@ -148,9 +148,13 @@ human command approval and additional native executor environments remain
 unsupported. Inline generated PNG images remain available; file-backed generated
 images remain unavailable without native byte-retrieval authority.
 
-Sedes accepts Codex 0.174.0 prompt wellbeing results and generated-image metadata
-in live and saved transcripts. Both fields stay private to the backend. The
-tested-through release is 0.172.0.
+Sedes validates Codex 0.174.0 prompt wellbeing results and generated-image
+metadata in live items and saved history. Both fields stay private to the
+backend. Image metadata shares the binding's JSON limits, including 65,536
+entries per array, 10,000 keys per object, and 200,000 JSON nodes per message.
+Exceeding these limits can prevent a live notification or history page from
+decoding, even if Codex accepts the metadata. The tested-through release is
+0.172.0.
 
 Codex 0.169.0 removed `auto_review.extra_policy` and
 `auto_review.experimental_policy_template`. Sedes launches owned app-servers and

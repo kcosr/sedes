@@ -457,12 +457,13 @@ function assertThreadItem(item: OfficialThreadItem): void {
   refineCodexItemLifecycleTimestamps(item);
   assertNativeId(item.id, "thread_item_id");
   assertNativeValueBounds(item, "thread_item", (container, key) => {
+    // Opaque image metadata uses the binding's bounded JSON snapshot.
     if (
       container === item &&
       ((item.type === "mcpToolCall" && key === "arguments") ||
         (item.type === "dynamicToolCall" && key === "arguments") ||
         (item.type === "webSearch" && key === "results") ||
-        (item.type === "imageGeneration" && key === "result"))
+        (item.type === "imageGeneration" && (key === "result" || key === "imageMetadata")))
     ) {
       return false;
     }

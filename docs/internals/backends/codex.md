@@ -125,8 +125,10 @@ Additional executor selection stays outside the Codex capability contract.
 The shared live and history item refinement also validates two optional Codex
 0.174.0 fields. Assistant moderation may include nullable `promptWellbeingResults`
 with input item IDs, labels, and numeric scores. Generated images may include an
-`imageMetadata` JSON object. These values stay provider-private and use the
-existing item bounds. The generated structural profile remains 0.172.0.
+`imageMetadata` JSON object subject to the binding's bounded JSON snapshot.
+The [binding limits](../../operator/backends/codex.md#version-compatibility)
+apply even when Codex permits larger metadata. Both values stay
+provider-private. The generated structural profile remains 0.172.0.
 [Moderation metadata](https://github.com/openai/codex/pull/63886) ·
 [Generated-image metadata](https://github.com/openai/codex/pull/62871)
 

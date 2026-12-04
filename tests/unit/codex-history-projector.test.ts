@@ -22,7 +22,11 @@ import {
   type CodexThreadItem,
   type CodexTurn,
 } from "../../src/server/backends/codex/codex-c1-protocol.js";
-import { decodeCodexC2Notification } from "../../src/server/backends/codex/codex-c2-protocol.js";
+import {
+  decodeCodexC2Notification,
+  refineCodexThreadStartedNotification,
+} from "../../src/server/backends/codex/codex-c2-protocol.js";
+import { decodeCodexServerNotificationParams } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import {
   CodexHistoryProjectionError,
   codexViewedImageItem,
@@ -1042,6 +1046,36 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     expect(JSON.stringify(projection.snapshot)).not.toMatch(/file-private|generation-private|\/private\/|a{64}|imageMetadata|image-metadata-private/u);
   });
 
+  it("bounds opaque image metadata at the carrier", () => {
+    const native = { type: "imageGeneration", id: "generated", status: "completed",
+      revisedPrompt: null, failure: null, fileId: "file-private" };
+    const imageMetadata = { values: Array.from({ length: CODEX_C1_MAX_COLLECTION_ITEMS + 1 }, () => 0) };
+    const item = { ...native, imageMetadata };
+    const decodedItem = decodeThreadItem(item);
+    expect(decodedItem).toMatchObject({ imageMetadata });
+    const nativeTurn = turn("generated-turn", [decodedItem], { itemsView: "full" });
+    const nativeThread = thread([nativeTurn]);
+    const completed = decodeCodexC2Notification("turn/completed", {
+      threadId: baseThread.id, turn: nativeTurn,
+    });
+    expect(completed.turn.items[0]).toMatchObject({ imageMetadata });
+    const started = refineCodexThreadStartedNotification(
+      decodeCodexServerNotificationParams("thread/started", { thread: nativeThread }),
+    );
+    expect(started.thread.turns[0]?.items[0]).toMatchObject({ imageMetadata });
+    const legacy = codexThreadReadMethod.decodeResult({ thread: nativeThread });
+    expect(legacy.thread.turns[0]?.items[0]).toMatchObject({ imageMetadata });
+    const page = codexThreadItemsListMethod.decodeResult({
+      data: [{ turnId: "generated-turn", item, startedAtMs: null, completedAtMs: null }],
+      nextCursor: null, backwardsCursor: null,
+    });
+    expect(page.data[0]?.item).toMatchObject({ imageMetadata });
+    expect(() => decodeThreadItem({
+      ...native,
+      imageMetadata: { values: Array.from({ length: 65_537 }, () => 0) },
+    })).toThrow();
+  });
+
   it.each([
     { fileId: "file-private", result: "" },
     { fileId: "" },
@@ -1052,7 +1086,6 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     { result: "", inputImages: Array.from({ length: 1_001 }, () => ({ path: "/private/source.png", sha256: "a".repeat(64) })) },
     { result: "", imageMetadata: null },
     { result: "", imageMetadata: [] },
-    { result: "", imageMetadata: { values: Array.from({ length: CODEX_C1_MAX_COLLECTION_ITEMS + 1 }, () => 0) } },
   ])("rejects ambiguous or malformed generated-image metadata", reference => {
     expect(() => decodeThreadItem({ type: "imageGeneration", id: "generated", status: "completed",
       revisedPrompt: null, failure: null, generationId: null, ...reference })).toThrow();
