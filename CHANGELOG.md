@@ -135,6 +135,7 @@ User-facing changes are collected here before release. See the
   archived threads. Summary matches open at their turns. A separate agent tool
   searches summaries within its granted scope. See
   [Search all threads](docs/user/organize-work.md#search-all-threads).
+  ([#215](https://github.com/kcosr/sedes/pull/215))
 
 - Android and Electron can start a GPT-Live call in **Realtime** mode. Spoken
   requests use Send, Steer, or Queue in the device's default thread, and replies
