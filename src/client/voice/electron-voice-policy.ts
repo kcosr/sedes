@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import type { SelectedAssistantResult, VoiceNotification, NotificationPolicy } from "../../shared/protocol/notification.js";
 import type { ThreadInputContext } from "../../shared/protocol/thread-input.js";
 import type { NativeReplySpeech, NativeVoiceSettings } from "./native-voice-plugin.js";
+import { isSpeechMode } from "./voice-session.js";
 
 interface MarkdownNode {
   type: string; value?: string; alt?: string; identifier?: string; ordered?: boolean; start?: number; checked?: boolean | null;
@@ -196,7 +197,7 @@ export function voiceChunks(text: string, limit: number): string[] {
 }
 export function notificationEligible(notice: VoiceNotification, policy: NotificationPolicy | null,
   settings: NativeVoiceSettings, clientId: string | null): boolean {
-  if (settings.audioMode === "off" || !policy || !policy.settings.enabled || policy.settings.silenced ||
+  if (!isSpeechMode(settings.audioMode) || !policy || !policy.settings.enabled || policy.settings.silenced ||
       notice.generation !== policy.generation || notice.voice === "none") return false;
   if (settings.ignoreOtherDevices && notice.origin && notice.origin.clientId !== clientId) return false;
   const target = notice.recognitionTarget?.threadId ?? notice.payload.thread?.id;

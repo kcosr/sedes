@@ -471,6 +471,11 @@
   height: var(--icon-lg);
 }
 
+.voice-card-button[data-muted] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
 /* A filled square reads as media Stop; neutral, so it is never confused
    with the composer's destructive-tinted Stop. */
 .voice-card-stop {

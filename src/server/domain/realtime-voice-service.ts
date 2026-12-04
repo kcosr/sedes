@@ -1,0 +1,222 @@
+import type { RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
+import type { RequestScope } from "../identity/identity-provider.js";
+import { DomainError } from "./errors.js";
+import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
+import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
+import type { RealtimeVoiceThread } from "./realtime-voice-thread-port.js";
+
+const SETUP_MILLISECONDS = 25_000;
+const CLIENT_LEASE_MILLISECONDS = 15_000;
+const SERVER_LEASE_GRACE_MILLISECONDS = 1_000;
+
+type StartCall = {
+  readonly clientId: string;
+  readonly deviceName: string;
+  readonly callId: string;
+  readonly threadId: string;
+  readonly offerSdp: string;
+};
+type Lease = { leaseMilliseconds: number };
+type StartAnswer = Lease & { answerSdp: string };
+type Call = {
+  readonly key: string;
+  readonly scope: RequestScope;
+  readonly clientId: string;
+  readonly deviceName: string;
+  readonly id: string;
+  readonly threadId: string;
+  readonly lifetime: AbortController;
+  phase: "connecting" | "active" | "ending";
+  deadline: number;
+  lastLeaseDeadline: number;
+  timer?: ReturnType<typeof setTimeout>;
+  preparation?: Promise<StartAnswer>;
+  cleanup?: Promise<void>;
+  untrack?: () => void;
+  provider?: RealtimeVoiceProviderConnection;
+  conversation?: RealtimeVoiceConversation;
+};
+
+function scopeKey(scope: RequestScope): string {
+  return JSON.stringify([scope.tenantId, scope.principalId]);
+}
+
+function ended(): DomainError {
+  return new DomainError("not_found", "This Realtime call has ended or is unavailable.");
+}
+
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cancelled = () => reject(ended());
+    signal.addEventListener("abort", cancelled, { once: true });
+    if (signal.aborted) cancelled();
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancelled));
+  });
+}
+
+/** Authority, signaling and delegation stay at the signed-in principal's Sedes server. */
+export class RealtimeVoiceService {
+  readonly #calls = new Map<string, Call>();
+  #closed = false;
+
+  constructor(private readonly input: {
+    readonly provider?: RealtimeVoiceProvider;
+    readonly thread: RealtimeVoiceThread;
+    readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
+  }) {}
+
+  status(scope: RequestScope, clientId: string): RealtimeVoiceStatus {
+    const call = this.#calls.get(scopeKey(scope));
+    if (call) this.#expire(call);
+    return {
+      available: this.input.provider !== undefined && !this.#closed,
+      call: call ? { phase: call.phase, deviceName: call.deviceName, ownedByClient: clientId === call.clientId } : null,
+    };
+  }
+
+  async start(scope: RequestScope, request: StartCall, requestSignal?: AbortSignal): Promise<StartAnswer> {
+    const provider = this.input.provider;
+    if (!provider || this.#closed) throw new DomainError("runtime_unavailable", "GPT-Live is unavailable on this Sedes server.");
+    if (requestSignal?.aborted) throw ended();
+    const key = scopeKey(scope);
+    const existing = this.#calls.get(key);
+    if (existing) {
+      this.#expire(existing);
+      throw new DomainError("conflict", `A Realtime call is in progress on ${existing.deviceName}.`);
+    }
+    // Reserve synchronously before thread validation or the first upstream request.
+    const call: Call = {
+      key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
+      deviceName: request.deviceName.trim().slice(0, 256) || "another device",
+      phase: "connecting", deadline: 0, lastLeaseDeadline: 0, lifetime: new AbortController(),
+    };
+    this.#calls.set(key, call);
+    this.#arm(call, performance.now() + SETUP_MILLISECONDS);
+    const preparation = Promise.resolve().then(() => this.#prepare(call, request.offerSdp, provider));
+    call.preparation = preparation;
+    const cancel = () => { void this.#beginEnd(call); };
+    requestSignal?.addEventListener("abort", cancel, { once: true });
+    try {
+      call.untrack = this.input.trackOwner?.(call.clientId, cancel);
+      const answer = await untilAborted(preparation, call.lifetime.signal);
+      if (call.lifetime.signal.aborted) throw ended();
+      return answer;
+    } catch (error) {
+      void this.#beginEnd(call);
+      if (error instanceof DomainError) throw error;
+      throw new DomainError("runtime_unavailable", "Could not start the GPT-Live call.", true);
+    } finally {
+      requestSignal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  heartbeat(scope: RequestScope, clientId: string, callId: string, mediaConnected: boolean): Lease {
+    const call = this.#calls.get(scopeKey(scope));
+    if (!call || call.id !== callId || call.clientId !== clientId || call.phase === "ending" || this.#expire(call) || !call.provider) throw ended();
+    if (mediaConnected) {
+      call.phase = "active";
+      return this.#grantLease(call);
+    }
+    if (call.phase === "active") {
+      void this.#beginEnd(call);
+      throw ended();
+    }
+    // A device waiting for ICE never extends the initial media deadline.
+    const leaseMilliseconds = Math.min(CLIENT_LEASE_MILLISECONDS,
+      Math.floor(call.deadline - SERVER_LEASE_GRACE_MILLISECONDS - performance.now()));
+    if (leaseMilliseconds <= 0) throw ended();
+    return { leaseMilliseconds };
+  }
+
+  end(scope: RequestScope, clientId: string, callId: string): void {
+    const call = this.#calls.get(scopeKey(scope));
+    if (!call || call.id !== callId) return;
+    if (call.clientId !== clientId) throw ended();
+    void this.#beginEnd(call);
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    await Promise.all([...this.#calls.values()].map(call => this.#beginEnd(call)));
+  }
+
+  async #prepare(call: Call, offerSdp: string, provider: RealtimeVoiceProvider): Promise<StartAnswer> {
+    const signal = call.lifetime.signal;
+    signal.throwIfAborted();
+    await untilAborted(this.input.thread.checkTarget(call.scope, call.threadId), signal);
+    if (this.#expire(call)) throw ended();
+    signal.throwIfAborted();
+    const upstream = await provider.start({
+      offerSdp, signal,
+      onEvent: event => {
+        if (call.phase === "active" && !this.#expire(call)) call.conversation?.receive(event);
+      },
+      onDisconnect: () => { void this.#beginEnd(call); },
+    });
+    call.provider = upstream;
+    if (this.#expire(call)) throw ended();
+    signal.throwIfAborted();
+    call.conversation = new RealtimeVoiceConversation({
+      signal,
+      send: event => {
+        if (call.phase === "active" && !this.#expire(call)) upstream.send(event);
+      },
+      disconnect: () => { void this.#beginEnd(call); },
+      submit: (text, onSubmitted) => {
+        if (call.phase !== "active" || this.#expire(call)) throw ended();
+        return this.input.thread.submit({
+          scope: call.scope, threadId: call.threadId, clientId: call.clientId, text, signal,
+          isCurrent: () => call.phase === "active" && performance.now() < call.deadline,
+          onSubmitted,
+        });
+      },
+    });
+    return { answerSdp: upstream.answerSdp, ...this.#grantLease(call) };
+  }
+
+  #grantLease(call: Call): Lease {
+    const deadline = performance.now() + CLIENT_LEASE_MILLISECONDS + SERVER_LEASE_GRACE_MILLISECONDS;
+    call.lastLeaseDeadline = deadline;
+    this.#arm(call, deadline);
+    return { leaseMilliseconds: CLIENT_LEASE_MILLISECONDS };
+  }
+
+  #arm(call: Call, deadline: number): void {
+    clearTimeout(call.timer);
+    call.deadline = deadline;
+    call.timer = setTimeout(() => { void this.#beginEnd(call); }, Math.ceil(deadline - performance.now()));
+    call.timer.unref();
+  }
+
+  #expire(call: Call): boolean {
+    if (call.phase === "ending") return true;
+    if (performance.now() < call.deadline) return false;
+    void this.#beginEnd(call);
+    return true;
+  }
+
+  #beginEnd(call: Call): Promise<void> {
+    if (call.cleanup) return call.cleanup;
+    if (this.#calls.get(call.key) !== call) return Promise.resolve();
+    call.phase = "ending";
+    clearTimeout(call.timer);
+    call.cleanup = this.#drain(call);
+    call.lifetime.abort();
+    call.conversation?.close();
+    return call.cleanup;
+  }
+
+  async #drain(call: Call): Promise<void> {
+    try {
+      // If End raced the create response, wait for provider setup to recover the
+      // remote handle. Its bounded cleanup also handles HTTP setup failure.
+      await call.preparation?.catch(() => undefined);
+      const confirmed = await call.provider?.close().catch(() => false);
+      const remaining = call.lastLeaseDeadline - performance.now();
+      if (!confirmed && remaining > 0) await new Promise<void>(resolve => setTimeout(resolve, Math.ceil(remaining)));
+    } finally {
+      call.untrack?.();
+      if (this.#calls.get(call.key) === call) this.#calls.delete(call.key);
+    }
+  }
+}

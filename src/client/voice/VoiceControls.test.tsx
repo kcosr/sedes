@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { installNavigationBlocker, navigate, threadPath } from "../app/router.js";
+import { DefaultThreadResolutionProvider } from "../app/default-thread.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, VOICE_IDENTITY, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
 
@@ -19,6 +20,7 @@ vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
 
 import { VoiceProvider, useNativeVoice } from "./VoiceProvider.js";
 import { VoiceControls } from "./VoiceControls.js";
+import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { installThreadPanelOpenRequestListener, type ThreadPanelOpenRequest } from "../workspace-panels/thread-panel-navigation.js";
@@ -56,10 +58,11 @@ function renderControls(showWhenOff?: boolean) {
   return { ...view, setShowWhenOff: (show: boolean) => view.rerender(tree(show)) };
 }
 const card = () => screen.getByRole("group", { name: "Voice controls" });
+const findCard = () => screen.findByRole("group", { name: "Voice controls" });
 /** The card's buttons by accessible name, in order. */
 const buttons = () => within(card()).getAllByRole("button").map(button => button.getAttribute("aria-label"));
 /** The two visible lines, with the separator dots spaced as they read. */
-const lines = () => Array.from(card().querySelectorAll(".voice-card-title, .voice-card-sub"), line => line.textContent!.replaceAll("·", " · "));
+const lines = () => Array.from(card().querySelectorAll(".voice-card-title, .voice-card-sub"), line => line.textContent!.replace(/\s*·\s*/gu, " · "));
 function clickAtTime(element: HTMLElement, at: number, detail = 1, x = 20) {
   const event = new MouseEvent("click", { bubbles: true, detail, clientX: x, clientY: 20 });
   Object.defineProperty(event, "timeStamp", { value: at });
@@ -125,6 +128,161 @@ describe("voice controls card", () => {
     act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 3, ready: false, readiness: "starting" })));
     expect(lines()).toEqual(["Release review", "Voice is starting…"]);
     expect(within(card()).getByRole("button", { name: "Start voice recording" })).toBeEnabled();
+  });
+  it("blocks an unavailable Realtime default and shows the owner of an existing call", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "archived", voiceThreadTitle: "Archived notes" }),
+      realtime: { availability: "available" } });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    navigate(threadPath("named"), { replace: true });
+    renderControls();
+    const bar = await findCard();
+    expect(lines()).toEqual(["Archived notes", "Default thread unavailable. Choose another thread."]);
+    const start = within(bar).getByRole("button", { name: "Start Realtime" });
+    expect(start).toBeDisabled();
+    fireEvent.click(start);
+    expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 2, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
+      realtime: { availability: "available", otherCall: { phase: "active", deviceName: "Pixel" } } })));
+    expect(lines()).toEqual(["Release review", "Call active on Pixel"]);
+    expect(start).toBeDisabled();
+    act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
+      realtime: { availability: "available" } })));
+    expect(start).toBeEnabled();
+  });
+  it("explains how to start a Realtime call when the default thread is unbound", async () => {
+    const bound = thread("named", "Release review");
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: bound.id }),
+      realtime: { availability: "available" } });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    const controls = (summary: NormalizedApplicationThreadSummary) =>
+      <VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+        <VoiceControls threads={[summary]} />
+      </VoiceProvider>;
+    const { rerender } = render(controls({ ...bound, backingState: "unbound" }));
+    const start = within(await findCard()).getByRole("button", { name: "Start Realtime" });
+    expect(start).toBeDisabled();
+    expect(lines()).toEqual(["Release review", "Send the first message in your default thread before starting a call."]);
+    fireEvent.click(start);
+    expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    fireEvent.click(within(card()).getByRole("button", { name: "Open thread: Release review" }));
+    expect(location.pathname).toBe(threadPath(bound.id));
+    rerender(controls(bound));
+    expect(start).toBeEnabled();
+    expect(lines()[1]).toBe("Ready · Realtime");
+  });
+  it("resolves a Realtime default outside the bounded inventory before starting a call", async () => {
+    const resolved = thread("resolved", "Existing default outside inventory");
+    const application = { status: "ready", authoritative: true, connection: "connected", snapshot: { threads }, descendantPages: {} };
+    let resolve!: (thread: NormalizedApplicationThreadSummary) => void;
+    const read = vi.fn(() => new Promise<NormalizedApplicationThreadSummary>(done => { resolve = done; }));
+    const applicationStore = { subscribe: () => () => {}, getSnapshot: () => application,
+      normalized: { subscribeThreadSummaryChanges: () => () => {} }, api: { readThreadSummary: read } } as unknown as ApplicationClientStore;
+    const native = voiceSnapshot({ settingsRevision: 4, settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "resolved" }),
+      realtime: { availability: "available" } });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    voice.fake.plugin.startRealtimeCall.mockResolvedValue(native);
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <DefaultThreadResolutionProvider store={applicationStore}>
+        <VoiceControls threads={threads} />
+      </DefaultThreadResolutionProvider>
+    </VoiceProvider>);
+    const start = within(await findCard()).getByRole("button", { name: "Start Realtime" });
+    expect(start).toBeDisabled();
+    await waitFor(() => expect(read).toHaveBeenCalledWith("resolved", expect.any(AbortSignal)));
+    await act(async () => { resolve(resolved); });
+    expect(lines()).toEqual([resolved.title.text, "Ready · Realtime"]);
+    fireEvent.click(start);
+    await waitFor(() => expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedSettingsRevision: 4 }));
+  });
+  it("targets the active call in Realtime controls and keeps saved dictation accessible", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "long", voiceThreadTitle: longTitle }),
+      realtime: { availability: "available", phase: "active", threadId: "named", threadTitle: "Release review", generation: 6 },
+      recordingRecovery: recordingRecovery() });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    voice.fake.plugin.setRealtimeMuted.mockResolvedValue({ ...native, stateRevision: 2, realtime: { ...native.realtime, muted: true } });
+    voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...native, stateRevision: 3,
+      realtime: { ...native.realtime, phase: "idle", muted: false, threadId: null, threadTitle: null } });
+    navigate(threadPath("long"), { replace: true });
+    renderControls();
+    const bar = within(await findCard());
+    const microphone = bar.getByRole("button", { name: "Mute microphone" });
+    expect(lines()).toEqual(["Release review", "Call active"]);
+    expect(within(card()).getByRole("button", { name: "Saved dictation" })).toBeEnabled();
+    fireEvent.click(within(card()).getByRole("button", { name: "Open thread: Release review" }));
+    expect(location.pathname).toBe(threadPath("named"));
+    act(() => microphone.focus());
+    fireEvent.click(microphone);
+    const unmute = await bar.findByRole("button", { name: "Unmute microphone" });
+    expect(unmute).toHaveFocus();
+    expect(lines()[1]).toBe("Call active · Muted");
+    expect(voice.fake.plugin.setRealtimeMuted).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6, muted: true });
+    fireEvent.click(bar.getByRole("button", { name: "End Realtime" }));
+    await waitFor(() => expect(bar.getByRole("button", { name: "Start Realtime" })).toBeEnabled());
+    expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6 });
+    fireEvent.click(within(card()).getByRole("button", { name: "Saved dictation" }));
+    const sheet = await screen.findByRole("dialog", { name: "Voice" });
+    expect(within(sheet).getByRole("heading", { name: "Saved dictation" })).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: "Retry recognition" })).toHaveAttribute("aria-disabled", "true");
+  });
+  it("allows the Voice bar to mute a Realtime call during a settings write", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }),
+      realtime: { availability: "available", phase: "active", threadId: "named", generation: 6 } });
+    const saved = { ...native, stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, cleanSpeechText: false } };
+    const muted = { ...saved, stateRevision: 3, realtime: { ...saved.realtime, muted: true } };
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    voice.fake.plugin.getState.mockResolvedValue(native);
+    let finishSettings!: (native: NativeVoiceState) => void;
+    voice.fake.plugin.updateSettings.mockImplementation(() => new Promise(done => { finishSettings = done; }));
+    voice.fake.plugin.setRealtimeMuted.mockResolvedValueOnce(muted).mockResolvedValueOnce({ ...saved, stateRevision: 4 });
+    let store!: NativeVoiceStore;
+    function ObserveVoiceStore() {
+      const current = useNativeVoice();
+      useEffect(() => { if (current) store = current; }, [current]);
+      return null;
+    }
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <ObserveVoiceStore /><VoiceControls threads={threads} />
+    </VoiceProvider>);
+    const bar = within(await findCard());
+    let saving!: Promise<void>;
+    act(() => { saving = store.update({ cleanSpeechText: false }); });
+    await waitFor(() => expect(voice.fake.plugin.updateSettings).toHaveBeenCalledOnce());
+    fireEvent.click(bar.getByRole("button", { name: "Mute microphone" }));
+    const unmute = await bar.findByRole("button", { name: "Unmute microphone" });
+    expect(voice.fake.plugin.setRealtimeMuted).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6, muted: true });
+    fireEvent.click(unmute);
+    expect(voice.fake.plugin.setRealtimeMuted).toHaveBeenCalledOnce();
+    await act(async () => { finishSettings(saved); await saving; });
+    fireEvent.click(unmute);
+    await bar.findByRole("button", { name: "Mute microphone" });
+    expect(voice.fake.plugin.setRealtimeMuted).toHaveBeenLastCalledWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6, muted: false });
+  });
+  it("can end a connecting Realtime call while Start is pending", async () => {
+    const idle = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }),
+      realtime: { availability: "available" } });
+    const connecting = { ...idle, stateRevision: 2, realtime: { ...idle.realtime, phase: "connecting" as const, generation: 1, threadId: "named" } };
+    let finishStart!: (native: NativeVoiceState) => void;
+    voice.fake.plugin.setConnection.mockResolvedValue(idle);
+    voice.fake.plugin.startRealtimeCall.mockImplementation(() => new Promise(done => { finishStart = done; }));
+    voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...idle, stateRevision: 3, realtime: { ...idle.realtime, generation: 1 } });
+    renderControls();
+    const bar = within(await findCard());
+    const start = bar.getByRole("button", { name: "Start Realtime" });
+    expect(buttons().at(-1)).toBe("Start Realtime");
+    act(() => start.focus());
+    fireEvent.click(start);
+    act(() => voice.fake.emit("stateChanged", connecting));
+    expect(lines()[1]).toBe("Connecting call…");
+    const end = bar.getByRole("button", { name: "End Realtime" });
+    expect(buttons().at(-1)).toBe("End Realtime");
+    expect(end).toBe(start);
+    expect(end).toHaveFocus();
+    expect(end).toBeEnabled();
+    fireEvent.click(end);
+    await waitFor(() => expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 1 }));
+    await act(async () => { finishStart(connecting); });
+    expect(bar.getByRole("button", { name: "Start Realtime" })).toBeEnabled();
+    expect(lines()[1]).toBe("Ready · Realtime");
   });
   it.each(["input", "speak"] as const)("shows the missing default thread on a connection with the device playback filter in %s mode", async audioMode => {
     const settings = voiceSettings({ audioMode, onlyVoiceThread: true });

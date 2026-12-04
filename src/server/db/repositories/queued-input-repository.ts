@@ -69,6 +69,8 @@ export type QueuedInputRecord = {
   readonly requestedSteerTarget: SteerTarget | null;
   readonly steerFallbackAt: number | null;
   readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
+  /** A scoped, already-claimed Submit whose clean failure must not be retried automatically. */
+  readonly immediateSubmitOnly?: true;
   readonly resolvedSteerTarget: SteerTarget | null;
   readonly requestedThreadRevision: number | null;
   readonly hasThreadReferenceBody?: 0 | 1;
@@ -199,6 +201,7 @@ const columns = `
   requested_steer_target_json AS requestedSteerTargetJson,
   steer_fallback_at AS steerFallbackAt,
   resolved_delivery_mode AS resolvedDeliveryMode,
+  immediate_submit_only AS immediateSubmitOnly,
   resolved_steer_target_json AS resolvedSteerTargetJson,
   requested_thread_revision AS requestedThreadRevision,
   has_thread_reference_body AS hasThreadReferenceBody,
@@ -333,8 +336,9 @@ type RestoredDraft = {
 
 type QueuedInputRow = Omit<
   QueuedInputRecord,
-  "contextExcerpts" | "attachments" | "taskContexts" | "inputOrigin" | "requestedSteerTarget" | "resolvedSteerTarget"
+  "contextExcerpts" | "attachments" | "taskContexts" | "inputOrigin" | "requestedSteerTarget" | "resolvedSteerTarget" | "immediateSubmitOnly"
 > & {
+  readonly immediateSubmitOnly: 0 | 1;
   readonly requestedSteerTargetJson: string | null;
   readonly resolvedSteerTargetJson: string | null;
   readonly inputOriginJson: string | null;
@@ -347,8 +351,10 @@ function hydrateQueuedInput(
   attachments: ComposerAttachmentDescriptor[],
   inputOrigin: DeliveryInputOrigin | null,
 ): QueuedInputRecord {
+  const { immediateSubmitOnly, ...stored } = row;
   return {
-    ...row,
+    ...stored,
+    ...(immediateSubmitOnly ? { immediateSubmitOnly: true as const } : {}),
     requestedSteerTarget: row.requestedSteerTargetJson === null ? null : steerTargetSchema.parse(JSON.parse(row.requestedSteerTargetJson)),
     resolvedSteerTarget: row.resolvedSteerTargetJson === null ? null : steerTargetSchema.parse(JSON.parse(row.resolvedSteerTargetJson)),
     contextExcerpts: parseStoredContextExcerpts(row.contextExcerptsJson),
@@ -971,28 +977,18 @@ export class QueuedInputRepository {
     applicationThreadId: string,
     retryAnchor: string,
     now: number,
+    immediateInputId?: string,
   ): QueuedInputRecord | undefined {
+    if (immediateInputId !== undefined && !this.database.inTransaction) {
+      throw new Error("immediate_submit_requires_admission_transaction");
+    }
     return this.database.transaction(() => {
-      const headRow = prepareCached(this.database,
-          `
-            SELECT ${columns}
-            FROM queued_inputs
-            WHERE tenant_id = ? AND owner_principal_id = ?
-              AND application_thread_id = ?
-              AND (
-                state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
-                OR (state = 'failed' AND failure_acknowledged_at IS NULL)
-              )
-            ORDER BY sequence
-            LIMIT 1
-          `,
-        )
-        .get(scope.tenantId, scope.principalId, applicationThreadId) as
-        QueuedInputRow | undefined;
-      const head = headRow ? this.#hydrate(scope, headRow) : undefined;
+      const head = this.findActiveHead(scope, applicationThreadId);
       if (
         !head ||
         (head.state !== "pending" && head.state !== "retry_wait") ||
+        (immediateInputId !== undefined &&
+          (head.id !== immediateInputId || head.state !== "pending" || head.resolvedDeliveryMode !== "submit")) ||
         head.resolvedDeliveryMode === "steer" ||
         (head.state === "retry_wait" &&
           (head.nextAttemptAt === null || head.nextAttemptAt > now))
@@ -1005,7 +1001,7 @@ export class QueuedInputRepository {
             SET state = 'dispatching', dispatch_started_at = ?,
               next_attempt_at = NULL, diagnostic = NULL,
               reconciliation_token = mutation_id, retry_anchor = ?,
-              delivery_mode = 'submit'
+              delivery_mode = 'submit', immediate_submit_only = ?
             WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ? AND id = ? AND state = ?
               AND (
@@ -1024,6 +1020,7 @@ export class QueuedInputRepository {
         .run(
           now,
           retryAnchor,
+          immediateInputId === undefined ? 0 : 1,
           scope.tenantId,
           scope.principalId,
           applicationThreadId,
@@ -1034,6 +1031,26 @@ export class QueuedInputRepository {
       this.#touchThread(scope, applicationThreadId, now, false);
       return this.get(scope, applicationThreadId, head.id);
     })();
+  }
+
+  /** Reads the same ordering-relevant head that a Submit would claim. */
+  findActiveHead(scope: RequestScope, applicationThreadId: string): QueuedInputRecord | undefined {
+    const row = prepareCached(this.database,
+        `
+          SELECT ${columns}
+          FROM queued_inputs
+          WHERE tenant_id = ? AND owner_principal_id = ?
+            AND application_thread_id = ?
+            AND (
+              state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
+              OR (state = 'failed' AND failure_acknowledged_at IS NULL)
+            )
+          ORDER BY sequence
+          LIMIT 1
+        `,
+      )
+      .get(scope.tenantId, scope.principalId, applicationThreadId) as QueuedInputRow | undefined;
+    return row ? this.#hydrate(scope, row) : undefined;
   }
 
   markAccepted(
@@ -1157,6 +1174,10 @@ export class QueuedInputRepository {
           "Only a dispatching queued input can be requeued.",
         );
       }
+      if (item.immediateSubmitOnly) {
+        return this.#markFailed(scope, applicationThreadId, item, "dispatching", input.diagnostic, input.now,
+          "not_accepted", "not_sent");
+      }
       if (item.invalidStateRequeues === 0) {
         prepareCached(this.database,
             `
@@ -1217,6 +1238,12 @@ export class QueuedInputRepository {
           "invalid_transition",
           "The queued input is not in the expected delivery state.",
         );
+      }
+      // Recovery and provider archive probes use the same failure transition.
+      // A proven-unused immediate claim never returns to background dispatch.
+      if (item.immediateSubmitOnly) {
+        return this.#markFailed(scope, applicationThreadId, item, input.expectedState, input.diagnostic, input.now,
+          "not_accepted", "not_sent");
       }
       if (!input.retryable) {
         return this.#markFailed(
@@ -2801,7 +2828,8 @@ export class QueuedInputRepository {
             reconciliation_token = NULL, retry_anchor = NULL,
             delivery_mode = NULL,
             backend_correlation = NULL,
-            diagnostic = ?, failure_reason = ?
+            diagnostic = ?, failure_reason = ?,
+            failure_acknowledged_at = coalesce(?, failure_acknowledged_at)
           WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ? AND id = ? AND state = ?
             AND delivery_mode = 'submit'
@@ -2812,6 +2840,7 @@ export class QueuedInputRepository {
         acceptance === "unknown" ? item.dispatchStartedAt : null,
         diagnostic,
         failureReason ?? null,
+        item.immediateSubmitOnly && failureReason === "not_sent" ? now : null,
         scope.tenantId,
         scope.principalId,
         applicationThreadId,

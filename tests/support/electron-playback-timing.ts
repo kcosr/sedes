@@ -75,6 +75,7 @@ export async function runDesktopTiming(endpoint: string, mode: "responsive" | "o
         registration, get voiceStreamId() { return stream || null; },
         async connect() { callbacks.registered(registration); },
         notifications(enabled) { stream = enabled ? crypto.randomUUID() : ""; }, earlyReplyInterest() {}, close() {},
+        prepareRealtimeEnd() { throw new Error("Unexpected Realtime call in the playback timing fixture."); },
         async request(path) {
           if (!path.endsWith("/input-context")) throw new Error("Unexpected desktop timing request.");
           return Response.json({ threadId, threadTitle: "Timing", authority: "current", userInputRevision: 1,

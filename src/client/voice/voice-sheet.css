@@ -34,6 +34,10 @@
   background: var(--warning);
 }
 
+.voice-sheet-status[data-tone="info"]::before {
+  background: var(--info);
+}
+
 .voice-sheet-status[data-tone="muted"]::before {
   background: var(--muted-foreground-2);
 }

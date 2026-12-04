@@ -6,6 +6,7 @@ import {
   directInputRequestSchema,
   abandonedInputOperationsRequestSchema,
   type AbandonedInputOperationsResult,
+  type ClientOrigin,
   type DirectInputRequest,
   type DirectInputReceipt,
   type DirectInputReceiptLookup,
@@ -40,7 +41,7 @@ import type {
   AcquiredThreadRuntime,
   ThreadRuntimeCoordinator,
 } from "../events/thread-runtime-coordinator.js";
-import type { QueuedInputDispatcher } from "./queued-input-dispatcher.js";
+import { immediatePreAdmissionOutcome, type ImmediateSubmitOutcome, type QueuedInputDispatcher } from "./queued-input-dispatcher.js";
 import type { ConversationLifecycleService, FirstSendResult } from "./conversation-lifecycle-service.js";
 import type { ThreadForkService } from "./thread-fork-service.js";
 import type { QueuedInputConversationGateway } from "./queued-input-conversation-gateway.js";
@@ -402,6 +403,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       ) => void | Promise<void>;
       /** Cancels a scheduled follow-up before it reaches native admission. */
       readonly cancelAutomaticModelRetry?: (scope: RequestScope, applicationThreadId: string, mode?: "native_only") => boolean;
+      readonly isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
     },
   ) {
     const database = input.bindings.database;
@@ -451,6 +453,108 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     return mailbox.enqueue(() => this.#admitInput(scope, applicationThreadId, input));
   }
 
+  async checkRealtimeInputTarget(scope: RequestScope, threadId: string): Promise<void> {
+    this.#validateRealtimeInputTarget(scope, threadId);
+    const presentation = await this.input.presentation.readCached(scope, threadId);
+    this.#validateRealtimeInputTarget(scope, threadId);
+    if (!presentation.inputTargetAvailable || presentation.interactionMode !== "interactive" ||
+        !initialThreadSettingsReady(presentation)) {
+      throw new DomainError("invalid_transition", "The default thread cannot receive Realtime input.");
+    }
+  }
+
+  submitRealtimeInput(scope: RequestScope, threadId: string, input: {
+    readonly mutationId: string;
+    readonly text: string;
+    readonly origin: ClientOrigin;
+    readonly signal: AbortSignal;
+    readonly isCurrent: () => boolean;
+  }): Promise<ImmediateSubmitOutcome> {
+    if (this.#closing) return Promise.resolve("not_sent");
+    const parsed = directInputRequestSchema.safeParse({
+      mutationId: input.mutationId, origin: input.origin, text: input.text, runningPolicy: { mode: "queue" },
+    });
+    if (!parsed.success) return Promise.resolve("not_sent");
+    const { mutationId, origin, text } = parsed.data;
+    const key = operationKey(scope, threadId);
+    let mailbox = this.#mailboxes.get(key);
+    if (!mailbox) { mailbox = new SerializedMailbox(); this.#mailboxes.set(key, mailbox); }
+    return mailbox.enqueue(async () => {
+      if (input.signal.aborted || !input.isCurrent()) return "busy";
+      if (this.#closing) return "not_sent";
+      let runtime: AcquiredThreadRuntime | undefined;
+      let enteredDispatcher = false;
+      try {
+        this.#validateRealtimeInputTarget(scope, threadId);
+        runtime = await this.#acquireActiveWorkspaceRuntime(scope, threadId);
+        const { hub } = runtime;
+        const generation = this.input.actors.observeInputRuntime(scope, threadId)?.generation;
+        enteredDispatcher = true;
+        return await this.input.queue.submitImmediate(scope, threadId, {
+          mutationId, origin, text, runningPolicy: { mode: "immediate" },
+        }, {
+          signal: input.signal,
+          isCurrent: input.isCurrent,
+          eligibleRevision: (stage) => {
+            if (this.#closing || this.input.isAutomaticModelRetryPending?.(scope, threadId)) return;
+            try {
+              const { thread } = this.#validateRealtimeInputTarget(scope, threadId);
+              const observed = this.input.actors.observeInputRuntime(scope, threadId);
+              const controls = hub.retainedControls;
+              if (!generation || observed?.generation !== generation || !observed.authoritative ||
+                  observed.blockingInteractionIds.length || !controls) return;
+              if (controls.recovery) {
+                throw new DomainError("operation_outcome_uncertain", "Resolve the pending thread operation before sending new input.");
+              }
+              if (!observed.backendCapabilities.deliveryModes.includes("submit") ||
+                  controls.capabilities.interactionMode !== "interactive" ||
+                  !initialThreadSettingsReady({ settingDescriptors: controls.capabilities.settings, settings: controls.settings })) {
+                throw new DomainError("invalid_transition", "The default thread cannot receive Realtime input.");
+              }
+              if (stage === "claim" && !controls.capabilities.deliveryModes.some(mode => mode.id === "submit" && mode.available)) return;
+              return thread.revision;
+            } catch (error) {
+              if (stage === "claim" || !(error instanceof DomainError)) throw error;
+            }
+          },
+        });
+      } catch (error) {
+        if (enteredDispatcher) throw error;
+        return immediatePreAdmissionOutcome(error);
+      } finally {
+        try {
+          runtime?.release();
+          if (enteredDispatcher && new DirectInputRepository(this.input.bindings.database).find(scope, mutationId)) {
+            this.#publishDirectAdmission(scope, threadId, false);
+          }
+        } catch (error) { this.#reportPublicationError(error); }
+      }
+    });
+  }
+
+  #validateRealtimeInputTarget(scope: RequestScope, threadId: string) {
+    const current = this.#validateDirectInputTarget(scope, threadId);
+    const target = this.input.bindings.getTarget(scope, threadId);
+    if (target.backingState === "unbound") {
+      throw new DomainError("invalid_transition", "Send the first message to the default thread before starting Realtime.");
+    }
+    if (target.backingState !== "bound") throw new DomainError("invalid_transition", "The default thread is not ready for Realtime input.");
+    return current;
+  }
+
+  #validateDirectInputTarget(scope: RequestScope, threadId: string) {
+    const current = this.input.inventory.getThread(scope, threadId);
+    this.input.inventory.assertWorkspaceActive(scope, current.thread.workspaceId);
+    if (current.thread.availability !== "available" || current.inventory.inventoryState === "archived" || current.inventory.inventoryState === "snoozed") {
+      throw new DomainError("invalid_transition", "Input cannot be delivered in the current thread state.");
+    }
+    if (this.input.operations.findUncertainThreadOperation(scope, threadId) ||
+        this.input.operations.hasPendingMaterializationDraftSteer(scope, threadId)) {
+      throw new DomainError("operation_outcome_uncertain", "Resolve the pending thread operation before sending new input.");
+    }
+    return current;
+  }
+
   async #admitInput(scope: RequestScope, applicationThreadId: string, request: DirectInputRequest): Promise<DirectInputReceipt> {
     const database = this.input.bindings.database;
     const receipts = new DirectInputRepository(database);
@@ -468,18 +572,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       if (resumed) this.#publishDirectAdmission(scope, applicationThreadId, true);
       return receipts.present(scope, replay);
     }
-    const validateInventory = () => {
-      const current = this.input.inventory.getThread(scope, applicationThreadId);
-      this.input.inventory.assertWorkspaceActive(scope, current.thread.workspaceId);
-      if (current.thread.availability !== "available" || current.inventory.inventoryState === "archived" || current.inventory.inventoryState === "snoozed") {
-        throw new DomainError("invalid_transition", "Input cannot be delivered in the current thread state.");
-      }
-      if (this.input.operations.findUncertainThreadOperation(scope, applicationThreadId) ||
-          this.input.operations.hasPendingMaterializationDraftSteer(scope, applicationThreadId)) {
-        throw new DomainError("operation_outcome_uncertain", "Resolve the pending thread operation before sending new input.");
-      }
-      return current;
-    };
+    const validateInventory = () => this.#validateDirectInputTarget(scope, applicationThreadId);
     validateInventory();
     const target = this.input.bindings.getTarget(scope, applicationThreadId);
     const pageOrigin = () => {

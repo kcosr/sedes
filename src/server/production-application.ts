@@ -22,6 +22,10 @@ import { ImageShowService } from "./output-artifacts/image-show-service.js";
 import { ImageShowAgentToolService } from "./agent-tools/tools/image-show-agent-tool-service.js";
 import { ClientControlToolService } from "./agent-tools/tools/client-control-tools.js";
 import { ClientControlService } from "./domain/client-control-service.js";
+import { RealtimeVoiceService } from "./domain/realtime-voice-service.js";
+import { createOpenAiLiveProvider } from "./domain/realtime-voice-provider.js";
+import { RealtimeVoiceThreadService } from "./conversations/realtime-voice-thread.js";
+import { loadRealtimeVoiceKey } from "./config/realtime-voice.js";
 import type { BackendRuntimeDiagnostic } from "./backends/module.js";
 import { backendLifecycleActions } from "./configuration-admin/configuration-backend-lifecycle.js";
 import { UsageService } from "./usage/usage-service.js";
@@ -446,6 +450,7 @@ export async function startProductionApplication(
     configurationFilename,
   );
   const config = loadConfig(environment, bootstrapConfiguration);
+  const realtimeVoiceKey = await loadRealtimeVoiceKey(environment);
   const resources = new StartupResourceStack();
   const drain = new ApplicationDrainController();
   const discoveryOperations = new DetachedOperationDrainGate();
@@ -461,6 +466,7 @@ export async function startProductionApplication(
   let automationDispatcher: AutomationDispatcher | undefined;
   let queueDispatcher: QueuedInputDispatcher | undefined;
   let mutations: ThreadMutationGateway | undefined;
+  let realtimeVoiceThread: RealtimeVoiceThreadService | undefined;
   let observeAutomationTurns: AutomationTurnSettlementObserver | undefined;
   let runtimes: ThreadRuntimeCoordinator | undefined;
   let interactions: InteractionBroker | undefined;
@@ -2104,6 +2110,7 @@ export async function startProductionApplication(
         automaticModelRetries?.onCompletion(eventScope, applicationThreadId, input);
       }
       if (!observation || !observed) return;
+      realtimeVoiceThread?.observeCompletion(eventScope, applicationThreadId, observed.operationId);
       threadRuntimeFollowUp.defer(() => performCompletionFollowUp({
         deliverCallbacks: () => completionCallbackDispatcher.deliverReady(eventScope),
         publishCompletion: () => activeThreadSnapshots.publishChanged(eventScope, applicationThreadId, observation.changed),
@@ -2132,6 +2139,7 @@ export async function startProductionApplication(
       },
     });
     mutations = new ThreadMutationGateway({
+      isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       cancelAutomaticModelRetry: (eventScope, threadId, mode) => {
         if (mode === "native_only") return automaticModelRetries?.cancelNativeRecovery(eventScope, threadId) ?? false;
         if (!automaticModelRetries?.isPending(eventScope, threadId)) return false;
@@ -2171,6 +2179,13 @@ export async function startProductionApplication(
       { mode: "ownership_critical" },
     );
     threads.bindMutations(mutations);
+    realtimeVoiceThread = new RealtimeVoiceThreadService({ mutations, completions: completion });
+    const realtimeVoice = new RealtimeVoiceService({
+      thread: realtimeVoiceThread,
+      ...(realtimeVoiceKey ? { provider: createOpenAiLiveProvider(realtimeVoiceKey) } : {}),
+      ...(authentication.required ? { trackOwner: (id, revoke) => authentication.trackClient(id, revoke) } : {}),
+    });
+    resources.defer("Realtime voice calls", () => realtimeVoice.close(), { mode: "ownership_critical" });
 
     const automations = new AutomationService({
       repository: automationRepository,
@@ -4119,6 +4134,7 @@ export async function startProductionApplication(
       principalPreferences,
       notifications,
       clientControls,
+      realtimeVoice,
       questions,
       cannedPrompts,
       threads,

@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { emptyRealtimeVoiceState } from "./native-voice-plugin.js";
 import type { NativeRecordingRecovery, NativeVoiceComposerHandoff, NativeVoicePlugin, NativeVoiceSettings, NativeVoiceState } from "./native-voice-plugin.js";
 
 /** Native binds voice to the authenticated navigation namespace, which is always 64 lowercase hex digits. */
@@ -13,13 +14,17 @@ export function voiceSettings(patch: Partial<NativeVoiceSettings> = {}): NativeV
     inputDevice: null, recognitionStartTimeoutMs: 30000, recognitionCompletionTimeoutMs: 60000, recognitionEndSilenceMs: 1200, recognitionResultTimeoutMs: 60000, longDictationTimeoutMs: 3_600_000,
     recognizeStopCommand: true, recognitionCues: true, cueGain: 100, startupPreRollMs: 512, ttsGain: 100, headsetControls: true, ...patch };
 }
-export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech">> & { speech?: Partial<NativeVoiceState["speech"]> } = {}): NativeVoiceState {
+export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech" | "realtime">> & {
+  speech?: Partial<NativeVoiceState["speech"]>;
+  realtime?: Partial<NativeVoiceState["realtime"]>;
+} = {}): NativeVoiceState {
   return {
-    version: 20, stateRevision: 1, connectionGeneration: 1, ...VOICE_CONNECTION, originClientId: VOICE_ORIGIN_ID, clientConnectionToken: "a".repeat(43), settingsRevision: 0,
+    version: 21, stateRevision: 1, connectionGeneration: 1, ...VOICE_CONNECTION, originClientId: VOICE_ORIGIN_ID, clientConnectionToken: "a".repeat(43), settingsRevision: 0,
     settings: voiceSettings(), phase: "off", ready: false, readiness: "off", foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, active: null,
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: voiceActions(), recordingRecovery: null, recovery: [], errors: [], ...patch,
     speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null, ...patch.speech },
+    realtime: { ...emptyRealtimeVoiceState(), ...patch.realtime },
   };
 }
 export function voiceActions(patch: Partial<NativeVoiceState["actions"]> = {}): NativeVoiceState["actions"] {
@@ -53,6 +58,9 @@ export function fakeVoicePlugin() {
     claimComposerHandoff: vi.fn(async (): Promise<NativeVoiceState> => latestHandoff ? voiceComposerHandoffSnapshot(latestHandoff) : voiceSnapshot()),
     completeComposerHandoff: state(), settleComposerSubmission: state(),
     startManualListen: state(), setNextRecordingTarget: state(), releaseRetainedVoiceTarget: state(), retargetActiveRecognition: state(), recordDuringPlayback: state(), skipCurrentPlayback: state(), stopPlayback: state(), stopCurrentInteraction: state(),
+    startRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
+    setRealtimeMuted: vi.fn(async (_input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
+    endRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["endRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     speakReply: vi.fn(async (_input: Parameters<NativeVoicePlugin["speakReply"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     setKeepListening: state(), sendRecording: state(), retryRecordingRecognition: state(), sendRecoveredRecording: state(),
     copyRecognizedRecordingText: state(), discardRecording: state(),

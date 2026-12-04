@@ -1,3 +1,4 @@
+import { immediateSubmitOnlyMigration } from "./migrations/189-immediate-submit-only.js";
 import { notificationRecipientClaimMigration } from "./migrations/188-notification-recipient-claim.js";
 import { threadReplyViewPreferenceMigration } from "./migrations/187-thread-reply-view-preference.js";
 import { threadRenameFingerprintMigration } from "./migrations/186-thread-rename-fingerprint.js";
@@ -390,6 +391,7 @@ export const backendNormalizedMigrations = [
   threadRenameFingerprintMigration,
   threadReplyViewPreferenceMigration,
   notificationRecipientClaimMigration,
+  immediateSubmitOnlyMigration,
 ] as const;
 
 export type DatabaseMigration = {

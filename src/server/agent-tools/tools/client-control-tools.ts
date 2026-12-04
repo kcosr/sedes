@@ -1,5 +1,5 @@
 import { Type, type TProperties } from "typebox";
-import { clientVoicePatchSchema, type ClientActionResult } from "../../../shared/protocol/client-controls.js";
+import { clientAudioModeSchema, clientVoicePatchSchema, type ClientActionResult } from "../../../shared/protocol/client-controls.js";
 import type { ClientControlService } from "../../domain/client-control-service.js";
 import type { TurnReplySpeechService } from "../../domain/turn-reply-speech-service.js";
 import type { ThreadActivityService } from "../../conversations/thread-activity-service.js";
@@ -17,7 +17,7 @@ type Id = typeof ids[number];
 const str = (maxLength = 128) => Type.String({ minLength: 1, maxLength });
 const object = (properties: TProperties) => Type.Object(properties, { additionalProperties: false, maxProperties: Object.keys(properties).length });
 const voice = {
-  audioMode: Type.String({ enum: ["off", "input", "speak"], maxLength: 5 }),
+  audioMode: Type.String({ enum: clientAudioModeSchema.options, maxLength: 8 }),
   voiceThreadId: Type.Union([str(), Type.Null()]), pinDefaultVoiceThread: Type.Boolean(),
   autoListen: Type.Boolean(), onlyVoiceThread: Type.Boolean(), ignoreOtherDevices: Type.Boolean(), followComposerMode: Type.Boolean(),
 };

@@ -434,7 +434,7 @@ Open **Quick settings** using the sliders in the navigation bar. Changes apply i
 - **Notifications → Enabled** pauses or resumes automatic script, voice and recipient-thread delivery across your clients. First turn on **Enable notifications** in the full settings. Resuming applies only to new events. A script already running can finish, and explicit recording remains available.
 - **Send completed turns to thread** changes **Turn completed → Send to thread** for the configured recipient. You can still use **Notify** on an individual turn.
 - **Replies → Show summaries by default** switches the account’s **Default reply view** between **Full** and **Summary when available**. Threads set to **Use default** follow this setting. See [Reply view](conversations.md#notify-a-thread-or-read-a-turn-summary).
-- On Android and Electron, **Voice → Enabled** turns voice off on this device or restores its last **Input** or **Speak** mode. The first enable uses **Speak**. Configure speech in **Settings → Voice** first.
+- On Android and Electron, **Voice → Enabled** turns voice off on this device or restores its last **Input**, **Speak**, or **Realtime** mode. The first enable uses **Speak**. Set up Input and Speak in **Settings → Voice**. In Realtime, use the microphone on the Voice bar to start a call.
 
 **Send test notification** invokes the script using the fields currently in the
 form, including unsaved edits. It works while disabled or silenced and displays
@@ -650,11 +650,17 @@ voice cannot connect, it shows the error and **Retry voice connection**; the app
 also retries on its own and when it returns to the foreground. The rest of the
 app does not wait for voice.
 
-- **Audio mode** chooses Off, Input, or Speak. Selecting Input or Speak
+- **Audio mode** chooses Off, Input, Speak, or Realtime. Selecting Input or Speak
   enables voice; **Resume voice** restarts a stopped voice session. The status
   line below reports what voice still needs, such as microphone permission,
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
+- **Realtime** uses the saved default thread on a server with GPT-Live
+  configured. Use the microphone at the right edge of the Voice bar to start,
+  then use the square Stop in the same position to end the call. A call
+  accepts one spoken request at a time when the thread can start a turn.
+  Realtime pauses regular dictation, automatic listening, and speech playback
+  while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. **Input** can still listen after an eligible completion.
 - With this device in **Input** or **Speak** mode, open **Voice playback** in the thread’s header or sidebar menu. On mobile, the controls open in the same bottom sheet. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
 - **Use default** restores that thread to each device’s preferences. **Reset thread overrides…** in **Settings → Voice** clears the overrides for your account after confirmation. Overrides are shared by Android and Electron. Each device retains its own audio mode and filters.

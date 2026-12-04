@@ -1335,16 +1335,36 @@ export class ConversationActor {
     }
   }
 
-  submit(input: ApplicationSubmitTurnInput): Promise<SubmitTurnResult> {
+  submit(input: ApplicationSubmitTurnInput, canSubmitImmediately?: () => boolean): Promise<SubmitTurnResult> {
+    const unavailable = () => new BackendError({
+      category: "invalid_state", retryable: false, crossedSubmissionBoundary: false,
+      safeMessage: "The thread is busy or no longer available for immediate submission.",
+    });
+    const assertImmediateAdmission = canSubmitImmediately ? () => {
+      let ready;
+      try { ready = canSubmitImmediately(); }
+      catch (error) {
+        throw new BackendError({
+          category: "internal", retryable: false, crossedSubmissionBoundary: false,
+          safeMessage: "The immediate submission could not be validated.",
+        }, { cause: error });
+      }
+      if (!ready) throw unavailable();
+    } : undefined;
     return this.#runStartingMutation(() =>
       this.#deliverPreparedInput(input, (prepared) =>
         this.#nativeEffects.run(() => {
           this.#assertWorkspaceCurrent();
+          assertImmediateAdmission?.();
           input.attachmentEvidence?.assertDeliverable?.();
           return this.#handle.submit(prepared);
         }),
       ),
       input.inputOrigin?.kind === "thread_notification" ? input.applicationOperationId : undefined,
+      assertImmediateAdmission ? () => {
+        if (!this.authoritativelySettled) throw unavailable();
+        assertImmediateAdmission();
+      } : undefined,
     );
   }
 
@@ -2489,7 +2509,7 @@ export class ConversationActor {
     });
   }
 
-  #runStartingMutation<T>(operation: () => Promise<T>, recipientSubmitId?: string): Promise<T> {
+  #runStartingMutation<T>(operation: () => Promise<T>, recipientSubmitId?: string, assertReady?: () => void): Promise<T> {
     if (this.readOnly) {
       return Promise.reject(new BackendError({ category: "invalid_state", retryable: false,
         crossedSubmissionBoundary: false, backendCode: "conversation_history_read_only",
@@ -2497,6 +2517,7 @@ export class ConversationActor {
     }
     this.#abortHistoryReads("conversation_actor_history_preempted_by_mutation");
     return this.#enqueue(async () => {
+      assertReady?.();
       this.#awaitingAuthoritativeIdle = { recipientSubmitId };
       this.#notifyInputStateChanged();
       try {

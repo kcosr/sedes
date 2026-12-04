@@ -74,6 +74,7 @@ export function VoiceRecordingRecovery({ store, threads, onAddedToComposer, conf
   if (discarding !== null && saved?.recordingId !== discarding) setDiscarding(null);
   if (!native || !saved) return null;
   const context = recordingRecoveryContext(native, saved);
+  const speechPaused = native.settings.audioMode === "realtime";
   const run = (enabled: boolean, action: () => Promise<NativeVoiceState>) => {
     if (state.pending || !enabled) return;
     setCopied(false);
@@ -98,6 +99,7 @@ export function VoiceRecordingRecovery({ store, threads, onAddedToComposer, conf
     <div className="grid gap-1 text-sm">
       <p role="status" className={saved.captureIncomplete ? "text-warning" : "text-muted-foreground"}>{status}</p>
       {reason ? <p className="text-muted-foreground">{reason}</p> : null}
+      {speechPaused && (saved.hasUnrecognizedAudio || offersSend) ? <p className="text-muted-foreground">Select Input or Speak to resume saved dictation.</p> : null}
       {saved.admission && saved.admission.status !== "rejected" ? <p className="text-muted-foreground">Send checks delivery. Discard only removes this saved copy.</p> : null}
     </div>
     {saved.canCopyRecognizedText ? <div className="grid gap-1">
@@ -122,10 +124,10 @@ export function VoiceRecordingRecovery({ store, threads, onAddedToComposer, conf
       }}>Copy text</Button> : null}
       <Button variant="destructive-outline" className={actionClass} aria-disabled={state.pending || !saved.canDiscard || undefined}
         onClick={() => { if (!state.pending && saved.canDiscard) setDiscarding(saved.recordingId); }}>Discard</Button>
-      {saved.hasUnrecognizedAudio || saved.canRetryRecognition ? <Button variant="outline" className={actionClass} aria-label="Retry recognition" aria-disabled={state.pending || !saved.canRetryRecognition || undefined}
-        onClick={() => run(saved.canRetryRecognition, () => store.plugin.retryRecordingRecognition(context))}>Retry</Button> : null}
-      {offersSend ? <Button className={actionClass} aria-disabled={state.pending || !saved.canSend || undefined}
-        onClick={() => run(saved.canSend, () => store.plugin.sendRecoveredRecording(context))}>Send</Button> : null}
+      {saved.hasUnrecognizedAudio || saved.canRetryRecognition ? <Button variant="outline" className={actionClass} aria-label="Retry recognition" aria-disabled={state.pending || speechPaused || !saved.canRetryRecognition || undefined}
+        onClick={() => run(!speechPaused && saved.canRetryRecognition, () => store.plugin.retryRecordingRecognition(context))}>Retry</Button> : null}
+      {offersSend ? <Button className={actionClass} aria-disabled={state.pending || speechPaused || !saved.canSend || undefined}
+        onClick={() => run(!speechPaused && saved.canSend, () => store.plugin.sendRecoveredRecording(context))}>Send</Button> : null}
     </div>
     {copied ? <p className="text-sm text-muted-foreground" role="status">Copied.</p> : null}
     <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} layer={confirmLayer} />

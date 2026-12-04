@@ -13,6 +13,38 @@ HTTP speech. For local Parakeet transcription and Kokoro speech, use the
 [OpenAI-Compatible Speech Server](https://github.com/kcosr/openai-speech-server).
 Model setup and server operation are documented in that repository.
 
+## GPT-Live calls on Android and Electron
+
+Set `SEDES_OPENAI_LIVE_API_KEY_FILE` on the Sedes server to the absolute path
+of a private file containing an OpenAI project key with GPT-Live access. Make
+the file readable by the account running Sedes and restart the server. The
+server uses the key to create and control calls. The Android and Electron apps
+send microphone audio and receive spoken replies directly over WebRTC with
+OpenAI. Both the server and device need connectivity to OpenAI.
+
+Choose **Realtime** under **Audio mode** and select a **Default thread** for
+this device and connection. Use an available thread that has already started
+and can accept user turns. Use the microphone at the right edge of the
+**Voice bar** to start Realtime. The square Stop button appears in the same
+position and **Mute microphone** appears beside it. Android starts the call from the visible app,
+then continues it through the foreground voice service when the app moves to
+the background. Realtime uses Android's communication audio route. The
+Android call notification also offers mute and end controls when notifications
+are allowed. The same signed-in identity can have one connecting or active
+call on this server across its devices.
+
+While Realtime is selected, the device pauses ordinary dictation, automatic
+listening, and speech playback. Each call starts a fresh GPT-Live session
+with a built-in prompt to stay brief and delegate substantive requests. Sedes
+uses the caller's current speech to form the request. The default thread
+retains its usual history and tools.
+
+Sedes accepts one request at a time when the thread is idle and ready to start
+a turn. GPT-Live speaks a short update when work is already in progress or
+when a pending input needs your attention in the thread. Progress and
+approval controls are available in the thread. Once the thread accepts a
+request, its work continues independently of the call.
+
 ## Agent controls
 
 Enable the **Client controls** group in a thread's Agent tools settings to let

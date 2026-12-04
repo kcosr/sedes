@@ -253,6 +253,7 @@ all available encodings.
 | Variable                   | Default                 | Contract                                                                                           |
 | -------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------- |
 | `SEDES_PROVIDER_PULSE_URL` | `http://127.0.0.1:4317` | Loopback `http://` origin with an explicit port for Provider Pulse. Set to `off` to disable Accounts. |
+| `SEDES_OPENAI_LIVE_API_KEY_FILE` | Unset | Absolute path to the private OpenAI project key file for [GPT-Live calls](clients/voice.md#gpt-live-calls-on-android-and-electron). Read at startup. |
 | `SEDES_EXPERIMENTAL_USAGE` | `0` (disabled) | Set to exactly `1` to enable experimental recorded usage accounting, reports, and UI. Only `0` and `1` are accepted when set. Restart the main server after changing it. |
 
 Experimental usage is an installation-owned environment opt-in, read once at

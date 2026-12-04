@@ -113,6 +113,7 @@ own speech server for dictation, spoken replies, and automatic follow-up listeni
 while the desktop app is running. For local models, connect to the
 [OpenAI-Compatible Speech Server](https://github.com/kcosr/openai-speech-server),
 whose repository covers model setup and operation.
+Android and Electron also support [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron) with a server-side OpenAI key and delegation to the device's default thread.
 
 ## Supported backends
 

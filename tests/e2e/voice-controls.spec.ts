@@ -637,16 +637,17 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await testInfo.attach("voice-row-text-offsets", { body: JSON.stringify({ viewports, leftOffsets, topOffsets }, null, 2), contentType: "application/json" });
   await testInfo.attach("voice-recording-control-gaps", { body: JSON.stringify({ viewports, controlGaps }, null, 2), contentType: "application/json" });
 
-  // Keep the existing three-segment width; content choices live in a separate menu.
+  // All four modes fit on narrow screens; speech content has its own menu.
   await publishVoiceState(page, { phase: "idle", active: null, recordingRecovery: null, settings: base.settings, actions: base.actions });
   await toolbar.getByRole("button", { name: "Open voice controls", exact: true }).click();
   const voiceSheet = page.getByRole("dialog", { name: "Voice", exact: true });
   for (const width of [320, 360]) {
     await page.setViewportSize({ width, height: 780 });
-    await expect(voiceSheet.getByRole("radio")).toHaveCount(3);
-    for (const mode of ["Off", "Input", "Speak"]) {
+    const modePicker = voiceSheet.getByRole("radiogroup", { name: "Audio mode" });
+    await expect(modePicker.getByRole("radio")).toHaveCount(4);
+    for (const mode of ["Off", "Input", "Speak", "Realtime"]) {
       const box = (await voiceSheet.getByRole("radio", { name: mode, exact: true }).boundingBox())!;
-      expect(box.width).toBeGreaterThan(80); expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(68); expect(box.height).toBeGreaterThanOrEqual(44);
     }
     await expect(voiceSheet.getByRole("switch", { name: "Announce events" })).toBeChecked();
     await voiceSheet.getByRole("combobox", { name: "Read aloud" }).click();
@@ -665,6 +666,17 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     await voiceSheet.getByRole("radio", { name: "Speak", exact: true }).click();
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
   }
+  await page.setViewportSize({ width: 320, height: 780 });
+  await voiceSheet.getByRole("radio", { name: "Realtime", exact: true }).click();
+  await expect(voiceSheet.getByRole("status")).toHaveText("Choose a default thread to start a call.");
+  await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toHaveCount(0);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-default-needed-narrow.png");
+  await voiceSheet.press("Escape");
+  await expect(toolbar.getByRole("button", { name: "Start Realtime", exact: true })).toBeDisabled();
+  await toolbar.getByRole("button", { name: "Open voice controls", exact: true }).click();
+  await voiceSheet.getByRole("radio", { name: "Speak", exact: true }).click();
+  await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
   await voiceSheet.press("Escape");
 
   // Voice and General edit one device-local default without starting or
@@ -773,7 +785,7 @@ test("saved dictation appends to its original composer without losing drafts or 
   await expect(composer).toHaveText("Keep this other draft.");
 });
 
-test("a completed turn's footer replays its reply and stays reachable on touch with voice on or Off", async ({ page, browser }, testInfo) => {
+test("reply playback stays reachable on touch and Realtime uses the Voice bar", async ({ page, browser }, testInfo) => {
   const workspace = path.join(loadE2ERunContext().workspacesDirectory, "voice-replay");
   await mkdir(workspace, { recursive: true });
   await installVoiceFixture(page);
@@ -874,4 +886,50 @@ test("a completed turn's footer replays its reply and stays reachable on touch w
   } finally {
     await touchContext.close();
   }
+
+  await page.setViewportSize({ width: 320, height: 780 });
+  await publishVoiceState(page, { phase: "idle", active: null, queue: base.queue, actions: base.actions });
+  const actions = toolbar.locator(".voice-card-actions");
+  const dictation = actions.getByRole("button", { name: "Start voice recording", exact: true });
+  await expect(dictation).toBeEnabled();
+  const ordinarySlot = (await dictation.boundingBox())!;
+  const typedSend = page.locator(".composer-footer .send-group").getByRole("button", { name: "Send message", exact: true });
+  await expect(typedSend).toBeDisabled();
+  const chatSendPosition = (await typedSend.boundingBox())!.x;
+  const start = actions.getByRole("button", { name: "Start Realtime", exact: true });
+  const end = actions.getByRole("button", { name: "End Realtime", exact: true });
+  const slot = { x: ordinarySlot.x, width: ordinarySlot.width, height: ordinarySlot.height };
+  const rightmostSlot = async () => {
+    const box = (await actions.getByRole("button").last().boundingBox())!;
+    return { x: box.x, width: box.width, height: box.height };
+  };
+  await publishVoiceState(page, { phase: "off", active: null, originClientId: null, clientConnectionToken: "a".repeat(43),
+    settings: { ...base.settings, audioMode: "realtime", voiceThreadId: threadId, voiceThreadTitle: "Voice replay" },
+    realtime: { ...base.realtime, availability: "available" } });
+  await expect(start).toBeEnabled();
+  await expect(start.locator(".lucide-mic")).toBeVisible();
+  await expect(cardStatus).toHaveText("Ready · Realtime");
+  await expect.poll(rightmostSlot).toEqual(slot);
+  await expect(typedSend).toBeDisabled();
+  await capture(page, testInfo, "voice-realtime-ready-narrow.png");
+  await start.click();
+  await expect(cardStatus).toHaveText("Connecting call…");
+  await expect(end).toBeEnabled();
+  await expect(end.locator(".voice-card-stop")).toBeVisible();
+  await expect.poll(rightmostSlot).toEqual(slot);
+  const connecting = await page.evaluate(() => window.__voiceFixture.state.realtime);
+  await publishVoiceState(page, { realtime: { ...connecting, phase: "active" } });
+  await expect(cardStatus).toHaveText("Call active");
+  await actions.getByRole("button", { name: "Mute microphone", exact: true }).click();
+  await expect(actions.getByRole("button", { name: "Unmute microphone", exact: true })).toBeEnabled();
+  const composer = page.getByRole("textbox", { name: "Message Scripted agent", exact: true });
+  await composer.fill("A typed draft during the call.");
+  await expect(typedSend).toBeEnabled();
+  await expect.poll(rightmostSlot).toEqual(slot);
+  expect((await typedSend.boundingBox())!.x).toBe(chatSendPosition);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-active-narrow.png");
+  await end.click();
+  await expect(start).toBeEnabled();
+  await expect(composer).toHaveText("A typed draft during the call.");
 });

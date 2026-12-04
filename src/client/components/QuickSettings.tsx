@@ -4,7 +4,7 @@ import type { NotificationSettings } from "../../shared/protocol/notification.js
 import { type NotificationSettingsStore, useNotificationSettings } from "../stores/NotificationSettingsStore.js";
 import type { NativeVoiceStore } from "../voice/NativeVoiceStore.js";
 import { useNativeVoice, useVoiceState } from "../voice/VoiceProvider.js";
-import { canEnableVoice, voiceReadiness } from "../voice/voice-session.js";
+import { canEnableVoice, lastEnabledVoiceMode, voiceReadiness } from "../voice/voice-session.js";
 import { Button } from "./ui/button.js";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "./ui/popover.js";
 import { Switch } from "./ui/switch.js";
@@ -28,7 +28,7 @@ function QuickSwitch({ label, name, checked, disabled, hint, pending, onChange }
 function VoiceSection({ store }: { store: NativeVoiceStore }) {
   const { native, pending, loading, error } = useVoiceState(store);
   const enabled = Boolean(native && native.settings.audioMode !== "off");
-  const needsSetup = native && !enabled && !canEnableVoice(native.settings, native.speech.credentialConfigured);
+  const needsSetup = native && !enabled && lastEnabledVoiceMode() !== "realtime" && !canEnableVoice(native.settings, native.speech.credentialConfigured);
   return <fieldset><legend>Voice</legend>
     <QuickSwitch label="Enabled" name="Voice enabled" checked={enabled} pending={pending}
       disabled={!native || needsSetup} hint={needsSetup ? "Set up speech in Voice settings." : undefined}

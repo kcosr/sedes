@@ -662,7 +662,7 @@ describe("native voice production pipeline with loopback providers", () => {
       }
       const clientHeaders = { "X-Sedes-Client": registration.connectionToken };
       const marker = `Switch this client after the reply with ${recipient}`;
-      app.model.callToolNextStream(marker, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 2,
+      app.model.callToolNextStream(marker, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 3,
         input: { threadId: destination, listen: native } });
       const receipt = directInputReceiptSchema.parse(await app.json(`/api/threads/${threadId}/inputs`, "POST", {
         mutationId: randomUUID(), text: marker, runningPolicy: { mode: "queue" },
@@ -918,7 +918,7 @@ describe("native voice production pipeline with loopback providers", () => {
           .flatMap(request => request.toolNames).find(name => name.endsWith("_sedes_act"));
         expect(nativeTool).toBeDefined();
         // The device submits this prompt only after its real activity is in the background.
-        app.model.callToolNextStream(initialText, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 2,
+        app.model.callToolNextStream(initialText, nativeTool!, { toolId: "client.switch_thread", schemaVersion: 3,
           input: { threadId: secondThreadId, listen: true } });
       }
       const pairingCode = app.authentication.createPairing({ kind: "management" }).token;

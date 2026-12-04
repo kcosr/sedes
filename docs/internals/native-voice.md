@@ -5,6 +5,17 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
+Native voice bridge v21 adds Realtime and a generation-fenced call snapshot.
+Mode selection persists as a device preference. The initiating client reads its
+default thread from the authenticated connection's preferences at **Start
+call**. A server-side lease binds the call to the principal, initiating client,
+and validated thread. The client renews it while its media connection is
+eligible and closes local media on expiry. Sedes exchanges WebRTC setup
+descriptions with OpenAI and processes transcript and delegation events on an
+authenticated sideband. It retains only the transcript fragments needed to
+identify the current request. Delegated inputs and replies appear in the
+ordinary thread transcript.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

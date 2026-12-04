@@ -104,9 +104,12 @@ public final class NativeVoiceRuntimeService extends Service {
             connectionGeneration = expectedGeneration; sessionStartId = startId;
             runtime.attached(this, expectedGeneration, startId);
         } else if (sessionStartId != null && sessionStartId.equals(startId)) {
-            runtime.notificationAction(intent.getAction(), expectedGeneration,
-                intent.getStringExtra("voiceInteractionId"), intent.getStringExtra("voiceRecordingId"),
-                intent.getLongExtra("voiceIdleTargetRevision", -1), intent.getLongExtra("voiceRetainedRevision", -1));
+            String action = intent.getAction();
+            if (action != null && action.startsWith("realtime_"))
+                runtime.realtimeNotificationAction(action, expectedGeneration, intent.getLongExtra("realtimeGeneration", -1));
+            else runtime.notificationAction(action, expectedGeneration,
+                    intent.getStringExtra("voiceInteractionId"), intent.getStringExtra("voiceRecordingId"),
+                    intent.getLongExtra("voiceIdleTargetRevision", -1), intent.getLongExtra("voiceRetainedRevision", -1));
         }
         return START_NOT_STICKY;
     }
@@ -122,7 +125,8 @@ public final class NativeVoiceRuntimeService extends Service {
         if (!foreground) return;
         getSystemService(NotificationManager.class).notify(NOTIFICATION, build(state));
         JSONObject settings = state.optJSONObject("settings");
-        boolean enabled = settings != null && settings.optBoolean("headsetControls") && !settings.optString("audioMode").equals("off");
+        String mode = settings == null ? "off" : settings.optString("audioMode");
+        boolean enabled = settings != null && settings.optBoolean("headsetControls") && (mode.equals("input") || mode.equals("speak"));
         mediaSession.setActive(enabled);
         String phase = state.optString("phase");
         mediaSession.setPlaybackState(new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE |
@@ -136,6 +140,7 @@ public final class NativeVoiceRuntimeService extends Service {
         }
     }
     static boolean wakeLockNeeded(JSONObject state) {
+        if (realtimeCall(state) != null) return true;
         String phase = state.optString("phase");
         return state.optJSONObject("active") != null && !phase.equals("recordingRecovery") &&
             !phase.equals("idle") && !phase.equals("off") && !phase.equals("error");
@@ -151,6 +156,8 @@ public final class NativeVoiceRuntimeService extends Service {
     }
     /** The notification's label, open action and Start eligibility share one target decision. */
     static JSONObject notificationTarget(JSONObject state) {
+        JSONObject realtime = realtimeCall(state);
+        if (realtime != null) return NativeVoiceJson.object("threadId", nullable(realtime, "threadId"), "threadTitle", nullable(realtime, "threadTitle"));
         JSONObject active = state.optJSONObject("active"), settings = state.optJSONObject("settings");
         String phase = state.optString("phase", "starting"), threadId = null, threadTitle = null;
         if (active != null) {
@@ -187,6 +194,17 @@ public final class NativeVoiceRuntimeService extends Service {
             .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_SERVICE);
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        JSONObject realtime = realtimeCall(state);
+        if (realtime != null) {
+            String callPhase = realtime.optString("phase");
+            boolean muted = realtime.optBoolean("muted");
+            builder.setContentText(callPhase.equals("active") ? (muted ? "Realtime call muted" : "Realtime call active")
+                : callPhase.equals("ending") ? "Ending Realtime call" : "Connecting Realtime call");
+            if (callPhase.equals("active")) builder.addAction(action(muted ? "Unmute" : "Mute",
+                muted ? "realtime_unmute" : "realtime_mute", android.R.drawable.ic_lock_silent_mode, state));
+            if (!callPhase.equals("ending")) builder.addAction(action("End call", "realtime_end", android.R.drawable.ic_menu_close_clear_cancel, state));
+            return builder.build();
+        }
         String mode = settings != null && settings.optString("audioMode").equals("input") ? "Input" : "Speak";
         String rearm = settings != null && settings.optBoolean("autoListen") ? "Rearm on" : "Rearm off";
         JSONObject active = state.optJSONObject("active"), recording = active == null ? null : active.optJSONObject("recording");
@@ -233,19 +251,27 @@ public final class NativeVoiceRuntimeService extends Service {
     private PendingIntent pending(String action, JSONObject state) {
         long generation = state.optLong("connectionGeneration");
         JSONObject active = state.optJSONObject("active"), recording = active == null ? null : active.optJSONObject("recording");
+        JSONObject realtime = realtimeCall(state);
+        long realtimeGeneration = realtime == null ? -1 : realtime.optLong("generation", -1);
         JSONObject retained = state.optJSONObject("retainedVoiceTarget");
         long idleRevision = state.optLong("idleTargetRevision"), retainedRevision = retained == null ? -1 : retained.optLong("revision");
         String interactionId = active == null ? null : nullable(active, "id"), recordingId = recording == null ? null : nullable(recording, "id");
         Uri identity = new Uri.Builder().scheme("sedes-voice").authority("control").appendPath(Long.toString(generation))
             .appendPath(sessionStartId == null ? "starting" : sessionStartId).appendPath(action)
             .appendPath(interactionId == null ? "idle" : interactionId).appendPath(recordingId == null ? "none" : recordingId)
-            .appendPath(Long.toString(idleRevision)).appendPath(Long.toString(retainedRevision)).build();
+            .appendPath(Long.toString(idleRevision)).appendPath(Long.toString(retainedRevision))
+            .appendPath(Long.toString(realtimeGeneration)).build();
         return PendingIntent.getService(this, action.hashCode() ^ Long.hashCode(generation),
             new Intent(this, NativeVoiceRuntimeService.class).setAction(action).setData(identity)
                 .putExtra("voiceGeneration", generation).putExtra("voiceStartId", sessionStartId)
+                .putExtra("realtimeGeneration", realtimeGeneration)
                 .putExtra("voiceInteractionId", interactionId).putExtra("voiceRecordingId", recordingId)
                 .putExtra("voiceIdleTargetRevision", idleRevision).putExtra("voiceRetainedRevision", retainedRevision),
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+    private static JSONObject realtimeCall(JSONObject state) {
+        JSONObject realtime = state.optJSONObject("realtime");
+        return realtime != null && !realtime.optString("phase", "idle").equals("idle") ? realtime : null;
     }
     private static String nullable(JSONObject object, String key) { return object.isNull(key) ? null : object.optString(key, null); }
     private static String label(String phase) {

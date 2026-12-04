@@ -689,6 +689,7 @@ async function fixture(
     readonly clientResponseCompression?: boolean;
     readonly authentication?: AuthenticationAdmission;
     readonly terminals?: NormalizedAppDependencies["terminals"];
+    readonly realtimeVoice?: NormalizedAppDependencies["realtimeVoice"];
   } = {},
 ) {
   const root = await mkdtemp(path.join(os.tmpdir(), "sedes-normalized-http-"));
@@ -1340,6 +1341,7 @@ async function fixture(
   const app = createNormalizedApp({
     ...(options.authentication ? { authentication: options.authentication } : {}),
     clientControls,
+    ...(options.realtimeVoice ? { realtimeVoice: options.realtimeVoice } : {}),
     ...(options.terminals ? { terminals: options.terminals } : {}),
     usage: new UsageService(database, {enabled: options.experimentalUsageEnabled ?? false,
     }),
@@ -1817,6 +1819,45 @@ async function fixture(
 }
 
 describe("normalized HTTP application contract", () => {
+  it("admits Realtime negotiation only from the current scoped packaged client", async () => {
+    const realtimeVoice = {
+      status: vi.fn(() => ({ available: true, call: null })),
+      start: vi.fn(async () => ({ answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 })),
+      heartbeat: vi.fn(() => ({ leaseMilliseconds: 15_000 })),
+      end: vi.fn(),
+    };
+    const current = await fixture({ realtimeVoice });
+    try {
+      const status = () => current.withHost(request(current.app).get("/api/realtime-voice/status"));
+      const register = async (platform: "android" | "browser") =>
+        (await current.mutate(request(current.app).post("/api/client-registration")).send({
+          platform,
+          capabilities: { navigate: true, voice: platform === "android", voiceSettings: platform === "android" },
+          state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null },
+        }).expect(200)).body as { clientId: string; connectionToken: string };
+      await status().expect(409);
+      const browser = await register("browser");
+      await status().set("X-Sedes-Client", browser.connectionToken).expect(403);
+      const device = await register("android");
+      const input = { callId: randomUUID(), threadId: randomUUID(), offerSdp: "v=0\r\n" };
+      const post = (path: string) =>
+        current.mutate(request(current.app).post(path)).set("X-Sedes-Client", device.connectionToken);
+      await status().set("X-Sedes-Client", device.connectionToken).expect(200, { available: true, call: null });
+      await post("/api/realtime-voice/calls").set("X-Test-Foreign-Principal", "yes").send(input).expect(409);
+      await post("/api/realtime-voice/calls").send({ ...input, clientId: browser.clientId }).expect(400);
+      expect(realtimeVoice.start).not.toHaveBeenCalled();
+      await post("/api/realtime-voice/calls").send(input).expect(200, { answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 });
+      expect(realtimeVoice.start).toHaveBeenCalledWith(current.owner, {
+        ...input, clientId: device.clientId, deviceName: "Anonymous android",
+      }, expect.any(AbortSignal));
+      const call = `/api/realtime-voice/calls/${input.callId}`;
+      await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000 });
+      expect(realtimeVoice.heartbeat).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, true);
+      await post(`${call}/end`).send({}).expect(204);
+      expect(realtimeVoice.end).toHaveBeenCalledWith(current.owner, device.clientId, input.callId);
+    } finally { current.close(); }
+  });
+
   it("dismisses only authorized in-memory notices without attaching or capturing a runtime", async () => {
     const current = await fixture();
     try {

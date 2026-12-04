@@ -865,6 +865,14 @@ inherit the principal's default reply view. The preference affects transcript
 presentation and is shared by every compiled backend. Provider history,
 summary generation, notifications, and voice policy keep their own contracts.
 
+Client protocol 198 adds the packaged GPT-Live call and its Realtime audio
+mode. A delegated request uses normalized Submit readiness and must acquire an
+immediate claim on the idle thread. Busy or lost claims cannot become delayed
+input. A spoken result requires the normalized terminal observation for the
+accepted operation. The same admission and completion rules apply to Pi SDK,
+native Pi, Codex, Claude, Grok, OpenCode v2, and Antigravity when they advertise
+ordinary interactive Submit. Threads without authority to submit are ineligible.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

@@ -6,6 +6,7 @@ import {
 } from "../../shared/protocol/client-controls.js";
 import { earlyReplySessionSchema, type EarlyReplySession } from "../../shared/protocol/early-reply.js";
 import { notificationPolicySchema, progressParkedSchema, voiceNotificationSchema } from "../../shared/protocol/notification.js";
+import { realtimeVoiceCallParametersSchema } from "../../shared/protocol/realtime-voice.js";
 import { threadPlaybackChangedSchema } from "../../shared/protocol/thread-playback.js";
 import { configuredSedesServer, type SedesServerEndpoint } from "../app/server-endpoint.js";
 import { authenticatedFetch, getEndpointCredential, getEndpointProfile } from "../authentication/auth-transport.js";
@@ -24,6 +25,7 @@ export interface ElectronVoiceConnectionLike {
   readonly voiceStreamId: string | null;
   connect(): Promise<void>;
   request(path: string, init?: RequestInit): Promise<Response>;
+  prepareRealtimeEnd(callId: string): () => Promise<void>;
   earlyReplyInterest(enabled: boolean): void;
   notifications(enabled: boolean): void;
   close(): void;
@@ -112,6 +114,23 @@ export class ElectronVoiceConnection implements ElectronVoiceConnectionLike {
   /** Requests use the credential captured for this exact connection, including caller cancellation. */
   request(path: string, init: RequestInit = {}): Promise<Response> {
     return this.#fetch(path, init, true);
+  }
+
+  /** Capture authority for one teardown before starting the call. Closing the
+   * control transport must not cancel or redirect this best-effort request. */
+  prepareRealtimeEnd(callId: string): () => Promise<void> {
+    this.#check();
+    const csrf = this.#csrf, token = this.registration?.connectionToken;
+    if (!csrf || !token) throw new Error("client_session_unavailable");
+    const id = realtimeVoiceCallParametersSchema.parse({ callId }).callId;
+    return async () => {
+      const response = await authenticatedFetch(this.#endpoint, `/api/realtime-voice/calls/${id}/end`, {
+        method: "POST", body: "{}", cache: "no-store", keepalive: true,
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, "X-Sedes-Client": token },
+        signal: AbortSignal.timeout(5_000),
+      }, this.#credential ?? null);
+      await response.body?.cancel();
+    };
   }
 
   async #fetch(path: string, init: RequestInit, timeout: boolean): Promise<Response> {

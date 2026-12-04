@@ -4,6 +4,7 @@ import type { NormalizedThreadEvent } from "../../shared/protocol/conversation.j
 import type { QueuedInputSummary } from "../../shared/protocol/conversation.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
 import { BackendError, type SubmitTurnResult } from "../backends/contracts.js";
+import { DirectInputRepository, type ImmediateDirectInputRequest } from "../db/repositories/direct-input-repository.js";
 import {
   ConversationOperationRepository,
   type QueuedInputSteerOperationRecord,
@@ -80,6 +81,14 @@ export interface QueueDispatchClock {
 export interface QueueDispatchScheduler {
   schedule(delayMilliseconds: number, callback: () => void): unknown;
   cancel(handle: unknown): void;
+}
+
+export type ImmediateSubmitOutcome = "accepted" | "busy" | "failed" | "unconfirmed" | "not_sent" | "resolution_required";
+
+class ImmediateClaimUnavailable extends Error {}
+
+export function immediatePreAdmissionOutcome(error: unknown): "not_sent" | "resolution_required" {
+  return error instanceof DomainError && error.code === "operation_outcome_uncertain" ? "resolution_required" : "not_sent";
 }
 
 const defaultClock: QueueDispatchClock = { now: Date.now };
@@ -272,6 +281,79 @@ export class QueuedInputDispatcher {
 
   enqueueAdmitted(scope: RequestScope, threadId: string, input: Parameters<QueuedInputRepository["enqueue"]>[2]) {
     return this.#repository.enqueue(scope, threadId, input);
+  }
+
+  /** Keep immediate input out of pending dispatch, including across a process restart. */
+  async submitImmediate(
+    scope: RequestScope,
+    threadId: string,
+    request: ImmediateDirectInputRequest,
+    input: {
+      readonly signal: AbortSignal;
+      readonly isCurrent: () => boolean;
+      readonly eligibleRevision: (stage: "claim" | "dispatch") => number | undefined;
+    },
+  ): Promise<ImmediateSubmitOutcome> {
+    if (this.#closing || this.#closed) return "not_sent";
+    return this.#track(async () => {
+      try { await this.#requireRecovery(scope); }
+      catch { return "not_sent"; }
+      if (input.signal.aborted || !input.isCurrent() || this.#threadTails.has(threadKey(scope, threadId))) return "busy";
+      return this.#serialize(scope, threadId, async () => {
+        const queueBlock = () => {
+          const head = this.#repository.findActiveHead(scope, threadId);
+          if (head?.state === "failed" || head?.state === "uncertain") return "resolution_required";
+          return head ? "busy" : undefined;
+        };
+        const eligibleRevision = (stage: "claim" | "dispatch") => {
+          if (this.#closing || input.signal.aborted || !input.isCurrent()) return;
+          const revision = input.eligibleRevision(stage);
+          if (revision !== undefined && !this.#isDispatchBlocked(scope, threadId, "submit")) return revision;
+        };
+        let claimCommitted = false;
+        try {
+          const receipts = new DirectInputRepository(this.#repository.database);
+          const replay = receipts.replay(scope, threadId, request);
+          if (replay) {
+            claimCommitted = true;
+            const { status } = receipts.present(scope, replay);
+            return status === "accepted" ? "accepted" : status === "cancelled" || status === "failed" ? "failed" : "unconfirmed";
+          }
+          const blocked = queueBlock();
+          if (blocked) return blocked;
+          return await this.#gateway.withConversation(scope, threadId, async (conversation) => {
+            if (!conversation.authoritativelySettled || eligibleRevision("claim") === undefined) return "busy";
+            const retryAnchor = await conversation.captureSubmissionRetryAnchor();
+            const claim = this.#repository.database.transaction(() => {
+              const blocked = queueBlock();
+              if (blocked) return blocked;
+              const revision = eligibleRevision("claim");
+              if (revision === undefined || !conversation.authoritativelySettled) return "busy";
+              const now = this.#clock.now();
+              const { item, replayed } = this.#repository.enqueue(scope, threadId, {
+                mutationId: request.mutationId, text: request.text, origin: request.origin,
+                contextExcerpts: [], attachmentIds: [], taskReferences: [],
+                source: { kind: "direct_input", expectedThreadRevision: revision, resolvedDeliveryMode: "submit" },
+                now,
+              });
+              if (replayed) throw new Error("immediate_submit_already_admitted");
+              const claimed = this.#repository.claimHead(scope, threadId, retryAnchor, now, item.id);
+              if (!claimed) throw new ImmediateClaimUnavailable();
+              receipts.record(scope, threadId, request, { admittedMode: "submit", queuedInputId: item.id, now });
+              return claimed;
+            }).immediate();
+            if (typeof claim === "string") return claim;
+            claimCommitted = true;
+            return this.#submitClaimed(scope, threadId, conversation, claim, () =>
+              eligibleRevision("dispatch") !== undefined && this.#repository.get(scope, threadId, claim.id).state === "dispatching");
+          });
+        } catch (error) {
+          if (claimCommitted) throw error;
+          if (error instanceof ImmediateClaimUnavailable) return "busy";
+          return immediatePreAdmissionOutcome(error);
+        }
+      });
+    });
   }
 
   /** Publish and schedule an input admitted by another durable transaction. */
@@ -1453,145 +1535,7 @@ export class QueuedInputDispatcher {
             this.#scheduleCurrentHead(scope, applicationThreadId);
             return;
           }
-          this.#cancelRetryTimer(scope, applicationThreadId);
-          this.#publishQueueChanged(
-            scope,
-            applicationThreadId,
-            conversation.generation,
-          );
-          let accepted: SubmitTurnResult | undefined;
-          const submitStart = Date.now();
-          try {
-            if (claimed.inputOrigin?.kind === "automatic_retry" && !claimed.automaticRetryExecutionSource) {
-              throw new Error("automatic_retry_execution_source_missing");
-            }
-            const attachmentDelivery =
-              await conversation.materializeAttachments(claimed.attachments);
-            accepted = await conversation.submit({
-              applicationOperationId: claimed.mutationId,
-              mutationId: claimed.mutationId,
-              source:
-                claimed.inputOrigin?.kind === "automatic_retry"
-                  ? claimed.automaticRetryExecutionSource!
-                  : claimed.triggerKind === "user"
-                  ? { kind: "user" }
-                  : {
-                      kind: "automation",
-                      automationId: claimed.sourceAutomationId!,
-                      automationRunId: claimed.sourceAutomationRunId!,
-                    },
-              reconciliationToken: claimed.reconciliationToken!,
-              text: claimed.text,
-              ...(claimed.hasThreadReferenceBody ? { hasThreadReferenceBody: true } : {}),
-              ...(claimed.selectedSkillId === null
-                ? {}
-                : { selectedSkillId: claimed.selectedSkillId }),
-              contextExcerpts: claimed.contextExcerpts,
-              attachments: attachmentDelivery.attachments,
-              ...(attachmentDelivery.attachments.length > 0
-                ? {
-                    attachmentBytes: attachmentDelivery.canonicalBytes,
-                    attachmentEvidence: attachmentDelivery.canonicalEvidence,
-                  }
-                : {}),
-              taskContexts: claimed.taskContexts,
-              ...(claimed.inputOrigin === null
-                ? {}
-                : { inputOrigin: claimed.inputOrigin }),
-            });
-          } catch (error) {
-            this.#classifySubmissionFailure(
-              scope,
-              applicationThreadId,
-              claimed,
-              error,
-            );
-          }
-          debugDispatch?.("conversation.submit", submitStart);
-          if (accepted) {
-            if (
-              accepted.reconciliationToken !== claimed.reconciliationToken ||
-              accepted.completionCorrelation !== claimed.mutationId
-            ) {
-              this.#repository.database
-                .transaction(() => {
-                  this.#repository.markUncertain(
-                    scope,
-                    applicationThreadId,
-                    claimed.id,
-                    {
-                      now: this.#clock.now(),
-                      reconciliationToken: claimed.reconciliationToken!,
-                      backendCorrelation: accepted.completionCorrelation,
-                      diagnostic:
-                        "The backend accepted the submission with an invalid reconciliation identity.",
-                    },
-                  );
-                })
-                .immediate();
-              this.#publishQueueChanged(
-                scope,
-                applicationThreadId,
-                conversation.generation,
-              );
-              return;
-            }
-            try {
-              this.#repository.database
-                .transaction(() => {
-                  this.#repository.markAccepted(
-                    scope,
-                    applicationThreadId,
-                    claimed.id,
-                    {
-                      expectedState: "dispatching",
-                      acceptedAt: this.#clock.now(),
-                      backendCorrelation: accepted.completionCorrelation,
-                    },
-                  );
-                })
-                .immediate();
-            } catch (persistenceError) {
-              try {
-                this.#repository.database
-                  .transaction(() => {
-                    this.#repository.markUncertain(
-                      scope,
-                      applicationThreadId,
-                      claimed.id,
-                      {
-                        now: this.#clock.now(),
-                        reconciliationToken: accepted.reconciliationToken,
-                        backendCorrelation: accepted.completionCorrelation,
-                        diagnostic:
-                          "The backend accepted the submission, but its durable acceptance record could not be completed.",
-                      },
-                    );
-                  })
-                  .immediate();
-              } catch (uncertaintyPersistenceError) {
-                throw new AggregateError(
-                  [persistenceError, uncertaintyPersistenceError],
-                  "Accepted submission could not be durably recorded.",
-                );
-              }
-            }
-            this.#observeDurableState(scope, applicationThreadId);
-            try {
-              const replayStart = Date.now();
-              await conversation.replayAuthoritativeCompletions();
-              debugDispatch?.("replayAuthoritativeCompletions", replayStart);
-            } catch {
-              // Durable acceptance is authoritative. Snapshot establishment
-              // and the process-wide completion observer replay terminal turns.
-            }
-          }
-          this.#publishQueueChanged(
-            scope,
-            applicationThreadId,
-            conversation.generation,
-          );
-          this.#scheduleCurrentHead(scope, applicationThreadId);
+          await this.#submitClaimed(scope, applicationThreadId, conversation, claimed, undefined, debugDispatch);
         },
       );
       debugDispatch?.("withConversation total", dispatchStart);
@@ -1599,6 +1543,161 @@ export class QueuedInputDispatcher {
       if (conversationAcquired) throw error;
       throw new QueuedInputConversationAcquisitionError(error);
     }
+  }
+
+  async #submitClaimed(
+    scope: RequestScope,
+    applicationThreadId: string,
+    conversation: QueuedInputConversation,
+    claimed: QueuedInputRecord,
+    canSubmitImmediately?: () => boolean,
+    debugDispatch?: (step: string, since: number) => void,
+  ): Promise<ImmediateSubmitOutcome> {
+    this.#cancelRetryTimer(scope, applicationThreadId);
+    this.#publishQueueChanged(
+      scope,
+      applicationThreadId,
+      conversation.generation,
+    );
+    let accepted: SubmitTurnResult | undefined;
+    let outcome: ImmediateSubmitOutcome = "unconfirmed";
+    const submitStart = Date.now();
+    try {
+      if (claimed.inputOrigin?.kind === "automatic_retry" && !claimed.automaticRetryExecutionSource) {
+        throw new Error("automatic_retry_execution_source_missing");
+      }
+      const attachmentDelivery =
+        await conversation.materializeAttachments(claimed.attachments);
+      const request: Parameters<QueuedInputConversation["submit"]>[0] = {
+        applicationOperationId: claimed.mutationId,
+        mutationId: claimed.mutationId,
+        source:
+          claimed.inputOrigin?.kind === "automatic_retry"
+            ? claimed.automaticRetryExecutionSource!
+            : claimed.triggerKind === "user"
+            ? { kind: "user" }
+            : {
+                kind: "automation",
+                automationId: claimed.sourceAutomationId!,
+                automationRunId: claimed.sourceAutomationRunId!,
+              },
+        reconciliationToken: claimed.reconciliationToken!,
+        text: claimed.text,
+        ...(claimed.hasThreadReferenceBody ? { hasThreadReferenceBody: true } : {}),
+        ...(claimed.selectedSkillId === null
+          ? {}
+          : { selectedSkillId: claimed.selectedSkillId }),
+        contextExcerpts: claimed.contextExcerpts,
+        attachments: attachmentDelivery.attachments,
+        ...(attachmentDelivery.attachments.length > 0
+          ? {
+              attachmentBytes: attachmentDelivery.canonicalBytes,
+              attachmentEvidence: attachmentDelivery.canonicalEvidence,
+            }
+          : {}),
+        taskContexts: claimed.taskContexts,
+        ...(claimed.inputOrigin === null
+          ? {}
+          : { inputOrigin: claimed.inputOrigin }),
+      };
+      accepted = canSubmitImmediately
+        ? await conversation.submit(request, canSubmitImmediately)
+        : await conversation.submit(request);
+    } catch (error) {
+      outcome = this.#classifySubmissionFailure(
+        scope,
+        applicationThreadId,
+        claimed,
+        error,
+      );
+    }
+    debugDispatch?.("conversation.submit", submitStart);
+    if (accepted) {
+      if (
+        accepted.reconciliationToken !== claimed.reconciliationToken ||
+        accepted.completionCorrelation !== claimed.mutationId
+      ) {
+        this.#repository.database
+          .transaction(() => {
+            this.#repository.markUncertain(
+              scope,
+              applicationThreadId,
+              claimed.id,
+              {
+                now: this.#clock.now(),
+                reconciliationToken: claimed.reconciliationToken!,
+                backendCorrelation: accepted.completionCorrelation,
+                diagnostic:
+                  "The backend accepted the submission with an invalid reconciliation identity.",
+              },
+            );
+          })
+          .immediate();
+        this.#publishQueueChanged(
+          scope,
+          applicationThreadId,
+          conversation.generation,
+        );
+        return "unconfirmed";
+      }
+      try {
+        this.#repository.database
+          .transaction(() => {
+            this.#repository.markAccepted(
+              scope,
+              applicationThreadId,
+              claimed.id,
+              {
+                expectedState: "dispatching",
+                acceptedAt: this.#clock.now(),
+                backendCorrelation: accepted.completionCorrelation,
+              },
+            );
+          })
+          .immediate();
+        outcome = "accepted";
+      } catch (persistenceError) {
+        try {
+          this.#repository.database
+            .transaction(() => {
+              this.#repository.markUncertain(
+                scope,
+                applicationThreadId,
+                claimed.id,
+                {
+                  now: this.#clock.now(),
+                  reconciliationToken: accepted.reconciliationToken,
+                  backendCorrelation: accepted.completionCorrelation,
+                  diagnostic:
+                    "The backend accepted the submission, but its durable acceptance record could not be completed.",
+                },
+              );
+            })
+            .immediate();
+        } catch (uncertaintyPersistenceError) {
+          throw new AggregateError(
+            [persistenceError, uncertaintyPersistenceError],
+            "Accepted submission could not be durably recorded.",
+          );
+        }
+      }
+      this.#observeDurableState(scope, applicationThreadId);
+      try {
+        const replayStart = Date.now();
+        await conversation.replayAuthoritativeCompletions();
+        debugDispatch?.("replayAuthoritativeCompletions", replayStart);
+      } catch {
+        // Durable acceptance is authoritative. Snapshot establishment
+        // and the process-wide completion observer replay terminal turns.
+      }
+    }
+    this.#publishQueueChanged(
+      scope,
+      applicationThreadId,
+      conversation.generation,
+    );
+    this.#scheduleCurrentHead(scope, applicationThreadId);
+    return outcome;
   }
 
   async #dispatchAfterDurableTransition(
@@ -1621,7 +1720,7 @@ export class QueuedInputDispatcher {
     applicationThreadId: string,
     claimed: QueuedInputRecord,
     error: unknown,
-  ): void {
+  ): ImmediateSubmitOutcome {
     const transition = this.#repository.database.transaction(() => {
       if (
         !(error instanceof BackendError) ||
@@ -1635,11 +1734,10 @@ export class QueuedInputDispatcher {
               ? safeDiagnostic(error.safeMessage)
               : "Submission acceptance could not be proven.",
         });
-        return undefined;
+        return "unconfirmed";
       }
-      let result: QueuedInputRecord;
       if (error.category === "invalid_state") {
-        result = this.#repository.handleInvalidState(
+        this.#repository.handleInvalidState(
           scope,
           applicationThreadId,
           claimed.id,
@@ -1650,7 +1748,7 @@ export class QueuedInputDispatcher {
           },
         );
       } else {
-        result = this.#repository.handleCleanFailure(
+        this.#repository.handleCleanFailure(
           scope,
           applicationThreadId,
           claimed.id,
@@ -1663,9 +1761,9 @@ export class QueuedInputDispatcher {
           },
         );
       }
-      return result;
+      return error.category === "invalid_state" ? "busy" : "failed";
     });
-    transition.immediate();
+    return transition.immediate();
   }
 
   async #reconcile(
@@ -1714,7 +1812,7 @@ export class QueuedInputDispatcher {
       return;
     }
     if (options?.acceptanceOnly && reconciliation.status !== "accepted" &&
-        !(reconciliation.status === "not_accepted" && !reconciliation.retryable)) return;
+        !(reconciliation.status === "not_accepted" && (!reconciliation.retryable || item.immediateSubmitOnly))) return;
     if (reconciliation.status === "unresolved" || reconciliation.status === "dispatched" ||
         reconciliation.status === "pending_materialization") return;
     if (reconciliation.status === "failed_unknown") {

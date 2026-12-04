@@ -85,6 +85,7 @@ export function managedLocalEnvironment(source, paths) {
     SEDES_MANAGED_PARENT_PROTOCOL: "electron-local-v1",
     ...(source.SEDES_AUTH_REQUIRED === undefined ? {} : { SEDES_AUTH_REQUIRED: source.SEDES_AUTH_REQUIRED }),
     ...(source.SEDES_EXPERIMENTAL_USAGE === undefined ? {} : { SEDES_EXPERIMENTAL_USAGE: source.SEDES_EXPERIMENTAL_USAGE }),
+    ...(source.SEDES_OPENAI_LIVE_API_KEY_FILE === undefined ? {} : { SEDES_OPENAI_LIVE_API_KEY_FILE: source.SEDES_OPENAI_LIVE_API_KEY_FILE }),
   };
 }
 

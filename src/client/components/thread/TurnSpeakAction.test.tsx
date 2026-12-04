@@ -63,6 +63,7 @@ describe("TurnSpeakAction", () => {
 
   it.each([
     ["while voice is Off", ready({ settings: voiceSettings({ audioMode: "off" }) })],
+    ["while Realtime owns audio", ready({ settings: voiceSettings({ audioMode: "realtime" }) })],
     ["without a speech credential", ready({ speech: { ...voiceSnapshot().speech, credentialConfigured: false } })],
     ["without a speech voice", ready({ settings: voiceSettings({ audioMode: "input", ttsVoice: "" }) })],
   ])("takes no space %s and appears once voice can speak", async (_name, native) => {

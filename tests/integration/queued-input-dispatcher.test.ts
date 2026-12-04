@@ -68,6 +68,8 @@ import type { RequestScope } from "../../src/server/identity/identity-provider.j
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
 import { normalizedThreadEventSchema } from "../../src/shared/protocol/conversation.js";
 import { ThreadMutationGateway } from "../../src/server/conversations/thread-mutation-gateway.js";
+import { RealtimeVoiceThreadService } from "../../src/server/conversations/realtime-voice-thread.js";
+import { DirectInputRepository, type ImmediateDirectInputRequest } from "../../src/server/db/repositories/direct-input-repository.js";
 import { createOpenCodeExecutionFixture, modelB } from "../support/opencode-execution-fixture.js";
 
 const configuration = parseResolvedBackendConfiguration({
@@ -438,6 +440,7 @@ class FakeGateway implements QueuedInputConversationGateway {
   steerAvailable = true;
   steerTargetKind: "turn" | "conversation" = "turn";
   onSubmitBoundary: (() => void) | undefined;
+  onCaptureAnchorBoundary: (() => void) | undefined;
   onWithConversationBoundary: (() => void) | undefined;
   onReplayCompletions?: (threadId: string, correlations?: ReadonlySet<string>) => Promise<void>;
   onSteerTargetBoundary: (() => void) | undefined;
@@ -453,9 +456,10 @@ class FakeGateway implements QueuedInputConversationGateway {
     this.onWithConversationBoundary?.();
     const acquisitionGate = this.withConversationGates.shift();
     if (acquisitionGate) await acquisitionGate;
+    const gateway = this;
     return operation({
       generation: `generation-${applicationThreadId}`,
-      authoritativelySettled: this.authoritativelySettled,
+      get authoritativelySettled() { return gateway.authoritativelySettled; },
       materializeAttachments: async (attachments) => ({
         attachments: attachments.map((attachment) => ({
           ...attachment,
@@ -471,10 +475,15 @@ class FakeGateway implements QueuedInputConversationGateway {
       }),
       captureSubmissionRetryAnchor: async () => {
         this.calls.push(`anchor:${applicationThreadId}`);
+        this.onCaptureAnchorBoundary?.();
         return this.retryAnchor;
       },
-      submit: async (input) => {
+      submit: async (input, canSubmitImmediately) => {
         this.onSubmitBoundary?.();
+        if (canSubmitImmediately && (!this.authoritativelySettled || !canSubmitImmediately())) {
+          throw new BackendError({ category: "invalid_state", retryable: true, crossedSubmissionBoundary: false,
+            safeMessage: "The fake thread lost its idle admission." });
+        }
         this.calls.push(`submit:${input.applicationOperationId}`);
         this.submitted.push(input);
         const behavior = this.submitBehaviors.shift() ?? {
@@ -1951,6 +1960,205 @@ describe("ThreadCompletionCallbackDispatcher", () => {
     } finally {
       fixture.database.close();
     }
+  });
+});
+
+describe("Realtime immediate Submit", () => {
+  const request = (): ImmediateDirectInputRequest => ({
+    mutationId: randomUUID(), origin: { clientId: randomUUID() }, text: "First request from a Live call",
+    runningPolicy: { mode: "immediate" },
+  });
+
+  it("does not admit a deferred input when a thread or its ordered queue is busy", async () => {
+    const fixture = createFixture();
+    const { scope, threadIds: [threadId] } = fixture;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    const input = { signal: new AbortController().signal, isCurrent: () => true, eligibleRevision: () => revision(fixture, threadId) };
+    try {
+      await dispatcher.recover(scope);
+      const running = request();
+      gateway.authoritativelySettled = false;
+      expect(await dispatcher.submitImmediate(scope, threadId, running, input)).toBe("busy");
+      expect(repository.findByMutationId(scope, threadId, running.mutationId)).toBeUndefined();
+
+      gateway.authoritativelySettled = true;
+      const raced = request();
+      gateway.onCaptureAnchorBoundary = () => enqueueUser(fixture, repository, threadId, "older", 599);
+      expect(await dispatcher.submitImmediate(scope, threadId, raced, input)).toBe("busy");
+      expect(repository.get(scope, threadId, "older").state).toBe("pending");
+      expect(repository.findByMutationId(scope, threadId, raced.mutationId)).toBeUndefined();
+      expect(new DirectInputRepository(fixture.database).lookup(scope, raced.mutationId)).toEqual({ status: "notObserved" });
+      expect(gateway.submitted).toEqual([]);
+    } finally { await dispatcher.close(); fixture.database.close(); }
+  });
+
+  it.each(["uncertain", "failed"] as const)("reports a %s queue head that needs resolution before Submit", async state => {
+    const fixture = createFixture();
+    const { scope, threadIds: [threadId] } = fixture;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    const input = { signal: new AbortController().signal, isCurrent: () => true, eligibleRevision: () => revision(fixture, threadId) };
+    try {
+      await dispatcher.recover(scope);
+      gateway.onCaptureAnchorBoundary = () => {
+        enqueueUser(fixture, repository, threadId, "blocking-head", 590);
+        repository.claimHead(scope, threadId, gateway.retryAnchor, 592);
+        if (state === "uncertain") {
+          repository.markUncertain(scope, threadId, "blocking-head", { diagnostic: "Acknowledgment lost.", now: 593 });
+        } else {
+          repository.handleCleanFailure(scope, threadId, "blocking-head", {
+            expectedState: "dispatching", diagnostic: "Delivery rejected.", now: 593, retryable: false,
+            retryPolicy: { maximumRetries: 1, baseDelayMilliseconds: 100, maximumDelayMilliseconds: 100 },
+          });
+        }
+      };
+      const raced = request();
+      expect(await dispatcher.submitImmediate(scope, threadId, raced, input)).toBe("resolution_required");
+      expect(repository.findActiveHead(scope, threadId)).toMatchObject({ id: "blocking-head", state });
+      expect(new DirectInputRepository(fixture.database).lookup(scope, raced.mutationId)).toEqual({ status: "notObserved" });
+      gateway.onCaptureAnchorBoundary = undefined;
+      expect(await dispatcher.submitImmediate(scope, threadId, request(), input)).toBe("resolution_required");
+      expect(gateway.submitted).toHaveLength(0);
+      if (state === "failed") {
+        repository.acknowledgeFailure(scope, threadId, "blocking-head", 595);
+        expect(await dispatcher.submitImmediate(scope, threadId, request(), input)).toBe("accepted");
+      }
+    } finally { await dispatcher.close(); fixture.database.close(); }
+  });
+
+  it("reports invalid delegation input and an unavailable thread before attempting Submit", async () => {
+    const fixture = createFixture();
+    const { scope, threadIds: [threadId] } = fixture;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const { dispatcher: queue } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    const acquire = vi.fn(async () => { throw new Error("Runtime could not start."); });
+    const mutations = new ThreadMutationGateway({
+      actors: {} as never, bindings: new ConversationBindingRepository(fixture.database),
+      inventory: new InventoryRepository(fixture.database), operations: new ConversationOperationRepository(fixture.database),
+      completions: new SubmissionCompletionRepository(fixture.database), queue, queueGateway: gateway,
+      runtimes: { acquire } as never, lifecycle: {} as never,
+      forks: { recoverActive: () => undefined, discardActive: async () => { throw new Error("unexpected discard"); } },
+      interactions: {} as never, presentation: {} as never,
+      agentToolPolicies: { database: fixture.database, get: () => { throw new Error("unexpected read"); },
+        update: () => { throw new Error("unexpected write"); } },
+      actionPersistence: new Map(), publishThreadSnapshot: async () => undefined,
+    });
+    try {
+      await queue.recover(scope);
+      const { runningPolicy: _policy, ...pending } = request();
+      const input = { ...pending, signal: new AbortController().signal, isCurrent: () => true };
+      await expect(mutations.submitRealtimeInput(scope, threadId, { ...input, text: " " })).resolves.toBe("not_sent");
+      await expect(mutations.submitRealtimeInput(scope, randomUUID(), input)).resolves.toBe("not_sent");
+      expect(acquire).not.toHaveBeenCalled();
+      await expect(mutations.submitRealtimeInput(scope, threadId, input)).resolves.toBe("not_sent");
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(new DirectInputRepository(fixture.database).lookup(scope, pending.mutationId)).toEqual({ status: "notObserved" });
+      expect(gateway.submitted).toHaveLength(0);
+    } finally { await mutations.close(); await queue.close(); fixture.database.close(); }
+  });
+
+  it("retires an unused claim if the call lease expires before dispatch", async () => {
+    const fixture = createFixture();
+    const { scope, threadIds: [threadId] } = fixture;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    const call = new AbortController();
+    let leaseCurrent = true;
+    const pending = request();
+    try {
+      await dispatcher.recover(scope);
+      gateway.onSubmitBoundary = () => { leaseCurrent = false; };
+      expect(await dispatcher.submitImmediate(scope, threadId, pending, {
+        signal: call.signal, isCurrent: () => leaseCurrent, eligibleRevision: () => revision(fixture, threadId),
+      })).toBe("busy");
+      expect(repository.findByMutationId(scope, threadId, pending.mutationId)).toMatchObject({
+        state: "failed", failureReason: "not_sent", failureAcknowledgedAt: 600,
+      });
+      await dispatcher.onAuthoritativeSettled(scope, threadId);
+      expect(gateway.submitted).toEqual([]);
+    } finally { await dispatcher.close(); fixture.database.close(); }
+  });
+
+  it("distinguishes a startup failure from an uncertain claim and reconciles without resending", async () => {
+    const fixture = createFixture();
+    const { scope, threadIds: [threadId] } = fixture;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    const recoveredGateway = new FakeGateway();
+    const { dispatcher: recovered } = createDispatcher(repository, recoveredGateway, { now: { value: 800 } });
+    const uncertain = request();
+    const input = { signal: new AbortController().signal, isCurrent: () => true, eligibleRevision: () => revision(fixture, threadId) };
+    try {
+      const notSent = request();
+      expect(await dispatcher.submitImmediate(scope, threadId, notSent, input)).toBe("not_sent");
+      await dispatcher.recover(scope);
+      gateway.withConversationFailures.push(new Error("Provider could not start."));
+      expect(await dispatcher.submitImmediate(scope, threadId, notSent, input)).toBe("not_sent");
+      expect(repository.findByMutationId(scope, threadId, notSent.mutationId)).toBeUndefined();
+      gateway.submitBehaviors.push(new BackendError({ category: "submission_unknown", retryable: false,
+        crossedSubmissionBoundary: true, safeMessage: "The acknowledgment was lost." }));
+      expect(await dispatcher.submitImmediate(scope, threadId, uncertain, input)).toBe("unconfirmed");
+      expect(repository.findByMutationId(scope, threadId, uncertain.mutationId)).toMatchObject({ state: "uncertain", immediateSubmitOnly: true });
+      await dispatcher.close();
+
+      recoveredGateway.reconciliationByOperation.set(uncertain.mutationId, { status: "not_accepted", retryable: true });
+      await recovered.recover(scope);
+      expect(repository.findByMutationId(scope, threadId, uncertain.mutationId)).toMatchObject({
+        state: "failed", failureReason: "not_sent", failureAcknowledgedAt: 800,
+      });
+      expect(recoveredGateway.submitted).toEqual([]);
+    } finally { await dispatcher.close(); await recovered.close(); fixture.database.close(); }
+  });
+
+  it("reports confirmed Submit and returns only that operation's terminal answer", async () => {
+    const fixture = createFixture();
+    const { scope, threadIds: [threadId] } = fixture;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 } });
+    const completions = new SubmissionCompletionRepository(fixture.database);
+    const origin = new DirectInputRepository(fixture.database);
+    const service = new RealtimeVoiceThreadService({
+      mutations: {
+        checkRealtimeInputTarget: async () => {},
+        submitRealtimeInput: (scope, threadId, { signal, isCurrent, ...input }) => dispatcher.submitImmediate(scope, threadId,
+          { ...input, runningPolicy: { mode: "immediate" } }, { signal, isCurrent, eligibleRevision: () => revision(fixture, threadId) }),
+      },
+      completions,
+    });
+    const call = new AbortController();
+    const onSubmitted = vi.fn();
+    let completed = false;
+    try {
+      await dispatcher.recover(scope);
+      const clientId = randomUUID();
+      const result = service.submit({ scope, threadId, clientId, text: "Open the reported task", signal: call.signal,
+        isCurrent: () => true, onSubmitted });
+      void result.then(() => { completed = true; });
+      await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
+      const { applicationOperationId } = gateway.submitted[0]!;
+      expect(origin.lookup(scope, applicationOperationId)).toMatchObject({ receipt: { status: "accepted", admittedMode: "submit" } });
+      expect(origin.turnOrigin(scope, threadId, applicationOperationId, { operationId: applicationOperationId })).toEqual({ clientId });
+      const unrelated = randomUUID();
+      completions.recordAccepted(scope, threadId, { operationId: unrelated, acceptedAt: 610, backendCorrelation: unrelated });
+      const finish = async (id: string, resultText: string) => {
+        const observed = await dispatcher.onAuthoritativeCompletion(scope, threadId, {
+          backendCorrelation: id, backendTurnId: id, applicationTurnId: id, completionIdentity: `${id}:completed`,
+          outcome: "completed", result: { text: resultText }, classifiedResult: null,
+        });
+        if (observed) service.observeCompletion(scope, threadId, observed.record.operationId);
+      };
+      await finish(unrelated, "An unrelated result");
+      expect(completed).toBe(false);
+      await finish(applicationOperationId, "The task was opened.");
+      expect(await result).toEqual({ status: "completed", text: "The task was opened." });
+    } finally { call.abort(); await dispatcher.close(); fixture.database.close(); }
   });
 });
 

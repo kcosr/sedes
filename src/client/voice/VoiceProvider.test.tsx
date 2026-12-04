@@ -89,6 +89,31 @@ describe("packaged voice provider", () => {
     expect(screen.getByRole("status")).toHaveTextContent("No voice binding");
     expect(voice.fake.plugin.setConnection).not.toHaveBeenCalled();
   });
+  it("restores Realtime from Quick settings without a speech credential or starting a call", async () => {
+    const api = new ApiClient();
+    vi.spyOn(api, "readNotificationSettings").mockRejectedValue(new Error("Notifications unavailable"));
+    const notifications = new NotificationSettingsStore(api);
+    let current = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", speechEndpoint: "" }) });
+    voice.fake.plugin.setConnection.mockImplementation(async () => current);
+    voice.fake.plugin.getState.mockImplementation(async () => current);
+    const write = vi.mocked(voice.fake.asPlugin.updateSettings);
+    write.mockImplementation(async ({ patch }) => (current = { ...current, stateRevision: current.stateRevision + 1,
+      settingsRevision: current.settingsRevision + 1, settings: { ...current.settings, ...patch } }));
+    render(<VoiceProvider profileId={VOICE_CONNECTION.profileId} endpoint={{ baseUrl: VOICE_CONNECTION.serverOrigin }} identity={VOICE_IDENTITY}>
+      <QuickSettings store={notifications} />
+    </VoiceProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Quick settings" }));
+    const toggle = await screen.findByRole("switch", { name: "Voice enabled" });
+    await waitFor(() => expect(toggle).toBeChecked());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(toggle).toBeEnabled();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(write.mock.calls.map(([input]) => input.patch)).toEqual([{ audioMode: "off" }, { audioMode: "realtime" }]);
+    expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    notifications.dispose();
+  });
   it("keeps the Android resume listener and removes it on unmount", async () => {
     voice.android = true;
     const remove = vi.fn(async () => undefined);

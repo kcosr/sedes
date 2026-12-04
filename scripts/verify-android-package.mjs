@@ -259,7 +259,7 @@ function assertRequestedPermissions(manifest, merged) {
   const platformPermissions = permissions.filter((permission) =>
     permission.startsWith("android.permission."),
   );
-  const approved = ["INTERNET", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+  const approved = ["INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
     "FOREGROUND_SERVICE_MICROPHONE", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
     "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "WAKE_LOCK"].map(name => `android.permission.${name}`);
   assert(

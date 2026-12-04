@@ -2,6 +2,8 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor
 import { z } from "zod";
 import { isAndroidClient, isElectronClient } from "../app/client-platform.js";
 import { directInputRequestSchema } from "../../shared/protocol/thread-input.js";
+import { clientAudioModeSchema } from "../../shared/protocol/client-controls.js";
+import { realtimeVoiceCallOwnerSchema } from "../../shared/protocol/realtime-voice.js";
 import type { SelectedAssistantResult } from "../../shared/protocol/notification.js";
 
 /** Two live platform contracts: Android owns hardware type/address identity; Electron owns Chromium device IDs.
@@ -19,7 +21,7 @@ export type NativeVoiceInputDevice = { id: string; label: string; type: number; 
 export interface NativeVoiceInputDevices { devices: NativeVoiceInputDevice[] }
 
 export const nativeVoiceSettingsSchema = z.strictObject({
-  audioMode: z.enum(["off", "input", "speak"]),
+  audioMode: clientAudioModeSchema,
   announceEvents: z.boolean(), readAloud: z.enum(["none", "messages", "summaries"]),
   autoListen: z.boolean(), keepListeningByDefault: z.boolean(), announceRecordingThread: z.boolean(), ignoreOtherDevices: z.boolean(), cleanSpeechText: z.boolean(),
   speechProvider: z.enum(["openai", "server"]), speechEndpoint: z.string(),
@@ -60,10 +62,28 @@ export const nativeRecordingTextSchema = z.strictObject({
   threadId: z.string().min(1), text: z.string().min(1),
 });
 export type NativeRecordingText = z.infer<typeof nativeRecordingTextSchema>;
+export const nativeRealtimeVoiceStateSchema = z.strictObject({
+  availability: z.enum(["unknown", "available", "unavailable"]),
+  phase: z.enum(["idle", "connecting", "active", "ending"]),
+  generation: z.number().int().nonnegative(),
+  muted: z.boolean(),
+  threadId: z.string().nullable(),
+  threadTitle: z.string().nullable(),
+  otherCall: realtimeVoiceCallOwnerSchema.nullable(),
+  error: z.string().nullable(),
+});
+export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSchema>;
+export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
+  return {
+    availability: "unknown", phase: "idle", generation: 0, muted: false,
+    threadId: null, threadTitle: null, otherCall: null, error: null,
+  };
+}
 export const nativeVoiceStateSchema = z.strictObject({
-  version: z.literal(20), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
+  version: z.literal(21), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
+  realtime: nativeRealtimeVoiceStateSchema,
   speech: z.strictObject({ earlyReplyPlayback: nativeEarlyReplyPlaybackModeSchema, earlyReplyRevision: z.number().int().nonnegative(),
     audioQuality: nativeVoiceAudioQualitySchema, audioQualityRevision: z.number().int().nonnegative(), credentialConfigured: z.boolean(), catalogStatus: z.enum(["idle", "loading", "ready", "error"]),
     catalog: nativeSpeechCatalogSchema.nullable(), error: z.string().nullable() }),
@@ -128,6 +148,9 @@ export interface NativeVoicePlugin {
   /** Releases presentation after the captured composer send attempt settles, regardless of its outcome. */
   settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string }): Promise<NativeVoiceState>;
   startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string }): Promise<NativeVoiceState>;
+  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number }): Promise<NativeVoiceState>;
+  setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
+  endRealtimeCall(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setNextRecordingTarget(input: NativeVoiceCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
   releaseRetainedVoiceTarget(input: NativeVoiceCommandContext & { expectedRetainedRevision: number }): Promise<NativeVoiceState>;
   retargetActiveRecognition(input: NativeRecordingCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;

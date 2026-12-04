@@ -58,6 +58,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private final Set<String> discardedDictations = new HashSet<>();
     private final NativeVoiceHttp http = new NativeVoiceHttp();
     private final NativeClientControls clientControls;
+    private final NativeRealtimeVoice realtime;
     private volatile String clientConnectionToken;
     private String voiceStreamId, earlyToken, lastOutputOwner;
     private final NativeEarlyInterest earlyInterest = new NativeEarlyInterest();
@@ -244,6 +245,23 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         composerSubmissionScheduler = (callback, delayMs) -> handler.postDelayed(callback, delayMs);
         audio = new NativeVoiceAudio(context, this);
         clientControls = new NativeClientControls(http, handler, this);
+        realtime = new NativeRealtimeVoice(context, handler, new NativeRealtimeVoice.Owner() {
+            @Override public boolean registered(long generation, String clientId) {
+                return generation == connectionGeneration && binding != null && csrf != null && clientConnectionToken != null &&
+                    originId != null && (clientId == null || clientId.equals(originId));
+            }
+            @Override public Call request(String method, String path, JSONObject body, NativeVoiceHttp.Result result) {
+                return http.request(origin, credential, csrf, method, path, body, result);
+            }
+            @Override public void changed() { publish(); }
+            @Override public void ended() {
+                stopSession();
+                phase = "off";
+                resumeEnabledSession();
+                publish();
+            }
+            @Override public void authenticationLost(long generation) { NativeVoiceRuntime.this.authenticationLost(401, generation); }
+        });
         publish();
         // Retirement does not depend on pairing or configuring voice, and failures remain visible in native state.
         handler.post(() -> {
@@ -322,6 +340,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 foregroundVisible = false; foregroundComposerAvailable = false; foregroundThread = null; foregroundTitle = null;
             }
             if (becameVisible && nativeVisible) { expireEarlyReplies(); resumeEnabledSession(); }
+            observeRealtimeStatus();
             publish();
         });
     }
@@ -355,6 +374,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                         NativeVoiceJson.keys(args, "expectedRetainedRevision");
                         releaseRetainedVoiceTarget(NativeVoiceJson.integer(args, "expectedRetainedRevision", 0, 9007199254740991L)); break;
                     case "startManualListen": manual(args); break;
+                    case "startRealtimeCall": startRealtimeCall(args, userInitiated); break;
+                    case "setRealtimeMuted":
+                        NativeVoiceJson.keys(args, "expectedRealtimeGeneration", "muted");
+                        realtime.mute(realtimeGeneration(args), NativeVoiceJson.bool(args, "muted")); break;
+                    case "endRealtimeCall":
+                        NativeVoiceJson.keys(args, "expectedRealtimeGeneration");
+                        realtime.end(realtimeGeneration(args)); break;
                     case "speakReply": speakReply(args); break;
                     case "retargetActiveRecognition": retarget(args, reply); return;
                     case "setKeepListening": setKeepListening(args, reply); return;
@@ -460,11 +486,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         JSONObject voice = new JSONObject();
         for (String field : CLIENT_VOICE_FIELDS) NativeVoiceJson.put(voice, field, settings.value.opt(field));
         return NativeVoiceJson.object("runtime", NativeVoiceJson.object("foreground", nativeVisible,
-            "voiceReady", canListen(), "interactionActive", active != null),
+            "voiceReady", canListen() || realtime.active(), "interactionActive", active != null || realtime.running()),
             "settings", NativeVoiceJson.object("revision", settings.revision, "voice", voice));
     }
     public void clientRegistered(String clientId, String token) {
-        originId = clientId; clientConnectionToken = token; publish();
+        originId = clientId; clientConnectionToken = token;
+        observeRealtimeStatus(); realtime.registrationChanged(); publish();
         resumeEnabledSession();
         if (sessionStarted && stream == null) connectEvents();
         resumeClientAdmissions(); recoverOutstanding(); deliverPendingOpen();
@@ -475,9 +502,13 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         loadSession(generation, ready, code -> { if (generation == connectionGeneration) retry.run(); });
     }
     public void clientAuthenticationLost() { authenticationLost(401, connectionGeneration); }
-    public void clientReplaced() { report("client_connection_replaced"); }
+    public void clientReplaced() {
+        realtime.stop("client_connection_replaced");
+        report("client_connection_replaced");
+    }
     public void clientDisconnected() {
         clientConnectionToken = null; clientActions.clear();
+        realtime.registrationChanged();
         // Full disconnect also calls here; let its teardown finish before advancing queued speech.
         if (cancelPreparingClientVoice()) handler.post(this::drain);
         publish();
@@ -554,6 +585,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (action.equals("switch_thread")) {
                 NativeVoiceJson.string(command, "threadId", 128);
                 boolean listen = NativeVoiceJson.bool(command, "listen");
+                if (listen && settings.realtime()) return clientResult("noop", "voice_off");
                 if (!nativeVisible || observers.isEmpty()) {
                     if (!listen) return clientResult("noop", "client_in_background");
                     if (!settings.active()) return clientResult("noop", "voice_off");
@@ -704,6 +736,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     private void disconnect(boolean cancelIntended) {
         trace(NativeVoiceDiagnostics.Event.DISCONNECTED, null, null, -1, null);
+        realtime.stop("connection_changed");
         clientControls.disconnect();
         waitingClientAdmissions.clear(); preparingAdmissions.clear();
         inputSubmissionContext = new Object();
@@ -719,6 +752,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         stopSession(); binding = null; identity = null; originId = null; csrf = null; credential = null;
         invalidateSpeechMetadata(); speechCredential = null; speechCredentialError = false;
         profileId = null; origin = null; settings = NativeVoiceSettings.defaults(); phase = "off";
+        observeRealtimeStatus();
         retainedDictation = null; dictationLoading = false; dictationOperationPending = false; dictationStorageError = false; dictationOperationRevision++;
         policyGeneration = -1;
         foregroundVisible = false; foregroundComposerAvailable = false; foregroundThread = null; foregroundTitle = null; lastViewedThread = null;
@@ -766,10 +800,14 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         NativeVoiceSettings previous = settings;
         NativeVoiceSettings next = settings.patch(NativeVoiceJson.integer(args, "expectedRevision", 0, Long.MAX_VALUE), NativeVoiceJson.requiredObject(args, "patch"));
         if (recordingBusy() && captureSettingsChanged(previous, next)) throw new IllegalStateException("recording_settings_busy");
+        if (next.realtime() && !previous.realtime() && conventionalVoicePending())
+            throw new IllegalStateException("realtime_recording_pending");
         store.settings(binding, next); settings = next; audio.configure(next);
+        boolean defaultChanged = !Objects.equals(previous.text("voiceThreadId"), next.text("voiceThreadId"));
+        if (previous.realtime() && (!next.realtime() || defaultChanged && realtime.connecting())) realtime.stop(null);
         updateEarlyInterest();
         boolean pinChanged = previous.flag("pinDefaultVoiceThread") != next.flag("pinDefaultVoiceThread");
-        if (pinChanged || !Objects.equals(previous.text("voiceThreadId"), next.text("voiceThreadId")) ||
+        if (pinChanged || defaultChanged ||
             !Objects.equals(previous.text("voiceThreadTitle"), next.text("voiceThreadTitle"))) {
             invalidateIdleTarget();
             if (next.flag("pinDefaultVoiceThread")) clearRetainedVoiceTarget();
@@ -780,10 +818,20 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 !previous.text("speechEndpoint").equals(next.text("speechEndpoint")), catalogConfigurationChanged(previous, next));
         if (catalogConfigurationChanged(previous, next)) refreshSpeechCatalog(true);
         else if (!previous.active() && next.active()) refreshSpeechCatalog(false);
-        if (!next.active()) {
+        if (next.realtime()) {
+            if (!previous.realtime()) {
+                nextRecordingTarget = null;
+                clientActions.clear();
+                cancelActive(false, "audio_mode_changed"); queue.clear("audio_mode_changed"); stopSession(); phase = "off";
+            }
+        } else if (!next.active()) {
             nextRecordingTarget = null;
             clientActions.clear();
-            cancelOutstanding(true); cancelActive(true, "voice_off"); queue.clear("voice_off"); composerSubmissions.clear(); stopSession(); phase = "off";
+            if (!previous.realtime()) {
+                cancelOutstanding(true); cancelActive(true, "voice_off"); queue.clear("voice_off"); composerSubmissions.clear();
+            }
+            if (!realtime.running()) stopSession();
+            phase = "off";
         } else {
             if (!next.flag("autoListen")) { queue.cancelFollowups(); if (active != null) active.followUp = false; }
             if (!previous.mode().equals(next.mode()) && active != null && active.automatic && active.admission == null)
@@ -792,13 +840,50 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (!next.flag("autoListen") && active != null && (active.automatic || active.replayListening || active.automaticStart && waitingBeforeAudio(active)) && !phase.equals("submitting") &&
                 (phase.equals("validating") || phase.equals("announcing") || phase.equals("arming") || phase.equals("listening") || phase.equals("recognizing"))) cancelActive(true, "auto_listen_disabled");
             if (active != null && active.automatic && active.notification != null && !eligible(active.notification)) cancelPresentation("voice_filter_changed");
-            if (!sessionStarted && userInitiated) requestSessionStart();
+            if (!sessionStarted && !realtime.running() && userInitiated) requestSessionStart();
+            if (previous.realtime()) resumeClientAdmissions();
         }
+        observeRealtimeStatus();
         publish(); emit("settingsChanged", snapshot()); drain();
+    }
+    private boolean conventionalVoicePending() {
+        return dictationLoading || dictationOperationPending || !admissions.isEmpty() || !preparingAdmissions.isEmpty() ||
+            !claimedComposerHandoffs.isEmpty() ||
+            active != null && (!playingSpeech() || active.recordingId != null || active.admission != null);
+    }
+    private void observeRealtimeStatus() {
+        realtime.observe(settings.realtime() && nativeVisible, connectionGeneration);
+    }
+    private static long realtimeGeneration(JSONObject args) {
+        return NativeVoiceJson.integer(args, "expectedRealtimeGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
+    }
+    private void startRealtimeCall(JSONObject args, boolean userInitiated) {
+        NativeVoiceJson.keys(args, "expectedSettingsRevision");
+        long revision = NativeVoiceJson.integer(args, "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
+        if (!settings.realtime()) throw new IllegalStateException("realtime_mode_required");
+        if (revision != settings.revision) throw new IllegalStateException("settings_revision_conflict");
+        if (!userInitiated || !nativeVisible) throw new IllegalStateException("realtime_visible_app_required");
+        if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
+        if (settings.text("voiceThreadId") == null) throw new IllegalStateException("realtime_default_thread_required");
+        String threadId = NativeVoiceProtocol.uuid(settings.value, "voiceThreadId");
+        realtime.prepare(connectionGeneration, originId, threadId, settings.text("voiceThreadTitle"));
+        scheduleSessionStart();
+    }
+    void realtimeNotificationAction(String action, long connection, long generation) {
+        handler.post(() -> {
+            if (!settings.realtime() || connection != connectionGeneration) return;
+            try {
+                if (action.equals("realtime_mute") || action.equals("realtime_unmute"))
+                    realtime.mute(generation, action.equals("realtime_mute"));
+                else if (action.equals("realtime_end")) realtime.end(generation);
+            } catch (IllegalStateException ignored) {
+                // A stale notification cannot act on a replacement call.
+            }
+        });
     }
     private static boolean speechIndependent(Active item) { return item.recognitionFinalized || item.admission != null; }
     private void resumeEnabledSession() {
-        if (nativeVisible && binding != null && csrf != null && originId != null && settings.active() && audio.hasPermission() &&
+        if (nativeVisible && binding != null && csrf != null && originId != null && settings.active() && !realtime.running() && audio.hasPermission() &&
             speechReady()) scheduleSessionStart();
     }
     private void requestSessionStart() {
@@ -840,6 +925,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     void deferSessionStart(long generation, String startId) {
         handler.post(() -> {
             if (!currentSessionStart(generation, startId)) return;
+            if (realtime.starting()) { realtime.stop("realtime_visible_app_required"); return; }
             sessionStartId = null; phase = "off";
             // Visibility may have returned while this callback waited for the owner.
             resumeEnabledSession(); publish();
@@ -850,8 +936,15 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (!currentSessionStart(generation, startId)) { main.post(() -> service.finishStart(generation, startId)); return; }
             sessionStartId = null;
             this.service = service;
-            if (binding == null || !settings.active() || !audio.hasPermission()) { stopSession(); publish(); return; }
-            sessionStarted = true; phase = "idle"; connectEvents(); drain(); publish();
+            if (settings.realtime() && realtime.starting()) {
+                if (!audio.hasPermission()) { realtime.stop("realtime_microphone_permission_required"); return; }
+                phase = "off";
+                realtime.startMedia();
+                publish();
+            } else {
+                if (binding == null || !settings.active() || !audio.hasPermission()) { stopSession(); publish(); return; }
+                sessionStarted = true; phase = "idle"; connectEvents(); drain(); publish();
+            }
             // Snapshots are published only on change; the new owner still needs its first controls and media session state.
             JSONObject snapshot = snapshot(); main.post(() -> service.render(snapshot));
         });
@@ -859,6 +952,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     void startFailed(long generation, String startId) {
         handler.post(() -> {
             if (!currentSessionStart(generation, startId)) return;
+            if (realtime.starting()) { realtime.stop("realtime_visible_app_required"); return; }
             sessionStartId = null; sessionStarted = false; phase = "error"; report("foreground_start_rejected");
         });
     }
@@ -866,6 +960,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         handler.post(() -> {
             if (this.service != service) return;
             this.service = null; sessionStarted = false; clientActions.discardListens();
+            realtime.stop("service_stopped");
             clearRetainedVoiceTarget();
             // A replay is a request for now, not for whenever the service next starts; drain would not filter it later.
             queue.clearReplays(); cancelActive(false, "service_stopped"); closeSpeech(); closeEvents(); phase = "off"; publish();
@@ -1162,7 +1257,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         if (next != Long.MAX_VALUE) handler.postDelayed(earlyDeadline, Math.max(1, next-now));
     }
-    void deviceAwake() { handler.post(this::expireEarlyReplies); }
+    void deviceAwake() { handler.post(() -> { realtime.checkLease(); expireEarlyReplies(); }); }
     private void expireEarlyReplies() {
         long now = earlyClock.getAsLong();
         for (NativeEarlyReply reply : new ArrayList<>(earlyReplies.values())) if (expired(reply, now)) retireOpening(reply, false);
@@ -3118,6 +3213,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         publish();
     }
     private void sendRecoveredRecording(JSONObject args, Reply reply) throws Exception {
+        if (settings.realtime()) throw new IllegalStateException("voice_not_ready");
         NativeDictationStore.Recording record = requireRecovery(args);
         if (dictationStorageError) throw new IllegalStateException("dictation_storage_unavailable");
         if (record.stage.equals("rejected") || record.stage.equals("unavailable") || record.overflow() || !record.complete() || blank(record.text))
@@ -3494,7 +3590,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         } catch (Exception error) { report("voice_storage_unavailable"); }
     }
     private void resumeClientAdmissions() {
-        if (binding == null || clientConnectionToken == null) return;
+        if (binding == null || clientConnectionToken == null || settings.realtime()) return;
         for (String key : new ArrayList<>(waitingClientAdmissions)) {
             if (!key.startsWith(binding + "\n")) continue;
             String id = key.substring(binding.length() + 1);
@@ -3527,7 +3623,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                         catch (IllegalArgumentException error) { lookup = null; }
                     }
                     if ("found".equals(lookup) && receiptMatches(value.optJSONObject("receipt"), current)) { accepted(ownerBinding, id, value.optJSONObject("receipt"), generation); return; }
-                    if (allowSubmit && "notObserved".equals(lookup) && !current.optBoolean("cancelled")) submit(ownerBinding, ownerOrigin, ownerCredential, current, false);
+                    if (allowSubmit && !settings.realtime() && "notObserved".equals(lookup) && !current.optBoolean("cancelled"))
+                        submit(ownerBinding, ownerOrigin, ownerCredential, current, false);
                     else uncertain(ownerBinding, id, diagnostic, recovery);
                 } catch (Exception error) { report("voice_storage_unavailable"); }
             }));
@@ -3539,6 +3636,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         resumeJournalInput(id);
     }
     private void resumeJournalInput(String id) throws Exception {
+        if (settings.realtime()) throw new IllegalStateException("voice_not_ready");
         if (binding == null) throw new IllegalStateException("authentication_required");
         String key = binding + "\n" + id;
         JSONObject current = entry(binding, id);
@@ -3738,7 +3836,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "hasUnrecognizedAudio", !record.complete(), "captureIncomplete", record.captureIncomplete,
             "canRetryRecognition", !busy && !dictationStorageError && active == null && !record.complete() && !record.handedOff && !record.overflow() &&
                 !stage.equals("unavailable") && canListen() && retryConfigurationMatches(record),
-            "canSend", !busy && !dictationStorageError && !sendPending && (record.handedOff || active == null) && record.complete() && !blank(record.text) && !record.overflow() &&
+            "canSend", !settings.realtime() && !busy && !dictationStorageError && !sendPending && (record.handedOff || active == null) && record.complete() && !blank(record.text) && !record.overflow() &&
                 !stage.equals("rejected") && !stage.equals("unavailable") && csrf != null && clientConnectionToken != null,
             "canCopyRecognizedText", !busy && !blank(record.text), "canDiscard", canDiscardRecording(record), "admission", admission);
     }
@@ -3757,9 +3855,9 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "recognitionThreadTitle", active.targetTitle, "automatic", active.automatic, "recording", recording);
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 20, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 21, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
-            "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready,
+            "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,
                 "earlyReplyPlayback", earlyPreferences.mode, "earlyReplyRevision", earlyPreferences.revision,
                 "audioQuality", uploadPreferences.audioQuality, "audioQualityRevision", uploadPreferences.revision,
@@ -3823,6 +3921,23 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     static String message(String code) {
         switch (code) {
+            case "realtime_mode_required": return "Select Realtime before starting a call.";
+            case "realtime_recording_pending": return "Finish or cancel the recording before switching to Realtime.";
+            case "realtime_default_thread_required": return "Set a default thread before starting a call.";
+            case "realtime_default_thread_unavailable": return "The default thread is unavailable.";
+            case "realtime_registration_required": return "Connect this device to Sedes before starting a call.";
+            case "realtime_call_unavailable": return "Realtime calls are unavailable on this Sedes server.";
+            case "realtime_visible_app_required": return "Start the Realtime call from the visible app.";
+            case "realtime_microphone_permission_required": return "Allow microphone access before starting a call.";
+            case "realtime_call_in_progress": return "A Realtime call is already in progress.";
+            case "realtime_call_not_active": return "The Realtime call is not active yet.";
+            case "realtime_call_changed": return "The Realtime call has changed.";
+            case "realtime_audio_failed": return "Android could not set up call audio.";
+            case "realtime_start_failed": return "Sedes could not start the Realtime call.";
+            case "realtime_start_timeout": return "The Realtime call did not connect in time.";
+            case "realtime_lease_expired": return "Sedes stopped responding. The Realtime call ended.";
+            case "realtime_media_disconnected": return "Call audio disconnected.";
+            case "realtime_call_ended": return "Sedes ended the Realtime call.";
             case "composer_handoff_changed": return "That voice handoff is no longer current.";
             case "composer_handoff_unclaimed": return "Accept the voice handoff before completing it.";
             case "composer_handoff_unavailable": return "The chat draft could not receive this speech. Review the saved recording before sending.";

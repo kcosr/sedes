@@ -65,7 +65,7 @@ new AgentToolEnvironmentAuthorityResolver(reader),
 { resolveInScope: () => source },
 testAgentToolExecutionAuthority, controls);
   const invoke = (toolId = "client.settings.get", input = {}) => gate.invoke({ source, adapter,
-    request: { toolId, schemaVersion: 2, requestId: randomUUID(), input }, signal: new AbortController().signal,
+    request: { toolId, schemaVersion: 3, requestId: randomUUID(), input }, signal: new AbortController().signal,
     ...(backendKind === "opencode" ? { accessDecisionAuthority: { acquire } } : {}) });
   return { invoke, clients, starting, other, request, select, latestReplyTurnId, approve, acquire, release, canonical,
     changeTurn: () => { turn = "another-turn"; }, changeOwner: () => { owner = "another-owner"; }, loseAuthority: () => { current = false; } };
