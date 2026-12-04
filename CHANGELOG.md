@@ -590,6 +590,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Codex 0.174.0 assistant and generated-image metadata no longer blocks live
+  transcript updates or history loading. See
+  [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
+
 - Antigravity threads return to idle after Stop withdraws a Steer and a later message finishes.
   ([#208](https://github.com/kcosr/sedes/pull/208))
 

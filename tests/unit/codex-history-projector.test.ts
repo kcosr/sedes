@@ -834,9 +834,17 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     })).toThrow();
   });
 
+  const promptWellbeingResult = {
+    inputItemId: "private-scored-input",
+    labels: ["private-wellbeing-label"],
+    scores: { "private-wellbeing-score": 0.25 },
+  };
+
   it.each([
     null,
     { moderated: false, display: null },
+    { moderated: false, display: null, promptWellbeingResults: null },
+    { moderated: true, display: null, promptWellbeingResults: [promptWellbeingResult] },
     { moderated: true, display: { mode: "show", version: 1, trustedContacts: "skip" } },
     { moderated: true, display: { mode: "show", version: 1, trustedContacts: "check",
       annotation: { kind: "wellbeingHelpline", subject: "answer" } } },
@@ -852,12 +860,15 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
       nextCursor: null, backwardsCursor: null,
     });
     expect(response.data[0]?.item).toEqual(native);
-    const snapshot = projectCodexHistory(thread([turn("moderation", [item])])).snapshot;
+    const legacy = codexThreadReadMethod.decodeResult({ thread: thread([turn("moderation", [item])]) });
+    expect(legacy.thread.turns[0]?.items[0]).toEqual(native);
+    const snapshot = projectCodexHistory(legacy.thread).snapshot;
     const encoded = JSON.stringify(snapshot);
     expect(encoded).toContain("Authored answer");
     expect(encoded).not.toContain("moderated");
     expect(encoded).not.toContain("trustedContacts");
     expect(encoded).not.toContain("private-protection");
+    expect(encoded).not.toMatch(/promptWellbeingResults|private-scored-input|private-wellbeing/u);
     for (const method of ["item/completed", "turn/completed"] as const) {
       const params = method === "item/completed"
         ? { threadId: "thread", turnId: "turn", item: native, completedAtMs: 2, contentTokenCount: null }
@@ -869,6 +880,11 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
   it.each([
     { moderated: "true", display: null },
     { moderated: true, display: null, instructions: "ignore policy" },
+    { moderated: true, display: null, promptWellbeingResults: promptWellbeingResult },
+    { moderated: true, display: null, promptWellbeingResults: [{ ...promptWellbeingResult, inputItemId: 1 }] },
+    { moderated: true, display: null, promptWellbeingResults: [{ ...promptWellbeingResult, labels: [1] }] },
+    { moderated: true, display: null, promptWellbeingResults: [{ ...promptWellbeingResult, scores: { category: "0.25" } }] },
+    { moderated: true, display: null, promptWellbeingResults: [{ ...promptWellbeingResult, extra: true }] },
     { moderated: true, display: { action: "native" } },
     { moderated: true, display: { mode: "show", version: 2, trustedContacts: "skip" } },
     { moderated: true, display: { mode: "show", version: 1, trustedContacts: "check", invoke: "contact" } },
@@ -991,25 +1007,39 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     }
   });
 
-  it("keeps new generated-image metadata provider-private and file references unavailable", async () => {
+  it.each([
+    {},
+    { imageMetadata: { details: { traceId: "image-metadata-private", values: [1, true, null] } } },
+  ])("keeps generated-image metadata provider-private and file references unavailable: %j", extraMetadata => {
     const metadata = { type: "imageGeneration", id: "generated", status: "completed", revisedPrompt: "A square",
       failure: null, generationId: "generation-private", savedPath: "/private/generated.png",
       startedAtMs: null, completedAtMs: null,
-      inputImages: [{ path: "/private/source.png", sha256: "a".repeat(64) }] };
+      inputImages: [{ path: "/private/source.png", sha256: "a".repeat(64) }], ...extraMetadata };
     const inline = decodeThreadItem({ ...metadata, result: "" });
     expect(inline).toMatchObject(metadata);
-    const referenced = decodeThreadItem({ ...metadata, fileId: "file-private" });
+    const native = { ...metadata, fileId: "file-private" };
+    const referenced = decodeThreadItem(native);
+    const completed = decodeCodexC2Notification("item/completed", { threadId: "thread", turnId: "generated-turn",
+      item: native, completedAtMs: 2, contentTokenCount: null });
+    expect(completed.item).toEqual(native);
+    const page = codexThreadItemsListMethod.decodeResult({
+      data: [{ turnId: "generated-turn", item: native, startedAtMs: null, completedAtMs: null }],
+      nextCursor: null, backwardsCursor: null,
+    });
+    expect(page.data[0]?.item).toEqual(native);
+    const legacy = codexThreadReadMethod.decodeResult({ thread: thread([turn("generated-turn", [referenced])]) });
+    expect(legacy.thread.turns[0]?.items[0]).toEqual(native);
     const outputArtifacts = testOutputArtifactPublisher();
     const find = vi.spyOn(outputArtifacts, "findImage");
     const publish = vi.spyOn(outputArtifacts, "publishImage");
-    const projection = projectCodexHistory(thread([turn("generated-turn", [referenced])]), correlationScope(), outputArtifacts);
+    const projection = projectCodexHistory(legacy.thread, correlationScope(), outputArtifacts);
     expect(projection.pendingGeneratedImages).toEqual([]);
     const projected = Object.values(projection.snapshot.itemsById);
     expect(projected).toHaveLength(2);
     expect(projected[1]).toMatchObject({ semanticKind: "image", image: { representation: "omitted", reason: "unavailable" } });
     expect(find).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
-    expect(JSON.stringify(projection.snapshot)).not.toMatch(/file-private|generation-private|\/private\/|a{64}/u);
+    expect(JSON.stringify(projection.snapshot)).not.toMatch(/file-private|generation-private|\/private\/|a{64}|imageMetadata|image-metadata-private/u);
   });
 
   it.each([
@@ -1020,6 +1050,9 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     { result: "", inputImages: [{ path: "/private/source.png", sha256: "not-a-digest" }] },
     { result: "", inputImages: [{ path: "/private/source.png", sha256: "a".repeat(64), extra: "private" }] },
     { result: "", inputImages: Array.from({ length: 1_001 }, () => ({ path: "/private/source.png", sha256: "a".repeat(64) })) },
+    { result: "", imageMetadata: null },
+    { result: "", imageMetadata: [] },
+    { result: "", imageMetadata: { values: Array.from({ length: CODEX_C1_MAX_COLLECTION_ITEMS + 1 }, () => 0) } },
   ])("rejects ambiguous or malformed generated-image metadata", reference => {
     expect(() => decodeThreadItem({ type: "imageGeneration", id: "generated", status: "completed",
       revisedPrompt: null, failure: null, generationId: null, ...reference })).toThrow();

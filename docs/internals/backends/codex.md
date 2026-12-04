@@ -122,6 +122,14 @@ scope as bounded provider-private data. MCP tool items and standard form and
 URL elicitations keep their existing normalized projection and authority.
 Additional executor selection stays outside the Codex capability contract.
 
+The shared live and history item refinement also validates two optional Codex
+0.174.0 fields. Assistant moderation may include nullable `promptWellbeingResults`
+with input item IDs, labels, and numeric scores. Generated images may include an
+`imageMetadata` JSON object. These values stay provider-private and use the
+existing item bounds. The generated structural profile remains 0.172.0.
+[Moderation metadata](https://github.com/openai/codex/pull/63886) ·
+[Generated-image metadata](https://github.com/openai/codex/pull/62871)
+
 The runtime minimum and tested-through release are 0.172.0. The single generated
 profile replaces the older tree. Provider-specific `model/list.modelProvider`
 selection is required because earlier executables can ignore that selector and

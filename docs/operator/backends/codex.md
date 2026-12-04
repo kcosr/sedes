@@ -148,6 +148,10 @@ human command approval and additional native executor environments remain
 unsupported. Inline generated PNG images remain available; file-backed generated
 images remain unavailable without native byte-retrieval authority.
 
+Sedes accepts Codex 0.174.0 prompt wellbeing results and generated-image metadata
+in live and saved transcripts. Both fields stay private to the backend. The
+tested-through release is 0.172.0.
+
 Codex 0.169.0 removed `auto_review.extra_policy` and
 `auto_review.experimental_policy_template`. Sedes launches owned app-servers and
 managed TUI commands with `--strict-config`, so retaining either key prevents
