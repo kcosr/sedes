@@ -502,9 +502,10 @@ export class NativeVoiceStore {
   setVoiceEnabled(enabled: boolean): Promise<void> {
     return this.update(current => {
       if ((current.settings.audioMode !== "off") === enabled) return null;
-      if (enabled && !canEnableVoice(current.settings, current.speech.credentialConfigured))
+      const audioMode = enabled ? lastEnabledVoiceMode() : "off";
+      if (enabled && audioMode !== "realtime" && !canEnableVoice(current.settings, current.speech.credentialConfigured))
         throw new Error("Set up speech in Voice settings.");
-      return { audioMode: enabled ? lastEnabledVoiceMode() : "off" };
+      return { audioMode };
     });
   }
   async setEarlyReplyPlayback(earlyReplyPlayback: NativeVoiceState["speech"]["earlyReplyPlayback"]): Promise<void> {
@@ -530,7 +531,22 @@ export class NativeVoiceStore {
   }
   /** Queues one ended turn's reply with current Auto-listen applying afterward; native rejects when voice is not ready, the text is empty, or the queue is full. */
   speakReply(reply: NativeReplySpeech): Promise<void> {
-    return this.run(() => this.plugin.speakReply({ ...this.commandContext(), ...reply }));
+    return this.run(() => {
+      if (this.#state.native?.settings.audioMode === "realtime") throw new Error("Select Input or Speak to play a reply.");
+      return this.plugin.speakReply({ ...this.commandContext(), ...reply });
+    });
+  }
+  /** End can interrupt an action in progress. Native validates the connection and call identity. */
+  endRealtimeCall(context: Parameters<NativeVoicePlugin["endRealtimeCall"]>[0]): Promise<void> {
+    return this.#interrupt(JSON.stringify(["endRealtimeCall", context.expectedConnectionGeneration, context.expectedRealtimeGeneration]),
+      () => this.plugin.endRealtimeCall(context));
+  }
+  /** Mute can interrupt other actions for the current connection and call. */
+  setRealtimeMuted(context: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<void> {
+    const action = () => this.plugin.setRealtimeMuted(context);
+    return context.muted
+      ? this.#interrupt(JSON.stringify(["setRealtimeMuted", context.expectedConnectionGeneration, context.expectedRealtimeGeneration]), action)
+      : this.run(action);
   }
   /** Cancel may stop capture while a durable Keep listening write is pending. Native fences both commands by identity. */
   stopInteraction(context: NativeVoiceInteractionCommandContext): Promise<void> {
@@ -541,10 +557,12 @@ export class NativeVoiceStore {
     return this.#stop("stopPlayback", context);
   }
   #stop(command: "stopCurrentInteraction" | "stopPlayback", context: NativeVoiceInteractionCommandContext): Promise<void> {
-    const key = JSON.stringify([command, context.expectedConnectionGeneration, context.interactionId]);
+    return this.#interrupt(JSON.stringify([command, context.expectedConnectionGeneration, context.interactionId]), () => this.plugin[command](context));
+  }
+  #interrupt(key: string, action: () => Promise<NativeVoiceState>): Promise<void> {
     const pending = this.#stopping.get(key);
     if (pending) return pending;
-    const stopping = this.#perform(() => this.plugin[command](context), true)
+    const stopping = this.#perform(action, true)
       .finally(() => { if (this.#stopping.get(key) === stopping) this.#stopping.delete(key); });
     this.#stopping.set(key, stopping);
     return stopping;

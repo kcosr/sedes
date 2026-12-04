@@ -1,11 +1,18 @@
 import type Database from "better-sqlite3";
-import type { ApplicationPreferences } from "../../../shared/protocol/application-preferences.js";
+import {
+  realtimeInactivityMinutes,
+  type ApplicationPreferences,
+  type RealtimeDelegationSpeech,
+  type UpdateApplicationPreferencesRequest,
+} from "../../../shared/protocol/application-preferences.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 
 type PreferenceRow = {
   readonly showOpenAIComposerSkills: 0 | 1;
   readonly autoRetryModelFailures: 0 | 1;
+  readonly realtimeDelegationSpeech: RealtimeDelegationSpeech;
+  readonly realtimeInactivityMinutes: number;
   readonly revision: number;
 };
 
@@ -13,6 +20,8 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
   Object.freeze({
     showOpenAIComposerSkills: false,
     autoRetryModelFailures: true,
+    realtimeDelegationSpeech: "latest_utterance",
+    realtimeInactivityMinutes: realtimeInactivityMinutes.default,
     revision: 0,
   });
 
@@ -26,6 +35,8 @@ export class PrincipalApplicationPreferenceRepository {
           SELECT
             show_openai_composer_skills AS showOpenAIComposerSkills,
             auto_retry_model_failures AS autoRetryModelFailures,
+            realtime_delegation_speech AS realtimeDelegationSpeech,
+            realtime_inactivity_minutes AS realtimeInactivityMinutes,
             revision
           FROM principal_application_preferences
           WHERE tenant_id = ? AND owner_principal_id = ?
@@ -36,6 +47,8 @@ export class PrincipalApplicationPreferenceRepository {
       ? {
           showOpenAIComposerSkills: row.showOpenAIComposerSkills === 1,
           autoRetryModelFailures: row.autoRetryModelFailures === 1,
+          realtimeDelegationSpeech: row.realtimeDelegationSpeech,
+          realtimeInactivityMinutes: row.realtimeInactivityMinutes,
           revision: row.revision,
         }
       : DEFAULT_APPLICATION_PREFERENCES;
@@ -43,10 +56,7 @@ export class PrincipalApplicationPreferenceRepository {
 
   update(
     scope: RequestScope,
-    input: {
-      readonly showOpenAIComposerSkills: boolean;
-      readonly autoRetryModelFailures: boolean;
-      readonly expectedRevision: number;
+    input: UpdateApplicationPreferencesRequest & {
       readonly now: number;
     },
   ): ApplicationPreferences {
@@ -65,10 +75,11 @@ export class PrincipalApplicationPreferenceRepository {
               `
                 INSERT INTO principal_application_preferences(
                   tenant_id, owner_principal_id,
-                  show_openai_composer_skills, auto_retry_model_failures, revision,
+                  show_openai_composer_skills, auto_retry_model_failures,
+                  realtime_delegation_speech, realtime_inactivity_minutes, revision,
                   created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -76,6 +87,8 @@ export class PrincipalApplicationPreferenceRepository {
               scope.principalId,
               input.showOpenAIComposerSkills ? 1 : 0,
               input.autoRetryModelFailures ? 1 : 0,
+              input.realtimeDelegationSpeech,
+              input.realtimeInactivityMinutes,
               input.now,
               input.now,
             );
@@ -97,6 +110,8 @@ export class PrincipalApplicationPreferenceRepository {
               UPDATE principal_application_preferences
               SET show_openai_composer_skills = ?,
                   auto_retry_model_failures = ?,
+                  realtime_delegation_speech = ?,
+                  realtime_inactivity_minutes = ?,
                   revision = revision + 1,
                   updated_at = max(updated_at, ?)
               WHERE tenant_id = ? AND owner_principal_id = ?
@@ -106,6 +121,8 @@ export class PrincipalApplicationPreferenceRepository {
           .run(
             input.showOpenAIComposerSkills ? 1 : 0,
             input.autoRetryModelFailures ? 1 : 0,
+            input.realtimeDelegationSpeech,
+            input.realtimeInactivityMinutes,
             input.now,
             scope.tenantId,
             scope.principalId,

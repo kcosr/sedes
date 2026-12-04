@@ -1,11 +1,13 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
+import { realtimeInactivityMinutes, type RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
+import { useAccountPreferences, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { Button } from "../components/ui/button.js";
 import { Callout } from "../components/ui/callout.js";
 import { useFieldControl } from "../components/ui/control.js";
@@ -22,9 +24,10 @@ import { inputPreference, selectedInputDevice } from "./native-voice-input.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
 import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
-import { canEnableVoice, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
+import { canEnableVoice, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
+import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
 
 const earlyReplyOptions = [
   ["off", "Off", "Wait for the progress update or turn to finish."],
@@ -42,7 +45,7 @@ const toggles = [
   ["recognizeStopCommand", "Recognize stop command", "Say “stop” or “stop listening” to cancel."],
   ["announceRecordingThread", "Announce recording thread", "Read the destination before a new headset or notification recording. Skip in-app starts, playback interruptions to reply, and automatic follow-up recording."],
   ["recognitionCues", "Recognition cues", "Play tones for recording and recognition results."],
-  ["headsetControls", "Headset controls", "Use headset buttons to record, skip speech, or stop recording."],
+  ["headsetControls", "Headset controls", "Use headset buttons to control recording and speech or end an active Realtime call."],
 ] as const;
 const numbers = [
   ["speechTextLimit", "Speech chunk limit", 2, 4096, "Characters per request; longer speech is split into chunks."],
@@ -55,7 +58,11 @@ const numbers = [
   ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and responses."],
 ] as const;
 
-export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVoiceStore; applicationStore: ApplicationClientStore }): React.JSX.Element {
+export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
+  store: NativeVoiceStore;
+  applicationStore: ApplicationClientStore;
+  applicationPreferences?: ApplicationPreferenceControls;
+}): React.JSX.Element {
   const desktop = isElectronClient();
   const state = useVoiceState(store);
   const application = useApplicationStore(applicationStore);
@@ -87,6 +94,7 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
     return () => { disposed = true; document.removeEventListener("visibilitychange", foreground); void handle?.remove(); };
   }, [store]);
   const native = state.native;
+  const realtime = useRealtimeVoiceView(native, threads);
   const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
   if (!native || !native.identity) return <SettingsPage title="Voice" headingRef={heading}>
     {!native && state.loading ? <p role="status">Connecting voice to this server…</p> : <>
@@ -96,9 +104,10 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
     {resetOverrides}
   </SettingsPage>;
   const settings = native.settings;
+  const androidRealtime = realtime !== null && isAndroidClient();
   const recordingWork = (native.active?.recording != null && ["arming", "listening", "recognizing"].includes(native.phase)) ||
-    native.recordingRecovery?.stage === "recognizing";
-  const blocked = settings.audioMode === "off" && !canEnableVoice(settings, native.speech.credentialConfigured);
+    native.recordingRecovery?.stage === "recognizing" || native.realtime.phase !== "idle";
+  const speechBlocked = !isSpeechMode(settings.audioMode) && !canEnableVoice(settings, native.speech.credentialConfigured);
   const setupHelp = !settings.speechEndpoint ? "Add a speech endpoint below." : !native.speech.credentialConfigured ? "Add a speech credential below." : "Choose speech models and a voice below.";
   const update = (patch: Partial<NativeVoiceSettings>) => { void store.update(patch).catch(() => undefined); };
   const errors = recentVoiceErrors(state);
@@ -106,17 +115,24 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
   const selectedDevice = selectedInputDevice(settings.inputDevice, devices);
   const voiceThreadLabel = settings.voiceThreadTitle ?? (settings.voiceThreadId
     ? threads.find(thread => thread.id === settings.voiceThreadId)?.title.text.trim() || "Untitled thread" : "Choose thread");
+  const defaultThreadHelp = realtime ? "New Realtime calls use this thread."
+    : "Shared with General settings and quick navigation. Used when pinned or when no thread is visible.";
+  const defaultThreadField = <SettingsField label="Default thread" description={defaultThreadHelp}>
+    <div className="flex flex-wrap gap-2"><VoiceThreadButton disabled={state.pending} onClick={() => setPicker(true)}>{voiceThreadLabel}</VoiceThreadButton>
+      {settings.voiceThreadId ? <Button variant="ghost" disabled={state.pending} onClick={() => update({ voiceThreadId: null, voiceThreadTitle: null })}>Clear</Button> : null}</div>
+  </SettingsField>;
   return <SettingsPage title="Voice" headingRef={heading} description="Playback defaults are saved on this device. Thread playback overrides are shared across your devices.">
     {errors.length ? <Callout tone="danger" role="alert" action={<Button variant="outline" size="sm" onClick={() => store.dismissErrors()}>Clear errors</Button>}>
       {errors.length === 1 ? errors[0] : <ul className="grid gap-1">{errors.map(error => <li key={error}>{error}</li>)}</ul>}
     </Callout> : null}
     <SettingsSection title="Voice session" card>
-      <SettingsField label="Audio mode" description={blocked ? setupHelp : "Input keeps automatic speech silent; Speak reads selected notifications aloud. Both can auto-listen."}>
+      <SettingsField label="Audio mode" description={realtime ? realtime.canStart ? "Use the microphone in the Voice bar to start." : undefined : speechBlocked ? setupHelp
+        : "Input keeps automatic speech silent. Speak reads selected notifications aloud. Both can auto-listen."}>
         <NativeSelect value={settings.audioMode} disabled={state.pending} onChange={event => {
           const audioMode = event.target.value as NativeVoiceSettings["audioMode"];
-          if (audioMode === "off" || !blocked) update({ audioMode });
+          if (!isSpeechMode(audioMode) || !speechBlocked) update({ audioMode });
         }}>
-          <option value="off">Off</option><option value="input" disabled={blocked}>Input</option><option value="speak" disabled={blocked}>Speak</option>
+          <option value="off">Off</option><option value="input" disabled={speechBlocked}>Input</option><option value="speak" disabled={speechBlocked}>Speak</option><option value="realtime">Realtime</option>
         </NativeSelect>
       </SettingsField>
       {settings.audioMode === "speak" ? <>
@@ -124,7 +140,10 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
           onCheckedChange={announceEvents => update({ announceEvents })} />
         <VoiceSpeechContent value={settings.readAloud} pending={state.pending} onChange={readAloud => update({ readAloud })} />
       </> : null}
-      {resetOverrides}
+      {realtime ? <>
+        {defaultThreadField}
+        {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
+      </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
         description="Start reading while the agent writes. This applies to final answers and enabled progress updates that the agent identifies early.">
         <Select value={native.speech.earlyReplyPlayback} disabled={state.pending}
@@ -140,8 +159,9 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
       </SettingsField> : null}
       <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
         checked={showBarWhenOff} onCheckedChange={setShowBarWhenOff} />
-      {settings.audioMode !== "off" && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
-      <p role="status">{native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>
+      {isSpeechMode(settings.audioMode) && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
+      <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.threadTitle ? ` · ${realtime.threadTitle}` : ""}</>
+        : native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>
       {native.readiness === "storageUnavailable" ? <Button aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}>Retry voice connection</Button>
         : !native.clientConnectionToken && <Button disabled={state.pending} onClick={() => { void store.reconnect().catch(() => undefined); }}>Retry client connection</Button>}
     </SettingsSection>
@@ -155,18 +175,17 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
         onCheckedChange={cleanSpeechText => update({ cleanSpeechText })} />
     </SettingsSection>
     <SettingsSection title="Targets and behavior" card>
-      <SettingsField label="Default thread" description="Shared with General settings and quick navigation. Used when pinned or when no thread is visible.">
-        <div className="flex flex-wrap gap-2"><VoiceThreadButton disabled={state.pending} onClick={() => setPicker(true)}>{voiceThreadLabel}</VoiceThreadButton>
-          {settings.voiceThreadId ? <Button variant="ghost" disabled={state.pending} onClick={() => update({ voiceThreadId: null, voiceThreadTitle: null })}>Clear</Button> : null}</div>
-      </SettingsField>
+      {!realtime ? defaultThreadField : null}
       {toggles.filter(([key]) => !desktop || (key !== "headsetControls" && key !== "announceRecordingThread")).map(([key, label, description]) => <SwitchField key={key} label={label}
-        description={key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread." : description}
+        description={key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread."
+          : key === "recognitionCues" && !desktop ? "Play tones for recording, recognition results, and Realtime calls." : description}
         checked={settings[key]} disabled={state.pending}
         onCheckedChange={value => update({ [key]: value })} />)}
     </SettingsSection>
     <SettingsSection title="Audio and timing" card>
-      <SettingsField label="Microphone input" description={settings.inputDevice && !selectedDevice
-        ? "Recording requires this microphone. Reconnect it or choose another input."
+      <SettingsField label={androidRealtime ? "Dictation microphone" : "Microphone input"} description={androidRealtime
+        ? "Realtime calls use Android’s communication audio route."
+        : settings.inputDevice && !selectedDevice ? "Recording requires this microphone. Reconnect it or choose another input."
         : desktop ? "Uses the selected microphone while it is available."
         : "Remembers this microphone when it reconnects. Indistinguishable inputs cannot be selected individually."}>
         <NativeSelect value={settings.inputDevice ? selectedDevice?.id ?? "unavailable" : ""} disabled={state.pending || recordingWork} onChange={event => {
@@ -186,7 +205,8 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
         : "Maximum time after Keep listening is first enabled. Pauses and toggling it do not restart this limit."}
         value={String(settings.longDictationTimeoutMs / 60_000)} min={1} max={1440} disabled={state.pending || recordingWork}
         onSave={value => store.update({ longDictationTimeoutMs: Number(value) * 60_000 })} />
-      {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label} description={description} value={String(settings[key])} min={min} max={max}
+      {numbers.filter(([key]) => !desktop || key !== "startupPreRollMs").map(([key, label, min, max, description]) => <VoiceTextSetting key={key} label={label}
+        description={key === "cueGain" && !desktop ? "Volume of recognition and Realtime call cues." : description} value={String(settings[key])} min={min} max={max}
         disabled={state.pending || (recordingWork && key.startsWith("recognition"))} onSave={value => store.update({ [key]: Number(value) })} />)}
     </SettingsSection>
     {!desktop && native.recovery.length ? <SettingsSection title="Pending input recovery" card>
@@ -201,25 +221,50 @@ export function VoiceSettingsPage({ store, applicationStore }: { store: NativeVo
         </div>
         <div className="flex shrink-0 gap-2">
           <Button variant="outline" disabled={state.pending} onClick={() => { void store.run(() => store.plugin.discardInput({ ...store.commandContext(), mutationId: input.mutationId })).catch(() => undefined); }}>Discard</Button>
-          <Button disabled={state.pending} onClick={() => { void store.run(() => store.plugin.resumeInput({ ...store.commandContext(), mutationId: input.mutationId })).catch(() => undefined); }}>Resume input</Button>
+          <Button disabled={state.pending || Boolean(realtime)} onClick={() => { void store.run(() => store.plugin.resumeInput({ ...store.commandContext(), mutationId: input.mutationId })).catch(() => undefined); }}>Resume input</Button>
         </div>
       </div>)}
     </SettingsSection> : null}
     {native.queue.droppedCount ? <Callout>{native.queue.droppedCount} automatic voice items were dropped because the queue was full or the item became ineligible.</Callout> : null}
     <ThreadPicker threads={threads} open={picker} onOpenChange={setPicker} title="Default thread"
-      description="Shared with General settings and quick navigation. Used when pinned or when no thread is visible."
+      description={defaultThreadHelp}
       selectedThreadId={settings.voiceThreadId} pinned={{ threadId: settings.voiceThreadId, label: "Current default thread" }} onSelect={thread => update({ voiceThreadId: thread.id, voiceThreadTitle: nativeThreadTitle(thread.title.text) })} />
   </SettingsPage>;
 }
 
+function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
+  const account = useAccountPreferences(controls);
+  return <>
+    <SettingsField label="Speech sent to thread" description="Applies to new calls on all your devices connected to this server.">
+      <NativeSelect className="max-[359px]:[&_select]:text-sm"
+        value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => void account.update({ realtimeDelegationSpeech: event.currentTarget.value as RealtimeDelegationSpeech })}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <option value="latest_utterance">Latest utterance</option>
+        <option value="all_since_last_delegation">All speech since last delegation</option>
+      </NativeSelect>
+    </SettingsField>
+    <VoiceTextSetting label="Disconnect after inactivity (minutes)"
+      description="Time without new transcription from you or GPT-Live. Applies to new calls on this server."
+      value={account.preferences ? String(account.preferences.realtimeInactivityMinutes) : ""}
+      disabled={!account.preferences || account.saving} min={realtimeInactivityMinutes.minimum} max={realtimeInactivityMinutes.maximum}
+      onSave={value => account.update({ realtimeInactivityMinutes: Number(value) })} />
+    {account.error ? <Callout tone="danger" role="alert"
+      action={<Button variant="outline" size="sm" onClick={() => void account.load()}>Retry</Button>}>
+      {account.error}
+    </Callout> : null}
+  </>;
+}
+
 function SpeechProviderSettings({ store, native, pending, recordingWork }: { store: NativeVoiceStore; native: NativeVoiceState; pending: boolean; recordingWork: boolean }) {
   const settings = native.settings, speech = native.speech, catalog = speech.catalog;
+  const realtime = settings.audioMode === "realtime";
   useEffect(() => {
-    if (settings.speechEndpoint && speech.credentialConfigured) {
+    if (!realtime && settings.speechEndpoint && speech.credentialConfigured) {
       // Native checks freshness and publishes the result later; catalog updates must not restart this check.
       void store.checkSpeechCatalog().catch(() => undefined);
     }
-  }, [store, native.connectionGeneration, settings.speechProvider, settings.speechEndpoint, speech.credentialConfigured]);
+  }, [store, native.connectionGeneration, realtime, settings.speechProvider, settings.speechEndpoint, speech.credentialConfigured]);
   const update = (patch: Partial<NativeVoiceSettings>) => store.update(patch);
   const speed = catalog?.speed;
   const android = isAndroidClient();

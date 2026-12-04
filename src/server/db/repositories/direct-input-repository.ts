@@ -21,7 +21,15 @@ export type DirectInputRecord = {
   readonly createdAt: number;
 };
 
-function fingerprint(threadId: string, request: DirectInputRequest): string {
+/** Server-only delivery policy. It is never accepted at the direct-input route. */
+export type ImmediateDirectInputRequest = Omit<DirectInputRequest, "runningPolicy" | "pageResponse"> & {
+  readonly runningPolicy: { readonly mode: "immediate" };
+  readonly pageResponse?: never;
+};
+
+type DirectInputIdentity = DirectInputRequest | ImmediateDirectInputRequest;
+
+function fingerprint(threadId: string, request: DirectInputIdentity): string {
   return createHash("sha256").update(JSON.stringify([
     threadId,
     request.text,
@@ -61,7 +69,7 @@ export class DirectInputRepository {
     `).get(scope.tenantId, scope.principalId, mutationId) as DirectInputRecord | undefined;
   }
 
-  replay(scope: RequestScope, threadId: string, request: DirectInputRequest): DirectInputRecord | undefined {
+  replay(scope: RequestScope, threadId: string, request: DirectInputIdentity): DirectInputRecord | undefined {
     const record = this.find(scope, request.mutationId);
     if (record && record.requestFingerprint !== fingerprint(threadId, request)) {
       throw new DomainError("conflict", "The input mutation ID was reused with different input.");
@@ -70,7 +78,7 @@ export class DirectInputRepository {
   }
 
   /** Call inside the same transaction that prepares first send or inserts the queue row. */
-  record(scope: RequestScope, threadId: string, request: DirectInputRequest, input: {
+  record(scope: RequestScope, threadId: string, request: DirectInputIdentity, input: {
     readonly admittedMode: DirectInputRecord["admittedMode"];
     readonly queuedInputId?: string;
     readonly creationAttemptId?: string;

@@ -24,7 +24,7 @@ even when an install with ignored scripts leaves them present in the tree.
 This file is generated. Run `npm run generate:third-party-notices` to refresh it
 and `npm run check:third-party-notices` to verify that it is current.
 
-Packages listed: 618.
+Packages listed: 619.
 
 ## Packages
 
@@ -4096,6 +4096,13 @@ Packages listed: 618.
 - URL: https://github.com/dcastil/tailwind-merge
 - Shipped by: sedes
 - License text (`LICENSE.md`): [b25c1d68b353](#license-text-b25c1d68b353)
+
+### tiktoken 1.0.22
+
+- License: MIT
+- URL: https://github.com/dqbd/tiktoken
+- Shipped by: sedes, @sedes/server-runtime
+- License text: license text not included in package; see repository
 
 ### tinyexec 1.2.4
 

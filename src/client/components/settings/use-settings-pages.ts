@@ -9,7 +9,7 @@ import type { ServerSettingsControls } from "../ServerSettingsForm.js";
 import type { HostPairingControls } from "../execution-settings/useHostPairings.js";
 import type { ConfigurationControls } from "../execution-settings/useConfiguration.js";
 import type { ToolClientSettingsControls } from "../tool-clients/ToolClientsSettingsPage.js";
-import type { ApplicationPreferenceControls } from "./pages/GeneralSettingsPage.js";
+import type { ApplicationPreferenceControls } from "./use-account-preferences.js";
 import { availableSettingsPages, type SettingsPageEntry } from "./settings-pages.js";
 
 /** The controls a client holds; each page needs some of them. */

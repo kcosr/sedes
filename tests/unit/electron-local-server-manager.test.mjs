@@ -229,6 +229,7 @@ describe("Electron managed local server", () => {
           SEDES_DEBUG_DELIVERY: "1",
           SEDES_TRUSTED_LAN_HOST: "192.168.1.2",
           SEDES_ELECTRON_LOCAL_WORKSPACE_ROOTS: "/operator/workspace",
+          SEDES_OPENAI_LIVE_API_KEY_FILE: "/operator/openai-live.key",
           ALLOWED_TAILSCALE_HOSTS: "unexpected.invalid",
           WORKSPACE_ROOTS: "/unexpected/workspace",
         },
@@ -247,6 +248,7 @@ describe("Electron managed local server", () => {
       SEDES_BIND_HOST: "127.0.0.1",
       SEDES_CONFIG_FILE: "/private/config/server.json",
       SEDES_MANAGED_PARENT_PROTOCOL: "electron-local-v1",
+      SEDES_OPENAI_LIVE_API_KEY_FILE: "/operator/openai-live.key",
     });
   });
 

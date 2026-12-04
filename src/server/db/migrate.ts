@@ -1,3 +1,6 @@
+import { realtimeInactivityMinutesMigration } from "./migrations/191-realtime-inactivity-minutes.js";
+import { realtimeDelegationSpeechMigration } from "./migrations/190-realtime-delegation-speech.js";
+import { immediateSubmitOnlyMigration } from "./migrations/189-immediate-submit-only.js";
 import { notificationRecipientClaimMigration } from "./migrations/188-notification-recipient-claim.js";
 import { threadReplyViewPreferenceMigration } from "./migrations/187-thread-reply-view-preference.js";
 import { threadRenameFingerprintMigration } from "./migrations/186-thread-rename-fingerprint.js";
@@ -390,6 +393,9 @@ export const backendNormalizedMigrations = [
   threadRenameFingerprintMigration,
   threadReplyViewPreferenceMigration,
   notificationRecipientClaimMigration,
+  immediateSubmitOnlyMigration,
+  realtimeDelegationSpeechMigration,
+  realtimeInactivityMinutesMigration,
 ] as const;
 
 export type DatabaseMigration = {

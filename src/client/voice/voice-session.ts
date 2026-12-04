@@ -17,23 +17,30 @@ export function rememberEnabledVoiceMode(mode: EnabledVoiceMode): void {
 
 export function lastEnabledVoiceMode(): EnabledVoiceMode {
   if (unsavedMode) return unsavedMode;
-  try { if (localStorage.getItem(lastModeKey) === "input") return "input"; } catch { /* Storage is optional. */ }
+  try {
+    const saved = localStorage.getItem(lastModeKey);
+    if (saved === "input" || saved === "realtime") return saved;
+  } catch { /* Storage is optional. */ }
   return "speak";
 }
 
-/** A complete speech destination and native credential are required before enabling. */
+export function isSpeechMode(mode: NativeVoiceSettings["audioMode"]): boolean {
+  return mode === "input" || mode === "speak";
+}
+
+/** A complete speech destination and native credential are required for Input and Speak. */
 export function canEnableVoice(settings: NativeVoiceSettings, credentialConfigured: boolean): boolean {
   return credentialConfigured && settings.speechEndpoint !== "" && settings.sttModel !== "" && settings.ttsModel !== "" && settings.ttsVoice !== "";
 }
 /** The playback preference follows the device, but its default thread belongs to the connected account. */
 export function voiceThreadFilterWarning(settings: NativeVoiceSettings): string | null {
-  return settings.audioMode !== "off" && settings.onlyVoiceThread && settings.voiceThreadId === null
+  return isSpeechMode(settings.audioMode) && settings.onlyVoiceThread && settings.voiceThreadId === null
     ? "Automatic playback and listening are paused. Choose a default thread in General or Voice settings for this connection or turn off Only play from default thread."
     : null;
 }
 /** Voice is on without a session: rewrite the refreshed native mode, never the rendered one, and skip the write once nothing needs resuming. */
 export function resumeVoice(store: NativeVoiceStore): Promise<void> {
-  return store.update(current => current.settings.audioMode !== "off" && current.actions.canResume ? { audioMode: current.settings.audioMode } : null);
+  return store.update(current => isSpeechMode(current.settings.audioMode) && current.actions.canResume ? { audioMode: current.settings.audioMode } : null);
 }
 /** What a native voice readiness state asks of the user. */
 export function voiceReadiness(readiness: string): string {

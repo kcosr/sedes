@@ -152,7 +152,7 @@ export function SettingsView({
           ) : page === "notifications" && notifications ? (
             <NotificationSettingsPage store={notifications} applicationStore={applicationStore} />
           ) : page === "voice" && voice && applicationStore ? (
-            <VoiceSettingsPage store={voice} applicationStore={applicationStore} />
+            <VoiceSettingsPage store={voice} applicationStore={applicationStore} applicationPreferences={applicationPreferences} />
           ) : page === "mobile" ? (
             <MobileSettingsPage />
           ) : page === "terminal" ? (

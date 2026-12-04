@@ -1054,6 +1054,8 @@ describe("backend-normalized application adapters", () => {
           input_origin_json: question_response_origin_json,
           // Only new composer captures have a trusted ordered reference body.
           has_thread_reference_body: 0,
+          // Existing inputs keep their regular queue and retry policy.
+          immediate_submit_only: 0,
         };
       });
       const beforeCompletion = current.database.prepare("SELECT * FROM submission_completion_observations").all();

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, settingsPath, threadPath } from "../app/router.js";
 import { NativeVoiceStore } from "./NativeVoiceStore.js";
@@ -13,10 +14,10 @@ import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
 const speechEndpoint = "https://voice.test/v1";
 const configuredSpeech: NativeVoiceState["speech"] = { ...voiceSnapshot().speech, credentialConfigured: true };
 const actions = voiceActions({ canStart: true });
-const thread = (id: string, title: string) => ({ id, title: { text: title }, available: true, inventoryState: "active" }) as unknown as NormalizedApplicationThreadSummary;
+const thread = (id: string, title: string) => normalizedApplicationThreadSummary({ id, title: { text: title } });
 const longTitle = "L".repeat(600);
-const threads = [thread("long", longTitle), thread("untitled", "  "), thread("standup", "Daily standup notes"),
-  { ...thread("archived", "Archived notes"), inventoryState: "archived" }, { ...thread("offline", "Offline review"), available: false }] as NormalizedApplicationThreadSummary[];
+const threads: NormalizedApplicationThreadSummary[] = [thread("long", longTitle), thread("untitled", "  "), thread("standup", "Daily standup notes"),
+  { ...thread("archived", "Archived notes"), inventoryState: "archived" }, { ...thread("offline", "Offline review"), available: false }];
 const ready = (settings: Parameters<typeof voiceSettings>[0] = {}) => voiceSnapshot({ phase: "idle", ready: true, readiness: "ready", actions,
   speech: configuredSpeech, settings: voiceSettings({ audioMode: "speak", speechProvider: "server", speechEndpoint, ...settings }) });
 /** Native as the sheet sees it: refreshes return the current state and writes apply their patch. */
@@ -125,7 +126,7 @@ describe("voice quick sheet", () => {
     await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Off" })).not.toHaveAttribute("aria-disabled"));
     fireEvent.click(within(sheet).getByRole("radio", { name: "Off" }));
     await waitFor(() => expect(within(sheet).getByRole("status")).toHaveTextContent("Voice off"));
-    expect(sheet).toHaveTextContent("Off pauses voice. Pick Input or Speak to resume.");
+    expect(sheet).toHaveTextContent("Off pauses voice. Choose an audio mode to use voice.");
     expect(patches(fake)).toEqual([{ audioMode: "input" }, { audioMode: "off" }]);
     store.dispose();
   });
@@ -148,7 +149,7 @@ describe("voice quick sheet", () => {
     const { fake, store, sheet } = await renderSheet(voiceSnapshot({ speech: configuredSpeech, settings: voiceSettings({ speechProvider: "server", speechEndpoint: "", sttModel: "", ttsModel: "", ttsVoice: "" }) }));
     expect(within(sheet).getByRole("radio", { name: "Input" })).toBeDisabled();
     expect(within(sheet).getByRole("radio", { name: "Speak" })).toBeDisabled();
-    expect(sheet).toHaveTextContent("Off pauses voice. Set up speech in All voice settings first.");
+    expect(sheet).toHaveTextContent("Off pauses voice. Set up speech in All voice settings to use Input or Speak.");
     fireEvent.click(within(sheet).getByRole("radio", { name: "Speak" }));
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     store.dispose();
@@ -159,6 +160,24 @@ describe("voice quick sheet", () => {
     expect(within(sheet).getByRole("radio", { name: "Speak" })).toBeDisabled();
     fireEvent.click(within(sheet).getByRole("radio", { name: "Speak" }));
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
+    store.dispose();
+  });
+  it("sets up Realtime without device speech and directs the user to the Voice bar", async () => {
+    const initial = voiceSnapshot({ settings: voiceSettings({ speechEndpoint: "" }), realtime: { availability: "available" } });
+    const { fake, store, sheet } = await renderSheet(initial);
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Realtime" }));
+    await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Realtime" })).toBeChecked());
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Choose a default thread to start a call.");
+    expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
+    const picker = await screen.findByRole("dialog", { name: "Default thread" });
+    fireEvent.click(within(picker).getByRole("button", { name: "Daily standup notes" }));
+    await waitFor(() => expect(within(sheet).getByRole("status")).toHaveTextContent("Ready · Realtime"));
+    expect(within(sheet).getByRole("button", { name: "Default thread" })).toHaveAccessibleDescription("Daily standup notes");
+    expect(sheet).toHaveTextContent("Close this sheet and use the microphone in the Voice bar to start.");
+    expect(within(sheet).queryByRole("button", { name: "Start Realtime" })).not.toBeInTheDocument();
+    expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
     store.dispose();
   });
   it("explains the missing default before and after enabling playback filtering", async () => {

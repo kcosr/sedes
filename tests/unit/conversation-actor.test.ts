@@ -1277,6 +1277,25 @@ describe("ConversationActorManager", () => {
     } finally { await manager.close(); vi.useRealTimers(); }
   });
 
+  it.each(["busy", "expired"] as const)("fences a %s immediate Submit before the native call", async failure => {
+    const { manager, handle, driver } = fixture();
+    const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
+    try {
+      const allow = vi.fn(() => true);
+      expect(acquired.actor.authoritativelySettled).toBe(true);
+      if (failure === "busy") handle.emit(0, { type: "run_state_changed", state: "running" }, 0);
+      else allow.mockReturnValueOnce(true).mockReturnValueOnce(false);
+      await expect(acquired.actor.submit({
+        applicationOperationId: "immediate-submit", mutationId: "immediate-submit", reconciliationToken: "immediate-submit",
+        source: { kind: "user" }, text: "Submit now", contextExcerpts: [], attachments: [], taskContexts: [],
+      }, allow)).rejects.toMatchObject({ category: "invalid_state", crossedSubmissionBoundary: false });
+      expect(handle.submit).not.toHaveBeenCalled();
+      if (failure === "busy") handle.emit(0, { type: "run_state_changed", state: "idle" }, 1);
+      await acquired.actor.captureSnapshotState();
+      expect(acquired.actor.authoritativelySettled).toBe(true);
+    } finally { acquired.release(); await manager.close(); }
+  });
+
   it("keeps idle-input conversations alive until authoritative background work clears", async () => {
     const { manager, handle, driver } = fixture();
     const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });

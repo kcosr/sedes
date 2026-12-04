@@ -18,6 +18,15 @@ import { registerClientSchema, clientPollRequestSchema } from "../shared/protoco
 import { attachmentContentDisposition, SEDES_DOWNLOAD_REVISION_HEADER } from "../shared/downloads.js";
 import { pageDownloadFileName } from "../shared/page-download.js";
 import type { ClientControlService } from "./domain/client-control-service.js";
+import type { RealtimeVoiceService } from "./domain/realtime-voice-service.js";
+import {
+  realtimeVoiceCallParametersSchema,
+  realtimeVoiceHeartbeatSchema,
+  realtimeVoiceHeartbeatResponseSchema,
+  realtimeVoiceStartRequestSchema,
+  realtimeVoiceStartResponseSchema,
+  realtimeVoiceStatusSchema,
+} from "../shared/protocol/realtime-voice.js";
 import { usageAnalyticsRequestSchema, usageFacetRequestSchema } from "../shared/protocol/usage-analytics.js";
 import { usageAvailabilityRequestSchema } from "../shared/protocol/usage-accounting.js";
 import type { UsageService } from "./usage/usage-service.js";
@@ -393,6 +402,7 @@ export interface NormalizedAppDependencies {
   readonly turnBookmarks: Pick<ConversationTurnBookmarkService, "list" | "set">;
   /** Production always supplies turn reply speech; isolated service fixtures may omit it. */
   readonly turnReplySpeech?: Pick<TurnReplySpeechService, "read">;
+  readonly realtimeVoice?: Pick<RealtimeVoiceService, "status" | "start" | "heartbeat" | "end">;
   readonly threadGroups: ThreadGroupService;
   readonly composerAttachments: ComposerAttachmentService;
   readonly outputArtifacts: OutputArtifactService;
@@ -860,6 +870,56 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
         clientIdentity(request)?.id, clientPollRequestSchema.parse(request.body), workspaceFileRequestSignal(request, response)));
     } finally { tracked?.release(); }
   }));
+  const realtimeClient = async (request: Request, response: Response) => {
+    response.setHeader("Cache-Control", "no-store");
+    const requestScope = await scope(request);
+    if (!dependencies.clientControls) throw new ApiError(503, "client_controls_unavailable", "Client registration is unavailable.");
+    let client: ReturnType<ClientControlService["authenticate"]>;
+    try {
+      client = dependencies.clientControls.authenticate(requestScope, request.get("X-Sedes-Client"), clientIdentity(request)?.id);
+    } catch (error) {
+      if (error instanceof DomainError && (error.code === "runtime_unavailable" || error.code === "conflict")) {
+        throw new ApiError(409, "client_registration_required", "Reconnect this device to use Realtime.", true);
+      }
+      throw error;
+    }
+    if (client.platform === "browser" || !client.capabilities.voice) {
+      throw new ApiError(403, "authentication_scope_denied", "Realtime is available on Android and Electron.");
+    }
+    return { requestScope, client };
+  };
+  const realtimeVoice = () => {
+    if (!dependencies.realtimeVoice) throw new ApiError(503, "runtime_unavailable", "Realtime is unavailable on this server.");
+    return dependencies.realtimeVoice;
+  };
+  routes.get("/api/realtime-voice/status", async (request, response) => {
+    const { requestScope, client } = await realtimeClient(request, response);
+    response.json(realtimeVoiceStatusSchema.parse(dependencies.realtimeVoice?.status(requestScope, client.clientId) ??
+      { available: false, call: null }));
+  });
+  routes.post("/api/realtime-voice/calls", async (request, response) => {
+    const { requestScope, client } = await realtimeClient(request, response);
+    const input = realtimeVoiceStartRequestSchema.parse(request.body);
+    const result = await realtimeVoice().start(
+      requestScope,
+      { ...input, clientId: client.clientId, deviceName: client.name },
+      workspaceFileRequestSignal(request, response),
+    );
+    response.json(realtimeVoiceStartResponseSchema.parse(result));
+  });
+  routes.post("/api/realtime-voice/calls/:callId/heartbeat", async (request, response) => {
+    const { requestScope, client } = await realtimeClient(request, response);
+    const { callId } = realtimeVoiceCallParametersSchema.parse(request.params);
+    const { mediaConnected } = realtimeVoiceHeartbeatSchema.parse(request.body);
+    response.json(realtimeVoiceHeartbeatResponseSchema.parse(realtimeVoice().heartbeat(requestScope, client.clientId, callId, mediaConnected)));
+  });
+  routes.post("/api/realtime-voice/calls/:callId/end", async (request, response) => {
+    const { requestScope, client } = await realtimeClient(request, response);
+    const { callId } = realtimeVoiceCallParametersSchema.parse(request.params);
+    z.strictObject({}).parse(request.body);
+    realtimeVoice().end(requestScope, client.clientId, callId);
+    response.status(204).end();
+  });
   const attachmentRouteParametersSchema = z.strictObject({
     threadId: z.uuid(),
     attachmentId: z.uuid(),

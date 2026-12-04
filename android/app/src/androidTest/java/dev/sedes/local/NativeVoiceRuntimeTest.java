@@ -5014,6 +5014,71 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void realtimeHeadsetEndRechecksTheCallAndSettingsOnTheOwnerThread() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            long connection = f.runtime.snapshot().getLong("connectionGeneration");
+            NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+            NativeVoiceSettings enabled = NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "realtime"));
+            f.onOwner(() -> {
+                f.store.removeEntry(f.binding, f.mutation);
+                set(f.runtime, "active", null);
+                set(f.runtime, "settings", enabled);
+                realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"), f.target, "Target", 0);
+                set(field(realtime, "session"), "standby", true);
+                f.invoke("publish", new Class<?>[0]);
+            });
+            long generation = f.runtime.snapshot().getJSONObject("realtime").getLong("generation");
+            String end = NativeVoiceRuntimeService.REALTIME_HEADSET_END;
+            f.runtime.realtimeNotificationAction(end, connection, generation);
+            f.flush();
+            assertEquals("connecting", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+            assertFalse(f.runtime.snapshot().getJSONObject("realtime").getBoolean("standby"));
+
+            f.onOwner(() -> {
+                // Set up an active coordinator without starting a real WebRTC peer.
+                Object call = field(realtime, "session");
+                set(call, "phase", "active");
+                set(call, "muted", true);
+                set(f.runtime, "settings", enabled.patch(enabled.revision, NativeVoiceJson.object("headsetControls", false)));
+                f.invoke("publish", new Class<?>[0]);
+                assertTrue(f.runtime.snapshot().getJSONObject("realtime").getBoolean("standby"));
+                // Feed the real owner-thread heartbeat handler with provider status changes.
+                long requestedAt = android.os.SystemClock.elapsedRealtime();
+                set(call, "leaseDeadline", requestedAt + 15000L);
+                Method heartbeat = NativeRealtimeVoice.class.getDeclaredMethod(
+                    "heartbeatResult", call.getClass(), long.class, boolean.class, int.class, JSONObject.class);
+                heartbeat.setAccessible(true);
+                for (boolean standby : new boolean[] { false, true }) {
+                    long revision = f.runtime.snapshot().getLong("stateRevision");
+                    heartbeat.invoke(realtime, call, requestedAt, true, 200,
+                        NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", standby));
+                    // The mock supplies heartbeats itself.
+                    f.owner.removeCallbacks((Runnable) field(call, "heartbeatTimer"));
+                    JSONObject snapshot = f.runtime.snapshot();
+                    assertTrue(snapshot.getLong("stateRevision") > revision);
+                    JSONObject state = snapshot.getJSONObject("realtime");
+                    assertEquals("active", state.getString("phase"));
+                    assertEquals(generation, state.getLong("generation"));
+                    assertEquals(standby, state.getBoolean("standby"));
+                    assertTrue(state.getBoolean("muted"));
+                }
+            });
+            f.runtime.realtimeNotificationAction(end, connection, generation);
+            f.flush();
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+
+            f.onOwner(() -> set(f.runtime, "settings", enabled));
+            f.runtime.realtimeNotificationAction(end, connection, generation - 1);
+            f.runtime.realtimeNotificationAction(end, connection + 1, generation);
+            f.flush();
+            assertEquals("active", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+
+            f.runtime.realtimeNotificationAction(end, connection, generation);
+            f.flush();
+            assertEquals("idle", f.runtime.snapshot().getJSONObject("realtime").getString("phase"));
+        }
+    }
+
     @Test public void disabledHeadsetControlsDoNotCancelHeldCapture() throws Exception {
         for (String action : new String[] { "headset", "headset_stop" }) for (boolean cues : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {
@@ -6473,7 +6538,7 @@ public class NativeVoiceRuntimeTest {
                 SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
                 assertEquals("Replying to Current destination.", announcement.text);
                 JSONObject state = f.runtime.snapshot(), actions = state.getJSONObject("actions");
-                assertEquals("announcing", state.getString("phase")); assertEquals(19, state.getInt("version"));
+                assertEquals("announcing", state.getString("phase")); assertEquals(22, state.getInt("version"));
                 assertEquals("Current destination", state.getJSONObject("active").getString("recognitionThreadTitle"));
                 assertFalse(actions.getBoolean("canSkip")); assertFalse(actions.getBoolean("canRecordDuringPlayback")); assertTrue(actions.getBoolean("canStop"));
                 assertNull(field(field(f.runtime, "active"), "recordingId"));

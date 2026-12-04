@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { selectedAssistantResultSchema } from "./notification.js";
 
+export const clientAudioModeSchema = z.enum(["off", "input", "speak", "realtime"]);
 export const clientVoiceSettingsSchema = z.strictObject({
-  audioMode: z.enum(["off", "input", "speak"]),
+  audioMode: clientAudioModeSchema,
   voiceThreadId: z.string().uuid().nullable(),
   pinDefaultVoiceThread: z.boolean(),
   autoListen: z.boolean(),

@@ -13,11 +13,12 @@ import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
 import { voiceDestinationChoices } from "./voice-destination-choices.js";
 import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
-import { resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
+import { isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
 import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecoveryLabel, recordingRecoveryStatus, recordingRecoveryTitle, savedRecording } from "./VoiceRecordingRecovery.js";
 import { voiceRecordingTarget } from "./voice-recording-target.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
+import { RealtimeVoiceActions, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
 import "./voice.css";
 
 /** Card text: parts joined by dots, a named thread, or a muted placeholder. */
@@ -66,7 +67,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     // Removal can also mean Cancel, navigation, or a replaced connection or
     // recording. Only confirmation of this focused action moves focus.
     if (document.visibilityState !== "hidden" && currentRoute.name === "thread" && currentRoute.threadId === command.threadId &&
-        current?.phase === "listening" && current.settings.audioMode !== "off" && current.connectionGeneration === command.expectedConnectionGeneration &&
+        current?.phase === "listening" && isSpeechMode(current.settings.audioMode) && current.connectionGeneration === command.expectedConnectionGeneration &&
         current.active?.recording?.id === command.recordingId && current.active.recognitionThreadId === command.threadId)
       keepButton.current?.focus({ preventScroll: true });
   }, [store]);
@@ -77,9 +78,10 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const threadId = route.name === "thread" ? route.threadId : null;
   const android = isAndroidClient();
   const threads = useVoiceDestinationThreads(inventory, {
-    applicationStore: state.native && state.native.settings.audioMode !== "off" ? applicationStore : undefined,
+    applicationStore: state.native && isSpeechMode(state.native.settings.audioMode) ? applicationStore : undefined,
     authoritative: backgroundWorkCurrent, viewedId: threadId, nextId: state.native?.nextRecordingTarget?.threadId,
   });
+  const realtime = useRealtimeVoiceView(state.native, threads);
   const composerAvailable = useSyncExternalStore(store.subscribeSubmissionComposers, () => store.hasSubmissionComposer(threadId));
   const viewedThread = threads.find(thread => thread.id === threadId);
   const composerMode = useSyncExternalStore(store.subscribeSubmissionComposers, () =>
@@ -117,13 +119,14 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   if (!native) return null;
   const { phase, active, settings } = native;
   const saved = savedRecording(native);
-  const showingRecovery = saved !== null && (active === null || saved.recordingId === active.recording?.id);
+  const showingRecovery = !realtime && saved !== null && (active === null || saved.recordingId === active.recording?.id);
   const savedElsewhere = saved !== null && !showingRecovery && saved.recordingId !== active?.recording?.id;
   const act = (action: () => ReturnType<typeof store.plugin.getState>) => { void store.run(action).catch(() => undefined); };
   // Display and Start share native continuity; navigation releases it through foreground context.
-  const startTarget = voiceRecordingTarget(threads, native, threadId);
+  const startTarget = realtime ? null : voiceRecordingTarget(threads, native, threadId);
   const openVoiceSettings = () => navigate(settingsPath("voice"), { onCommit: closeDrawer });
   const start = () => {
+    if (!isSpeechMode(settings.audioMode)) return;
     // Native decides when explicit recording can start; it does not need the notification stream that `ready` includes.
     if (!native.actions.canStart) { openVoiceSettings(); return; }
     if (!startTarget) { pickerGeneration.current = native.connectionGeneration; setPicker("start"); return; }
@@ -133,15 +136,15 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const off = settings.audioMode === "off";
   const filterWarning = voiceThreadFilterWarning(settings);
   const startLabel = settings.keepListeningByDefault ? "Start recording with Keep listening" : "Start voice recording";
-  const busy = !["off", "idle"].includes(phase);
+  const busy = realtime ? native.realtime.phase !== "idle" : !["off", "idle"].includes(phase);
   const missingRecovery = phase === "recordingRecovery" && saved === null;
   const needsStorageRetry = native.readiness === "storageUnavailable";
   const failed = phase === "error" || missingRecovery;
   const playing = phase === "speaking";
   const speaking = phase === "synthesizing" || playing || phase === "waiting_for_reply_text";
   const recording = phase === "listening";
-  const phaseTone = recording || (android && playing) ? "active" : playing ? "info" : undefined;
-  const activeVoiceThreadId = recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
+  const phaseTone = realtime ? busy ? "info" : undefined : recording || (android && playing) ? "active" : playing ? "info" : undefined;
+  const activeVoiceThreadId = realtime ? busy ? realtime.threadId : undefined : recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
   const voiceThreadMatchesRoute = android && documentVisible && threadId !== null && activeVoiceThreadId === threadId;
   const capture = active?.recording;
   const recordingTools = recording && capture != null;
@@ -169,16 +172,24 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   // Ordinary failures clear on reconnect/progress; an uncertain desktop send requires a user acknowledgement.
   const actionMessage = state.uncertainInputWarning ?? state.error;
   const latest = native.errors.at(-1);
-  const message = actionMessage ?? (failed ? latest?.message ?? (missingRecovery && !needsStorageRetry ? "Voice storage needs attention. Open voice settings to retry." : cardReadiness(native.readiness)) : undefined);
+  const message = actionMessage ?? (realtime ? native.realtime.error ?? undefined
+    : failed ? latest?.message ?? (missingRecovery && !needsStorageRetry ? "Voice storage needs attention. Open voice settings to retry." : cardReadiness(native.readiness)) : undefined);
   const kind = speaking && active?.eventKind ? eventLabels.get(active.eventKind) : undefined;
   const phaseWord: Part = actionMessage && !recording ? { alert: actionMessage, tone: "warning" }
     : { phase: phaseLabel(phase), tone: phaseTone };
   let tile: ReactNode, tone: string | undefined, line1: Line, line2: Line;
   const errorLook = (!off || needsStorageRetry || state.uncertainInputWarning !== undefined) && (failed || (!busy && message !== undefined));
   // The card's thread: the idle start target, the spoken notice's thread, or the recording target; Off and an error have none.
-  const [cardThread, cardTitle] = showingRecovery ? [saved.threadId, recordingRecoveryTitle(saved, threads)]
+  const [cardThread, cardTitle] = realtime ? [realtime.threadId, realtime.threadTitle ?? undefined]
+    : showingRecovery ? [saved.threadId, recordingRecoveryTitle(saved, threads)]
     : off || errorLook ? [] : busy ? [targetId ?? undefined, activeTitle] : [startTarget?.threadId, startTarget && (startTarget.threadTitle?.trim() || "Untitled thread")];
-  if (showingRecovery) {
+  if (realtime) {
+    tile = native.realtime.phase === "connecting" || native.realtime.phase === "ending"
+      ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : <AudioLines strokeWidth={1.8} aria-hidden="true" />;
+    tone = realtime.tone === "success" ? undefined : realtime.tone;
+    line1 = realtime.threadTitle ? { thread: realtime.threadTitle } : { parts: ["Realtime"] };
+    line2 = { parts: [!busy && message ? { alert: message, tone: "warning" } : realtime.status] };
+  } else if (showingRecovery) {
     const working = saved.stage === "recognizing" || saved.stage === "admitting";
     const failureReason = ["interrupted", "rejected", "overflow", "unavailable"].includes(saved.stage) ? saved.reason : null;
     tile = working ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : <MicOff strokeWidth={1.8} aria-hidden="true" />;
@@ -214,25 +225,25 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       status = actionMessage && !recording ? [phaseWord] : [phaseWord, ...kind ? [queued && cardTitle !== undefined ? { optional: kind } : kind] : [], ...queued ? [queued] : []];
       if (recording && capture?.reconnecting) status.push({ reconnecting: true });
     }
-    if (cardTitle !== undefined) { line1 = { thread: cardTitle, reconnecting: recording && capture?.reconnecting }; line2 = { parts: status }; }
+    if (cardTitle != null) { line1 = { thread: cardTitle, reconnecting: recording && capture?.reconnecting }; line2 = { parts: status }; }
     else if (!busy || retargets) { line1 = { empty: "Choose a thread" }; line2 = { parts: status }; }
     // Speech without a thread (an automation notice) leads with its phase.
     else { line1 = { parts: status.slice(0, 1) }; line2 = { parts: status.slice(1) }; }
   }
   // Keep Listening and its controls in place; a failed action temporarily uses
   // the existing title line, with the full message in its tooltip and sheet.
-  if (recording && actionMessage) line1 = { parts: [{ alert: actionMessage, tone: "warning" }] };
+  if (!realtime && recording && actionMessage) line1 = { parts: [{ alert: actionMessage, tone: "warning" }] };
   // Settings → Voice announces readiness and errors itself; there the card's regions stay quiet.
   const quiet = route.name === "settings" && route.page === "voice";
   const alerting = message !== undefined && !quiet;
   const threadDescription = !busy && "thread" in line1 ? line1.thread.replace(/\.$/u, "") : undefined;
   const describedBy = [threadDescription !== undefined ? `${statusId}-thread` : undefined, statusId, alerting ? `${statusId}-alert` : undefined].filter(Boolean).join(" ");
-  const targetPicker = retargets ? "retarget" : !off && active === null && !showingRecovery ? "next" : null;
+  const targetPicker = realtime ? null : retargets ? "retarget" : !off && active === null && !showingRecovery ? "next" : null;
   const targetLabel = targetPicker === "retarget" ? "Change recording thread" : "Choose target thread";
   // An open picker belongs to this connection and this recording or idle interval.
-  if (picker && (pickerGeneration.current !== native.connectionGeneration || off ||
+  if (picker && (pickerGeneration.current !== native.connectionGeneration || off || realtime ||
       (picker === "retarget" ? !retargets || capture?.id !== pickerRecording.current?.recordingId : active !== null))) setPicker(null);
-  const opens = cardThread != null && (cardThread !== threadId || closeDrawer !== undefined);
+  const opens = cardThread != null && (realtime !== null || cardThread !== threadId || closeDrawer !== undefined);
   const openCardThread = () => {
     if (!opens) return;
     if (cardThread === threadId) {
@@ -277,7 +288,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
           {text}
         </div>
         <div className="voice-card-actions">
-          {showingRecovery ? <>
+          {realtime ? <RealtimeVoiceActions store={store} native={native} pending={state.pending} view={realtime} /> : showingRecovery ? <>
             {resumable && (saved.hasUnrecognizedAudio || saved.canRetryRecognition) ? <button type="button" className="voice-card-button" aria-label="Resume voice" title="Resume voice"
               aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void resumeVoice(store).catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
               : <button type="button" className="voice-card-button" aria-label="Retry saved dictation"
@@ -330,7 +341,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
                     const currentRoute = parseRoute(window.location.pathname);
                     if (!current || !viewedThread || current.connectionGeneration !== native.connectionGeneration ||
                         current.idleTargetRevision !== native.idleTargetRevision || current.phase !== "idle" || current.active !== null ||
-                        current.settings.audioMode === "off" || !current.actions.canStart || savedRecording(current) !== null ||
+                        !isSpeechMode(current.settings.audioMode) || !current.actions.canStart || savedRecording(current) !== null ||
                         currentRoute.name !== "thread" || currentRoute.threadId !== threadId ||
                         voiceRecordingTarget(threads, current, threadId)?.threadId === threadId) return;
                   }

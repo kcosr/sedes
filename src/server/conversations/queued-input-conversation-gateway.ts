@@ -24,7 +24,7 @@ export interface QueuedInputConversation {
   materializeAttachments(
     attachments: readonly ComposerAttachmentDescriptor[],
   ): Promise<MaterializedComposerAttachmentDelivery>;
-  submit(input: ApplicationSubmitTurnInput): Promise<SubmitTurnResult>;
+  submit(input: ApplicationSubmitTurnInput, canSubmitImmediately?: () => boolean): Promise<SubmitTurnResult>;
   /**
    * Returns the backend's currently available normalized steering target, or
    * null when backend/runtime/shared run-state does not allow new Steer intent.
@@ -123,7 +123,9 @@ export class RuntimeBackedQueuedInputConversationGateway implements QueuedInputC
           acquired.actor.captureSubmissionRetryAnchor(),
         materializeAttachments: (attachments) =>
           acquired.actor.materializeAttachments(attachments),
-        submit: (input) => acquired.actor.submit(input),
+        submit: (input, canSubmitImmediately) => canSubmitImmediately
+          ? acquired.actor.submit(input, canSubmitImmediately)
+          : acquired.actor.submit(input),
         steerTarget: async (options) => {
           const timeline = acquired.actor.timeline;
           const allowSettledConversation =

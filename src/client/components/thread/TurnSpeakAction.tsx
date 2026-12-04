@@ -4,7 +4,7 @@ import type { ThreadClientStore } from "../../stores/ThreadClientStore.js";
 import type { NativeVoiceStore, VoiceClientState } from "../../voice/NativeVoiceStore.js";
 import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle } from "../../voice/native-voice-plugin.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
-import { canEnableVoice } from "../../voice/voice-session.js";
+import { canEnableVoice, isSpeechMode } from "../../voice/voice-session.js";
 
 type ReplySource = Pick<ThreadClientStore, "threadId"> & {
   getSnapshot(): { readonly snapshot?: { readonly thread: { readonly title: { readonly text: string } } } };
@@ -104,9 +104,9 @@ function boundedFullReply(text: string): { variant: "full"; text: string; trunca
   return { variant: "full", text };
 }
 
-/** Manual or Response mode with speech configured; native reports every other readiness gap when tapped. */
+/** Input or Speak with speech configured. Native checks readiness when tapped. */
 function voiceSpeaks({ native }: VoiceClientState): boolean {
-  return native !== undefined && native.settings.audioMode !== "off" &&
+  return native !== undefined && isSpeechMode(native.settings.audioMode) &&
     canEnableVoice(native.settings, native.speech.credentialConfigured);
 }
 

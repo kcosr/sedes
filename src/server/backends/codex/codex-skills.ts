@@ -13,12 +13,12 @@ const OPENAI_COMPOSER_SKILL_PREFIXES = [
 ] as const;
 
 export interface CodexComposerSkillPreferenceReader {
-  read(scope: RequestScope): ApplicationPreferences;
+  read(scope: RequestScope): Pick<ApplicationPreferences, "showOpenAIComposerSkills" | "revision">;
 }
 
 export const defaultCodexComposerSkillPreferenceReader: CodexComposerSkillPreferenceReader =
   Object.freeze({
-    read: () => ({ showOpenAIComposerSkills: false, autoRetryModelFailures: true, revision: 0 }),
+    read: () => ({ showOpenAIComposerSkills: false, revision: 0 }),
   });
 
 export interface CodexNativeSkill extends BackendSkillDescriptor {

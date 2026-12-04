@@ -865,6 +865,28 @@ inherit the principal's default reply view. The preference affects transcript
 presentation and is shared by every compiled backend. Provider history,
 summary generation, notifications, and voice policy keep their own contracts.
 
+Client protocol 198 adds the packaged GPT-Live call and its Realtime audio
+mode. A delegated request tries to claim Submit on an idle thread. If that
+attempt finds busy work before admission, the existing recipient admission
+path uses the default thread's delivery preference and normalized backend
+capabilities to choose Send, Steer, or Queue. A committed request keeps its
+admission identity across delivery and recovery. Each call waits for one
+operation. It reads the normalized terminal result for that exact operation,
+including the turn that consumed a Steer, and stops observing when the call
+ends. The ordinary admission capabilities apply to Pi SDK, native Pi, Codex,
+Claude, Grok, OpenCode v2, and Antigravity, including Queue on backends without
+Steer. Threads require interactive input authority.
+
+Client protocol 199 adds provider standby to the Realtime heartbeat and call
+status. The principal's call reservation and connected controls remain in
+effect through standby.
+
+Client protocol 200 adds the principal's Realtime speech selection to the
+revisioned application preferences contract. The server snapshots it at call
+start and assembles the current user text before ordinary input admission.
+Both selections use the same normalized delivery capabilities and operation
+identity for every compiled backend.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

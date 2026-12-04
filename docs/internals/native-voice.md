@@ -5,6 +5,46 @@ This reference describes the Android service and shared voice contracts. The
 application session, with its own audio and speech transport and no durable
 recording recovery.
 
+Native voice bridge v22 includes provider standby in the generation-fenced
+Realtime call snapshot introduced in v21. A connected call enters standby
+status on a provider pause event. A resume event or a nonempty input or output
+transcript clears it. The server reads these events on its sideband and returns
+the latest standby state with each heartbeat.
+The connected phase continues to authorize microphone, mute and hangup.
+Mode selection persists as a device preference. The initiating client reads its
+default thread from the authenticated connection's preferences at **Start
+call**. A server-side lease binds the call to the principal, initiating client,
+and validated thread. The client renews it while its media connection is
+eligible and closes local media on expiry. Sedes exchanges WebRTC setup
+descriptions with OpenAI and processes transcript and delegation events on an
+authenticated sideband. It retains only the transcript fragments needed to
+identify the current request. Delegated inputs and replies appear in the
+ordinary thread transcript.
+
+The server reads the authenticated principal's **Speech sent to thread**
+preference when reserving a Realtime call. Client protocol 200 carries it on
+the revisioned application preferences API. **Latest utterance** uses the
+existing pause and assistant-turn boundaries. **All speech since last
+delegation** selects new user fragments by the delegation's audio offset and
+includes a fragment crossing its end once. It can also include a continuation
+that starts within one second of both the delegation and the collected speech.
+The mode retains up to 8,000 UTF-16 code units of transcript and accepts up to
+4,000 units in one request. Both selections wait briefly for transcripts.
+An overlap with a closed speech range or a second delegation can make the
+all-speech request incomplete, prompting the caller to repeat it. For two
+seconds after a declined handoff, the server closes its late continuations
+with the declined speech range.
+
+Client protocol 201 adds **Disconnect after inactivity** to the same
+principal-scoped preferences API. The server snapshots the setting at call
+start, then starts its inactivity deadline on the first connected heartbeat.
+New nonblank input or output transcript deltas advance the deadline. An
+admitted delegation awaiting its reply at expiry earns one two-minute grace
+period for that interval. After the server sends the reply to GPT-Live, the
+next fresh user or assistant transcript clears its eligibility. Inactivity
+closes the provider session through the usual call teardown and releases the
+reservation after cleanup.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

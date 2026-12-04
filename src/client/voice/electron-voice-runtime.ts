@@ -13,8 +13,10 @@ import { ElectronVoiceConnection, type ElectronVoiceConnectionCallbacks, type El
 import { electronSpeech, type ElectronSpeechCatalog } from "./electron-speech-plugin.js";
 import { automaticTargetCurrent, finalReplyBody, ElectronVoiceQueue, notificationEligible, notificationListens, readsThreadFinal, sameReplay, summarySourceCurrent, stopCommand, voiceChunks, voiceItemText, type ElectronVoiceQueueItem } from "./electron-voice-policy.js";
 import { base64Pcm, MemoryVoiceRecording } from "./electron-voice-recording.js";
+import { ElectronRealtimeVoice, type ElectronRealtimeMedia } from "./electron-voice-realtime.js";
 import { desktopVoiceSettings, ElectronVoicePreferences, emptyElectronVoiceState, type ElectronVoiceBinding, type VoicePreferenceStorage } from "./electron-voice-state.js";
 import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { isSpeechMode } from "./voice-session.js";
 
 interface DesktopAudio {
   listInputDevices(): Promise<Array<{ id: string; label: string }>>;
@@ -27,6 +29,8 @@ interface DesktopAudio {
 export interface ElectronVoiceRuntimeDependencies {
   speech?: typeof electronSpeech;
   audio?: DesktopAudio;
+  realtimeMedia?: ElectronRealtimeMedia;
+  realtimeNow?: () => number;
   storage?: VoicePreferenceStorage;
   connection?: (binding: ElectronVoiceBinding, callbacks: ElectronVoiceConnectionCallbacks, resumeToken?: string) => ElectronVoiceConnectionLike;
   uuid?: () => string;
@@ -108,6 +112,7 @@ const uncertainInputError = () => Object.assign(new Error(uncertainInputMessage)
 export class ElectronVoiceRuntime implements NativeVoicePlugin {
   readonly #speech: typeof electronSpeech;
   readonly #audio: DesktopAudio;
+  readonly #realtime: ElectronRealtimeVoice;
   readonly #preferences: ElectronVoicePreferences;
   readonly #connectionFactory: NonNullable<ElectronVoiceRuntimeDependencies["connection"]>;
   readonly #uuid: () => string;
@@ -159,6 +164,11 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#uuid = dependencies.uuid ?? (() => crypto.randomUUID()); this.#now = dependencies.now ?? Date.now; this.#startedAt = this.#now();
     this.#state = emptyElectronVoiceState(this.#preferences.get(), this.#preferences.early);
     this.#state.settingsRevision = this.#preferences.revision;
+    this.#realtime = new ElectronRealtimeVoice({
+      changed: () => this.#publish(),
+      setAudioActive: active => this.#speech.setAudioActive({ active }),
+      uuid: this.#uuid, now: dependencies.realtimeNow, media: dependencies.realtimeMedia,
+    });
   }
 
   async #initialize(): Promise<void> {
@@ -183,6 +193,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         }).catch(fail);
       }));
       handles.push(await this.#speech.addInterruptedListener(() => {
+        this.#realtime.end(undefined, "Realtime audio was interrupted.");
         this.#discardQueuedReplies(); this.#clearControls();
         if (this.#active?.directInputPending) { this.#cancelActive(); this.#publish(); }
         else if (this.#active) this.#fail(this.#active, new Error("Desktop audio was interrupted. The recording was not saved or resent."));
@@ -229,15 +240,19 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const settings = this.#state.settings;
     return this.#state.speech.credentialConfigured && !!settings.speechEndpoint && !!settings.sttModel && !!settings.ttsModel && !!settings.ttsVoice;
   }
-  #sessionReady(): boolean { return this.#state.settings.audioMode !== "off" && !!this.#connection?.registration && this.#configured(); }
+  #sessionReady(): boolean { return isSpeechMode(this.#state.settings.audioMode) && !!this.#connection?.registration && this.#configured(); }
+  #syncRealtime(): void {
+    this.#realtime.bind(this.#state.settings.audioMode === "realtime" && this.#connection?.registration ? this.#connection : undefined);
+  }
   #snapshot(): NativeVoiceState {
     const state = this.#state, active = this.#active;
     const session = this.#sessionReady(), playing = !!active && playbackPhases.has(state.phase);
     const capturing = !!active?.recording && state.phase === "listening" && !active.finishing;
+    state.realtime = this.#realtime.state;
     state.foreground = { ...this.#reportedForeground, visible: this.#reportedForeground.visible && this.#windowVisible };
     state.ready = session && this.#policy !== null && this.#notificationsConnected;
     state.readiness = !this.#binding ? "disconnected" : !this.#connection?.registration ? this.#connectionFailed ? "error" : "connecting" :
-      state.settings.audioMode === "off" ? "off" : !this.#configured() ? "speechConfigurationRequired" :
+      !isSpeechMode(state.settings.audioMode) ? "off" : !this.#configured() ? "speechConfigurationRequired" :
       !this.#policy || !this.#notificationsConnected ? this.#notificationsFailed ? "notificationsUnavailable" : "notificationsConnecting" : "ready";
     state.active = active ? { id: active.id, eventKind: active.item?.event ?? "manual",
       threadId: active.item?.threadId ?? active.target, threadTitle: active.item?.threadTitle ?? active.title,
@@ -247,8 +262,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       droppedReasons: { ...this.#queue.dropped }, droppedCount: Object.values(this.#queue.dropped).reduce((sum, count) => sum + count, 0) };
     state.actions = { canStart: session && !active, canStop: !!active, canSkip: playing,
       canRecordDuringPlayback: session && playing && !!active?.item?.threadId,
-      canReleaseRetainedTarget: !active && state.retainedVoiceTarget !== null,
-      canRetarget: capturing && !active!.retargeting, canResume: state.settings.audioMode !== "off" && (this.#connectionFailed || this.#notificationsFailed),
+      canReleaseRetainedTarget: state.settings.audioMode !== "realtime" && !active && state.retainedVoiceTarget !== null,
+      canRetarget: capturing && !active!.retargeting, canResume: isSpeechMode(state.settings.audioMode) && (this.#connectionFailed || this.#notificationsFailed),
       canSetKeepListening: capturing && !active!.retargeting, canSend: capturing && !active!.retargeting,
       keepListeningBlockedReason: capturing ? active!.retargeting ? "operation_pending" : null : "not_capturing" };
     return structuredClone(state);
@@ -315,6 +330,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#retireOpenReplies();
     if (!sameBinding) { this.#closedSummaryFollowups.clear(); this.#resumeToken = undefined; this.#early.clear(); this.#lastAudibleOwner = undefined; }
     this.#clearReconnect();
+    this.#realtime.bind(undefined);
     this.#connection?.close(); this.#connection = undefined;
     this.#cancelActive(); this.#clearControls(); this.#queue.reset(); this.#drained.clear();
     this.#binding = binding;
@@ -336,10 +352,12 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
           this.#state.originClientId = registration?.clientId ?? null;
           this.#state.clientConnectionToken = registration?.connectionToken ?? null;
           if (registration) this.#resumeToken = registration.resumeToken;
+          this.#syncRealtime();
           this.#publish();
         },
         frame: (event, value, stream) => {
-          if (generation === this.#state.connectionGeneration && stream && stream === this.#connection?.voiceStreamId) this.#frame(event, value);
+          if (generation === this.#state.connectionGeneration && isSpeechMode(this.#state.settings.audioMode) &&
+              stream && stream === this.#connection?.voiceStreamId) this.#frame(event, value);
         },
         notificationsChanged: connected => {
           if (generation !== this.#state.connectionGeneration) return;
@@ -373,10 +391,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       connection.earlyReplyInterest(this.#earlyEnabled());
       await connection.connect();
       if (generation !== this.#state.connectionGeneration) { connection.close(); return this.#snapshot(); }
-      if (this.#state.settings.audioMode !== "off") connection.notifications(true);
-      await this.#configureSpeech();
+      if (isSpeechMode(this.#state.settings.audioMode)) connection.notifications(true);
+      if (this.#state.settings.audioMode !== "realtime") await this.#configureSpeech();
       if (generation !== this.#state.connectionGeneration) return this.#snapshot();
-      if (!this.#active) this.#state.phase = this.#state.settings.audioMode === "off" ? "off" : "idle";
+      if (!this.#active) this.#state.phase = isSpeechMode(this.#state.settings.audioMode) ? "idle" : "off";
       this.#scheduleDrain();
       if (this.#preferences.reset) this.#error("voice_settings_reset", new Error("Desktop voice settings were reset because their saved format was invalid."));
     } catch (error) {
@@ -392,6 +410,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#assertGeneration(input);
     this.#clearReconnect();
     this.#resumeToken = undefined;
+    this.#realtime.bind(undefined);
     this.#connection?.close(); this.#connection = undefined; this.#cancelActive(); this.#clearControls(); this.#queue.reset();
     this.#retireOpenReplies(); this.#early.clear(); this.#lastAudibleOwner = undefined;
     this.#binding = undefined; this.#policy = null; this.#catalogRequest++; this.#speechGeneration++;
@@ -459,7 +478,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     await this.#configureSpeech();
     this.#assertGeneration(input);
     if (revision !== this.#state.settingsRevision || provider !== this.#state.settings.speechProvider || endpoint !== this.#state.settings.speechEndpoint) return this.#snapshot();
-    if (!this.#active) this.#state.phase = this.#state.settings.audioMode === "off" ? "off" : "idle";
+    if (!this.#active) this.#state.phase = isSpeechMode(this.#state.settings.audioMode) ? "idle" : "off";
     this.#scheduleDrain();
     return this.#publish();
   }
@@ -483,9 +502,17 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (input.expectedRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
     const old = this.#state.settings;
     const next = desktopVoiceSettings({ ...old, ...input.patch });
+    if (next.audioMode === "realtime" && old.audioMode !== "realtime" && this.#active &&
+        (this.#active.recordingId || !playbackPhases.has(this.#state.phase))) {
+      throw new Error("Finish or cancel the current recording before switching to Realtime.");
+    }
     this.#preferences.save(this.#binding, next);
     this.#state.settings = next; this.#state.settingsRevision = this.#preferences.revision;
     const savedRevision = this.#state.settingsRevision;
+    if (old.voiceThreadId !== next.voiceThreadId && this.#realtime.state.phase === "connecting") {
+      this.#realtime.end(undefined, "The default thread changed. Start another Realtime call to use it.");
+    }
+    this.#syncRealtime();
     this.#connection?.earlyReplyInterest(this.#earlyEnabled());
     for (const reply of this.#early.values()) {
       if (!reply.retired && !this.#earlyEligible(reply)) this.#releaseEarly(reply);
@@ -496,12 +523,12 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       this.#state.retainedVoiceTarget = null; this.#state.idleTargetRevision++;
     }
     const speechChanged = (["speechProvider", "speechEndpoint", "sttModel", "ttsModel", "ttsVoice", "ttsSpeed"] as const).some(key => old[key] !== next[key]);
-    if (next.audioMode === "off") {
+    if (!isSpeechMode(next.audioMode)) {
       this.#cancelActive(); this.#clearControls(); this.#discardQueuedReplies();
       this.#state.nextRecordingTarget = null; this.#state.retainedVoiceTarget = null;
       this.#connection?.notifications(false); this.#state.phase = "off";
     } else if (old.audioMode !== next.audioMode) this.#cancelAutomatic();
-    if (speechChanged) {
+    if (speechChanged || old.audioMode === "realtime" && next.audioMode !== "realtime") {
       // Finalized text already belongs to its one Sedes submission, independently of the speech provider.
       if (this.#active && !this.#active.finalized) this.#cancelActive();
       this.#discardQueuedReplies();
@@ -509,9 +536,9 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       this.#assertGeneration(input);
       if (this.#state.settingsRevision !== savedRevision) return this.#snapshot();
     }
-    if (next.audioMode !== "off") {
+    if (isSpeechMode(next.audioMode)) {
       if (!this.#connection?.registration) return this.setConnection({ ...this.#binding, reconnect: true });
-      if (old.audioMode === "off" || this.#notificationsFailed) {
+      if (!isSpeechMode(old.audioMode) || this.#notificationsFailed) {
         this.#notificationsFailed = false;
         this.#connection.notifications(false); this.#connection.notifications(true);
       }
@@ -519,6 +546,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     }
     if (!next.autoListen && this.#active?.automatic && this.#active.recordingId && !this.#active.finalized) this.#cancelActive();
     if (this.#active?.automatic && this.#active.item && !this.#active.finalized && !this.#eligible(this.#active.item)) this.#cancelActive();
+    if (next.audioMode === "realtime" && !this.#connection?.registration) return this.setConnection({ ...this.#binding, reconnect: true });
     this.#rememberIdleTarget(); this.#scheduleDrain();
     return this.#publish(true);
   }
@@ -537,7 +565,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         this.#clearControls();
         if (this.#active?.clientTarget && !this.#active.captureStarted) { this.#cancelActive(); this.#scheduleDrain(); }
       }
-      if (!this.#active && !this.#state.nextRecordingTarget && !this.#state.settings.pinDefaultVoiceThread) this.#retain(threadId, parsed.threadTitle ?? null);
+      if (this.#state.settings.audioMode !== "realtime" && !this.#active && !this.#state.nextRecordingTarget &&
+          !this.#state.settings.pinDefaultVoiceThread) this.#retain(threadId, parsed.threadTitle ?? null);
       this.#lastViewedThread = threadId;
     }
     this.#reportedForeground = { visible: parsed.visible, threadId, threadTitle: parsed.threadTitle ?? null, composerAvailable: parsed.composerAvailable };
@@ -556,7 +585,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#state.idleTargetRevision++;
   }
   #rememberIdleTarget(): void {
-    if (!this.#active && !this.#state.retainedVoiceTarget && !this.#state.nextRecordingTarget && !this.#state.settings.pinDefaultVoiceThread && this.#reportedForeground.threadId)
+    if (this.#state.settings.audioMode !== "realtime" && !this.#active && !this.#state.retainedVoiceTarget &&
+        !this.#state.nextRecordingTarget && !this.#state.settings.pinDefaultVoiceThread && this.#reportedForeground.threadId)
       this.#retain(this.#reportedForeground.threadId, this.#reportedForeground.threadTitle);
   }
   #target(explicit?: { threadId?: string; threadTitle?: string }): { threadId: string; threadTitle: string | null } {
@@ -574,7 +604,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async setNextRecordingTarget(input: Parameters<NativeVoicePlugin["setNextRecordingTarget"]>[0]): Promise<NativeVoiceState> {
     this.#assertGeneration(input);
-    if (this.#active || this.#state.settings.audioMode === "off") throw new Error("Choose the next thread while voice is idle.");
+    if (this.#active || !isSpeechMode(this.#state.settings.audioMode)) throw new Error("Choose the next thread while voice is idle.");
     this.#state.nextRecordingTarget = { threadId: z.uuid().parse(input.threadId), threadTitle: input.threadTitle ? nativeThreadTitle(input.threadTitle) : null };
     this.#state.idleTargetRevision++;
     return this.#publish();
@@ -603,6 +633,32 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#state.phase = "validating";
     void this.#listen(active).catch(error => this.#fail(active, error));
     return this.#publish();
+  }
+  async startRealtimeCall(input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0]): Promise<NativeVoiceState> {
+    this.#assertGeneration(input);
+    if (input.expectedSettingsRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
+    const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice } = this.#state.settings;
+    if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");
+    if (!this.#windowVisible) throw new Error("Open the Sedes window before starting a call.");
+    if (!voiceThreadId) throw new Error("Choose a default thread before starting a call.");
+    // A conventional capture may still be releasing its worklet after user cancellation.
+    await this.#captureStopped;
+    this.#assertGeneration(input);
+    if (input.expectedSettingsRevision !== this.#state.settingsRevision || !this.#windowVisible)
+      throw new Error("Voice settings or window visibility changed. Try the action again.");
+    this.#realtime.start(z.uuid().parse(voiceThreadId), voiceThreadTitle,
+      inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);
+    return this.#snapshot();
+  }
+  async setRealtimeMuted(input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> {
+    this.#assertGeneration(input);
+    this.#realtime.setMuted(input.expectedRealtimeGeneration, z.boolean().parse(input.muted));
+    return this.#snapshot();
+  }
+  async endRealtimeCall(input: Parameters<NativeVoicePlugin["endRealtimeCall"]>[0]): Promise<NativeVoiceState> {
+    this.#assertGeneration(input);
+    this.#realtime.end(z.number().int().nonnegative().parse(input.expectedRealtimeGeneration));
+    return this.#snapshot();
   }
   async #context(threadId: string, signal?: AbortSignal): Promise<ThreadInputContext> {
     const connection = this.#connection, generation = this.#state.connectionGeneration;
@@ -1324,13 +1380,14 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     for (const [id, offer] of this.#offers) if (offer.active === active) { clearTimeout(offer.timer); this.#offers.delete(id); }
     this.#captureStopped = this.#audio.stopCapture().catch(() => undefined);
     void this.#speech.setAudioActive({ active: false }).catch(() => undefined);
-    this.#state.phase = this.#state.settings.audioMode === "off" ? "off" : "idle";
+    this.#state.phase = isSpeechMode(this.#state.settings.audioMode) ? "idle" : "off";
     return uncertainInput;
   }
 
   #clientState(): ClientState {
     const state = this.#snapshot();
-    return { runtime: { foreground: state.foreground.visible, voiceReady: this.#sessionReady(), interactionActive: !!this.#active },
+    return { runtime: { foreground: state.foreground.visible, voiceReady: this.#sessionReady(),
+      interactionActive: !!this.#active || state.realtime.phase !== "idle" },
       settings: { revision: state.settingsRevision, voice: clientVoiceSettingsSchema.parse({ audioMode: state.settings.audioMode,
         voiceThreadId: state.settings.voiceThreadId, pinDefaultVoiceThread: state.settings.pinDefaultVoiceThread,
         autoListen: state.settings.autoListen, onlyVoiceThread: state.settings.onlyVoiceThread,
@@ -1340,6 +1397,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const generation = this.#state.connectionGeneration;
     const result = (status: ClientActionResult["status"], reason?: string): ClientActionResult => ({ status, ...(reason ? { reason } : {}), state: this.#clientState() });
     if (command.expiresAt <= this.#now()) return result("noop", "expired");
+    if (this.#state.settings.audioMode === "realtime" &&
+        (command.action === "replay_turn" || command.action === "end_interaction" || command.action === "switch_thread" && command.listen)) {
+      return result("noop", "voice_mode_realtime");
+    }
     try {
       switch (command.action) {
         case "settings.get": return result("applied");

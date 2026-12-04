@@ -1,0 +1,332 @@
+import {
+  realtimeVoiceHeartbeatResponseSchema, realtimeVoiceStartResponseSchema, realtimeVoiceStatusSchema,
+} from "../../shared/protocol/realtime-voice.js";
+import type { ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
+import { emptyRealtimeVoiceState, type NativeRealtimeVoiceState } from "./native-voice-plugin.js";
+
+const callsPath = "/api/realtime-voice/calls";
+const statusInterval = 4_000;
+const controlTimeout = 5_000;
+const setupTimeout = 45_000;
+const setupRequestTimeout = 30_000;
+const statusError = "Could not check Realtime availability. Trying again.";
+
+type Connection = Pick<ElectronVoiceConnectionLike, "registration" | "request" | "prepareRealtimeEnd">;
+
+export interface ElectronRealtimeMedia {
+  available(): boolean;
+  openMicrophone(options: MediaStreamConstraints): Promise<MediaStream>;
+  createPeer(): RTCPeerConnection;
+  createOutput(): HTMLAudioElement;
+  createStream(track: MediaStreamTrack): MediaStream;
+}
+
+const rendererMedia: ElectronRealtimeMedia = {
+  available: () => !!(globalThis.RTCPeerConnection && globalThis.Audio && globalThis.navigator?.mediaDevices?.getUserMedia),
+  openMicrophone: options => navigator.mediaDevices.getUserMedia(options),
+  createPeer: () => new RTCPeerConnection(),
+  createOutput: () => new Audio(),
+  createStream: track => new MediaStream([track]),
+};
+
+interface LiveCall {
+  id: string;
+  connection: Connection;
+  abort: AbortController;
+  microphone?: MediaStream;
+  peer?: RTCPeerConnection;
+  events?: RTCDataChannel;
+  output?: HTMLAudioElement;
+  setup?: ReturnType<typeof setTimeout>;
+  expiry?: ReturnType<typeof setTimeout>;
+  renewal?: ReturnType<typeof setTimeout>;
+  deadline?: number;
+  endRequest?: () => Promise<void>;
+  answerApplied: boolean;
+  renewing: boolean;
+  pageHidden: () => void;
+}
+
+interface RealtimeOptions {
+  changed(): void;
+  setAudioActive(active: boolean): Promise<void>;
+  uuid(): string;
+  now?(): number;
+  media?: ElectronRealtimeMedia;
+}
+
+class RealtimeSetupError extends Error {}
+
+function post(body: unknown, signal: AbortSignal): RequestInit {
+  return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal };
+}
+
+function waitForIceGathering(peer: RTCPeerConnection, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const finished = (error?: Error) => {
+      clearTimeout(timer);
+      peer.removeEventListener("icegatheringstatechange", changed);
+      signal.removeEventListener("abort", aborted);
+      if (error) reject(error);
+      else resolve();
+    };
+    const changed = () => {
+      if (peer.iceGatheringState === "complete") finished();
+    };
+    const aborted = () => finished(new Error("The Realtime call ended."));
+    const timer = setTimeout(() => finished(new RealtimeSetupError("Could not prepare the Realtime audio connection.")), 10_000);
+    signal.addEventListener("abort", aborted, { once: true });
+    peer.addEventListener("icegatheringstatechange", changed);
+    if (signal.aborted) aborted();
+    else changed();
+  });
+}
+
+/** Owns the renderer's one call and the account's call status while Realtime is selected. */
+export class ElectronRealtimeVoice {
+  readonly #media: ElectronRealtimeMedia;
+  readonly #now: () => number;
+  #connection?: Connection;
+  #call?: LiveCall;
+  #status?: AbortController;
+  #statusTimer?: ReturnType<typeof setTimeout>;
+  #state = emptyRealtimeVoiceState();
+
+  constructor(readonly options: RealtimeOptions) {
+    this.#media = options.media ?? rendererMedia;
+    this.#now = options.now ?? (() => performance.now());
+  }
+
+  get state(): NativeRealtimeVoiceState { return this.#state; }
+
+  /** Runtime owns connection selection. Losing a registration never restarts a call. */
+  bind(connection: Connection | undefined): void {
+    if (this.#connection === connection) return;
+    this.#connection = undefined;
+    this.#clearStatus();
+    this.end();
+    this.#call = undefined;
+    this.#connection = connection;
+    this.#state = { ...emptyRealtimeVoiceState(), generation: this.#state.generation };
+    this.#pollStatus();
+  }
+
+  #change(patch: Partial<NativeRealtimeVoiceState>): void {
+    this.#state = { ...this.#state, ...patch };
+    this.options.changed();
+  }
+
+  #clearStatus(): void {
+    clearTimeout(this.#statusTimer);
+    this.#statusTimer = undefined;
+    this.#status?.abort();
+    this.#status = undefined;
+  }
+
+  #pollStatus(): void {
+    const connection = this.#connection;
+    if (!connection?.registration || this.#call || this.#status) return;
+    if (!this.#media.available()) {
+      this.#change({ availability: "unavailable", error: "Realtime audio is unavailable in this window." });
+      return;
+    }
+    const request = new AbortController();
+    this.#status = request;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(controlTimeout)]);
+    const current = () => this.#status === request && this.#connection === connection && !this.#call;
+    void (async () => {
+      try {
+        const response = await connection.request("/api/realtime-voice/status", { signal });
+        if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+        const status = realtimeVoiceStatusSchema.parse(await response.json());
+        if (!current() || signal.aborted) return;
+        // An owner with no local peer may have started in a previous renderer.
+        const otherCall = status.call && { phase: status.call.phase, standby: status.call.standby, deviceName: status.call.deviceName };
+        this.#change({
+          availability: status.available ? "available" : "unavailable", otherCall,
+          ...(this.#state.error === statusError ? { error: null } : {}),
+        });
+      } catch {
+        if (current()) this.#change({ availability: "unknown", error: this.#state.error ?? statusError });
+      } finally {
+        if (current()) {
+          this.#status = undefined;
+          this.#statusTimer = setTimeout(() => this.#pollStatus(), statusInterval);
+        }
+      }
+    })();
+  }
+
+  start(threadId: string, threadTitle: string | null, deviceId?: string): void {
+    const connection = this.#connection;
+    if (!connection?.registration) throw new Error("The Sedes connection is unavailable.");
+    if (this.#call || this.#state.otherCall) throw new Error("A Realtime call is already in progress.");
+    if (!this.#media.available() || this.#state.availability !== "available") throw new Error("Realtime audio is unavailable.");
+    this.#clearStatus();
+    const call: LiveCall = {
+      id: this.options.uuid(), connection, abort: new AbortController(),
+      answerApplied: false, renewing: false,
+      pageHidden: () => this.end(),
+    };
+    this.#call = call;
+    globalThis.window?.addEventListener("pagehide", call.pageHidden);
+    call.setup = setTimeout(() => this.#stop(call, "The Realtime audio connection did not start."), setupTimeout);
+    this.#change({ phase: "connecting", generation: this.#state.generation + 1, threadId, threadTitle, muted: false, error: null });
+    void this.#connect(call, threadId, deviceId).catch(error => this.#stop(call,
+      error instanceof RealtimeSetupError ? error.message : "Could not start the Realtime call."));
+  }
+
+  #assertCurrent(call: LiveCall): void {
+    call.abort.signal.throwIfAborted();
+    if (this.#connection !== call.connection || !call.connection.registration) throw new Error("The Sedes connection is unavailable.");
+  }
+
+  async #connect(call: LiveCall, threadId: string, deviceId?: string): Promise<void> {
+    this.#assertCurrent(call);
+    await this.options.setAudioActive(true);
+    this.#assertCurrent(call);
+    let microphone: MediaStream;
+    try {
+      microphone = await this.#media.openMicrophone({ video: false, audio: {
+        echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      } });
+    } catch {
+      throw new RealtimeSetupError("Could not open the microphone. Check the selected device and its permissions.");
+    }
+    if (call.abort.signal.aborted) { microphone.getTracks().forEach(track => track.stop()); return; }
+    call.microphone = microphone;
+    this.#assertCurrent(call);
+    const tracks = microphone.getAudioTracks();
+    if (!tracks.length || tracks.some(track => track.readyState !== "live")) throw new RealtimeSetupError("The microphone did not provide live audio.");
+    for (const track of tracks) track.enabled = false;
+    const peer = call.peer = this.#media.createPeer();
+    const output = call.output = this.#media.createOutput();
+    peer.addEventListener("track", event => {
+      if (call.abort.signal.aborted || event.track.kind !== "audio") return;
+      output.srcObject = this.#media.createStream(event.track);
+      this.#playOutput(call);
+    });
+    peer.addEventListener("connectionstatechange", () => {
+      if (call.abort.signal.aborted) return;
+      if (["closed", "failed", "disconnected"].includes(peer.connectionState)) this.#stop(call, "The Realtime audio connection ended.");
+      else if (peer.connectionState === "connected" && call.answerApplied) void this.#renew(call);
+    });
+    call.events = peer.createDataChannel("oai-events");
+    call.events.addEventListener("close", () => this.#stop(call, "The Realtime audio connection ended."));
+    for (const track of tracks) {
+      track.addEventListener("ended", () => this.#stop(call, "The microphone became unavailable."), { once: true });
+      peer.addTrack(track, microphone);
+    }
+    const offer = await peer.createOffer();
+    this.#assertCurrent(call);
+    await peer.setLocalDescription(offer);
+    await waitForIceGathering(peer, call.abort.signal);
+    this.#assertCurrent(call);
+    const offerSdp = peer.localDescription?.sdp;
+    if (!offerSdp) throw new RealtimeSetupError("Could not prepare the Realtime audio connection.");
+    call.endRequest = call.connection.prepareRealtimeEnd(call.id);
+    const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(setupRequestTimeout)]);
+    const response = await call.connection.request(callsPath, post({ callId: call.id, threadId, offerSdp }, signal));
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new RealtimeSetupError(response.status === 409 ? "Sedes could not start the call. Check the default thread and current call."
+        : "Sedes could not start the Realtime call.");
+    }
+    const { answerSdp } = realtimeVoiceStartResponseSchema.parse(await response.json());
+    this.#assertCurrent(call);
+    signal.throwIfAborted();
+    await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
+    this.#assertCurrent(call);
+    call.answerApplied = true;
+    await this.#renew(call);
+  }
+
+  #playOutput(call: LiveCall): void {
+    const output = call.output;
+    if (!call.abort.signal.aborted && this.#state.phase === "active" && output?.srcObject) {
+      void output.play().catch(() => this.#stop(call, "Could not play Realtime audio on this device."));
+    }
+  }
+
+  async #renew(call: LiveCall): Promise<void> {
+    if (call.abort.signal.aborted || call.renewing) return;
+    call.renewing = true;
+    clearTimeout(call.renewal);
+    const started = this.#now();
+    const currentDeadline = call.deadline;
+    const mediaConnected = call.peer?.connectionState === "connected";
+    try {
+      this.#assertCurrent(call);
+      if (currentDeadline !== undefined && started >= currentDeadline) throw new Error();
+      const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(controlTimeout)]);
+      const response = await call.connection.request(`${callsPath}/${call.id}/heartbeat`, post({ mediaConnected }, signal));
+      if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+      const { leaseMilliseconds, standby } = realtimeVoiceHeartbeatResponseSchema.parse(await response.json());
+      this.#assertCurrent(call);
+      signal.throwIfAborted();
+      // Measure from sending, not receipt. A delayed response never extends an expired local lease.
+      const deadline = started + leaseMilliseconds;
+      const now = this.#now();
+      if (now >= deadline || currentDeadline !== undefined && now >= currentDeadline) throw new Error();
+      call.deadline = deadline;
+      clearTimeout(call.expiry);
+      call.expiry = setTimeout(() => this.#stop(call, "The Sedes Realtime lease ended."), deadline - now);
+      if (mediaConnected && call.peer?.connectionState === "connected" && this.#state.phase === "connecting") {
+        clearTimeout(call.setup);
+        this.#change({ phase: "active", standby });
+        this.#applyMute(call);
+        this.#playOutput(call);
+      } else if (this.#state.phase === "active" && this.#state.standby !== standby) {
+        this.#change({ standby });
+      }
+      const connectedSinceRequest = !mediaConnected && call.peer?.connectionState === "connected";
+      if (!call.abort.signal.aborted) call.renewal = setTimeout(() => void this.#renew(call),
+        connectedSinceRequest ? 0 : Math.max(0, Math.min(controlTimeout, leaseMilliseconds / 3) - (now - started)));
+    } catch {
+      this.#stop(call, "The Sedes Realtime lease ended.");
+    } finally {
+      call.renewing = false;
+    }
+  }
+
+  #applyMute(call: LiveCall): void {
+    for (const track of call.microphone?.getAudioTracks() ?? []) track.enabled = !call.abort.signal.aborted &&
+      call.peer?.connectionState === "connected" && this.#state.phase === "active" &&
+      !this.#state.muted && call.deadline !== undefined && this.#now() < call.deadline;
+  }
+
+  setMuted(generation: number, muted: boolean): void {
+    const call = this.#call;
+    if (!call || this.#state.generation !== generation || this.#state.phase !== "active") throw new Error("The Realtime call is not active.");
+    this.#change({ muted });
+    this.#applyMute(call);
+  }
+
+  end(generation?: number, error?: string): void {
+    if (generation !== undefined && this.#state.generation !== generation) throw new Error("This Realtime call has ended.");
+    if (this.#call) this.#stop(this.#call, error);
+  }
+
+  #stop(call: LiveCall, error?: string): void {
+    if (this.#call !== call || call.abort.signal.aborted) return;
+    // Release media synchronously. Cleanup at Sedes is bounded and best-effort.
+    call.abort.abort();
+    clearTimeout(call.setup); clearTimeout(call.expiry); clearTimeout(call.renewal);
+    globalThis.window?.removeEventListener("pagehide", call.pageHidden);
+    call.microphone?.getTracks().forEach(track => { track.enabled = false; track.stop(); });
+    call.events?.close();
+    call.peer?.close();
+    if (call.output) { call.output.pause(); call.output.srcObject = null; }
+    void this.options.setAudioActive(false).catch(() => undefined);
+    this.#change({ phase: "ending", error: error ?? null, standby: false, muted: false });
+    void (async () => {
+      try { await call.endRequest?.(); }
+      catch { /* The Sedes lease expires without renewals. */ }
+      if (this.#call !== call) return;
+      this.#call = undefined;
+      this.#change({ availability: "unknown", phase: "idle", threadId: null, threadTitle: null });
+      this.#pollStatus();
+    })();
+  }
+}

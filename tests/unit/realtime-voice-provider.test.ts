@@ -1,0 +1,137 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createOpenAiLiveProvider } from "../../src/server/domain/realtime-voice-provider.js";
+
+type FakeSocket = {
+  url: string;
+  headers: Record<string, string>;
+  messages: Record<string, unknown>[];
+  open(): void;
+  receive(event: Record<string, unknown>): void;
+};
+const sockets = vi.hoisted(() => [] as FakeSocket[]);
+
+vi.mock("ws", async () => {
+  const { EventEmitter } = await import("node:events");
+  class Socket extends EventEmitter implements FakeSocket {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSED = 3;
+    readonly messages: Record<string, unknown>[] = [];
+    readonly headers: Record<string, string>;
+    readonly bufferedAmount = 0;
+    readyState = Socket.CONNECTING;
+    constructor(readonly url: string, options: { headers: Record<string, string> }) {
+      super();
+      this.headers = options.headers;
+      sockets.push(this);
+    }
+    open(): void {
+      this.readyState = Socket.OPEN;
+      this.emit("open");
+    }
+    receive(event: Record<string, unknown>): void {
+      this.emit("message", Buffer.from(JSON.stringify(event)), false);
+    }
+    send(message: string, callback: () => void): void {
+      this.messages.push(JSON.parse(message));
+      callback();
+    }
+    terminate(): void {
+      this.readyState = Socket.CLOSED;
+      this.emit("close");
+    }
+  }
+  return { default: Socket };
+});
+
+const providerResponse = () => Response.json({ session: { id: "live_fixture" }, transport: { type: "webrtc", sdp: "answer" } });
+const waitForSocket = async (index = 0) => {
+  await vi.waitFor(() => expect(sockets[index]).toBeDefined(), { interval: 5 });
+  return sockets[index]!;
+};
+
+afterEach(() => { sockets.length = 0; vi.unstubAllGlobals(); });
+
+describe("OpenAI Live server transport", () => {
+  it("exchanges SDP with server-only credentials, excludes reflected media, and confirms finalization", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
+    vi.stubGlobal("fetch", fetch);
+    const onEvent = vi.fn(), onDisconnect = vi.fn();
+    const start = createOpenAiLiveProvider("server-key").start({
+      offerSdp: "offer", signal: new AbortController().signal, onEvent, onDisconnect,
+    });
+    const client = await waitForSocket();
+    expect(fetch.mock.calls[0]![0]).toBe("https://api.openai.com/v1/live/sessions");
+    const init = fetch.mock.calls[0]![1]!;
+    expect(init.headers).toMatchObject({ Authorization: "Bearer server-key" });
+    expect(JSON.parse(String(init.body))).toEqual({
+      session: {
+        model: "gpt-live-1.1", instructions: expect.stringContaining("Delegate every substantive question"),
+        audio: { output: { voice: "marin" } }, wake_policy: { type: "speech" }, idle_timeout_s: 60,
+        delegation: { type: "client", acknowledgement_delay_ms: 800 },
+        client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } }, store: false,
+      },
+      transport: { type: "webrtc", sdp: "offer" },
+    });
+    expect(client.url).toBe("wss://api.openai.com/v1/live/sessions/live_fixture/attach");
+    expect(client.headers.Authorization).toBe("Bearer server-key");
+    client.open();
+    const session = await start;
+    expect(session.answerSdp).toBe("answer");
+    client.receive({ type: "session.input_audio.append", audio: "reflected" });
+    client.receive({ type: "session.output_audio.delta", delta: "reflected" });
+    const paused = { type: "session.paused" };
+    client.receive(paused);
+    const reply = { type: "session.commentary.append", event_id: "result", delegation_id: "job", content: "The build passed." };
+    session.send(reply);
+    const resumed = { type: "session.resumed" };
+    client.receive(resumed);
+    const text = { type: "session.input_transcript.delta", delta: "Hello" };
+    client.receive(text);
+    expect(onEvent.mock.calls).toEqual([[paused], [resumed], [text]]);
+    expect(onDisconnect).not.toHaveBeenCalled();
+    const finishing = session.close();
+    expect(client.messages).toEqual([reply, { type: "session.close", event_id: expect.any(String) }]);
+    client.receive({ type: "error", error: { client_event_id: reply.event_id } });
+    client.receive({ type: "session.closed" });
+    await expect(finishing).resolves.toBe(true);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("uses a late provider identity for cleanup when negotiation was cancelled after POST", async () => {
+    let respond!: (value: Response) => void;
+    const response = new Promise<Response>(resolve => { respond = resolve; });
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(() => response));
+    const lifecycle = new AbortController();
+    const start = createOpenAiLiveProvider("server-key").start({
+      offerSdp: "offer", signal: lifecycle.signal, onEvent: vi.fn(), onDisconnect: vi.fn(),
+    });
+    const cancelled = expect(start).rejects.toThrow();
+    lifecycle.abort();
+    respond(providerResponse());
+    const client = await waitForSocket();
+    client.open();
+    await vi.waitFor(() => expect(client.messages[0]?.type).toBe("session.close"), { interval: 5 });
+    client.receive({ type: "session.closed" });
+    await cancelled;
+  });
+
+  it("signals loss once on a provider error during an open call in standby", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
+    const onDisconnect = vi.fn();
+    const start = createOpenAiLiveProvider("server-key").start({
+      offerSdp: "offer", signal: new AbortController().signal, onEvent: vi.fn(), onDisconnect,
+    });
+    const client = await waitForSocket();
+    client.open();
+    const session = await start;
+    client.receive({ type: "session.paused" });
+    expect(onDisconnect).not.toHaveBeenCalled();
+    client.receive({ type: "error" });
+    client.receive({ type: "error" });
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    const finishing = session.close();
+    client.receive({ type: "session.closed" });
+    await expect(finishing).resolves.toBe(true);
+  });
+});

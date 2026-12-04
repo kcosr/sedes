@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultNotificationDelivery } from "../../shared/protocol/notification.js";
 import type { ClientCommand, RegisteredClient } from "../../shared/protocol/client-controls.js";
 import type { ThreadInputContext } from "../../shared/protocol/thread-input.js";
-import { ElectronVoiceRuntime } from "./electron-voice-runtime.js";
+import { ElectronVoiceRuntime, type ElectronVoiceRuntimeDependencies } from "./electron-voice-runtime.js";
 import { nativeVoiceStateSchema, type NativeVoiceComposerHandoff } from "./native-voice-plugin.js";
 import { nativeVoiceDiagnosticsSchema } from "./native-voice-diagnostics.js";
 import type { ElectronVoiceConnectionCallbacks, ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
@@ -39,7 +39,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function harness() {
+function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia" | "realtimeNow"> = {}) {
   let capture: ElectronVoiceCaptureOptions | undefined;
   let audioListener: (event: ElectronSpeechAudioChunk) => void = () => {};
   let windowListener: (event: { visible: boolean }) => void = () => {};
@@ -81,13 +81,16 @@ function harness() {
   };
   const connections: Array<ElectronVoiceConnectionLike & { callbacks: ElectronVoiceConnectionCallbacks }> = [];
   const resumeTokens: Array<string | undefined> = [];
-  const runtime = new ElectronVoiceRuntime({ speech: speech as unknown as typeof electronSpeech, audio,
+  const runtime = new ElectronVoiceRuntime({ speech: speech as unknown as typeof electronSpeech, audio, ...realtime,
     storage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, value); } },
     connection: (_binding, callbacks, resumeToken) => {
       resumeTokens.push(resumeToken);
       const connection = { callbacks, registration: null as RegisteredClient | null, voiceStreamId: null as string | null,
         async connect() { this.registration = REGISTRATION; callbacks.registered(REGISTRATION); },
         async request(path: string, init: RequestInit = {}) { requests.push({ path, init }); return requestImpl(path, init); },
+        prepareRealtimeEnd(callId: string) {
+          return async () => { await this.request(`/api/realtime-voice/calls/${callId}/end`, { method: "POST" }); };
+        },
         earlyReplyInterest: vi.fn(),
         notifications(enabled: boolean) { this.voiceStreamId = enabled ? crypto.randomUUID() : null; if (!enabled) callbacks.notificationsChanged(false); },
         close() { this.registration = null; this.voiceStreamId = null; callbacks.registered(null); callbacks.notificationsChanged(false); },
@@ -117,6 +120,37 @@ function harness() {
 }
 
 describe("Electron app-session voice", () => {
+  it("publishes server call availability in Realtime and leaves conventional voice disconnected", async () => {
+    const unused = vi.fn((): never => { throw new Error("Unexpected media start."); });
+    const h = harness({ realtimeMedia: { available: () => true, openMicrophone: unused, createPeer: unused,
+      createOutput: unused, createStream: unused } });
+    h.request(async path => {
+      if (path.endsWith("/status")) return Response.json({ available: true, call: null });
+      throw new Error("Unexpected request.");
+    });
+    await h.enable({ audioMode: "realtime" });
+    await vi.waitFor(async () => expect((await h.runtime.getState()).realtime.availability).toBe("available"));
+    const state = nativeVoiceStateSchema.parse(await h.runtime.getState());
+    expect(state.realtime.phase).toBe("idle");
+    expect(state.actions.canStart).toBe(false);
+    expect(h.current().voiceStreamId).toBeNull();
+    expect(h.current().callbacks.state().settings?.voice?.audioMode).toBe("realtime");
+    await expect(h.runtime.startRealtimeCall({ ...await h.command(), expectedSettingsRevision: state.settingsRevision }))
+      .rejects.toThrow("Choose a default thread");
+    await expect(h.runtime.startManualListen({ ...await h.command(), threadId: THREAD })).rejects.toThrow("not ready");
+    expect(unused).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit end to an in-flight dictation before switching to Realtime", async () => {
+    const h = harness();
+    await h.enable(); await h.begin();
+    const recording = (await h.runtime.getState()).active;
+    await expect(h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
+      patch: { audioMode: "realtime" } })).rejects.toThrow("Finish or cancel");
+    expect((await h.runtime.getState())).toMatchObject({ settings: { audioMode: "input" }, phase: "listening", active: recording });
+    expect(h.audio.stopCapture).not.toHaveBeenCalled();
+  });
+
   it("keeps desktop PCM unchanged and explicitly rejects Android upload-quality commands", async () => {
     const h = harness(); await h.enable();
     const before = await h.runtime.getState();

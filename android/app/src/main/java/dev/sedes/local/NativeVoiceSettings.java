@@ -46,7 +46,8 @@ final class NativeVoiceSettings {
         return new NativeVoiceSettings(revision + 1, next);
     }
     String mode() { return value.optString("audioMode"); }
-    boolean active() { return !"off".equals(mode()); }
+    boolean active() { return "input".equals(mode()) || "speak".equals(mode()); }
+    boolean realtime() { return "realtime".equals(mode()); }
     boolean flag(String key) { return value.optBoolean(key); }
     int number(String key) { return value.optInt(key); }
     double decimal(String key) { return value.optDouble(key); }
@@ -69,7 +70,8 @@ final class NativeVoiceSettings {
         NativeVoiceJson.keys(value, FIELDS);
         for (String key : FIELDS) if (!value.has(key)) throw new IllegalArgumentException("missing_" + key);
         String mode = NativeVoiceJson.string(value, "audioMode", 16);
-        if (!mode.equals("off") && !mode.equals("input") && !mode.equals("speak")) throw new NativeVoiceJson.InvalidFieldException("audioMode");
+        if (!mode.equals("off") && !mode.equals("input") && !mode.equals("speak") && !mode.equals("realtime"))
+            throw new NativeVoiceJson.InvalidFieldException("audioMode");
         String content = NativeVoiceJson.string(value, "readAloud", 16);
         if (!content.equals("none") && !content.equals("messages") && !content.equals("summaries")) throw new NativeVoiceJson.InvalidFieldException("readAloud");
         for (String key : new String[] { "announceEvents", "autoListen", "keepListeningByDefault", "ignoreOtherDevices", "cleanSpeechText", "announceRecordingThread", "pinDefaultVoiceThread", "onlyVoiceThread",

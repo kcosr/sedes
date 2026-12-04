@@ -476,6 +476,9 @@ position and controls. The desktop may prepare one more request while the
 current audio drains. See [voice settings and phrasing](voice.md#early-reply-playback).
 
 Voice runs only while the application is open, including while minimized.
+This includes [Realtime GPT-Live calls](voice.md#gpt-live-calls-on-android-and-electron).
+For a managed Local server, set `SEDES_OPENAI_LIVE_API_KEY_FILE` in the
+environment used to launch Electron. The app passes the key file path to Local.
 Closing or quitting the application stops voice. Computer sleep stops the
 current interaction; waking does not automatically reopen the microphone.
 There is no background service, tray persistence, headset-button integration,

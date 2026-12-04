@@ -87,6 +87,41 @@ describe("Electron voice application connection", () => {
     expect(calls).toHaveLength(4);
   });
 
+  it.each(["before", "after"])("sends End %s connection close with captured registration and an independent lifetime", async timing => {
+    const callId = "44444444-4444-4444-8444-444444444444";
+    const endPath = `/api/realtime-voice/calls/${callId}/end`;
+    const heartbeatPath = `/api/realtime-voice/calls/${callId}/heartbeat`;
+    const reply = deferred<Response>();
+    const { client, calls } = fixture((path, init) => {
+      if (path === endPath) return reply.promise;
+      if (path === heartbeatPath) return pending(init);
+      return undefined;
+    });
+    await client.connect();
+    const end = client.prepareRealtimeEnd(callId);
+    const heartbeat = expect(client.request(heartbeatPath, { method: "POST" })).rejects.toMatchObject({ name: "AbortError" });
+    const earlyEnd = timing === "before" ? end() : undefined;
+
+    client.close();
+    setEndpointProfile(endpoint, "replacement");
+    setEndpointCredential(endpoint, "replacement-credential");
+    const ending = earlyEnd ?? end();
+    await heartbeat;
+
+    expect(client.registration).toBeNull();
+    const closeRequests = calls.filter(call => call.path === endPath);
+    expect(closeRequests).toHaveLength(1);
+    const { init } = closeRequests[0]!;
+    expect(fetch).toHaveBeenCalledWith(`${endpoint.baseUrl}${endPath}`, init);
+    expect(init).toMatchObject({ method: "POST", body: "{}", keepalive: true, credentials: "omit", redirect: "error" });
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer secret");
+    expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("csrf");
+    expect(new Headers(init.headers).get("X-Sedes-Client")).toBe(registration.connectionToken);
+    expect(init.signal?.aborted).toBe(false);
+    reply.resolve(new Response(null, { status: 204 }));
+    await ending;
+  });
+
   it("resumes the same anonymous client identity with a new connection token and no action replay", async () => {
     const service = new ClientControlService();
     const principal = { tenantId: "tenant", principalId: "principal" };

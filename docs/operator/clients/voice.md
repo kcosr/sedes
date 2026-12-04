@@ -13,6 +13,76 @@ HTTP speech. For local Parakeet transcription and Kokoro speech, use the
 [OpenAI-Compatible Speech Server](https://github.com/kcosr/openai-speech-server).
 Model setup and server operation are documented in that repository.
 
+## GPT-Live calls on Android and Electron
+
+Set `SEDES_OPENAI_LIVE_API_KEY_FILE` on the Sedes server to the absolute path
+of a private file containing an OpenAI project key with GPT-Live access. Make
+the file readable by the account running Sedes and restart the server. The
+server uses the key to create and control calls. The Android and Electron apps
+send microphone audio and receive spoken replies directly over WebRTC with
+OpenAI. Both the server and device need connectivity to OpenAI.
+
+Choose **Realtime** under **Audio mode** and select a **Default thread** for
+this device and connection. Use an available thread that has already started
+and can accept user turns. Use the microphone at the right edge of the
+**Voice bar** to start Realtime. The square Stop button appears in the same
+position and **Mute microphone** appears beside it. Android starts the call
+from the visible app, then continues it through the foreground voice service
+when the app moves to the background. Android prefers a wired, USB, or
+call-capable Bluetooth audio device and uses the loudspeaker when none can
+carry the call. It rechecks the route on device changes or Bluetooth link loss.
+With **Headset controls** enabled, an Android headset-hook or Play/Pause press
+ends a connected Realtime call, including in standby.
+Android uses the **Recognition cues** and **Cue gain** settings at the start of
+each call. The rising two-note start tone plays on the call route before the
+microphone opens. On a normal hangup, the falling two-note tone plays after
+call audio stops and before Android releases the route and audio focus.
+The Android call notification also offers mute and end controls when
+notifications are allowed. The same signed-in identity can have one connecting
+or active call on this server across its devices.
+
+The Voice bar shows **Call active** when the call connects. GPT-Live waits for
+the first speech to begin inference. The bar shows **Call standby** when
+GPT-Live reports a pause after 60 seconds without an input or output transcript.
+Speak to resume in the same call. A resume event or a new transcript returns
+the label to **Call active**. If the microphone is muted, unmute it and then
+speak. The call device updates its label on the next heartbeat, and other
+devices update on their next status check. Standby keeps the mute and hangup
+controls available.
+
+While Realtime is selected, the device pauses ordinary dictation, automatic
+listening, and speech playback. Each call starts a fresh GPT-Live session
+with a built-in prompt to stay brief and delegate substantive requests. Sedes
+uses the caller's current speech to form the request. The default thread
+retains its usual history and tools.
+
+Under **Settings → Voice → Voice session**, choose **Speech sent to thread**
+next to **Default thread**. **Latest utterance** uses the most recent group of
+words and is the default. **All speech since last delegation** includes new
+user speech from the start of the call or after the last handoff, including
+words before pauses and asides before GPT-Live delegates. The setting belongs
+to your signed-in account on this Sedes server. It applies to new Android and
+Electron calls.
+
+Set **Disconnect after inactivity** in the same section to 1–60 minutes. The
+default is five minutes. Your account shares the setting across devices on
+this server, and new calls use the value saved when they start. The timer
+starts when the call connects. Fresh user or GPT-Live transcription resets
+it. The timer continues through standby, noise wakes, and silent audio.
+An accepted request gets the call up to two additional minutes while the
+thread prepares its reply or GPT-Live is waiting to speak it. If the call
+ends, the thread can finish its work independently.
+
+Sedes accepts one outstanding request per call. It sends immediately when
+the default thread is idle. When the thread is busy, it follows that thread's
+saved Steer or Queue preference and the backend's available delivery modes.
+GPT-Live acknowledges a queued or steering request. When the turn that processed
+it finishes, Sedes sends the original reply text to GPT-Live for speech, up to
+the 500-token limit. A reply that arrives during standby
+may wait for speech to wake the session. The full reply, progress, and
+approval controls are available in the thread. Admitted work and its reply stay
+in the thread when the call ends.
+
 ## Agent controls
 
 Enable the **Client controls** group in a thread's Agent tools settings to let

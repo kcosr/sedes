@@ -67,6 +67,8 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     expect((await retryDisabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
+      realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 0,
     });
     await expect(toggle).toBeEnabled();
@@ -81,6 +83,8 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     expect((await enabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
+      realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 1,
     });
     await returnFromSettings(page);
@@ -113,6 +117,8 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     expect((await disabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
+      realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 2,
     });
     await expect(retryToggle).toBeEnabled();
@@ -126,6 +132,8 @@ test.describe.serial("normalized Codex creation surfaces", () => {
     expect((await retryEnabled).request().postDataJSON()).toEqual({
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
+      realtimeDelegationSpeech: "latest_utterance",
+      realtimeInactivityMinutes: 5,
       expectedRevision: 3,
     });
     await returnFromSettings(page);

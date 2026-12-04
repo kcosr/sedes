@@ -113,7 +113,8 @@ public final class NativeVoicePlugin extends Plugin {
             }
         } catch (IllegalArgumentException error) { rejectInvalidGeneration(call); return; }
         JSONObject patch = call.getObject("patch");
-        if (patch != null && patch.has("audioMode") && !patch.optString("audioMode").equals("off")) {
+        String mode = patch == null ? "" : patch.optString("audioMode");
+        if (mode.equals("input") || mode.equals("speak")) {
             if (getPermissionState("microphone") != PermissionState.GRANTED) {
                 permissionGenerations.put(call.getCallbackId(), generation);
                 if (Build.VERSION.SDK_INT >= 33) requestPermissionForAliases(new String[] { "microphone", "notifications" }, call, "voicePermission");
@@ -124,12 +125,12 @@ public final class NativeVoicePlugin extends Plugin {
                 permissionGenerations.put(call.getCallbackId(), generation);
                 requestPermissionForAlias("notifications", call, "voicePermission"); return;
             }
-            runVisibleSettings(call); return;
+            runVisible("updateSettings", call); return;
         }
         run("updateSettings", call, false);
     }
     /** Existing grants skip the permission callback, so ordinary enable/Resume must refresh activity visibility too. */
-    private void runVisibleSettings(PluginCall call) {
+    private void runVisible(String action, PluginCall call) {
         Activity activity = getActivity();
         if (activity == null) { call.reject("Resume voice from the visible app.", "resume_from_visible_app"); return; }
         activity.runOnUiThread(() -> {
@@ -139,7 +140,7 @@ public final class NativeVoicePlugin extends Plugin {
             if (!reconcileUserActionVisibility(activity, runtime, generation)) {
                 call.reject("The Sedes connection changed before the voice action arrived.", "connection_changed"); return;
             }
-            run("updateSettings", call, true);
+            run(action, call, true);
         });
     }
     /** Called on main immediately before dispatch; a subsequent pause still clears the volatile native gate. */
@@ -160,6 +161,49 @@ public final class NativeVoicePlugin extends Plugin {
         run("updateSettings", call, true);
     }
     @PluginMethod public void startManualListen(PluginCall call) { run("startManualListen", call, true); }
+    @PluginMethod public void startRealtimeCall(PluginCall call) {
+        final long generation;
+        try {
+            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision");
+            generation = expectedGeneration(call.getData());
+            JSONObject current = runtime.snapshot();
+            if (generation != current.optLong("connectionGeneration")) {
+                call.reject(NativeVoiceRuntime.message("connection_changed"), "connection_changed"); return;
+            }
+            if (NativeVoiceJson.integer(call.getData(), "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER)
+                != current.optLong("settingsRevision")) {
+                call.reject(NativeVoiceRuntime.message("settings_revision_conflict"), "settings_revision_conflict"); return;
+            }
+            JSONObject settings = NativeVoiceJson.requiredObject(current, "settings");
+            if (!settings.optString("audioMode").equals("realtime")) {
+                call.reject(NativeVoiceRuntime.message("realtime_mode_required"), "realtime_mode_required"); return;
+            }
+            if (settings.isNull("voiceThreadId")) {
+                call.reject(NativeVoiceRuntime.message("realtime_default_thread_required"), "realtime_default_thread_required"); return;
+            }
+        } catch (IllegalArgumentException error) {
+            String code = NativeVoiceRuntime.code(error);
+            call.reject(NativeVoiceRuntime.message(code), code); return;
+        }
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            permissionGenerations.put(call.getCallbackId(), generation);
+            if (Build.VERSION.SDK_INT >= 33) requestPermissionForAliases(new String[] { "microphone", "notifications" }, call, "realtimePermission");
+            else requestPermissionForAlias("microphone", call, "realtimePermission");
+        } else if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") == PermissionState.PROMPT) {
+            permissionGenerations.put(call.getCallbackId(), generation);
+            requestPermissionForAlias("notifications", call, "realtimePermission");
+        } else runVisible("startRealtimeCall", call);
+    }
+    @PermissionCallback private void realtimePermission(PluginCall call) {
+        Long generation = permissionGenerations.remove(call.getCallbackId());
+        if (generation == null || generation != runtime.snapshot().optLong("connectionGeneration")) {
+            call.reject(NativeVoiceRuntime.message("connection_changed"), "connection_changed"); return;
+        }
+        markVisibleForPermissionResult(getActivity(), runtime);
+        run("startRealtimeCall", call, true);
+    }
+    @PluginMethod public void setRealtimeMuted(PluginCall call) { run("setRealtimeMuted", call, true); }
+    @PluginMethod public void endRealtimeCall(PluginCall call) { run("endRealtimeCall", call, true); }
     @PluginMethod public void speakReply(PluginCall call) { run("speakReply", call, true); }
     /**
      * Android delivers permission results before onResume, while the activity is already visible (at least STARTED).
