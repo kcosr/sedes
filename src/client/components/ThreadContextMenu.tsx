@@ -318,6 +318,7 @@ export function ThreadContextMenu({
   }, [interactionOpen, onInteractionOpenChange]);
   const [groupPending, setGroupPending] = useState(false);
   const [placementPending, setPlacementPending] = useState(false);
+  const menuContentMounted = useMountedOnceOpen(menuOpen);
   const newGroupDialogMounted = useMountedOnceOpen(newGroupName !== undefined);
   const snoozeDialogMounted = useMountedOnceOpen(snoozeOpen);
   const forceResetDialogMounted = useMountedOnceOpen(forceResetOpen);
@@ -590,7 +591,7 @@ export function ThreadContextMenu({
   const title = thread.title.text || "Untitled thread";
   const metaLine = threadMetaLine(thread, projectLabel);
 
-  const organizeGroup = (
+  const organizeGroup = !menuContentMounted ? null : (
     <>
       {!archived && onRename && (
         <ContextMenuItem
@@ -664,12 +665,12 @@ export function ThreadContextMenu({
     </>
   );
 
-  const automationsItem = <ContextMenuItem onSelect={() => {
+  const automationsItem = !menuContentMounted ? null : <ContextMenuItem onSelect={() => {
     navigate(automationsPath(thread.id));
     onNavigate?.();
   }}><Repeat aria-hidden="true" />Automations…</ContextMenuItem>;
 
-  const lifecycleGroup = archived ? (
+  const lifecycleGroup = !menuContentMounted ? null : archived ? (
     <>
 
     <ContextMenuItem
@@ -717,7 +718,7 @@ export function ThreadContextMenu({
     </>
   );
 
-  const createGroup = (
+  const createGroup = !menuContentMounted ? null : (
     <>
       <ContextMenuItem
         disabled={configurationCopyPending || !thread.available}
@@ -892,39 +893,43 @@ export function ThreadContextMenu({
             }
           }}
         >
-          {!sheet && (
+          {menuContentMounted && (
             <>
-              <ContextMenuLabel
-                variant="header"
-                description={metaLine}
-              >
-                {title}
-              </ContextMenuLabel>
+              {!sheet && (
+                <>
+                  <ContextMenuLabel
+                    variant="header"
+                    description={metaLine}
+                  >
+                    {title}
+                  </ContextMenuLabel>
+                  <ContextMenuSeparator />
+                </>
+              )}
+              {organizeGroup}
               <ContextMenuSeparator />
-            </>
-          )}
-          {organizeGroup}
-          <ContextMenuSeparator />
-          {lifecycleGroup}
-          <ContextMenuSeparator />
-          {createGroup}
-          {!archived && (
-            <>
+              {lifecycleGroup}
               <ContextMenuSeparator />
-              <ContextMenuItem
-                disabled={pendingAction !== undefined}
-                onSelect={() => afterSheet(archiveThread)}
-              >
-                <Archive aria-hidden="true" />
-                Archive
-              </ContextMenuItem>
-              <ContextMenuItem
-                variant="destructive"
-                onSelect={() => afterSheet(() => setForceResetOpen(true))}
-              >
-                <RotateCcw aria-hidden="true" />
-                Force reset…
-              </ContextMenuItem>
+              {createGroup}
+              {!archived && (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    disabled={pendingAction !== undefined}
+                    onSelect={() => afterSheet(archiveThread)}
+                  >
+                    <Archive aria-hidden="true" />
+                    Archive
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    variant="destructive"
+                    onSelect={() => afterSheet(() => setForceResetOpen(true))}
+                  >
+                    <RotateCcw aria-hidden="true" />
+                    Force reset…
+                  </ContextMenuItem>
+                </>
+              )}
             </>
           )}
         </ContextMenuContent>

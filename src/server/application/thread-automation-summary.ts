@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { prepareCached } from "../db/prepared-statements.js";
 import type { NormalizedThreadSummary } from "../../shared/protocol/conversation.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import {
@@ -83,7 +84,7 @@ export function readThreadAutomationSummary(
   scope: RequestScope,
   threadId: string,
 ): NormalizedThreadSummary["automations"] {
-  const row = database.prepare(`
+  const row = prepareCached(database, `
     WITH automations AS (
       SELECT ${threadAutomationAggregateColumns("definition")}
       FROM automation_definitions AS definition

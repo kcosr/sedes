@@ -5,6 +5,7 @@ import { ThreadEnvironmentVariables } from "../environment-variables/ThreadEnvir
 import { runThreadCreation, runThreadFork } from "../../operations/thread-creation.js";
 import {
   memo,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -144,17 +145,6 @@ const noProjects: NormalizedApplicationSnapshot["projects"] = [];
 const noWorkspaces: NormalizedApplicationSnapshot["workspaces"] = [];
 const noEnvironments: NormalizedApplicationSnapshot["environments"] = [];
 
-/** The application state the header renders; sidebar search is not part of it. */
-function selectHeaderApplication(state: ApplicationClientState) {
-  return {
-    snapshot: state.snapshot,
-    connection: state.connection,
-    authoritative: state.authoritative,
-    pendingThreadConfigurationCopySourceIds:
-      state.pendingThreadConfigurationCopySourceIds,
-  };
-}
-
 /** A disabled row's short reason; the row's title carries the full one. */
 function ReasonShortcut({ reason }: { readonly reason: string }) {
   return (
@@ -218,6 +208,25 @@ export const ThreadHeader = memo(function ThreadHeader({
   pendingBookmarkTurnIds: ThreadClientState["pendingBookmarkTurnIds"];
   onSelectBookmarkTurn: (turnId: string) => boolean;
 }): React.JSX.Element {
+  const selectHeaderApplication = useCallback(
+    (state: ApplicationClientState) => ({
+      projects: state.snapshot?.projects,
+      workspaces: state.snapshot?.workspaces,
+      environments: state.snapshot?.environments,
+      executionTargets: state.snapshot?.executionTargets,
+      lineageFamily: state.snapshot?.lineageFamilies.find(
+        ({ sourceThreadId }) => sourceThreadId === snapshot.thread.id,
+      ),
+      applicationThread: state.snapshot?.threads.find(
+        ({ id }) => id === snapshot.thread.id,
+      ),
+      connection: state.connection,
+      authoritative: state.authoritative,
+      pendingThreadConfigurationCopySourceIds:
+        state.pendingThreadConfigurationCopySourceIds,
+    }),
+    [snapshot.thread.id],
+  );
   const application = useApplicationStoreSelector(
     applicationStore,
     selectHeaderApplication,
@@ -311,9 +320,9 @@ export const ThreadHeader = memo(function ThreadHeader({
   const archive = snapshot.capabilities.operations.find(
     ({ id }) => id === "archive",
   );
-  const projects = application.snapshot?.projects ?? noProjects;
-  const workspaceCatalog = application.snapshot?.workspaces ?? noWorkspaces;
-  const environments = application.snapshot?.environments ?? noEnvironments;
+  const projects = application.projects ?? noProjects;
+  const workspaceCatalog = application.workspaces ?? noWorkspaces;
+  const environments = application.environments ?? noEnvironments;
   const workspaces = workspaceCatalog.filter(
     ({ environmentId }) => environmentId === snapshot.environment.id,
   );
@@ -358,19 +367,14 @@ export const ThreadHeader = memo(function ThreadHeader({
       includeEnvironment:
         showEnvironmentLabel && snapshot.environment.kind !== "local",
     });
-  const executionTargets = application.snapshot?.executionTargets ?? [];
+  const executionTargets = application.executionTargets ?? [];
   const executionTarget = executionTargets.find(
     ({ id }) => id === snapshot.thread.targetId,
   );
   const executionTargetLabel =
     executionTarget?.label.text ?? snapshot.capabilities.backend.label.text;
-  const familyDescendantCount =
-    application.snapshot?.lineageFamilies.find(
-      ({ sourceThreadId }) => sourceThreadId === snapshot.thread.id,
-    )?.descendantCount ?? 0;
-  const applicationPin = application.snapshot?.threads.find(
-    ({ id }) => id === snapshot.thread.id,
-  );
+  const familyDescendantCount = application.lineageFamily?.descendantCount ?? 0;
+  const applicationPin = application.applicationThread;
   useEffect(() => {
     if (applicationPin) {
       store.observePublishedBookmarkRevision(applicationPin.bookmarkRevision);

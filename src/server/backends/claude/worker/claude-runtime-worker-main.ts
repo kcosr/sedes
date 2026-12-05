@@ -537,8 +537,9 @@ function stdioByteStream(): SidecarByteStream {
         throw new Error("claude_runtime_worker_stdout_closed");
       }
       await new Promise<void>((resolve, reject) =>
-        process.stdout.write(Buffer.from(bytes), (error) =>
-          error ? reject(error) : resolve(),
+        process.stdout.write(
+          Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+          (error) => (error ? reject(error) : resolve()),
         ),
       );
     },

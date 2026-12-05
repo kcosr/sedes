@@ -29,6 +29,7 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin").each([
       environmentId: fixture.environmentId, project: { kind: "new", name: "Reviews" } }) as { id: string };
     const recipient = await fixture.createThread(workspace.id, targetId, "Summarizer");
     const source = await fixture.createThread(workspace.id, targetId, "Two background reviews");
+    await fixture.waitFor(async () => (await fixture.thread(recipient)).agentTools.runtimeAvailability.availability === "available");
     const { agentTools } = await fixture.thread(recipient);
     await fixture.json(`/api/threads/${recipient}/operations`, "POST", {
       kind: "set_agent_tool_policy", mutationId: randomUUID(), expectedPolicyRevision: agentTools.revision,

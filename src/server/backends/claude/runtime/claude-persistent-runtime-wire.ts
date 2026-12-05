@@ -21,7 +21,9 @@ function command<const Action extends string, Schema extends z.ZodType>(action: 
 export const claudePersistentOpenRequestSchema = worker.claudeRuntimeQueryOpenRequestSchema.refine(
   request => request.launch !== "fork", "A persistent session never adopts a fork launch.");
 export const claudePersistentCommandSchema = z.discriminatedUnion("action", [
-  command("probe", worker.claudeRuntimeProbeRequestSchema),
+  command("probe", worker.claudeRuntimeProbeRequestSchema.extend({
+    cache: z.enum(["allow", "bypass"]).optional(),
+  })),
   command("account_usage", worker.claudeRuntimeAccountUsageOperation.requestSchema),
   command("list", worker.claudeRuntimeSessionListRequestSchema),
   command("info", worker.claudeRuntimeSessionInfoRequestSchema),

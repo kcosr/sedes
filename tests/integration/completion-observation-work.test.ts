@@ -305,4 +305,58 @@ describe("backend-neutral completion observation work", () => {
       expect(plan).toContain("submission_completion_observations_unresolved");
     } finally { f.database.close(); }
   });
+
+  it("matches listUnacknowledged ordering for latestUnacknowledgedAttention across tied timestamps, acknowledged rows, and multiple threads", () => {
+    const f = applicationSummaryFixture(3);
+    try {
+      const [threadA, threadB, threadC] = f.ids as [string, string, string];
+      // Thread A: older acknowledged attention, then two tied-timestamp unacknowledged attentions.
+      f.completion.recordAccepted(f.scope, threadA, { operationId: "op-1", acceptedAt: 100 });
+      f.completion.observeCompletion(f.scope, threadA, "op-1", { completionIdentity: "c-1", observedAt: 200, createAttention: true });
+      f.completion.acknowledgeThrough(f.scope, threadA, "op-1", 210);
+      f.completion.recordAccepted(f.scope, threadA, { operationId: "op-2a", acceptedAt: 110 });
+      f.completion.observeCompletion(f.scope, threadA, "op-2a", { completionIdentity: "c-2a", observedAt: 300, createAttention: true });
+      f.completion.recordAccepted(f.scope, threadA, { operationId: "op-2z", acceptedAt: 120 });
+      f.completion.observeCompletion(f.scope, threadA, "op-2z", { completionIdentity: "c-2z", observedAt: 300, createAttention: true });
+      // Force an exact attention_created_at tie so SQLite's operation_id tie-breaker is exercised.
+      f.database
+        .prepare("UPDATE submission_completion_observations SET attention_created_at = 300 WHERE operation_id IN ('op-2a', 'op-2z')")
+        .run();
+      // Also test a newer row that is individually acknowledged so it must be skipped.
+      f.completion.recordAccepted(f.scope, threadA, { operationId: "op-3-ack", acceptedAt: 130 });
+      f.completion.observeCompletion(f.scope, threadA, "op-3-ack", { completionIdentity: "c-3", observedAt: 400, createAttention: true });
+      f.database
+        .prepare("UPDATE submission_completion_observations SET acknowledged_at = 410 WHERE operation_id = 'op-3-ack'")
+        .run();
+
+      // Thread B: distinct thread with newer timestamp must not leak into Thread A.
+      f.completion.recordAccepted(f.scope, threadB, { operationId: "op-b", acceptedAt: 140 });
+      f.completion.observeCompletion(f.scope, threadB, "op-b", { completionIdentity: "c-b", observedAt: 500, createAttention: true });
+
+      // Thread C: only acknowledged attention -> undefined.
+      f.completion.recordAccepted(f.scope, threadC, { operationId: "op-c", acceptedAt: 150 });
+      f.completion.observeCompletion(f.scope, threadC, "op-c", { completionIdentity: "c-c", observedAt: 600, createAttention: true });
+      f.completion.acknowledgeThrough(f.scope, threadC, "op-c", 610);
+
+      const allUnacknowledged = f.completion.listUnacknowledged(f.scope);
+      for (const threadId of [threadA, threadB, threadC]) {
+        const expected = allUnacknowledged.filter(row => row.applicationThreadId === threadId).at(-1);
+        expect(f.completion.latestUnacknowledgedAttention(f.scope, threadId)).toEqual(
+          expected
+            ? { operationId: expected.operationId, attentionCreatedAt: expected.attentionCreatedAt! }
+            : undefined,
+        );
+      }
+      expect(f.completion.latestUnacknowledgedAttention(f.scope, threadA)).toEqual({
+        operationId: "op-2z",
+        attentionCreatedAt: 300,
+      });
+      expect(f.completion.latestUnacknowledgedAttention(f.scope, threadB)).toEqual({
+        operationId: "op-b",
+        attentionCreatedAt: 500,
+      });
+      expect(f.completion.latestUnacknowledgedAttention(f.scope, threadC)).toBeUndefined();
+      expect(f.completion.latestUnacknowledgedAttention({ ...f.scope, principalId: "other" }, threadA)).toBeUndefined();
+    } finally { f.database.close(); }
+  });
 });

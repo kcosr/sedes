@@ -163,6 +163,7 @@ export class ServerSubmissionTracker {
     snapshot: SubmissionSnapshot | undefined,
     authoritative: boolean,
     composerOperations: ReadonlySet<string>,
+    options?: { readonly scanItems?: boolean },
   ): void {
     if (this.#disposed) return;
     const wasActive = this.#active;
@@ -172,8 +173,10 @@ export class ServerSubmissionTracker {
     for (const operationId of composerOperations) this.#retire(operationId);
     if (this.#entries.size === 0 && (!authoritative || !snapshot.queue.some(row =>
       isOrdinaryPendingSubmission(row) && !this.#retired.has(row.deliveryOperationId)))) {
-      for (const item of Object.values(snapshot.itemsById)) {
-        if (item.kind === "user_message" && item.deliveryOperationId) this.#retire(item.deliveryOperationId);
+      if (options?.scanItems !== false) {
+        for (const item of Object.values(snapshot.itemsById)) {
+          if (item.kind === "user_message" && item.deliveryOperationId) this.#retire(item.deliveryOperationId);
+        }
       }
       for (const row of snapshot.queue) {
         if (!isOrdinaryPendingSubmission(row)) this.#retire(row.deliveryOperationId);

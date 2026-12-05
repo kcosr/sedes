@@ -69,6 +69,31 @@ interface CollectionChange {
   readonly byteDelta: number;
 }
 
+const entrySerializedBytes = new WeakMap<object, number>();
+
+function cachedEntryBytes(value: object): number {
+  let bytes = entrySerializedBytes.get(value);
+  if (bytes === undefined) {
+    bytes = serializedUtf8Bytes(value);
+    entrySerializedBytes.set(value, bytes);
+  }
+  return bytes;
+}
+
+function sameTaskScope(
+  left: NormalizedApplicationSnapshot["tasks"][number]["scope"],
+  right: NormalizedApplicationSnapshot["tasks"][number]["scope"],
+): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "project" && right.kind === "project") {
+    return left.projectId === right.projectId;
+  }
+  if (left.kind === "thread" && right.kind === "thread") {
+    return left.threadId === right.threadId;
+  }
+  return true;
+}
+
 function upsertEntry<K extends IncrementalCollection>(
   snapshot: NormalizedApplicationSnapshot,
   collection: K,
@@ -78,12 +103,12 @@ function upsertEntry<K extends IncrementalCollection>(
     snapshot[collection];
   const index = values.findIndex(({ id }) => id === value.id);
   const next = [...values];
-  let byteDelta = serializedUtf8Bytes(value);
+  let byteDelta = cachedEntryBytes(value);
   if (index < 0) {
     next.push(value);
     if (values.length > 0) byteDelta += 1;
   } else {
-    byteDelta -= serializedUtf8Bytes(values[index]);
+    byteDelta -= cachedEntryBytes(values[index]!);
     next[index] = value;
   }
   return { snapshot: { ...snapshot, [collection]: next }, byteDelta };
@@ -340,12 +365,21 @@ export class NormalizedApplicationStore {
   ): NormalizedApplicationApplyResult {
     const event = envelope.event;
     let change: CollectionChange;
+    let skipFullReferenceCheck = false;
+    let fastReferenceValid = true;
     switch (event.type) {
       case "account_usages_changed":
         change = {
           snapshot: { ...snapshot, accountUsages: event.accountUsages },
           byteDelta: serializedUtf8Bytes(event.accountUsages) - serializedUtf8Bytes(snapshot.accountUsages),
         };
+        skipFullReferenceCheck = true;
+        for (const usage of event.accountUsages) {
+          if (!snapshot.environments.some((env) => env.id === usage.executionEnvironmentId)) {
+            fastReferenceValid = false;
+            break;
+          }
+        }
         break;
       case "environment_upsert":
         change = upsertEntry(snapshot, "environments", event.environment);
@@ -371,6 +405,18 @@ export class NormalizedApplicationStore {
           return this.#invalidate("application_thread_revision_regressed");
         }
         change = upsertEntry(snapshot, "threads", event.thread);
+        // Updating an existing thread whose foreign keys and backend presentation
+        // are unchanged cannot violate any cross-entity snapshot reference.
+        if (
+          prior &&
+          prior.workspaceId === event.thread.workspaceId &&
+          prior.targetId === event.thread.targetId &&
+          prior.groupId === event.thread.groupId &&
+          prior.backend.brand === event.thread.backend.brand &&
+          prior.backend.label.text === event.thread.backend.label.text
+        ) {
+          skipFullReferenceCheck = true;
+        }
         break;
       }
       case "thread_remove":
@@ -382,6 +428,13 @@ export class NormalizedApplicationStore {
           return this.#invalidate("application_task_revision_regressed");
         }
         change = upsertEntry(snapshot, "tasks", event.task);
+        if (
+          prior &&
+          prior.associatedProjectId === event.task.associatedProjectId &&
+          sameTaskScope(prior.scope, event.task.scope)
+        ) {
+          skipFullReferenceCheck = true;
+        }
         break;
       }
       case "task_remove":
@@ -407,10 +460,12 @@ export class NormalizedApplicationStore {
     const next = change.snapshot;
     const snapshotBytes = this.#snapshotBytes + change.byteDelta;
     const collection = collectionByEvent[event.type];
-    let referencesValid = true;
-    reportApplicationSnapshotReferenceIssues(next, () => {
-      referencesValid = false;
-    });
+    let referencesValid = fastReferenceValid;
+    if (!skipFullReferenceCheck) {
+      reportApplicationSnapshotReferenceIssues(next, () => {
+        referencesValid = false;
+      });
+    }
     if (
       !referencesValid ||
       snapshotBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES ||

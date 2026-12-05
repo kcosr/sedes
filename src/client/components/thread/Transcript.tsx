@@ -96,6 +96,9 @@ export type TranscriptHistoryPresentation = {
   readonly activeItemId?: string;
 };
 
+const EMPTY_TURN_IDS: string[] = [];
+const EMPTY_OPTIMISTIC_TRANSFERS: TranscriptSubmission[] = [];
+
 export type TranscriptHandle = {
   readonly beginHistoryScrub: () => string | undefined;
   readonly seekHistoryItem: (itemId: string) => void;
@@ -366,50 +369,77 @@ export const Transcript = memo(function Transcript({
     selectedFocusPage?.forksByTurnId ?? snapshot?.forksByTurnId;
   const viewItemsById = selectedFocusPage?.itemsById ?? snapshot?.itemsById;
   const turnIds =
-    selectedFocusPage?.orderedTurnIds ?? snapshot?.orderedTurnIds ?? [];
-  const latestCompletedTurnId = [...turnIds]
-    .reverse()
-    .find((turnId) => viewTurnsById?.[turnId]?.status === "completed");
-  const itemIds = turnIds.flatMap(
-    (turnId) => viewTurnsById?.[turnId]?.orderedItemIds ?? [],
+    selectedFocusPage?.orderedTurnIds ?? snapshot?.orderedTurnIds ?? EMPTY_TURN_IDS;
+  const latestCompletedTurnId = useMemo(() => {
+    for (let index = turnIds.length - 1; index >= 0; index -= 1) {
+      const turnId = turnIds[index]!;
+      if (viewTurnsById?.[turnId]?.status === "completed") return turnId;
+    }
+    return undefined;
+  }, [turnIds, viewTurnsById]);
+  const itemIds = useMemo(
+    () =>
+      turnIds.flatMap(
+        (turnId) => viewTurnsById?.[turnId]?.orderedItemIds ?? [],
+      ),
+    [turnIds, viewTurnsById],
   );
-  const optimisticTransfers =
-    focusTurnId || selectedFocusPage
-      ? []
-      : selectTranscriptSubmissions(state);
-  const optimisticByPlacement = optimisticTransfersByPlacement(
-    optimisticTransfers,
-    pendingComposerTransfers,
-    new Set(itemIds),
-    turnIds,
-    viewTurnsById,
+  const hasPendingOptimistic =
+    !focusTurnId &&
+    !selectedFocusPage &&
+    (state.pendingComposerTransfers.length > 0 ||
+      state.pendingServerSubmissions.length > 0);
+  const optimisticTransfers = useMemo(
+    () =>
+      hasPendingOptimistic
+        ? selectTranscriptSubmissions(state)
+        : EMPTY_OPTIMISTIC_TRANSFERS,
+    [
+      hasPendingOptimistic,
+      hasPendingOptimistic ? state.snapshot : undefined,
+      state.pendingComposerTransfers,
+      state.pendingServerSubmissions,
+    ],
+  );
+  const optimisticByPlacement = useMemo(
+    () =>
+      optimisticTransfersByPlacement(
+        optimisticTransfers,
+        pendingComposerTransfers,
+        new Set(itemIds),
+        turnIds,
+        viewTurnsById,
+      ),
+    [optimisticTransfers, pendingComposerTransfers, itemIds, turnIds, viewTurnsById],
   );
   const unanchoredOptimisticTransfers =
-    optimisticByPlacement.get(optimisticStartPlacement) ?? [];
-  const optimisticByTurn = optimisticPlacementsByTurn(
-    optimisticByPlacement,
-    turnIds,
-    viewTurnsById,
+    optimisticByPlacement.get(optimisticStartPlacement) ?? EMPTY_OPTIMISTIC_TRANSFERS;
+  const optimisticByTurn = useMemo(
+    () => optimisticPlacementsByTurn(optimisticByPlacement, turnIds, viewTurnsById),
+    [optimisticByPlacement, turnIds, viewTurnsById],
   );
-  const presentationItemIds = [
-    ...unanchoredOptimisticTransfers.map((transfer) =>
-      provisionalItemId(transfer.operationId),
-    ),
-    ...turnIds.flatMap((turnId) => [
-      ...(viewTurnsById?.[turnId]?.orderedItemIds ?? []).flatMap((itemId) => [
+  const presentationItemIds = useMemo(
+    () => [
+      ...unanchoredOptimisticTransfers.map((transfer) =>
+        provisionalItemId(transfer.operationId),
+      ),
+      ...turnIds.flatMap((turnId) => [
+        ...(viewTurnsById?.[turnId]?.orderedItemIds ?? []).flatMap((itemId) => [
+          ...(
+            optimisticByPlacement.get(optimisticBeforeItemPlacement(itemId)) ?? []
+          ).map((transfer) => provisionalItemId(transfer.operationId)),
+          itemId,
+          ...(
+            optimisticByPlacement.get(optimisticAfterItemPlacement(itemId)) ?? []
+          ).map((transfer) => provisionalItemId(transfer.operationId)),
+        ]),
         ...(
-          optimisticByPlacement.get(optimisticBeforeItemPlacement(itemId)) ?? []
-        ).map((transfer) => provisionalItemId(transfer.operationId)),
-        itemId,
-        ...(
-          optimisticByPlacement.get(optimisticAfterItemPlacement(itemId)) ?? []
+          optimisticByPlacement.get(optimisticAfterTurnPlacement(turnId)) ?? []
         ).map((transfer) => provisionalItemId(transfer.operationId)),
       ]),
-      ...(
-        optimisticByPlacement.get(optimisticAfterTurnPlacement(turnId)) ?? []
-      ).map((transfer) => provisionalItemId(transfer.operationId)),
-    ]),
-  ];
+    ],
+    [unanchoredOptimisticTransfers, turnIds, viewTurnsById, optimisticByPlacement],
+  );
   const hasItems = presentationItemIds.length > 0;
   useLayoutEffect(() => {
     for (const transfer of optimisticTransfers) {
@@ -1920,6 +1950,14 @@ export const Transcript = memo(function Transcript({
       }
     }
   }, [presentationItemIds, turnIds]);
+
+  // Memoized presentationItemIds keeps its identity on same-topology
+  // item_upsert revisions; check any armed send seek when itemsById updates.
+  useLayoutEffect(() => {
+    if (!seekRequest?.current) return;
+    const seekTarget = takeSeekTarget();
+    if (seekTarget) beginSeek(seekTarget);
+  }, [snapshot?.itemsById]);
 
   useEffect(() => {
     const contentElement = content.current;

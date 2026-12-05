@@ -6,6 +6,7 @@ import { normalizedAbsolutePath } from "../../../shared/absolute-path.js";
 import { boundedAgentToolPath, MAX_AGENT_TOOL_PATH_BYTES } from "../../../internal/agent-tool-cli-protocol/path-limits.js";
 import { isAgentToolCliEndpoint } from "../../../internal/agent-tool-cli-protocol/local-endpoint.js";
 import { randomBytes } from "node:crypto";
+import { verifyClaudeRuntimeVersion } from "./claude-release-guard.js";
 import { SidecarOperationError } from "../../../internal/sidecar-protocol/operation-registry.js";
 import type {
   EffortLevel,
@@ -97,6 +98,7 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
       if (this.#retirementFailure !== undefined) return;
       const current = this.#current;
       this.#current = undefined;
+      this.#clearProbeCache();
       if (current) {
         this.#retiring = this.#retire(current, "claude_last_conversation_evicted");
         try { await this.#retiring; } finally { this.#retiring = undefined; }
@@ -113,6 +115,23 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
   #closed = false;
   #closePromise: Promise<void> | undefined;
   #releaseDirectoryReservation: (() => void) | undefined;
+  readonly #probeCache = new Map<
+    string,
+    {
+      readonly generation: OwnedGeneration;
+      readonly expiresAt: number;
+      readonly result: ClaudeRuntimeProbeResult;
+    }
+  >();
+  readonly #probeInFlight = new Map<
+    string,
+    {
+      readonly generation: OwnedGeneration;
+      readonly promise: Promise<ClaudeRuntimeProbeResult>;
+    }
+  >();
+  readonly #probeSequence = new Map<string, number>();
+  #nextProbeSequence = 0;
   readonly #historyAcquisitions = new Map<string, {
     readonly scope: string;
     readonly release: () => Promise<void>;
@@ -184,16 +203,105 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
   async probe(input: ClaudeRuntimeProbeInput): Promise<ClaudeRuntimeProbeResult> {
     this.#assertRuntimeIdentity(input);
     assertEmptyEnvironment(input.environment);
-    const started = performance.now();
-    attachmentDiagnostic("claude_worker_probe_started", { ...this.#scope, pid: process.pid, carrierGeneration: this.#generation });
-    try {
-      const result = await this.#observe(async () => await (await this.#client()).probe(input));
-      attachmentDiagnostic("claude_worker_probe_completed", { ...this.#scope, pid: process.pid, carrierGeneration: this.#generation, durationMs: performance.now() - started });
-      return result;
-    } catch (error) {
-      attachmentDiagnostic("claude_worker_probe_failed", { ...this.#scope, pid: process.pid, carrierGeneration: this.#generation, durationMs: performance.now() - started }, error);
-      throw error;
+    const cacheAllowed = input.cache === "allow";
+    const liveGeneration = this.#current;
+    if (
+      cacheAllowed &&
+      liveGeneration &&
+      !this.#closed &&
+      this.#availableGeneration === this.#generation
+    ) {
+      const now = Date.now();
+      const cached = this.#probeCache.get(input.cwd);
+      if (cached && cached.generation === liveGeneration && cached.expiresAt > now) {
+        this.#probeCache.delete(input.cwd);
+        this.#probeCache.set(input.cwd, cached);
+        verifyClaudeRuntimeVersion(cached.result.cliRelease, input);
+        return cached.result;
+      }
+      const inFlight = this.#probeInFlight.get(input.cwd);
+      if (inFlight && inFlight.generation === liveGeneration) {
+        const result = await inFlight.promise;
+        verifyClaudeRuntimeVersion(result.cliRelease, input);
+        return result;
+      }
     }
+    const started = performance.now();
+    const sequence = ++this.#nextProbeSequence;
+    this.#probeSequence.set(input.cwd, sequence);
+    const rawInput: ClaudeRuntimeProbeInput = {
+      executablePath: input.executablePath,
+      timeoutMs: input.timeoutMs,
+      environment: input.environment,
+      cwd: input.cwd,
+      ...(input.cache !== undefined ? { cache: input.cache } : {}),
+    };
+    attachmentDiagnostic("claude_worker_probe_started", { ...this.#scope, pid: process.pid, carrierGeneration: this.#generation });
+    const runProbe = async (): Promise<ClaudeRuntimeProbeResult> => {
+      try {
+        let executedGeneration: OwnedGeneration | undefined;
+        const result = await this.#observe(async () => {
+          const client = await this.#client();
+          executedGeneration = this.#current;
+          return await client.probe(rawInput);
+        });
+        attachmentDiagnostic("claude_worker_probe_completed", { ...this.#scope, pid: process.pid, carrierGeneration: executedGeneration?.carrierGeneration ?? this.#generation, durationMs: performance.now() - started });
+        if (
+          executedGeneration &&
+          this.#current === executedGeneration &&
+          !this.#closed &&
+          this.#probeSequence.get(input.cwd) === sequence
+        ) {
+          this.#rememberProbeResult(input.cwd, executedGeneration, result);
+        }
+        return result;
+      } catch (error) {
+        if (this.#probeSequence.get(input.cwd) === sequence) {
+          this.#probeCache.delete(input.cwd);
+        }
+        attachmentDiagnostic("claude_worker_probe_failed", { ...this.#scope, pid: process.pid, carrierGeneration: this.#generation, durationMs: performance.now() - started }, error);
+        throw error;
+      }
+    };
+    const promise = runProbe();
+    const inFlightEntry =
+      cacheAllowed && liveGeneration
+        ? { generation: liveGeneration, promise }
+        : undefined;
+    if (inFlightEntry) {
+      this.#probeInFlight.set(input.cwd, inFlightEntry);
+      void promise.finally(() => {
+        if (this.#probeInFlight.get(input.cwd) === inFlightEntry) {
+          this.#probeInFlight.delete(input.cwd);
+        }
+      }).catch(() => undefined);
+    }
+    const result = await promise;
+    verifyClaudeRuntimeVersion(result.cliRelease, input);
+    return result;
+  }
+
+  #rememberProbeResult(
+    cwd: string,
+    generation: OwnedGeneration,
+    result: ClaudeRuntimeProbeResult,
+  ): void {
+    this.#probeCache.delete(cwd);
+    if (this.#probeCache.size >= 64) {
+      const oldest = this.#probeCache.keys().next().value;
+      if (oldest !== undefined) this.#probeCache.delete(oldest);
+    }
+    this.#probeCache.set(cwd, {
+      generation,
+      expiresAt: Date.now() + 60_000,
+      result,
+    });
+  }
+
+  #clearProbeCache(): void {
+    this.#probeCache.clear();
+    this.#probeInFlight.clear();
+    this.#probeSequence.clear();
   }
 
   createSession(options: ClaudeRuntimeSessionOptions): ClaudeOwnedRuntimeSession {
@@ -430,6 +538,7 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
   #generationEnded(owned: OwnedGeneration, error?: unknown): void {
     if (this.#current !== owned) return;
     this.#current = undefined;
+    this.#clearProbeCache();
     attachmentDiagnostic("claude_worker_generation_ended", { ...this.#scope, pid: process.pid, carrierGeneration: owned.carrierGeneration }, error);
     void this.#releaseHistoryAcquisitions().catch(this.#onBackgroundError);
     owned.client.close(error ?? new Error("claude_managed_runtime_generation_ended"));
@@ -440,6 +549,7 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
   }
 
   async #retire(owned: OwnedGeneration, reason: string): Promise<void> {
+    this.#clearProbeCache();
     attachmentDiagnostic("claude_worker_retire_requested", { ...this.#scope, pid: process.pid, carrierGeneration: owned.carrierGeneration, reason, requestedClose: true });
     owned.client.close(new Error(reason));
     try {
@@ -453,6 +563,7 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
   async #performClose(reason: string): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#clearProbeCache();
     this.#closeController.abort(new Error(reason));
     const failures: unknown[] = [];
     try { await this.#releaseHistoryAcquisitions(); } catch (error) { failures.push(error); }

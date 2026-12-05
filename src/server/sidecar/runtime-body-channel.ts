@@ -74,10 +74,16 @@ export class SidecarRuntimeBodyChannel {
         onData: record => {
           bytes += record.bytes.byteLength;
           if (bytes > input.size || record.channel !== "stdout") throw new Error("sidecar_runtime_body_size_invalid");
-          const chunk = Buffer.from(record.bytes);
+          const chunk = Buffer.from(
+            record.bytes.buffer,
+            record.bytes.byteOffset,
+            record.bytes.byteLength,
+          );
           chunks.push(chunk); hash.update(chunk);
           arm();
-          void stream.addCredit(chunk.byteLength).catch(error => reject(error instanceof Error ? error : new Error("sidecar_runtime_body_credit_failed")));
+          if (bytes < input.size) {
+            void stream.addCredit(chunk.byteLength).catch(error => reject(error instanceof Error ? error : new Error("sidecar_runtime_body_credit_failed")));
+          }
         },
         onTerminal: terminal => {
           arm();
@@ -101,9 +107,10 @@ export class SidecarRuntimeBodyChannel {
     if (this.#closed) throw new Error("sidecar_runtime_body_channel_closed");
     const serialized = JSON.stringify(value);
     if (serialized === undefined) throw new Error("sidecar_runtime_body_json_invalid");
+    const byteLength = Buffer.byteLength(serialized, "utf8");
+    if (byteLength <= INLINE_BYTES) return { type: "inline", value };
+    if (byteLength > MAXIMUM_BODY_BYTES) throw new Error("sidecar_runtime_body_too_large");
     const bytes = Buffer.from(serialized, "utf8");
-    if (bytes.byteLength <= INLINE_BYTES) return { type: "inline", value };
-    if (bytes.byteLength > MAXIMUM_BODY_BYTES) throw new Error("sidecar_runtime_body_too_large");
     const id = randomUUID();
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     await this.#peer.call(sidecarRuntimeBodyOffer, { id, size: bytes.byteLength, sha256 }, { deadlineMilliseconds: 30_000 });

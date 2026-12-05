@@ -96,9 +96,17 @@ export class ClaudePersistentRuntimeClient implements ClaudeRuntimeClient {
   async probe(input: ClaudeRuntimeProbeInput): Promise<ClaudeRuntimeProbeResult> {
     this.#assertIdentity(input);
     assertEmptyEnvironment(input.environment);
-    const result = worker.claudeRuntimeProbeResponseSchema.parse(await this.execute({ action: "probe", request: { cwd: input.cwd } }));
+    const result = worker.claudeRuntimeProbeResponseSchema.parse(
+      await this.execute({
+        action: "probe",
+        request: {
+          cwd: input.cwd,
+          ...(input.cache === "allow" ? { cache: "allow" as const } : {}),
+        },
+      }),
+    ) as ClaudeRuntimeProbeResult;
     verifyClaudeRuntimeVersion(result.cliRelease, input);
-    return result as ClaudeRuntimeProbeResult;
+    return result;
   }
   async submissionDisposition(input: { sessionId: string; operationId: string; cwd: string }): Promise<ClaudeSubmissionDisposition> {
     return claudePersistentSubmissionDispositionResponseSchema.parse(await this.execute({ action: "submission_disposition", request: input })).disposition;

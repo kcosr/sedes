@@ -82,8 +82,10 @@ export class ApplicationProjection {
   #firstFoldAt: number | undefined;
   #version = 0;
 
-  constructor(raw: Snapshot) {
-    const snapshot = freeze(normalizedApplicationSnapshotSchema.parse(raw));
+  constructor(raw: Snapshot, options?: { readonly validated?: boolean }) {
+    const snapshot = options?.validated
+      ? raw
+      : freeze(normalizedApplicationSnapshotSchema.parse(raw));
     this.#defaultTarget = snapshot.defaultNewThreadTargetId;
     this.#bytes = bytes(snapshot);
     for (const collection of COLLECTIONS) {
@@ -193,10 +195,15 @@ export class ApplicationProjection {
     return freeze(snapshot);
   }
 
-  prepare(rawEvent: Exclude<Event, { type: "snapshot" }>): () => void {
+  prepare(
+    rawEvent: Exclude<Event, { type: "snapshot" }>,
+    options?: { readonly validated?: boolean },
+  ): () => void {
     // Own a validated, immutable delta. Callers and live-event subscribers
     // cannot subsequently mutate the entity stored in this projection.
-    const event = freeze(normalizedApplicationEventSchema.parse(rawEvent));
+    const event = options?.validated
+      ? rawEvent
+      : freeze(normalizedApplicationEventSchema.parse(rawEvent));
     assert(
       event.type !== "snapshot",
       "application_projection_snapshot_requires_replacement",

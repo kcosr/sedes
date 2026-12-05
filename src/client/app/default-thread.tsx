@@ -1,11 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import type { NativeVoiceStore } from "../voice/NativeVoiceStore.js";
 import { nativeThreadTitle } from "../voice/native-voice-plugin.js";
 import { connectionScopeKey, type ConnectionScope } from "./connection-scope.js";
 import { ApiError } from "../api/ApiClient.js";
 import { findLoadedThread } from "../automation/loaded-threads.js";
-import { useApplicationStore, type ApplicationClientStore } from "../stores/ApplicationClientStore.js";
+import type { ApplicationClientState, ApplicationClientStore } from "../stores/ApplicationClientStore.js";
+import { sameSelectedFields, useApplicationStoreSelector } from "../stores/use-application-store-selector.js";
 
 export function defaultThreadStorageKey(scope: ConnectionScope): string {
   return `sedes.default-thread.v1:${connectionScopeKey(scope)}`;
@@ -86,21 +87,48 @@ export function useMissingThreadSummary(
 /** Resolve a saved ID outside the bounded bootstrap without attaching its backend. */
 export function DefaultThreadResolutionProvider({ store, children }: { store: ApplicationClientStore; children: ReactNode }) {
   const selection = useDefaultThread();
-  const application = useApplicationStore(store);
   const threadId = selection?.threadId;
-  const inventoryThread = application.snapshot?.threads.find(thread => thread.id === threadId);
+  const selectDefaultThread = useCallback(
+    (state: ApplicationClientState) => {
+      const inventoryThread = threadId
+        ? state.snapshot?.threads.find((thread) => thread.id === threadId)
+        : undefined;
+      const missingId = inventoryThread ? undefined : threadId;
+      return {
+        inventoryThread,
+        loaded: missingId ? findLoadedThread(state, missingId) : undefined,
+        canRead:
+          state.status === "ready" &&
+          state.authoritative &&
+          state.connection === "connected",
+      };
+    },
+    [threadId],
+  );
+  const { inventoryThread, loaded, canRead } = useApplicationStoreSelector(
+    store,
+    selectDefaultThread,
+    sameSelectedFields,
+  );
   const missingId = inventoryThread ? undefined : threadId;
-  const loaded = missingId ? findLoadedThread(application, missingId) : undefined;
-  const current = useMissingThreadSummary(store, missingId,
-    application.status === "ready" && application.authoritative && application.connection === "connected", loaded);
-  if (!selection) return children;
-  const error = current.error === "unavailable" ? "The default thread is unavailable."
+  const current = useMissingThreadSummary(store, missingId, canRead, loaded);
+  const resolvedError = current.error === "unavailable" ? "The default thread is unavailable."
     : current.error === "refresh" ? "Could not refresh the default thread." : null;
-  return <Context.Provider value={{ ...selection,
-    thread: inventoryThread ?? current.thread,
-    resolving: current.pending,
-    error: selection.error ?? error,
-  }}>{children}</Context.Provider>;
+  const resolvedThread = inventoryThread ?? current.thread;
+  const contextValue = useMemo<DefaultThreadControls | null>(
+    () =>
+      selection
+        ? {
+            ...selection,
+            thread: resolvedThread,
+            resolving: current.pending,
+            error: selection.error ?? resolvedError,
+          }
+        : null,
+    [selection, resolvedThread, current.pending, resolvedError],
+  );
+  if (!contextValue) return children;
+  return <Context.Provider value={contextValue}>{children}</Context.Provider>;
 }
 
 export function defaultThreadChoices(threads: readonly NormalizedApplicationThreadSummary[], selected?: NormalizedApplicationThreadSummary): readonly NormalizedApplicationThreadSummary[] {

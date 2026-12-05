@@ -1987,4 +1987,165 @@ describe("serveThreadEventStream", () => {
     expect(hub.watermark).toBe(0);
     expect(hub.subscriberCount).toBe(0);
   });
+
+  it("delivers a replacement snapshot and suffix arriving during a backpressured handshake drain", async () => {
+    const hub = new ThreadEventHub();
+    const anchor = publishedSnapshot(hub, "projection-1", "Initial");
+    const replay1 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Replay 1").thread,
+    });
+    const request = new FakeRequest();
+    const response = new FakeResponse();
+
+    // Block on replay1 (write 1) and on delta2 (write 3).
+    let writeCount = 0;
+    response.writeResult = () => {
+      writeCount += 1;
+      return writeCount !== 1 && writeCount !== 3;
+    };
+
+    const serving = serveThreadEventStream(
+      asRequest(request),
+      asResponse(response),
+      hub,
+      source(hub, { capture: vi.fn() }),
+      {
+        explicitReplayCursor: anchor.eventId,
+        pendingEventLimit: 2,
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(writeCount).toBe(1);
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+
+    // Queue 2 pending events while replay1 is blocked.
+    const delta1 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Delta 1").thread,
+    });
+    const delta2 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Delta 2").thread,
+    });
+
+    // Drain replay1 -> drainPending writes delta1 (write 2, succeeds) and blocks on delta2 (write 3).
+    response.emit("drain");
+    await vi.waitFor(() => {
+      expect(writeCount).toBe(3);
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+
+    // While suspended on delta2 (the 2nd pending write), publish a replacement snapshot + suffix.
+    const replacement = publishedSnapshot(hub, "projection-2", "Replaced");
+    const suffix = hub.publish({
+      type: "thread_changed",
+      generation: "projection-2",
+      thread: snapshot("After replacement").thread,
+    });
+
+    response.writeResult = () => true;
+    response.emit("drain");
+    await serving;
+
+    expect(response.destroy).not.toHaveBeenCalled();
+    expect(envelopes(response).map((event) => event.eventId)).toEqual([
+      replay1.eventId,
+      delta1.eventId,
+      delta2.eventId,
+      replacement.eventId,
+      suffix.eventId,
+    ]);
+    expect(response.writes.at(-1)).toBe("event: thread-live\ndata: {}\n\n");
+    request.emit("close");
+  });
+
+  it("counts only unread pending entries across repeated backpressured drains at a small queue limit", async () => {
+    const hub = new ThreadEventHub();
+    const anchor = publishedSnapshot(hub, "projection-1", "Initial");
+    const request = new FakeRequest();
+    const response = new FakeResponse();
+
+    // Pause on the first pending write by making the initial replay event block.
+    const replay1 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Replay 1").thread,
+    });
+
+    let writeCount = 0;
+    response.writeResult = () => {
+      writeCount += 1;
+      // Backpressure every event write.
+      return false;
+    };
+
+    const serving = serveThreadEventStream(
+      asRequest(request),
+      asResponse(response),
+      hub,
+      source(hub, { capture: vi.fn() }),
+      {
+        explicitReplayCursor: anchor.eventId,
+        pendingEventLimit: 2,
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+    // Queue 2 pending events (limit 2) while replay1 is blocked.
+    const d1 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Pending 1").thread,
+    });
+    const d2 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Pending 2").thread,
+    });
+    // Drain replay1 -> drainPending pops d1 and blocks on writing d1 (only d2 remains unread).
+    response.emit("drain");
+    await vi.waitFor(() => {
+      expect(writeCount).toBe(2);
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+    // Queueing d3 must NOT overflow because only 1 unread entry (d2) is queued.
+    const d3 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Pending 3").thread,
+    });
+    response.emit("drain");
+    await vi.waitFor(() => {
+      expect(writeCount).toBe(3);
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+    const d4 = hub.publish({
+      type: "thread_changed",
+      generation: "projection-1",
+      thread: snapshot("Pending 4").thread,
+    });
+    response.writeResult = () => true;
+    response.emit("drain");
+    await serving;
+
+    expect(response.destroy).not.toHaveBeenCalled();
+    expect(checkpoints(response)).toEqual([]);
+    expect(envelopes(response).map((event) => event.eventId)).toEqual([
+      replay1.eventId,
+      d1.eventId,
+      d2.eventId,
+      d3.eventId,
+      d4.eventId,
+    ]);
+    expect(response.writes.at(-1)).toBe("event: thread-live\ndata: {}\n\n");
+    request.emit("close");
+  });
 });

@@ -929,21 +929,42 @@ export class ApplicationClientStore {
 
   #deriveNormalizedState(): void {
     const normalized = this.normalized.state;
-    for (const { id } of normalized.snapshot?.threads ?? []) {
-      this.#pendingCreatedThreadWorkspaces.delete(id);
+    const prevSnapshot = this.#state.snapshot;
+    const nextSnapshot = normalized.snapshot;
+    if (this.#pendingCreatedThreadWorkspaces.size > 0) {
+      for (const { id } of nextSnapshot?.threads ?? []) {
+        this.#pendingCreatedThreadWorkspaces.delete(id);
+      }
     }
+    const search = this.#state.search;
+    const hasSearchQuery = search.trim().length > 0;
+    const canReuseVisibleThreads =
+      prevSnapshot !== undefined &&
+      nextSnapshot !== undefined &&
+      prevSnapshot.threads === nextSnapshot.threads &&
+      (!hasSearchQuery ||
+        (prevSnapshot.workspaces === nextSnapshot.workspaces &&
+          prevSnapshot.projects === nextSnapshot.projects &&
+          prevSnapshot.environments === nextSnapshot.environments &&
+          prevSnapshot.groups === nextSnapshot.groups &&
+          prevSnapshot.forkOrigins === nextSnapshot.forkOrigins &&
+          prevSnapshot.lineagePlacements === nextSnapshot.lineagePlacements &&
+          prevSnapshot.executionTargets === nextSnapshot.executionTargets));
+    const visibleThreads = canReuseVisibleThreads
+      ? this.#state.visibleThreads
+      : filterAndSortThreads(
+          nextSnapshot?.threads ?? [],
+          search,
+          nextSnapshot,
+        );
     this.#replaceState({
       ...this.#state,
       authoritative: normalized.authoritative,
       ...(normalized.serverVersion ? { serverVersion: normalized.serverVersion } : {}),
       providerPulseEnabled: normalized.providerPulseEnabled === true,
       experimentalUsageEnabled: normalized.experimentalUsageEnabled === true,
-      snapshot: normalized.snapshot,
-      visibleThreads: filterAndSortThreads(
-        normalized.snapshot?.threads ?? [],
-        this.#state.search,
-        normalized.snapshot,
-      ),
+      snapshot: nextSnapshot,
+      visibleThreads,
     });
   }
 
@@ -1027,17 +1048,17 @@ function filterAndSortThreads(
       INVENTORY_STATE_ORDER[right.inventoryState];
     if (byState !== 0) return byState;
     if (left.inventoryState === "snoozed") {
-      return (
-        (left.snoozedUntil ?? "").localeCompare(right.snoozedUntil ?? "") ||
-        left.id.localeCompare(right.id)
-      );
+      const leftUntil = left.snoozedUntil ?? "";
+      const rightUntil = right.snoozedUntil ?? "";
+      if (leftUntil !== rightUntil) return leftUntil < rightUntil ? -1 : 1;
+      return left.id.localeCompare(right.id);
     }
     const timestamp =
       left.inventoryState === "active" ? "lastActivityAt" : "stateChangedAt";
-    return (
-      right[timestamp].localeCompare(left[timestamp]) ||
-      left.id.localeCompare(right.id)
-    );
+    const leftTs = left[timestamp];
+    const rightTs = right[timestamp];
+    if (rightTs !== leftTs) return rightTs < leftTs ? -1 : 1;
+    return left.id.localeCompare(right.id);
   });
 }
 

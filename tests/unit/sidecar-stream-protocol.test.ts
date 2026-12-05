@@ -111,6 +111,45 @@ describe("sidecar retained streams", () => {
     }
   });
 
+  it("matches control-envelope UUID grammar for ordinary, nil, and max UUIDs", () => {
+    const cases = [
+      { id: randomUUID(), valid: true },
+      { id: "00000000-0000-0000-0000-000000000000", valid: true },
+      { id: "ffffffff-ffff-ffff-ffff-ffffffffffff", valid: true },
+      { id: "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF", valid: false },
+      { id: "550e8400-e29b-01d4-a716-446655440000", valid: false },
+      { id: "550e8400-e29b-41d4-0716-446655440000", valid: false },
+    ] as const;
+    for (const { id, valid } of cases) {
+      expect(z.string().uuid().safeParse(id).success).toBe(valid);
+      const encodeControl = () =>
+        encodeSidecarEnvelope({
+          wireVersion: SIDECAR_WIRE_VERSION,
+          sessionNonce: nonce,
+          type: "stream_credit",
+          origin: "sedes",
+          streamId: id,
+          bytes: 1,
+        });
+      const encodeBinary = () =>
+        encodeSidecarStreamDataFrame({
+          sessionNonce: nonce,
+          origin: "sidecar",
+          streamId: id,
+          sequence: 0,
+          channel: "stdout",
+          bytes: Uint8Array.from([1]),
+        });
+      if (valid) {
+        expect(encodeControl).not.toThrow();
+        expect(encodeBinary).not.toThrow();
+      } else {
+        expect(encodeControl).toThrow();
+        expect(encodeBinary).toThrow();
+      }
+    }
+  });
+
   it("rejects unknown tags and malformed binary stream headers", () => {
     const streamId = randomUUID();
     const valid = Buffer.from(

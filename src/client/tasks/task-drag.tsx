@@ -245,7 +245,9 @@ export function TaskDragProvider({
     [requestScopeMove],
   );
 
+  const dragActive = activePayload !== undefined;
   const targetByThreadId = useMemo(() => {
+    if (!dragActive) return new Map<string, TaskThreadDropTarget>();
     const projectIdByWorkspace = new Map(
       snapshot.workspaces.map((workspace) => [
         workspace.id,
@@ -262,7 +264,7 @@ export function TaskDragProvider({
         } satisfies TaskThreadDropTarget,
       ]),
     );
-  }, [snapshot]);
+  }, [dragActive, dragActive ? snapshot.workspaces : undefined, dragActive ? snapshot.threads : undefined]);
 
   useEffect(() => {
     if (!activePayload) return undefined;

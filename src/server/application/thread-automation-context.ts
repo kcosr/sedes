@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { prepareCached } from "../db/prepared-statements.js";
 import type { NormalizedThreadAttention } from "../../shared/protocol/conversation.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { boundDisplayText } from "../conversations/payload-policy.js";
@@ -82,7 +83,9 @@ export function readThreadAutomationContexts(
     CASE WHEN run.state = 'completed' AND run.turn_outcome = 'failed'
       THEN 'The automation’s agent turn failed.'
       ELSE run.error_diagnostic END AS diagnostic`;
-  const rows = database.prepare(`
+  const rows = prepareCached(
+    database,
+    `
     SELECT * FROM (
       SELECT ${columns}
       FROM automation_definitions AS definition
@@ -109,7 +112,8 @@ export function readThreadAutomationContexts(
     ) ORDER BY CASE outcome WHEN 'uncertain' THEN 0 WHEN 'failed' THEN 1 ELSE 2 END,
       triggeredAt DESC, automationId, runId
     LIMIT ?
-  `).all(
+  `,
+  ).all(
     scope.tenantId, scope.principalId, threadId,
     scope.tenantId, scope.principalId, threadId,
     MAXIMUM_THREAD_AUTOMATION_CONTEXTS,

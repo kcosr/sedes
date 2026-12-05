@@ -6,7 +6,11 @@ import { SIDEBAR_VIEW_DEFAULTS } from "../app/sidebar-view-model.js";
 import { SIDEBAR_VIEW_STORAGE_KEY } from "../app/sidebar-view-model.js";
 import { installThreadPanelOpenRequestListener } from "../workspace-panels/thread-panel-navigation.js";
 
-const captured = vi.hoisted(() => ({ props: undefined as unknown, panelLayoutRenders: 0 }));
+const captured = vi.hoisted(() => ({
+  props: undefined as unknown,
+  panelLayoutProps: undefined as Record<string, unknown> | undefined,
+  panelLayoutRenders: 0,
+}));
 
 vi.mock("./NewThreadControl.js", () => ({
   NewThreadControl: (props: unknown) => {
@@ -18,7 +22,8 @@ vi.mock("./SidebarNavTrigger.js", () => ({
   SidebarNavTrigger: () => null,
 }));
 vi.mock("../workspace-panels/PanelLayout.js", () => ({
-  PanelLayout: () => {
+  PanelLayout: (props: Record<string, unknown>) => {
+    captured.panelLayoutProps = props;
     captured.panelLayoutRenders += 1;
     return <div data-testid="panel-layout" />;
   },
@@ -459,4 +464,73 @@ describe("Workbench new-thread creation scope", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
+
+  it("updates PanelLayout workspaceId when an inventory-only thread_upsert adds or moves the active thread", () => {
+    const environments = [
+      { id: "env-1", kind: "local", label: { text: "Local" }, available: true },
+      { id: "env-2", kind: "ssh", label: { text: "Remote" }, available: true },
+    ];
+    const projects = [{ id: "proj-1", name: "App", revision: 0 }];
+    const workspaces = [
+      { id: "ws-1", environmentId: "env-1", projectId: "proj-1", label: { text: "App" }, displayPath: { text: "/app" }, available: true },
+      { id: "ws-2", environmentId: "env-2", projectId: "proj-1", label: { text: "App" }, displayPath: { text: "/remote/app" }, available: true },
+    ];
+    const executionTargets: unknown[] = [];
+    const groups: unknown[] = [];
+    let activeWorkspaceId: string | undefined = undefined;
+    let state = {
+      experimentalUsageEnabled: false,
+      visibleThreads: [],
+      snapshot: {
+        environments,
+        projects,
+        workspaces,
+        executionTargets,
+        groups,
+        threads: [] as unknown[],
+      },
+    };
+    const listeners = new Set<() => void>();
+    const applicationStore = {
+      api: { resolveThreadWorkspaceFileLink: vi.fn() },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => state,
+      workspaceIdForThread: (threadId: string) =>
+        threadId === "thread-deep" ? activeWorkspaceId : undefined,
+    };
+    const threadRegistry = {
+      retain: vi.fn(),
+      release: vi.fn(),
+    };
+
+    render(
+      <Workbench
+        route={{ name: "thread", threadId: "thread-deep" }}
+        applicationStore={applicationStore as never}
+        threadRegistry={threadRegistry as never}
+        panelLayoutStore={{ forThread: () => ({}) } as never}
+        panelTenants={{} as never}
+      />,
+    );
+    expect(captured.panelLayoutProps?.workspaceId).toBeUndefined();
+
+    // Inventory-only thread_upsert keeps all non-thread snapshot arrays identical.
+    act(() => {
+      activeWorkspaceId = "ws-2";
+      state = {
+        ...state,
+        snapshot: {
+          ...state.snapshot,
+          threads: [{ id: "thread-deep", workspaceId: "ws-2" }],
+        },
+      };
+      for (const listener of listeners) listener();
+    });
+
+    expect(captured.panelLayoutProps?.workspaceId).toBe("ws-2");
+    expect(captured.panelLayoutProps?.environmentId).toBe("env-2");
+  });
 });

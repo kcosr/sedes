@@ -294,7 +294,10 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
     this.#assertWorkspace(context.workspace);
     this.#assertEnabled();
     try {
-      const result = await this.#probe(context.workspace.canonicalPath);
+      const result = await this.#probe(
+        context.workspace.canonicalPath,
+        context.purpose === "skill_picker" ? "bypass" : "allow",
+      );
       const models: BackendCatalog["models"][number][] = [];
       const modelGroups = new Map<string, typeof result.models>();
       for (const model of result.models) {
@@ -1499,7 +1502,7 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
     };
   }
 
-  async #probe(cwd: string) {
+  async #probe(cwd: string, cache: "allow" | "bypass" = "bypass") {
     const versionObservation = this.#newVersionObservation("health_probe");
     try {
       return await this.#runtimeClient.probe({
@@ -1507,6 +1510,7 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
         cwd,
         timeoutMs: this.#initializationTimeoutMs,
         environment: this.#childEnvironment,
+        cache,
         onVersionAssessment: versionObservation.observeVersionAssessment,
       });
     } catch (error) {

@@ -443,16 +443,18 @@ export class ClaudeRuntimeWorkerHost {
       }),
       ...(request.agentToolMcp ? { agentToolMcp: request.agentToolMcp } : {}),
       onMessage: async (message) => {
-        const payload = claudeRuntimeQueryMessageEventSchema.parse({
-          queryId,
-          message,
-        });
         await this.#peer.sendEvent({
           capabilityId: CLAUDE_RUNTIME_CAPABILITY_ID,
           majorVersion: CLAUDE_RUNTIME_MAJOR_VERSION,
           event: "query.message",
           schema: claudeRuntimeQueryMessageEventSchema,
-          payload,
+          payload: {
+            queryId,
+            message,
+          } as unknown as Parameters<
+            typeof claudeRuntimeQueryMessageEventSchema.parse
+          >[0] &
+            ReturnType<typeof claudeRuntimeQueryMessageEventSchema.parse>,
         });
       },
       onFailure: (error) => {

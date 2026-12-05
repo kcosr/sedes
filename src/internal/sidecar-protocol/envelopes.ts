@@ -165,12 +165,19 @@ export type DecodedSidecarFrame =
   | { readonly kind: "control"; readonly envelope: SidecarEnvelope }
   | { readonly kind: "stream_data"; readonly frame: SidecarStreamDataFrame };
 
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const sessionBindingCache = new Map<string, Buffer>();
+const MAXIMUM_CACHED_SESSION_BINDINGS = 64;
+const UUID_PATTERN = z.regexes.uuid();
+
 export function encodeSidecarEnvelope(envelope: SidecarEnvelope): Uint8Array {
   const parsed = sidecarEnvelopeSchema.parse(envelope);
-  return Buffer.concat([
-    Buffer.from([SIDECAR_JSON_FRAME_TAG]),
-    Buffer.from(JSON.stringify(parsed), "utf8"),
-  ]);
+  const json = JSON.stringify(parsed);
+  const byteLength = Buffer.byteLength(json, "utf8");
+  const out = Buffer.allocUnsafe(1 + byteLength);
+  out[0] = SIDECAR_JSON_FRAME_TAG;
+  out.write(json, 1, "utf8");
+  return out;
 }
 
 export function decodeSidecarEnvelope(bytes: Uint8Array): SidecarEnvelope {
@@ -179,7 +186,7 @@ export function decodeSidecarEnvelope(bytes: Uint8Array): SidecarEnvelope {
   }
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(1));
+    text = utf8Decoder.decode(bytes.subarray(1));
   } catch (error) {
     throw new Error("sidecar_protocol_frame_invalid_utf8", { cause: error });
   }
@@ -282,12 +289,20 @@ export function decodeSidecarFrame(
 }
 
 function sessionBindingFor(sessionNonce: string): Buffer {
+  const cached = sessionBindingCache.get(sessionNonce);
+  if (cached) return cached;
   const parsed = sessionNonceSchema.safeParse(sessionNonce);
   if (!parsed.success) throw new Error("sidecar_session_nonce_invalid");
-  return createHash("sha256")
+  const binding = createHash("sha256")
     .update(parsed.data, "utf8")
     .digest()
     .subarray(0, STREAM_DATA_SESSION_BINDING_BYTES);
+  if (sessionBindingCache.size >= MAXIMUM_CACHED_SESSION_BINDINGS) {
+    const oldest = sessionBindingCache.keys().next().value;
+    if (oldest !== undefined) sessionBindingCache.delete(oldest);
+  }
+  sessionBindingCache.set(parsed.data, binding);
+  return binding;
 }
 
 function encodeOrigin(origin: SidecarRequestNamespace): number {
@@ -315,16 +330,20 @@ function decodeChannel(channel: number | undefined): SidecarStreamChannel {
 }
 
 function encodeUuid(value: string): Buffer {
-  if (!streamIdSchema.safeParse(value).success) {
+  if (!UUID_PATTERN.test(value)) {
     throw new Error("sidecar_stream_id_invalid");
   }
   return Buffer.from(value.replaceAll("-", ""), "hex");
 }
 
 function decodeUuid(value: Uint8Array): string {
-  const hex = Buffer.from(value).toString("hex");
+  const hex = Buffer.from(
+    value.buffer,
+    value.byteOffset,
+    value.byteLength,
+  ).toString("hex");
   const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  if (!streamIdSchema.safeParse(uuid).success) {
+  if (!UUID_PATTERN.test(uuid)) {
     throw new Error("sidecar_stream_id_invalid");
   }
   return uuid;

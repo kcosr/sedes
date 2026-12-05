@@ -1049,10 +1049,11 @@ export class SidecarProtocolPeer {
       this.#repayRetiredCredit(frame.streamId, retired, frame.bytes.byteLength);
       return;
     }
+    // decodeSidecarFrame already returns an owned copy of the payload slice.
     stream.onData({
       sequence: frame.sequence,
       channel: frame.channel,
-      bytes: Uint8Array.from(frame.bytes),
+      bytes: frame.bytes,
     });
   }
 

@@ -136,15 +136,6 @@ export interface PanelLayoutProps {
   ) => React.ReactElement;
 }
 
-/** The application state the layout renders; sidebar search is not part of it. */
-function selectLayoutApplication(state: ApplicationClientState) {
-  return {
-    snapshot: state.snapshot,
-    authoritative: state.authoritative,
-    connection: state.connection,
-  };
-}
-
 export function PanelLayout(props: PanelLayoutProps): React.JSX.Element {
   const threadStore = useMemo(
     () => props.threadRegistry.get(props.threadId),
@@ -172,6 +163,17 @@ function PanelLayoutReady({
   const snapshot = usePanelRegions(store);
   const { view, focusRequest } = snapshot;
   const threadState = useThreadStore(threadStore);
+  const selectLayoutApplication = useCallback(
+    (state: ApplicationClientState) => ({
+      applicationThread: state.snapshot?.threads.find(
+        ({ id }) => id === threadId,
+      ),
+      tasks: state.snapshot?.tasks,
+      authoritative: state.authoritative,
+      connection: state.connection,
+    }),
+    [threadId],
+  );
   const applicationState = useApplicationStoreSelector(
     applicationStore,
     selectLayoutApplication,
@@ -226,18 +228,16 @@ function PanelLayoutReady({
     }),
   );
 
-  const applicationThread = applicationState.snapshot?.threads.find(
-    ({ id }) => id === threadId,
-  );
+  const applicationThread = applicationState.applicationThread;
   const openThreadTaskCount = useMemo(
     () =>
-      (applicationState.snapshot?.tasks ?? []).filter(
+      (applicationState.tasks ?? []).filter(
         (task) =>
           task.completedAt === null &&
           task.scope.kind === "thread" &&
           task.scope.threadId === threadId,
       ).length,
-    [applicationState.snapshot?.tasks, threadId],
+    [applicationState.tasks, threadId],
   );
   const workpadCount =
     active && applicationState.authoritative

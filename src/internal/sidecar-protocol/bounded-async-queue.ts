@@ -7,7 +7,8 @@ export class BoundedAsyncQueue<T> implements AsyncIterable<T> {
   readonly #maximumItems: number;
   readonly #maximumBytes: number;
   readonly #sizeOf: (value: T) => number;
-  readonly #values: T[] = [];
+  #values: T[] = [];
+  #head = 0;
   readonly #waiters: Array<{
     readonly resolve: (result: IteratorResult<T>) => void;
     readonly reject: (error: Error) => void;
@@ -41,7 +42,7 @@ export class BoundedAsyncQueue<T> implements AsyncIterable<T> {
     while (
       !this.#closed &&
       this.#waiters.length === 0 &&
-      (this.#values.length >= this.#maximumItems ||
+      (this.#values.length - this.#head >= this.#maximumItems ||
         this.#queuedBytes + size > this.#maximumBytes)
     ) {
       await new Promise<void>((resolve) => {
@@ -63,7 +64,8 @@ export class BoundedAsyncQueue<T> implements AsyncIterable<T> {
     this.#closed = true;
     this.#error = error;
     if (error) {
-      this.#values.splice(0);
+      this.#values = [];
+      this.#head = 0;
       this.#queuedBytes = 0;
     }
     for (const waiter of this.#waiters.splice(0)) {
@@ -78,8 +80,17 @@ export class BoundedAsyncQueue<T> implements AsyncIterable<T> {
     this.#claimed = true;
     return {
       next: async () => {
-        const value = this.#values.shift();
-        if (value !== undefined) {
+        if (this.#head < this.#values.length) {
+          const value = this.#values[this.#head]!;
+          this.#values[this.#head] = undefined as T;
+          this.#head += 1;
+          if (this.#head === this.#values.length) {
+            this.#values.length = 0;
+            this.#head = 0;
+          } else if (this.#head > 64 && this.#head * 2 >= this.#values.length) {
+            this.#values = this.#values.slice(this.#head);
+            this.#head = 0;
+          }
           this.#queuedBytes -= this.#sizeOf(value);
           this.#releaseCapacityWaiter();
           return { value, done: false };

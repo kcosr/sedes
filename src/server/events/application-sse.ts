@@ -71,9 +71,33 @@ export async function serveApplicationEventStream(
   writer.start();
 
   let pending: ApplicationEventEnvelope[] = [];
+  let pendingHead = 0;
   let pendingBytes = 0;
   let transient: string[] = [];
+  let transientHead = 0;
   let transientBytes = 0;
+  const pendingCount = (): number => pending.length - pendingHead;
+  const transientCount = (): number => transient.length - transientHead;
+  const compactPending = (): void => {
+    if (pendingHead >= pending.length) {
+      pending = [];
+      pendingHead = 0;
+      pendingBytes = 0;
+    } else if (pendingHead > 64 && pendingHead * 2 >= pending.length) {
+      pending = pending.slice(pendingHead);
+      pendingHead = 0;
+    }
+  };
+  const compactTransient = (): void => {
+    if (transientHead >= transient.length) {
+      transient = [];
+      transientHead = 0;
+      transientBytes = 0;
+    } else if (transientHead > 64 && transientHead * 2 >= transient.length) {
+      transient = transient.slice(transientHead);
+      transientHead = 0;
+    }
+  };
   let removeTransient: (() => void) | undefined;
   let live = false;
   let closed = false;
@@ -90,8 +114,8 @@ export async function serveApplicationEventStream(
     closed = true;
     recordVoiceDiagnostic("application_stream_closed", {
       reason, live, durationMs: performance.now() - startedAt,
-      pendingEventCount: pending.length, pendingBytes,
-      transientEventCount: transient.length, transientBytes,
+      pendingEventCount: pendingCount(), pendingBytes,
+      transientEventCount: transientCount(), transientBytes,
     });
     clearInterval(heartbeat);
     drain?.finish(false);
@@ -99,8 +123,10 @@ export async function serveApplicationEventStream(
     removeHubClose?.();
     removeTransient?.();
     pending = [];
+    pendingHead = 0;
     pendingBytes = 0;
     transient = [];
+    transientHead = 0;
     transientBytes = 0;
     request.removeListener("close", onClientClose);
     writer.removeListener("close", onClientClose);
@@ -121,11 +147,12 @@ export async function serveApplicationEventStream(
     const bytes = hub.encoded(envelope).bytes;
     if (envelope.event.type === "snapshot") {
       pending = [envelope];
+      pendingHead = 0;
       pendingBytes = 0;
       return true;
     }
     if (
-      pending.length + transient.length + 1 > pendingEventLimit ||
+      pendingCount() + transientCount() + 1 > pendingEventLimit ||
       pendingBytes + transientBytes + bytes > pendingByteLimit
     )
       return false;
@@ -155,22 +182,32 @@ export async function serveApplicationEventStream(
     drain = { promise, finish };
     writer.onceDrain(onDrain);
   };
-  const write = (frame: string): void => {
-    if (!writer.write(frame)) armDrain();
+  const write = (frame: string, knownBytes?: number): void => {
+    if (!writer.write(frame, knownBytes)) armDrain();
   };
   function flush(): void {
     try {
-      while (!closed && !drain && (pending.length || transient.length)) {
-        if (transient.length) {
-          const frame = transient.shift()!;
-          transientBytes -= Buffer.byteLength(frame, "utf8");
-          write(frame);
+      while (
+        !closed &&
+        !drain &&
+        (pendingHead < pending.length || transientHead < transient.length)
+      ) {
+        if (transientHead < transient.length) {
+          const frame = transient[transientHead]!;
+          transientHead += 1;
+          const bytes = Buffer.byteLength(frame, "utf8");
+          transientBytes = Math.max(0, transientBytes - bytes);
+          write(frame, bytes);
           continue;
         }
-        const envelope = pending.shift()!;
-        pendingBytes -= pendingIncrementalBytes(envelope);
-        write(hub.encoded(envelope).frame);
+        const envelope = pending[pendingHead]!;
+        pendingHead += 1;
+        pendingBytes = Math.max(0, pendingBytes - pendingIncrementalBytes(envelope));
+        const encoded = hub.encoded(envelope);
+        write(encoded.frame, encoded.bytes);
       }
+      compactTransient();
+      compactPending();
     } catch {
       close("stream_error");
     }
@@ -180,7 +217,8 @@ export async function serveApplicationEventStream(
   ): Promise<boolean> => {
     if (drain && !(await drain.promise)) return false;
     if (closed) return false;
-    write(hub.encoded(event).frame);
+    const encoded = hub.encoded(event);
+    write(encoded.frame, encoded.bytes);
     return drain ? drain.promise : !closed;
   };
 
@@ -195,7 +233,10 @@ export async function serveApplicationEventStream(
       if (closed) return;
       if (!live || drain) {
         if (!enqueue(event)) close("overflow");
-      } else write(hub.encoded(event).frame);
+      } else {
+        const encoded = hub.encoded(event);
+        write(encoded.frame, encoded.bytes);
+      }
     } catch {
       close("stream_error");
     }
@@ -220,7 +261,7 @@ export async function serveApplicationEventStream(
         if (closed) return;
         if (live && !drain) { write(frame); return; }
         const bytes = Buffer.byteLength(frame, "utf8");
-        if (pending.length + transient.length + 1 > pendingEventLimit ||
+        if (pendingCount() + transientCount() + 1 > pendingEventLimit ||
           pendingBytes + transientBytes + bytes > pendingByteLimit) { close("transient_overflow"); return; }
         transient.push(frame);
         transientBytes += bytes;
@@ -247,24 +288,42 @@ export async function serveApplicationEventStream(
       if (!(await writeInitial(baseline))) return;
       throughSequence = sequence;
     }
-    while (pending.length || transient.length || drain) {
+    while (
+      pendingHead < pending.length ||
+      transientHead < transient.length ||
+      drain
+    ) {
       if (drain && !(await drain.promise)) return;
-      if (transient.length) {
-        const frame = transient.shift()!;
-        transientBytes -= Buffer.byteLength(frame, "utf8");
-        write(frame);
+      if (transientHead < transient.length) {
+        const frame = transient[transientHead]!;
+        transientHead += 1;
+        const bytes = Buffer.byteLength(frame, "utf8");
+        transientBytes = Math.max(0, transientBytes - bytes);
+        write(frame, bytes);
+        compactTransient();
         continue;
       }
-      if (!pending.length) continue;
-      const event = pending.shift()!;
-      pendingBytes -= pendingIncrementalBytes(event);
+      if (pendingHead >= pending.length) continue;
+      const event = pending[pendingHead]!;
+      pendingHead += 1;
+      pendingBytes = Math.max(0, pendingBytes - pendingIncrementalBytes(event));
       const sequence = hub.sequenceOf(event.eventId);
       if (sequence === undefined)
         throw new Error("application_sse_event_generation_invalid");
-      if (sequence <= throughSequence) continue;
+      if (sequence <= throughSequence) {
+        compactPending();
+        continue;
+      }
       if (!(await writeInitial(event))) return;
       throughSequence = sequence;
+      compactPending();
     }
+    pending = [];
+    pendingHead = 0;
+    pendingBytes = 0;
+    transient = [];
+    transientHead = 0;
+    transientBytes = 0;
     if (closed) return;
     live = true;
     write(LIVE_FRAME);

@@ -5591,4 +5591,33 @@ describe("shared default thread shelf", () => {
     renderSidebar([], { defaultThreadId: "missing" });
     expect(screen.getByRole("button", { name: /Default thread unavailable/ })).toBeInTheDocument();
   });
+
+  it("restores focus to the remounted flat row link button after toggling clickNamesToFilter and closing Snooze", async () => {
+    const user = userEvent.setup();
+    seedViewPreferences({ groupBy: "none" });
+    setClickNamesToFilter(false);
+    const thread = makeThread("thread-focus", "Focus test thread");
+    const view = renderSidebar([thread]);
+    await user.click(screen.getByTestId("view-options-trigger"));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Card" }));
+    expect(screen.getByTestId("flat-thread-row")).toHaveAttribute("data-density", "card");
+    const initialButton = screen.getByTestId("thread-row-link");
+
+    // Toggling clickNamesToFilter in card density moves cardButton under .flat-row-card-content, remounting it.
+    act(() => {
+      setClickNamesToFilter(true);
+    });
+    const remountedButton = screen.getByTestId("thread-row-link");
+    expect(remountedButton).not.toBe(initialButton);
+
+    // Open context menu -> Snooze… -> Cancel; focus must land on the new live button.
+    fireEvent.contextMenu(remountedButton);
+    await user.click(await screen.findByRole("menuitem", { name: "Snooze…" }));
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    await user.click(cancel);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(remountedButton);
+    });
+    view.unmount();
+  });
 });

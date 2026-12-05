@@ -389,6 +389,7 @@ export function FlatThreadRow({
   actions,
   onSelect,
   onOpenQuestions,
+  linkRef,
   selectAriaLabel,
   selectAriaCurrent,
   selectAriaHasPopup,
@@ -451,6 +452,7 @@ export function FlatThreadRow({
   readonly actions?: React.ReactNode;
   readonly onSelect?: React.MouseEventHandler<HTMLButtonElement>;
   readonly onOpenQuestions?: React.MouseEventHandler<HTMLButtonElement>;
+  readonly linkRef?: React.Ref<HTMLButtonElement>;
   /** Accessible activation semantics may be overridden for stack faces. */
   readonly selectAriaLabel?: string;
   readonly selectAriaCurrent?: "page" | false;
@@ -807,6 +809,7 @@ export function FlatThreadRow({
         data-selected={selected ? "true" : "false"}
       >
         <button
+          ref={linkRef}
           type="button"
           className="flat-row-link"
           data-testid="thread-row-link"
@@ -884,6 +887,7 @@ export function FlatThreadRow({
   );
   const cardButton = (
     <button
+      ref={linkRef}
       type="button"
       className="flat-row-link"
       data-testid="thread-row-link"

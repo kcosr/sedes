@@ -3153,4 +3153,104 @@ describe("NormalizedThreadStore", () => {
       reason: "draft_revision_regressed",
     });
   });
+
+  it("reuses a single itemsById copy inside runBatch without mutating previously published snapshots", () => {
+    const store = new NormalizedThreadStore();
+    const initial = snapshot();
+    store.apply(
+      envelope(1, {
+        type: "snapshot",
+        generation: "projection-1",
+        snapshot: initial,
+      }),
+    );
+    const beforeItems = store.state.snapshot!.itemsById;
+    const beforeItem = beforeItems["item-1"]!;
+    let midBatchItems: NormalizedThreadSnapshot["itemsById"] | undefined;
+    const observedSnapshots: Array<typeof store.state.snapshot> = [];
+    const unsubscribe = store.subscribe(() => {
+      observedSnapshots.push(store.state.snapshot);
+    });
+    try {
+      store.runBatch(() => {
+        expect(
+          store.apply(
+            envelope(2, {
+              type: "item_upsert",
+              generation: "projection-1",
+              item: {
+                id: "item-1",
+                turnId: "turn-1",
+                kind: "assistant_message",
+                status: "streaming",
+                revision: 1,
+                markdown: { text: "delta-1" },
+              },
+            }),
+          ),
+        ).toEqual({ kind: "applied" });
+        midBatchItems = store.state.snapshot!.itemsById;
+        // Subscribers must not observe intermediate scratch snapshots.
+        expect(observedSnapshots).toHaveLength(0);
+        expect(
+          store.apply(
+            envelope(3, {
+              type: "item_upsert",
+              generation: "projection-1",
+              item: {
+                id: "item-1",
+                turnId: "turn-1",
+                kind: "assistant_message",
+                status: "streaming",
+                revision: 2,
+                markdown: { text: "delta-2" },
+              },
+            }),
+          ),
+        ).toEqual({ kind: "applied" });
+        expect(observedSnapshots).toHaveLength(0);
+      });
+      expect(observedSnapshots).toHaveLength(1);
+      const afterBatchItems = store.state.snapshot!.itemsById;
+      expect(observedSnapshots[0]!.itemsById).toBe(afterBatchItems);
+      expect(beforeItems["item-1"]).toBe(beforeItem);
+      expect(afterBatchItems).not.toBe(beforeItems);
+      expect(afterBatchItems).toBe(midBatchItems);
+      expect(afterBatchItems["item-1"]).toMatchObject({
+        revision: 2,
+        markdown: { text: "delta-2" },
+      });
+
+      // After the batch finishes, subsequent updates create a fresh itemsById copy
+      // without mutating the snapshot previously observed by subscribers.
+      expect(
+        store.apply(
+          envelope(4, {
+            type: "item_upsert",
+            generation: "projection-1",
+            item: {
+              id: "item-1",
+              turnId: "turn-1",
+              kind: "assistant_message",
+              status: "completed",
+              revision: 3,
+              markdown: { text: "final" },
+            },
+          }),
+        ),
+      ).toEqual({ kind: "applied" });
+      expect(observedSnapshots).toHaveLength(2);
+      expect(observedSnapshots[1]!.itemsById).not.toBe(observedSnapshots[0]!.itemsById);
+      expect(observedSnapshots[0]!.itemsById["item-1"]).toMatchObject({
+        revision: 2,
+        markdown: { text: "delta-2" },
+      });
+      expect(observedSnapshots[1]!.itemsById["item-1"]).toMatchObject({
+        revision: 3,
+        markdown: { text: "final" },
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
 });

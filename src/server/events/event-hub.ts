@@ -46,11 +46,12 @@ export const DEFAULT_EVENT_HUB_REPLAY_BYTE_LIMIT = 32 * 1_024 * 1_024;
 export class EventHub<T> {
   readonly generation = randomUUID();
   private sequence = 0;
-  private readonly events: {
+  private events: ({
     readonly event: SequencedEvent<T>;
     readonly bytes: number;
     readonly costFloor: number;
-  }[] = [];
+  } | undefined)[] = [];
+  private eventsHead = 0;
   private readonly subscribers = new Set<Subscriber<T>>();
   private readonly replayLimit: number;
   private readonly replayByteLimit: number;
@@ -114,28 +115,47 @@ export class EventHub<T> {
       this.replayCostFloor += costFloor;
       const servableBytes = this.servableReplay?.servableBytes() ?? Number.POSITIVE_INFINITY;
       while (
-        this.events.length > this.replayLimit ||
+        this.events.length - this.eventsHead > this.replayLimit ||
         this.replayBytes > this.replayByteLimit ||
         this.replayCostFloor > servableBytes
       ) {
-        const removed = this.events.shift();
-        if (!removed) break;
+        if (this.eventsHead >= this.events.length) break;
+        const removed = this.events[this.eventsHead]!;
+        this.events[this.eventsHead] = undefined;
+        this.eventsHead += 1;
         // Reuse the publication-time byte count; eviction must not serialize
         // retained output a second time.
         this.replayBytes -= removed.bytes;
         this.replayCostFloor -= removed.costFloor;
       }
+      if (this.eventsHead === this.events.length) {
+        this.events.length = 0;
+        this.eventsHead = 0;
+      } else if (this.eventsHead > 256 && this.eventsHead * 2 >= this.events.length) {
+        this.events = this.events.slice(this.eventsHead);
+        this.eventsHead = 0;
+      }
     }
 
     commit?.beforeFanout?.(event);
-    for (const subscriber of [...this.subscribers]) {
+    const subscriberCount = this.subscribers.size;
+    if (subscriberCount === 1) {
+      const subscriber = this.subscribers.values().next().value!;
       try {
         subscriber.listener(event);
       } catch {
-        // A transport/subscriber failure cannot interrupt publication to the
-        // remaining clients. Remove the failed subscriber so it cannot keep
-        // throwing on later authoritative events.
         this.subscribers.delete(subscriber);
+      }
+    } else if (subscriberCount > 1) {
+      for (const subscriber of [...this.subscribers]) {
+        try {
+          subscriber.listener(event);
+        } catch {
+          // A transport/subscriber failure cannot interrupt publication to the
+          // remaining clients. Remove the failed subscriber so it cannot keep
+          // throwing on later authoritative events.
+          this.subscribers.delete(subscriber);
+        }
       }
     }
 
@@ -149,6 +169,7 @@ export class EventHub<T> {
 
   private clearReplay(): void {
     this.events.length = 0;
+    this.eventsHead = 0;
     this.replayBytes = 0;
     this.replayCostFloor = 0;
   }
@@ -158,7 +179,7 @@ export class EventHub<T> {
   }
 
   get retainedEventCount(): number {
-    return this.events.length;
+    return this.events.length - this.eventsHead;
   }
 
   get retainedBytes(): number {
@@ -175,13 +196,16 @@ export class EventHub<T> {
     this.subscribers.add(subscriber);
 
     const requestedSequence = this.parseEventId(lastEventId);
-    const oldest = this.events[0]?.event.sequence ?? this.sequence + 1;
-    const replay =
-      requestedSequence !== undefined && requestedSequence >= oldest - 1
-        ? this.events
-            .filter(({ event }) => event.sequence > requestedSequence)
-            .map(({ event }) => event)
-        : [];
+    const oldest = this.events[this.eventsHead]?.event.sequence ?? this.sequence + 1;
+    const replay: SequencedEvent<T>[] = [];
+    if (requestedSequence !== undefined && requestedSequence >= oldest - 1) {
+      for (let index = this.eventsHead; index < this.events.length; index += 1) {
+        const entry = this.events[index]!;
+        if (entry.event.sequence > requestedSequence) {
+          replay.push(entry.event);
+        }
+      }
+    }
 
     return {
       watermark: this.sequence,
@@ -195,7 +219,7 @@ export class EventHub<T> {
     if (requestedSequence === undefined) {
       return false;
     }
-    const oldest = this.events[0]?.event.sequence ?? this.sequence + 1;
+    const oldest = this.events[this.eventsHead]?.event.sequence ?? this.sequence + 1;
     return (
       requestedSequence >= oldest - 1 && requestedSequence <= this.sequence
     );
@@ -206,7 +230,8 @@ export class EventHub<T> {
     if (!this.canReplay(lastEventId)) return undefined;
     const requestedSequence = this.parseEventId(lastEventId)!;
     let bytes = 0;
-    for (const retained of this.events) {
+    for (let index = this.eventsHead; index < this.events.length; index += 1) {
+      const retained = this.events[index]!;
       if (retained.event.sequence > requestedSequence) bytes += retained.bytes;
     }
     return bytes;
@@ -221,7 +246,8 @@ export class EventHub<T> {
     if (!this.canReplay(lastEventId)) return undefined;
     const requestedSequence = this.parseEventId(lastEventId)!;
     let total = 0;
-    for (const { event } of this.events) {
+    for (let index = this.eventsHead; index < this.events.length; index += 1) {
+      const { event } = this.events[index]!;
       if (event.sequence <= requestedSequence) continue;
       total += cost(event);
       if (total > budget) return true;

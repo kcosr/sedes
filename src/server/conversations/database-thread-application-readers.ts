@@ -18,6 +18,7 @@ import type { SubmissionCompletionRepository } from "../db/repositories/submissi
 import type { ThreadAgentToolPolicyRepository } from "../db/repositories/thread-agent-tool-policy-repository.js";
 import type { ToolEffects } from "../agent-tools/contracts/agent-tool-contracts.js";
 import { ConversationBindingRepository } from "../db/repositories/conversation-binding-repository.js";
+import { prepareCached } from "../db/prepared-statements.js";
 import { DomainError } from "../domain/errors.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import {
@@ -145,23 +146,22 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
     );
     const stashes = this.#inventory.listStashes(scope, applicationThreadId);
     const binding = this.#bindings.getBinding(scope, applicationThreadId);
-    const savedAgentOrigin = this.#database
-      .prepare(
-        `
-          SELECT origin.agent_id AS agentId,
-            origin.agent_revision AS agentRevision,
-            origin.agent_name AS agentName,
-            CASE WHEN agent.id IS NULL THEN 0 ELSE 1 END AS agentAvailable
-          FROM thread_saved_agent_origins AS origin
-          LEFT JOIN saved_agents AS agent
-            ON agent.tenant_id = origin.tenant_id
-            AND agent.owner_principal_id = origin.owner_principal_id
-            AND agent.id = origin.agent_id
-          WHERE origin.tenant_id = ? AND origin.owner_principal_id = ?
-            AND origin.thread_id = ?
-        `,
-      )
-      .get(scope.tenantId, scope.principalId, applicationThreadId) as
+    const savedAgentOrigin = prepareCached(
+      this.#database,
+      `
+        SELECT origin.agent_id AS agentId,
+          origin.agent_revision AS agentRevision,
+          origin.agent_name AS agentName,
+          CASE WHEN agent.id IS NULL THEN 0 ELSE 1 END AS agentAvailable
+        FROM thread_saved_agent_origins AS origin
+        LEFT JOIN saved_agents AS agent
+          ON agent.tenant_id = origin.tenant_id
+          AND agent.owner_principal_id = origin.owner_principal_id
+          AND agent.id = origin.agent_id
+        WHERE origin.tenant_id = ? AND origin.owner_principal_id = ?
+          AND origin.thread_id = ?
+      `,
+    ).get(scope.tenantId, scope.principalId, applicationThreadId) as
       | {
           readonly agentId: string;
           readonly agentRevision: number;
@@ -169,15 +169,14 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
           readonly agentAvailable: 0 | 1;
         }
       | undefined;
-    const backend = this.#database
-      .prepare(
-        `
-          SELECT kind, label
-          FROM agent_backend_instances
-          WHERE tenant_id = ? AND id = ?
-        `,
-      )
-      .get(scope.tenantId, aggregate.thread.backendInstanceId) as
+    const backend = prepareCached(
+      this.#database,
+      `
+        SELECT kind, label
+        FROM agent_backend_instances
+        WHERE tenant_id = ? AND id = ?
+      `,
+    ).get(scope.tenantId, aggregate.thread.backendInstanceId) as
       { readonly kind: BackendKind; readonly label: string } | undefined;
     if (!backend) {
       throw new DomainError(
@@ -217,16 +216,17 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
         : { snoozedUntil: iso(aggregate.inventory.snoozedUntil) }),
       automations: readThreadAutomationSummary(this.#database, scope, applicationThreadId),
     };
+    const executionWorkspace = this.#executionWorkspaces.read(
+      scope,
+      applicationThreadId,
+    );
     return {
       tenantId: aggregate.thread.tenantId,
       ownerPrincipalId: aggregate.thread.ownerPrincipalId,
       backendInstanceId: aggregate.thread.backendInstanceId,
       ...(binding ? { backendSessionId: binding.backendConversationId } : {}),
       thread,
-      executionWorkspace: this.#executionWorkspaces.read(
-        scope,
-        applicationThreadId,
-      ),
+      executionWorkspace,
       ...(savedAgentOrigin
         ? {
             createdWithAgent: {
@@ -286,6 +286,14 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
           scope,
           applicationThreadId,
           agentTools.presentation,
+          {
+            thread: aggregate.thread,
+            inventory: aggregate.inventory,
+            environment,
+            workspace,
+            binding,
+            executionWorkspace,
+          },
         ),
         resourceScope: agentTools.resourceScope,
         policySet: agentTools.policySet,
@@ -342,12 +350,10 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
     applicationThreadId: string,
     inventory: ReturnType<InventoryRepository["getInventory"]>,
   ): NormalizedThreadAttention {
-    const completion = this.#completion
-      .listUnacknowledged(scope)
-      .filter(
-        ({ applicationThreadId: threadId }) => threadId === applicationThreadId,
-      )
-      .at(-1);
+    const completion = this.#completion.latestUnacknowledgedAttention(
+      scope,
+      applicationThreadId,
+    );
     const queueFailure = this.#queue.getFailureAttention(
       scope,
       applicationThreadId,

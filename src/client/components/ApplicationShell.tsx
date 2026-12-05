@@ -237,9 +237,9 @@ function ApplicationShellContent({
     () => ({
       api: applicationStore.api,
       endpoint: toolClientEndpoint,
-      resources: toolClientResources(state.snapshot),
+      resources: toolClientResources(settingsActive ? state.snapshot : undefined),
     }),
-    [applicationStore, state.snapshot, toolClientEndpoint],
+    [applicationStore, settingsActive, settingsActive ? state.snapshot : undefined, toolClientEndpoint],
   );
   const settingsPages = useSettingsPages({ ...settingsSources, toolClients });
   const settingsReturn = () => {

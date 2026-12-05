@@ -6916,7 +6916,171 @@ describe("ThreadClientStore projected question resolution", () => {
       },
     })).toEqual({ kind: "applied" });
     await vi.waitFor(() => expect(store.getSnapshot().questionStatuses["older-question"]?.questions[0]?.status).toBe("answered"));
-    expect(listQuestionStatuses).toHaveBeenCalledExactlyOnceWith("thread-1", ["older-question"]);
+    expect(listQuestionStatuses).toHaveBeenCalledExactlyOnceWith(
+      "thread-1",
+      ["older-question"],
+      { signal: expect.any(AbortSignal) },
+    );
+    store.dispose();
+  });
+
+  it("restarts canceled bookmark, question, and question-status reads after pause and caught-up replay while ignoring late stale results", async () => {
+    const bookmarkDeferreds: Array<{
+      signal?: AbortSignal;
+      resolve: (value: { revision: number; bookmarks: [] }) => void;
+    }> = [];
+    const questionDeferreds: Array<{
+      signal?: AbortSignal;
+      resolve: (value: { revision: number; requests: [] }) => void;
+    }> = [];
+    const statusDeferreds: Array<{
+      signal?: AbortSignal;
+      resolve: (value: {
+        revision: number;
+        statuses: Array<{ sourceItemId: string; questions: Array<{ index: number; status: "answered" | "pending" }> }>;
+      }) => void;
+    }> = [];
+
+    const api = {
+      listTurnBookmarks: vi.fn((_threadId: string, options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          bookmarkDeferreds.push({ signal: options?.signal, resolve: resolve as never });
+        })),
+      listQuestionRequests: vi.fn((_threadId: string, options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          questionDeferreds.push({ signal: options?.signal, resolve: resolve as never });
+        })),
+      listQuestionStatuses: vi.fn((_threadId: string, _ids: string[], options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          statusDeferreds.push({ signal: options?.signal, resolve: resolve as never });
+        })),
+    } as unknown as ApiClient;
+
+    const transport = new FakeTransport();
+    const store = new ThreadClientStore("thread-1", api, transport);
+    void store.start();
+    const initial = questionSnapshot(["q-1"]);
+    const firstStream = transport.threads.at(-1)!;
+    firstStream.onEnvelope({
+      eventId: `${hubId}.1`,
+      projectionGeneration: "projection-1",
+      event: { type: "snapshot", generation: "projection-1", snapshot: initial },
+    });
+    firstStream.onLive?.();
+    firstStream.onConnection("connected");
+
+    await vi.waitFor(() => {
+      expect(bookmarkDeferreds).toHaveLength(1);
+      expect(questionDeferreds).toHaveLength(1);
+      expect(statusDeferreds).toHaveLength(1);
+    });
+
+    // Switch away (A -> B): pause aborts all three in-flight reads.
+    store.pause("inactive");
+    expect(bookmarkDeferreds[0]!.signal?.aborted).toBe(true);
+    expect(questionDeferreds[0]!.signal?.aborted).toBe(true);
+    expect(statusDeferreds[0]!.signal?.aborted).toBe(true);
+
+    // Even if canceled fetches resolve late (e.g. a transport ignoring AbortSignal),
+    // their stale values must be rejected while paused.
+    bookmarkDeferreds[0]!.resolve({ revision: 1, bookmarks: [] });
+    questionDeferreds[0]!.resolve({ revision: 1, requests: [] });
+    statusDeferreds[0]!.resolve({
+      revision: 1,
+      statuses: [{ sourceItemId: "q-1", questions: [{ index: 0, status: "pending" }] }],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.getSnapshot().bookmarkStatus).toBe("loading");
+    expect(store.getSnapshot().questionStatus).toBe("loading");
+    expect(store.getSnapshot().questionStatuses).toEqual({});
+
+    // Return (B -> A) through a caught-up replay with no new events.
+    void store.start();
+    const secondStream = transport.threads.at(-1)!;
+    secondStream.onLive?.();
+    secondStream.onConnection("connected");
+
+    await vi.waitFor(() => {
+      expect(bookmarkDeferreds).toHaveLength(2);
+      expect(questionDeferreds).toHaveLength(2);
+      expect(statusDeferreds).toHaveLength(2);
+    });
+    bookmarkDeferreds[1]!.resolve({ revision: 2, bookmarks: [] });
+    statusDeferreds[1]!.resolve({
+      revision: 2,
+      statuses: [{ sourceItemId: "q-1", questions: [{ index: 0, status: "answered" }] }],
+    });
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().questionStatuses["q-1"]?.questions[0]?.status).toBe("answered");
+    });
+    questionDeferreds[1]!.resolve({ revision: 2, requests: [] });
+
+    await vi.waitFor(() => {
+      expect(store.getSnapshot().bookmarkStatus).toBe("ready");
+      expect(store.getSnapshot().questionStatus).toBe("ready");
+      expect(store.getSnapshot().questionStatuses["q-1"]?.questions[0]?.status).toBe("answered");
+    });
+    store.dispose();
+  });
+
+  it("fetches question statuses when a question item_upsert and questions_changed arrive in the same flush batch", async () => {
+    const listQuestionStatuses = vi.fn(async (_threadId: string, sourceItemIds: string[]) => ({
+      revision: 3,
+      statuses: sourceItemIds.map((sourceItemId) => ({
+        sourceItemId,
+        questions: [{ index: 0, status: "pending" as const }],
+      })),
+    }));
+    const listQuestionRequests = vi.fn(async () => ({ revision: 0, requests: [] }));
+    const listTurnBookmarks = vi.fn(async () => ({ revision: 0, bookmarks: [] }));
+    const transport = new FakeTransport();
+    const store = new ThreadClientStore(
+      "thread-1",
+      { listQuestionStatuses, listQuestionRequests, listTurnBookmarks } as unknown as ApiClient,
+      transport,
+    );
+    void store.start();
+    const stream = transport.threads.at(-1)!;
+    const base = questionSnapshot([]);
+    stream.onEnvelope({
+      eventId: `${hubId}.1`,
+      projectionGeneration: "projection-1",
+      event: { type: "snapshot", generation: "projection-1", snapshot: base },
+    });
+    stream.onLive?.();
+    stream.onConnection("connected");
+    await vi.waitFor(() => expect(listQuestionRequests).toHaveBeenCalledTimes(1));
+
+    // Queue item_upsert (carrying nonblockingQuestions) + questions_changed in one batch.
+    const withQuestion = questionSnapshot(["q-batched"]);
+    const questionItem = withQuestion.itemsById["q-batched"]!;
+    stream.onEnvelope({
+      eventId: `${hubId}.2`,
+      projectionGeneration: "projection-1",
+      event: { type: "item_upsert", generation: "projection-1", item: questionItem },
+    });
+    stream.onEnvelope({
+      eventId: `${hubId}.3`,
+      projectionGeneration: "projection-1",
+      event: {
+        type: "questions_changed",
+        generation: "projection-1",
+        revision: 3,
+        requests: [],
+      },
+    });
+    // Trigger synchronous batch flush via live boundary.
+    stream.onLive?.();
+
+    await vi.waitFor(() => {
+      expect(listQuestionStatuses).toHaveBeenCalledWith(
+        "thread-1",
+        ["q-batched"],
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(store.getSnapshot().questionStatuses["q-batched"]?.questions[0]?.status).toBe("pending");
+    });
     store.dispose();
   });
 });

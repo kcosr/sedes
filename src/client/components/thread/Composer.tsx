@@ -160,7 +160,10 @@ import {
 import { ComposerReferenceEditor, editorOffsetText, type ComposerReferenceEditorHandle } from "./ComposerReferenceEditor.js";
 import { useThreadMentionPicker } from "./useThreadMentionPicker.js";
 import { ComposerThreadPicker } from "./ComposerThreadPicker.js";
-import { useThreadPickerLocations } from "../../app/thread-picker-locations.js";
+import {
+  resolveThreadReferenceLocation,
+  useThreadPickerLocations,
+} from "../../app/thread-picker-locations.js";
 
 export const OPEN_PROMPTS_SETTINGS_EVENT = "sedes-open-settings-prompts";
 
@@ -180,16 +183,6 @@ const EMPTY_APPLICATION_STORE = {
   getSnapshot: () => EMPTY_APPLICATION_STATE,
   refresh: async () => undefined,
 } as unknown as ApplicationClientStore;
-
-/** The application state the composer renders; sidebar search is not part of it. */
-function selectComposerApplication(state: ApplicationClientState) {
-  return {
-    snapshot: state.snapshot,
-    descendantPages: state.descendantPages,
-    authoritative: state.authoritative,
-    connection: state.connection,
-  };
-}
 
 type DraftValue = {
   readonly text: string;
@@ -438,13 +431,32 @@ export function Composer({
   const voiceTargetActive = useContext(VoiceComposerTargetContext);
   const voiceDiagnosticPresentation = useRef({ active, chatVisible: chatViewVisible });
   voiceDiagnosticPresentation.current = { active, chatVisible: chatViewVisible };
+  const snapshot = state.snapshot;
+  const snapshotTargetId = snapshot?.thread.targetId;
+  const snapshotThreadId = snapshot?.thread.id;
   const resolvedApplicationStore = applicationStore ?? EMPTY_APPLICATION_STORE;
+  const selectComposerApplication = useCallback(
+    (appState: ApplicationClientState) => ({
+      visibleSummary:
+        appState.snapshot?.threads.find((thread) => thread.id === store.threadId) ??
+        Object.values(appState.descendantPages ?? {})
+          .flatMap((page) => page.descendants)
+          .find(({ thread }) => thread.id === store.threadId)?.thread,
+      tasks: appState.snapshot?.tasks,
+      accountUsage:
+        snapshotTargetId && snapshotThreadId
+          ? accountUsageForTarget(appState.snapshot, snapshotTargetId, snapshotThreadId)
+          : undefined,
+      authoritative: appState.authoritative,
+      connection: appState.connection,
+    }),
+    [store.threadId, snapshotTargetId, snapshotThreadId],
+  );
   const application = useApplicationStoreSelector(
     resolvedApplicationStore,
     selectComposerApplication,
     sameSelectedFields,
   );
-  const snapshot = state.snapshot;
   const draftControlsDisabled = threadControlsDisabled || Boolean(snapshot?.recovery);
   const serverDraft = snapshot?.draft;
   const retainedComposerState = getRetainedComposerDeliveryState(store);
@@ -486,8 +498,7 @@ export function Composer({
   const stashOffset = useOffsetAboveStack(composerStack, surfaceStack, stashOpen, 8);
   const stashTitleId = useId();
   const stashDescriptionId = useId();
-  const visibleSummary = application.snapshot?.threads.find(thread => thread.id === store.threadId)
-    ?? Object.values(application.descendantPages ?? {}).flatMap(page => page.descendants).find(({thread}) => thread.id === store.threadId)?.thread;
+  const visibleSummary = application.visibleSummary;
   const snapshotPreference = snapshot?.thread.deliveryPreference ?? initialThreadDeliveryPreference;
   const deliveryPreference = visibleSummary?.deliveryPreference && visibleSummary.deliveryPreference.revision > snapshotPreference.revision
     ? visibleSummary.deliveryPreference : snapshotPreference;
@@ -605,8 +616,16 @@ export function Composer({
       domTextCharacters: composerInput.current?.textContent?.length ?? 0,
       textareaFocused: document.activeElement === composerInput.current,
     });
+  // Attach diagnostic listeners once per mounted DOM node rather than
+  // tearing down and re-adding 7 listeners on every render.
+  const diagnosticListenerTargetRef = useRef<HTMLDivElement | null>(null);
+  const diagnosticListenerCleanupRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
     const target = composerInput.current;
+    if (target === diagnosticListenerTargetRef.current) return;
+    diagnosticListenerCleanupRef.current?.();
+    diagnosticListenerCleanupRef.current = undefined;
+    diagnosticListenerTargetRef.current = target;
     if (!target) return;
     const eventNames = [
       "focus",
@@ -648,10 +667,15 @@ export function Composer({
       });
     };
     for (const name of eventNames) target.addEventListener(name, observe);
-    return () => {
+    diagnosticListenerCleanupRef.current = () => {
       for (const name of eventNames) target.removeEventListener(name, observe);
     };
   });
+  useEffect(() => () => {
+    diagnosticListenerCleanupRef.current?.();
+    diagnosticListenerCleanupRef.current = undefined;
+    diagnosticListenerTargetRef.current = null;
+  }, []);
   const selectedSkillIdRef = useRef(selectedSkillId);
   selectedSkillIdRef.current = selectedSkillId;
   const contextExcerptsRef = useRef<readonly ContextExcerpt[]>(contextExcerpts);
@@ -1468,16 +1492,52 @@ export function Composer({
   const busyForDelivery = busy && !availableDeliveryModes.some(({ id }) => id === "submit");
   // Inventory-derived and memoized: the composer renders on every keystroke.
   const currentTasks = useMemo(
-    () => new Map((application.snapshot?.tasks ?? []).map((task) => [task.id, task])),
-    [application.snapshot?.tasks],
+    () => new Map((application.tasks ?? []).map((task) => [task.id, task])),
+    [application.tasks],
   );
-  const referenceThreads = useMemo(() => [...new Map([
-    ...Object.values(application.descendantPages ?? {}).flatMap((page) => page.descendants.map(({ thread }) => thread)),
-    ...(application.snapshot?.threads ?? []),
-  ].map((thread) => [thread.id, thread])).values()].filter((thread) =>
-    thread.id !== store.threadId),
-  [application.descendantPages, application.snapshot?.threads, store.threadId]);
-  const referenceLocations = useThreadPickerLocations(application.snapshot);
+  const mentionPickerActive = active && threadPickerOpen;
+  const selectMentionPickerApplication = useCallback(
+    (appState: ApplicationClientState) =>
+      mentionPickerActive
+        ? {
+            snapshot: appState.snapshot,
+            threads: appState.snapshot?.threads,
+            descendantPages: appState.descendantPages,
+          }
+        : {
+            snapshot: undefined,
+            threads: undefined,
+            descendantPages: undefined,
+          },
+    [mentionPickerActive],
+  );
+  const mentionPickerApplication = useApplicationStoreSelector(
+    resolvedApplicationStore,
+    selectMentionPickerApplication,
+    sameSelectedFields,
+  );
+  const referenceThreads = useMemo(
+    () =>
+      mentionPickerActive
+        ? [...new Map([
+            ...Object.values(mentionPickerApplication.descendantPages ?? {}).flatMap((page) =>
+              page.descendants.map(({ thread }) => thread),
+            ),
+            ...(mentionPickerApplication.threads ?? []),
+          ].map((thread) => [thread.id, thread])).values()].filter(
+            (thread) => thread.id !== store.threadId,
+          )
+        : [],
+    [
+      mentionPickerActive,
+      mentionPickerApplication.descendantPages,
+      mentionPickerApplication.threads,
+      store.threadId,
+    ],
+  );
+  const referenceLocations = useThreadPickerLocations(
+    mentionPickerApplication.snapshot,
+  );
   const threadMenu = useThreadMentionPicker({
     open: active && threadPickerOpen,
     sourceThreadId: store.threadId,
@@ -1764,7 +1824,18 @@ export function Composer({
     }
     // The picker resolves against the server-authorized candidate list; the
     // sidebar drag resolves its ID against the current scoped inventory.
-    const current = referenceThreads.find(({ id }) => id === thread.id) ?? thread;
+    let current = referenceThreads.find(({ id }) => id === thread.id);
+    const liveAppState = !mentionPickerActive
+      ? resolvedApplicationStore.getSnapshot()
+      : undefined;
+    if (!current && liveAppState) {
+      current =
+        liveAppState.snapshot?.threads.find(({ id }) => id === thread.id) ??
+        Object.values(liveAppState.descendantPages ?? {})
+          .flatMap((page) => page.descendants)
+          .find(({ thread: candidate }) => candidate.id === thread.id)?.thread;
+    }
+    current ??= thread;
     const input = editor.current;
     if (!input || current.id === store.threadId || current.inventoryState === "archived") {
       setPromptInputError("That thread is no longer available to reference.");
@@ -1776,7 +1847,9 @@ export function Composer({
     const from = replaceQuery ? range.start : dropAt ?? selection.from;
     const to = replaceQuery ? range.end : dropAt ?? selection.to;
     const bounded = (label?: string) => label?.trim().slice(0, 512).replace(/[\uD800-\uDBFF]$/, "") || undefined;
-    const location = referenceLocations.get(current.workspaceId);
+    const location = mentionPickerActive
+      ? referenceLocations.get(current.workspaceId)
+      : resolveThreadReferenceLocation(liveAppState?.snapshot, current.workspaceId);
     const reference = {
       threadId: current.id, title: bounded(current.title.text) ?? "Untitled thread", brand: current.backend.brand,
       ...(location?.project && { project: bounded(location.project) }),
@@ -4182,7 +4255,7 @@ export function Composer({
                 </div>
                 <AccountUsageLine
                   key={snapshot.thread.targetId}
-                  usage={accountUsageForTarget(application.snapshot, snapshot.thread.targetId, snapshot.thread.id)}
+                  usage={application.accountUsage}
                   backendLabel={snapshot.capabilities.backend.label.text}
                   modelKeys={snapshot.capabilities.backend.accountUsageModelKeys}
                   visible={active && chatViewVisible}
