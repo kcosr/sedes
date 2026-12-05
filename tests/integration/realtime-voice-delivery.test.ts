@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { RealtimeVoiceThreadService } from "../../src/server/conversations/realtime-voice-thread.js";
+import { conversationItemSchema, queuedInputSummarySchema } from "../../src/shared/protocol/conversation.js";
 import { createInMemoryThreadRuntimeHarness } from "../support/in-memory-thread-runtime-harness.js";
 
 const initialText = "A human starts the running turn";
@@ -15,14 +16,29 @@ async function withBusyDefault<T>(
   finally {
     fixture.call.abort();
     fixture.releaseRunningTurn();
-    await fixture.h.close();
+    try {
+      // Acceptance can precede completion. Drain the fixture's scripted turns
+      // while the harness can still process the authoritative observers.
+      await vi.waitFor(() => {
+        const { h, threadId, observedCompletions } = fixture;
+        const accepted = h.queueRepository.list(h.scope, threadId).filter(item => item.state === "accepted");
+        for (const item of accepted) expect(observedCompletions.has(item.backendCorrelation!)).toBe(true);
+        expect(h.actors.observeInputRuntime(h.scope, threadId)?.settled).toBe(true);
+      });
+    } finally { await fixture.h.close(); }
   }
 }
 
 async function busyDefault(mode: "steer" | "queue") {
   let voice: RealtimeVoiceThreadService | undefined;
+  const observedCompletions = new Set<string>();
   const h = await createInMemoryThreadRuntimeHarness({
-    onObservedCompletion: (scope, record) => voice?.observeCompletion(scope, record.applicationThreadId, record.operationId),
+    retentionMilliseconds: 60_000,
+    persistDeliveryInputSnapshots: true,
+    onObservedCompletion: (scope, record) => {
+      observedCompletions.add(record.operationId);
+      voice?.observeCompletion(scope, record.applicationThreadId, record.operationId);
+    },
   });
   voice = new RealtimeVoiceThreadService({ mutations: h.mutations, completions: h.completion, queue: h.queueDispatcher });
   const call = new AbortController();
@@ -43,8 +59,9 @@ async function busyDefault(mode: "steer" | "queue") {
       title: "Voice default thread", initialText: "",
     });
     h.inventoryRepository.setDeliveryPreference(h.scope, threadId, { mode, expectedRevision: 0 });
+    const initialRequestId = randomUUID();
     await h.mutations.admitInput(h.scope, threadId, {
-      mutationId: randomUUID(), origin: { clientId: randomUUID() },
+      mutationId: initialRequestId, origin: { clientId: randomUUID() },
       text: initialText, runningPolicy: { mode: "queue" },
     });
     await vi.waitFor(() => expect(release).toBeDefined());
@@ -65,8 +82,13 @@ async function busyDefault(mode: "steer" | "queue") {
       scope: h.scope, threadId, clientId: randomUUID(), text: spokenText,
       signal: call.signal, isCurrent: () => true, onAdmitted,
     });
+    const admit = (requestId: string) => voice!.admit({
+      scope: h.scope, threadId, clientId: randomUUID(), requestId, text: spokenText,
+      signal: call.signal, isCurrent: () => true,
+    });
     const input = () => h.queueRepository.list(h.scope, threadId).find(item => item.text === spokenText);
-    return { h, call, releaseRunningTurn, threadId, runningTurnId, onAdmitted, submit, input, scriptSteeredReply };
+    return { h, call, releaseRunningTurn, threadId, runningTurnId, initialRequestId, observedCompletions,
+      onAdmitted, submit, admit, input, scriptSteeredReply, voice };
   } catch (error) {
     call.abort();
     releaseRunningTurn();
@@ -82,6 +104,7 @@ it.each(["steer", "queue"] as const)("acknowledges a busy thread's %s preference
     expect(input()).toMatchObject({
       resolvedDeliveryMode: mode,
       resolvedSteerTarget: mode === "steer" ? { kind: "turn", turnId: runningTurnId } : null,
+      inputOrigin: null,
     });
     if (mode === "queue") {
       expect(input()?.state).toBe("pending");
@@ -89,6 +112,81 @@ it.each(["steer", "queue"] as const)("acknowledges a busy thread's %s preference
     }
     await expect(result).resolves.toEqual({ status: "completed", text: "The measured response is complete." });
     expect(h.completion.find(h.scope, threadId, input()!.mutationId)).toMatchObject({ completionOutcome: "completed" });
+  });
+}, 15_000);
+
+it.each(["submit", "steer", "queue"] as const)("retains the Realtime request ID and spoken text through %s delivery", async mode => {
+  await withBusyDefault(mode === "steer" ? "steer" : "queue", async ({
+    h, threadId, initialRequestId, admit, input, voice, releaseRunningTurn,
+  }) => {
+    const requestId = randomUUID();
+    const origin = { kind: "realtime_voice", requestId };
+    const emit = vi.spyOn(h.driver, "emit");
+    if (mode === "submit") {
+      releaseRunningTurn();
+      await vi.waitFor(() => expect(h.actors.observeInputRuntime(h.scope, threadId)?.settled).toBe(true));
+    }
+    await expect(admit(requestId)).resolves.toEqual({ status: "admitted", mode });
+    if (mode === "queue") {
+      expect(voice.readDelivery(h.scope, threadId, requestId)).toBe("pending");
+      const snapshot = await h.threads.snapshot(h.scope, threadId);
+      expect(queuedInputSummarySchema.parse(snapshot.queue.find(item => item.id === input()!.id)))
+        .toMatchObject({ origin: "user", inputOrigin: origin, preview: { text: spokenText } });
+      await expect(h.threads.readQueuedInput(h.scope, threadId, input()!.id)).resolves.toMatchObject({
+        origin: "user", inputOrigin: origin, content: [{ kind: "text", text: { text: spokenText } }],
+      });
+      releaseRunningTurn();
+    }
+    await vi.waitFor(() => expect(voice.readDelivery(h.scope, threadId, requestId)).toBe("delivered"));
+    expect(voice.readDelivery(h.scope, threadId, initialRequestId)).toBe("unconfirmed");
+    expect(voice.readDelivery({ ...h.scope, principalId: randomUUID() }, threadId, requestId)).toBe("unconfirmed");
+    expect(input()).toMatchObject({ state: "accepted", mutationId: requestId, inputOrigin: origin, text: spokenText });
+    const providerInput = emit.mock.calls.map(([, event]) => event).find(event =>
+      event.type === "item_completed" && event.item.semanticKind === "user_message" &&
+      event.item.deliveryOperationId === input()!.backendCorrelation);
+    expect(providerInput).toMatchObject({ item: { content: [{ kind: "text", text: { text: [
+      `Realtime voice request ${requestId}`,
+      "When the spoken answer is ready, use Sedes voice.submit_result (sedes_voice_submit_result).",
+      "",
+      spokenText,
+    ].join("\n") } }] } });
+    const snapshot = await h.threads.snapshot(h.scope, threadId);
+    const presented = Object.values(snapshot.itemsById).find(item =>
+      item.kind === "user_message" && item.deliveryOperationId === input()!.backendCorrelation);
+    expect(conversationItemSchema.parse(presented)).toMatchObject({
+      origin, content: [{ kind: "text", text: { text: spokenText } }],
+    });
+  });
+}, 15_000);
+
+it("follows exact acceptance under a manual Steer without replacing the original voice request ID", async () => {
+  await withBusyDefault("queue", async ({ h, threadId, admit, input, voice, scriptSteeredReply }) => {
+    const requestId = randomUUID();
+    await expect(admit(requestId)).resolves.toEqual({ status: "admitted", mode: "queue" });
+    expect(voice.readDelivery(h.scope, threadId, requestId)).toBe("pending");
+    const queued = input()!;
+    const steerId = randomUUID();
+    scriptSteeredReply();
+    await expect(h.mutations.mutate(h.scope, threadId, {
+      kind: "steer_queued_input", queuedInputId: queued.id, mutationId: steerId,
+      expectedThreadRevision: h.inventoryRepository.getThread(h.scope, threadId).thread.revision,
+    })).resolves.toMatchObject({ status: "queue_steer_accepted" });
+    expect(input()).toMatchObject({ state: "accepted", backendCorrelation: steerId, inputOrigin: { kind: "realtime_voice", requestId } });
+    expect(h.completion.find(h.scope, threadId, requestId)).toBeUndefined();
+    expect(voice.readDelivery(h.scope, threadId, steerId)).toBe("unconfirmed");
+    expect(voice.readDelivery(h.scope, threadId, requestId)).toBe("delivered");
+  });
+}, 15_000);
+
+it("settles a voice request cancelled before delivery", async () => {
+  await withBusyDefault("queue", async ({ h, threadId, admit, input, voice }) => {
+    const requestId = randomUUID();
+    await expect(admit(requestId)).resolves.toEqual({ status: "admitted", mode: "queue" });
+    await expect(h.mutations.mutate(h.scope, threadId, {
+      kind: "cancel_queued_input", queuedInputId: input()!.id, mutationId: randomUUID(),
+      expectedThreadRevision: h.inventoryRepository.getThread(h.scope, threadId).thread.revision,
+    })).resolves.toMatchObject({ status: "queue_cancelled" });
+    expect(voice.readDelivery(h.scope, threadId, requestId)).toBe("cancelled");
   });
 }, 15_000);
 

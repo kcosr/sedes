@@ -185,7 +185,7 @@ final class NativeRealtimeVoice {
             handler.postDelayed(candidate.heartbeatTimer, 750);
             return;
         }
-        if (status != 200 || value == null) { fail(candidate, "realtime_call_ended"); return; }
+        if (status != 200 || value == null) { fail(candidate, heartbeatError(status, value)); return; }
         try {
             HeartbeatLease lease = heartbeatLease(value);
             long deadline = requestedAt + lease.milliseconds();
@@ -409,11 +409,22 @@ final class NativeRealtimeVoice {
         JSONObject details = value == null ? null : value.optJSONObject("error");
         return details == null ? "" : details.optString("code");
     }
-    private static String startError(int status, JSONObject value) {
+
+    private static boolean isReplyToolConflict(int status, String code) {
+        return status == 409 && (code.equals("realtime_reply_tools_unavailable") || code.equals("realtime_reply_runtime_unavailable"));
+    }
+
+    static String startError(int status, JSONObject value) {
         String code = errorCode(value);
+        if (isReplyToolConflict(status, code)) return code;
         if (status == 404 || code.equals("invalid_transition")) return "realtime_default_thread_unavailable";
         if (code.equals("conflict")) return "realtime_call_in_progress";
         if (status == 403 || code.equals("client_registration_required")) return "realtime_registration_required";
         return "realtime_start_failed";
+    }
+
+    static String heartbeatError(int status, JSONObject value) {
+        String code = errorCode(value);
+        return isReplyToolConflict(status, code) ? code : "realtime_call_ended";
     }
 }

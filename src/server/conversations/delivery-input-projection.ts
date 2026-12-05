@@ -65,7 +65,14 @@ export function backendDeliveryInput(
       ? `Agent message from ${inputOrigin.sourceThreadLabel.text}:\n\n${providerInput.text}`
       : inputOrigin?.kind === "page_response"
         ? `Page response from ${inputOrigin.title} (revision ${inputOrigin.revision}):\n\n${providerInput.text}`
-        : hasThreadReferenceBody && !inputOrigin ? threadReferenceProviderText(providerInput.text) : providerInput.text;
+        : inputOrigin?.kind === "realtime_voice"
+          ? [
+              `Realtime voice request ${inputOrigin.requestId}`,
+              "When the spoken answer is ready, use Sedes voice.submit_result (sedes_voice_submit_result).",
+              "",
+              providerInput.text,
+            ].join("\n")
+          : hasThreadReferenceBody && !inputOrigin ? threadReferenceProviderText(providerInput.text) : providerInput.text;
   if (providerInput.taskContexts.length === 0) {
     return provenanceText === providerInput.text
       ? providerInput

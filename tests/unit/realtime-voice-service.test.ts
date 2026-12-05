@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
-import type { RealtimeVoiceThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
-import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech } from "../../src/shared/protocol/application-preferences.js";
+import type { RealtimeVoiceThread, RealtimeVoiceToolThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
+import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech, type RealtimeReplyMode } from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
 const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", threadId: "default-thread", offerSdp: "offer" };
@@ -15,8 +15,8 @@ const transcript = (id: string, delta: string, start: number, end: number) => ({
 const delegate = (id: string, offset: number) => ({
   type: "session.delegation.created", offset_ms: offset, delegation: { target: "client", id },
 });
-const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance") => ({
-  realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech,
+const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance", replyMode: RealtimeReplyMode = "automatic") => ({
+  realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech, realtimeReplyMode: replyMode,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -31,6 +31,7 @@ function fixture(options?: {
   submit?: RealtimeVoiceThread["submit"];
   validate?: RealtimeVoiceThread["checkTarget"];
   readPreferences?: ConstructorParameters<typeof RealtimeVoiceService>[0]["readPreferences"];
+  agentReplies?: ConstructorParameters<typeof RealtimeVoiceService>[0]["agentReplies"];
 }) {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const send = vi.fn<RealtimeVoiceProviderConnection["send"]>();
@@ -42,7 +43,8 @@ function fixture(options?: {
   const untrack = vi.fn();
   const trackOwner = vi.fn((_id: string, _onRevoked: () => void) => untrack);
   const readPreferences = vi.fn(options?.readPreferences ?? (() => preferences()));
-  const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, readPreferences, trackOwner });
+  const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, readPreferences, trackOwner,
+    ...(options?.agentReplies ? { agentReplies: options.agentReplies } : {}) });
   const event = (value: Record<string, unknown>) => start.mock.calls[0]![0].onEvent(value);
   const elapseConnected = async (milliseconds: number, call = request) => {
     for (let remaining = milliseconds; remaining > 0;) {
@@ -216,6 +218,118 @@ describe("Realtime voice call authority", () => {
     expect(f.close).toHaveBeenCalledOnce();
     expect(f.untrack).toHaveBeenCalledTimes(2);
     expect(f.service.status(scope, "phone").call).toBeNull();
+  });
+});
+
+describe("Realtime agent tool replies", () => {
+  it("snapshots reply mode and checks the voice tool grant only for a call in tool mode", async () => {
+    const thread: RealtimeVoiceToolThread = { admit: vi.fn(), readDelivery: vi.fn() };
+    const unavailableReason = vi.fn(() => ({
+      code: "realtime_reply_tools_unavailable" as const,
+      message: "Enable the voice tools on the default thread.",
+    }));
+    const validation = deferred<void>();
+    let saved = preferences();
+    const f = fixture({ agentReplies: { thread, unavailableReason }, validate: () => validation.promise, readPreferences: () => saved });
+    const starting = f.service.start(scope, request);
+    saved = { ...saved, realtimeReplyMode: "agent_tool" };
+    validation.resolve();
+    await starting;
+    expect(f.start.mock.calls[0]![0].replyMode).toBe("automatic");
+    expect(unavailableReason).not.toHaveBeenCalled();
+    f.service.end(scope, request.clientId, request.callId);
+    await settle();
+
+    await expect(f.service.start(scope, { ...request, callId: "next" })).rejects.toMatchObject({
+      code: "realtime_reply_tools_unavailable", message: "Enable the voice tools on the default thread.",
+    });
+    expect(unavailableReason).toHaveBeenCalledWith(scope, request.threadId);
+    expect(f.start).toHaveBeenCalledOnce();
+    await f.service.close();
+  });
+
+  it("scopes pending requests and grouped results to the default thread and originating call", async () => {
+    const delivered = new Set<string>();
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>(async input => {
+      delivered.add(input.requestId);
+      return { status: "admitted", mode: delivered.size === 1 ? "submit" : "steer" };
+    });
+    const f = fixture({
+      readPreferences: () => preferences(5, "latest_utterance", "agent_tool"),
+      agentReplies: {
+        unavailableReason: () => null,
+        thread: { admit, readDelivery: (_scope, _threadId, requestId) => delivered.has(requestId) ? "delivered" : "pending" },
+      },
+    });
+    await f.service.start(scope, request);
+    expect(f.start.mock.calls[0]![0].replyMode).toBe("agent_tool");
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event(transcript("first", "Check Linux.", 100, 450));
+    f.event(delegate("one", 500));
+    await vi.advanceTimersByTimeAsync(500);
+    f.event(transcript("second", "Check Windows.", 1900, 2200));
+    f.event(delegate("two", 2250));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(admit.mock.calls.map(([input]) => input.text)).toEqual(["Check Linux.", "Check Windows."]);
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.send.mock.calls.every(([event]) => event.type === "session.thinking.append")).toBe(true);
+    const requestIds = [...delivered];
+    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [
+      { requestId: requestIds[0], text: "Check Linux." }, { requestId: requestIds[1], text: "Check Windows." },
+    ] });
+    expect(f.service.listPendingVoiceRequests({ ...scope, principalId: "other" }, request.threadId)).toEqual({ requests: [] });
+    await expect(f.service.submitVoiceResult(scope, "other-thread", requestIds, "Both passed.")).rejects.toMatchObject({ code: "not_found" });
+
+    f.event({ type: "session.paused" });
+    await expect(f.service.submitVoiceResult(scope, request.threadId, requestIds, "Both passed.")).resolves.toEqual({ status: "submitted" });
+    expect(f.send.mock.calls.flatMap(([event]) => event.type === "session.commentary.append" ? [event.content] : [])).toEqual(["Both passed."]);
+    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [] });
+
+    f.service.end(scope, request.clientId, request.callId);
+    await settle();
+    const replacement = { ...request, callId: "replacement" };
+    await f.service.start(scope, replacement);
+    f.service.heartbeat(scope, replacement.clientId, replacement.callId, true);
+    await expect(f.service.submitVoiceResult(scope, request.threadId, requestIds, "Both passed.")).rejects.toThrow();
+    expect(f.send.mock.calls.flatMap(([event]) => event.type === "session.commentary.append" ? [event.content] : [])).toEqual(["Both passed."]);
+    await f.service.close();
+  });
+
+  it.each([
+    { code: "realtime_reply_tools_unavailable", message: "The voice tool grants were removed." },
+    { code: "realtime_reply_runtime_unavailable", message: "The backend disconnected." },
+  ] as const)("ends the call and retires delivered requests when $code", async reason => {
+    let unavailable = false;
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>(async () => ({ status: "admitted", mode: "submit" }));
+    const f = fixture({
+      readPreferences: () => preferences(5, "latest_utterance", "agent_tool"),
+      agentReplies: {
+        unavailableReason: () => unavailable ? reason : null,
+        thread: { admit, readDelivery: () => "delivered" },
+      },
+    });
+    const heartbeat = () => f.service.heartbeat(scope, request.clientId, request.callId, true);
+    await f.service.start(scope, request);
+    heartbeat();
+    f.event(transcript("first", "Check Linux.", 100, 450));
+    f.event(delegate("one", 500));
+    await vi.advanceTimersByTimeAsync(500);
+    const pending = f.service.listPendingVoiceRequests(scope, request.threadId).requests;
+    expect(pending).toHaveLength(1);
+
+    const submitting = f.service.submitVoiceResult(scope, request.threadId, [pending[0]!.requestId], "Done.");
+    unavailable = true;
+    await expect(submitting).rejects.toMatchObject({ code: "not_found" });
+    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [] });
+    await expect(f.service.submitVoiceResult(scope, request.threadId, [pending[0]!.requestId], "Done."))
+      .rejects.toMatchObject({ code: "not_found" });
+    expect(heartbeat).toThrow(expect.objectContaining(reason));
+    await settle();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(f.service.status(scope, request.clientId).call).toBeNull();
+    expect(f.send.mock.calls.every(([event]) => event.type === "session.thinking.append")).toBe(true);
+    await f.service.close();
   });
 });
 

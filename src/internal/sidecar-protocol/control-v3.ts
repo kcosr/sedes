@@ -1,5 +1,6 @@
 import { z } from "zod";
 import path from "node:path";
+import { AGENT_TOOL_CLI_CAPABILITY } from "../agent-tool-cli-protocol/capability.js";
 import { boundedAgentToolPath, MAX_AGENT_TOOL_EXECUTABLE_DIRECTORY_BYTES, MAX_AGENT_TOOL_INHERITED_PATH_BYTES } from "../agent-tool-cli-protocol/path-limits.js";
 import { isAgentToolCliEndpoint } from "../agent-tool-cli-protocol/local-endpoint.js";
 import {
@@ -52,7 +53,7 @@ const identifierSchema = z
   .min(1)
   .max(120)
   .regex(/^[a-z][a-z0-9_.-]*$/u);
-const AGENT_TOOLS_CLI_V7_OPERATIONS = Object.freeze([
+const AGENT_TOOLS_CLI_OPERATIONS = Object.freeze([
   "catalog.describe",
   "catalog.list",
   "tool.invoke",
@@ -542,9 +543,9 @@ function capabilityInventories(
     if (
       result.has(key) ||
       !canonicalOperations(parsed.operations) ||
-      (parsed.capabilityId === "agent_tools_cli" &&
-        (parsed.majorVersion !== 7 ||
-          !equalOperations(parsed.operations, AGENT_TOOLS_CLI_V7_OPERATIONS)))
+      (parsed.capabilityId === AGENT_TOOL_CLI_CAPABILITY.capabilityId &&
+        (parsed.majorVersion !== AGENT_TOOL_CLI_CAPABILITY.majorVersion ||
+          !equalOperations(parsed.operations, AGENT_TOOLS_CLI_OPERATIONS)))
     ) {
       throw new Error("sidecar_control_registration_invalid");
     }

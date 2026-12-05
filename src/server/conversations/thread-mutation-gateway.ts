@@ -1,6 +1,6 @@
 import { hasInlineThreadReferenceBody } from "../../shared/thread-references.js";
 import type { ConversationActorManager } from "./conversation-actor-manager.js";
-import type { SteerTarget } from "../../shared/protocol/conversation.js";
+import type { RealtimeVoiceInputOrigin, SteerTarget } from "../../shared/protocol/conversation.js";
 import { randomUUID } from "node:crypto";
 import {
   directInputRequestSchema,
@@ -357,6 +357,7 @@ type RealtimeInput = {
   readonly mutationId: string;
   readonly text: string;
   readonly origin: ClientOrigin;
+  readonly inputOrigin?: RealtimeVoiceInputOrigin;
   readonly signal: AbortSignal;
   readonly isCurrent: () => boolean;
 };
@@ -494,6 +495,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         enteredDispatcher = true;
         return await this.input.queue.submitImmediate(scope, threadId, {
           mutationId, origin, text, runningPolicy: { mode: "immediate" },
+          ...(input.inputOrigin ? { inputOrigin: input.inputOrigin } : {}),
         }, {
           signal: input.signal,
           isCurrent: input.isCurrent,
@@ -564,13 +566,15 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           const { item } = this.input.queue.enqueueAdmitted(scope, threadId, {
             mutationId: request.mutationId, text: request.text, origin: request.origin,
             contextExcerpts: [], attachmentIds: [], taskReferences: [],
-            source: { kind: "direct_input", ...delivery },
+            source: { kind: "direct_input", ...delivery, ...(input.inputOrigin ? { inputOrigin: input.inputOrigin } : {}) },
             now,
           });
           const runningPolicy = delivery.resolvedSteerTarget
             ? { mode: "steer", target: delivery.resolvedSteerTarget, onUnavailable: "queue" } as const
             : request.runningPolicy;
-          receipts.record(scope, threadId, { ...request, runningPolicy }, {
+          receipts.record(scope, threadId, {
+            ...request, runningPolicy, ...(input.inputOrigin ? { inputOrigin: input.inputOrigin } : {}),
+          }, {
             admittedMode: delivery.resolvedDeliveryMode, queuedInputId: item.id, now,
           });
           return delivery.resolvedDeliveryMode;

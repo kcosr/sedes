@@ -1858,6 +1858,11 @@ describe("normalized HTTP application contract", () => {
       const call = `/api/realtime-voice/calls/${input.callId}`;
       await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000, standby: true });
       expect(realtimeVoice.heartbeat).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, true);
+      const reason = "The default thread’s backend is unavailable.";
+      realtimeVoice.heartbeat.mockImplementationOnce(() => { throw new DomainError("realtime_reply_runtime_unavailable", reason); });
+      await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(409, {
+        error: { code: "realtime_reply_runtime_unavailable", message: reason, retryable: false },
+      });
       await post(`${call}/end`).send({}).expect(200, { endedForInactivity: true });
       expect(realtimeVoice.end).toHaveBeenCalledWith(current.owner, device.clientId, input.callId);
     } finally { current.close(); }
@@ -3821,6 +3826,7 @@ describe("normalized HTTP application contract", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeReplyMode: "automatic",
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
@@ -3828,6 +3834,7 @@ describe("normalized HTTP application contract", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
@@ -3849,6 +3856,10 @@ describe("normalized HTTP application contract", () => {
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeDelegationSpeech: "invalid", expectedRevision: 0 })
+        .expect(400);
+      await current
+        .mutate(request(current.app).put("/api/application/preferences"))
+        .send({ ...selected, realtimeReplyMode: "invalid", expectedRevision: 0 })
         .expect(400);
       await current
         .mutate(request(current.app).put("/api/application/preferences"))

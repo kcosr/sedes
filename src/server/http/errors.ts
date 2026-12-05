@@ -127,6 +127,8 @@ function projectApiErrorAt(
                     error.code === "task_reference_unresolved" ||
                     error.code === "task_context_too_large" ||
                     error.code === "workspace_file_write_outcome_unknown" ||
+                    error.code === "realtime_reply_tools_unavailable" ||
+                    error.code === "realtime_reply_runtime_unavailable" ||
                     error.code === "operation_outcome_uncertain"
                   ? 409
                   : 400;

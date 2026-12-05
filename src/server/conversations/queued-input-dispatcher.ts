@@ -333,7 +333,10 @@ export class QueuedInputDispatcher {
               const { item, replayed } = this.#repository.enqueue(scope, threadId, {
                 mutationId: request.mutationId, text: request.text, origin: request.origin,
                 contextExcerpts: [], attachmentIds: [], taskReferences: [],
-                source: { kind: "direct_input", expectedThreadRevision: revision, resolvedDeliveryMode: "submit" },
+                source: {
+                  kind: "direct_input", expectedThreadRevision: revision, resolvedDeliveryMode: "submit",
+                  ...(request.inputOrigin ? { inputOrigin: request.inputOrigin } : {}),
+                },
                 now,
               });
               if (replayed) throw new Error("immediate_submit_already_admitted");

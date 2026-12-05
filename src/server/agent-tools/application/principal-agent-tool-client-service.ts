@@ -327,12 +327,7 @@ export class PrincipalAgentToolClientService {
     try {
       return this.database.transaction(() => {
         authenticated = this.#authenticate(credential);
-        const selected = new Set(authenticated.client.toolIds);
-        return Object.freeze(
-          this.canonical
-            .catalogSummaries("http", "principal_client")
-            .filter(({ id }) => selected.has(id)),
-        );
+        return this.canonical.catalogSummaries("http", "principal_client", new Set(authenticated.client.toolIds));
       }).immediate();
     } finally {
       if (authenticated) this.#touch(authenticated);

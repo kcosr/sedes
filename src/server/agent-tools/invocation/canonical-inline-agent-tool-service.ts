@@ -1,4 +1,5 @@
 import type { TurnSummaryService } from "../../domain/turn-summary-service.js";
+import type { RealtimeVoiceReplyTools } from "../../domain/realtime-voice-reply-tools-port.js";
 import type { ClientControlToolService } from "../tools/client-control-tools.js";
 import type { TrustedClientTurn } from "../contracts/agent-tool-contracts.js";
 import { CanonicalAgentToolRequestError } from "./canonical-agent-tool-request-error.js";
@@ -286,6 +287,8 @@ export function mapAgentToolDomainError(
         "The supplied cursor is invalid.",
       );
     case "materialization_unresolved":
+    case "realtime_reply_tools_unavailable":
+    case "realtime_reply_runtime_unavailable":
     case "runtime_unavailable":
       return new CanonicalAgentToolRequestError(
         "unavailable",
@@ -317,6 +320,7 @@ export class CanonicalInlineAgentToolService {
     readonly application: AgentToolApplicationReader;
     readonly turnSummaries?: Pick<TurnSummaryService, "publish">;
     readonly clientControls?: ClientControlToolService;
+    readonly realtimeVoiceReplies?: RealtimeVoiceReplyTools;
     readonly management?: AgentManagementService;
     readonly executionConfiguration?: ExecutionConfigurationTools;
     readonly executionRuntime?: RuntimeAgentToolService;
@@ -368,8 +372,11 @@ export class CanonicalInlineAgentToolService {
   catalogSummaries(
     adapter: AgentToolAdapter,
     callerKind: AgentToolCallerKind,
+    enabledToolIds?: ReadonlySet<string>,
   ): readonly AgentToolCatalogSummary[] {
-    const summaries = this.catalog(adapter, callerKind).map(catalogSummary);
+    const summaries = this.catalog(adapter, callerKind)
+      .filter(tool => !enabledToolIds || enabledToolIds.has(tool.id))
+      .map(catalogSummary);
     if (bytes(deterministicJson({ tools: summaries })) > AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
       throw new CanonicalAgentToolRequestError("internal_error", "The tool catalog exceeds its discovery budget.");
     }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
+import type { RealtimeReplyMode } from "../../shared/protocol/application-preferences.js";
 
 export interface RealtimeVoiceProviderConnection {
   readonly answerSdp: string;
@@ -11,6 +12,7 @@ export interface RealtimeVoiceProviderConnection {
 export interface RealtimeVoiceProvider {
   start(input: {
     offerSdp: string;
+    replyMode: RealtimeReplyMode;
     standbySeconds: number | null;
     signal: AbortSignal;
     onEvent: (event: Record<string, unknown>) => void;
@@ -32,6 +34,13 @@ const LIVE_INSTRUCTIONS = [
   "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions. The thread agent has the context and can ask for any clarification it needs.",
   "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
   "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
+].join(" ");
+
+const AGENT_REPLY_INSTRUCTIONS = [
+  "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
+  "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions. Delegate new requests even while previous requests are still open.",
+  "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
+  "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -205,7 +214,7 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, replyMode, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
@@ -216,7 +225,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
         body: JSON.stringify({
           session: {
             model: "gpt-live-1.1",
-            instructions: LIVE_INSTRUCTIONS,
+            instructions: replyMode === "agent_tool" ? AGENT_REPLY_INSTRUCTIONS : LIVE_INSTRUCTIONS,
             audio: { output: { voice: "marin" } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),

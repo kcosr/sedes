@@ -4460,7 +4460,7 @@ alternate source claims, and to exactly one presentation, CLI or MCP. Derive
 the calling adapter from the resolved reference, never from a request field,
 so the CLI and `sedes mcp` share routes and relay frames without either
 satisfying the other's surface. The remote relay uses only the
-strict `agent_tools_cli@7` contract advertised for the enabled
+strict `agent_tools_cli@8` contract advertised for the enabled
 `agent_tools_cli` capability; unsupported or stale versions fail closed.
 Discovery may retain a bounded transport deadline, but invocation
 must propagate caller abort without imposing an additional transport execution
@@ -4856,6 +4856,14 @@ foreground/permission/setup gates must be reported truthfully. Test all compiled
 backend presentations, explicit foreign targets, stale turn authority across
 approval, wrong principal scope, connection replacement, and the independent
 turn-completion/playback-drain ordering.
+
+Realtime voice replies use the thread-only `voice.list_pending` and
+`voice.submit_result` tools. The live exact-ID policy and runtime generation
+authorize the tool call. Its target comes from the authenticated principal and
+source thread, and each result requires pending requests delivered to that
+thread in its connected Realtime call. Requests can be answered from later
+turns, including notification turns. Keep the same authorization across native
+and CLI presentations, including Grok's CLI surface.
 
 ## Model policy is backend authorization
 

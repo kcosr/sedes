@@ -68,6 +68,7 @@ async function setAutomaticModelRetry(
       showOpenAIComposerSkills: current.showOpenAIComposerSkills,
       autoRetryModelFailures: enabled,
       realtimeDelegationSpeech: current.realtimeDelegationSpeech,
+      realtimeReplyMode: current.realtimeReplyMode,
       realtimeInactivityMinutes: current.realtimeInactivityMinutes,
       realtimeStandbyEnabled: current.realtimeStandbyEnabled,
       realtimeStandbySeconds: current.realtimeStandbySeconds,

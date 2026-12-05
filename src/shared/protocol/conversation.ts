@@ -291,11 +291,18 @@ export function requireAuthoredThreadReferenceBody(
   }
 }
 
+export const realtimeVoiceInputOriginSchema = z.strictObject({
+  kind: z.literal("realtime_voice"),
+  requestId: z.uuid(),
+});
+export type RealtimeVoiceInputOrigin = z.infer<typeof realtimeVoiceInputOriginSchema>;
+
 export const deliveryInputOriginSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("automatic_retry") }),
   threadNotificationOriginSchema,
   questionResponseOriginSchema,
   pageResponseOriginSchema,
+  realtimeVoiceInputOriginSchema,
   z.strictObject({
     kind: z.literal("agent_message"),
     sourceThreadId: z.string().min(1).max(160),
@@ -1123,7 +1130,8 @@ export const queuedInputSummarySchema = z
           ? "agent_message"
           : item.origin === "user" &&
               (item.inputOrigin?.kind === "question_response" ||
-                item.inputOrigin?.kind === "page_response")
+                item.inputOrigin?.kind === "page_response" ||
+                item.inputOrigin?.kind === "realtime_voice")
             ? item.inputOrigin.kind
             : undefined;
     if (item.inputOrigin?.kind !== expectedInputOriginKind) {

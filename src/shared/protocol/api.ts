@@ -117,6 +117,8 @@ export const apiErrorCodeSchema = z.enum([
   "runtime_unavailable",
   "client_controls_unavailable",
   "client_registration_required",
+  "realtime_reply_tools_unavailable",
+  "realtime_reply_runtime_unavailable",
   "backend_unavailable",
   "backend_incompatible_protocol",
   "backend_invalid_state",
@@ -1357,7 +1359,8 @@ export const queuedInputPresentationSchema = z.strictObject({
     : input.origin === "agent_control"
       ? "agent_message"
       : input.origin === "user" &&
-          (input.inputOrigin?.kind === "question_response" || input.inputOrigin?.kind === "page_response")
+          (input.inputOrigin?.kind === "question_response" ||
+            input.inputOrigin?.kind === "page_response" || input.inputOrigin?.kind === "realtime_voice")
         ? input.inputOrigin.kind
         : undefined;
   if (input.inputOrigin?.kind !== expectedOrigin) {

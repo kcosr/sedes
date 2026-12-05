@@ -1,10 +1,12 @@
-import type { ApplicationPreferences, RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
+import type { ApplicationPreferences, RealtimeDelegationSpeech, RealtimeReplyMode } from "../../shared/protocol/application-preferences.js";
 import type { RealtimeVoiceEndResponse, RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus } from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
 import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
-import type { RealtimeVoiceThread } from "./realtime-voice-thread-port.js";
+import type { RealtimeVoiceReplyTools } from "./realtime-voice-reply-tools-port.js";
+import type { RealtimeVoiceThread, RealtimeVoiceToolThread } from "./realtime-voice-thread-port.js";
+import { RealtimeVoiceToolConversation } from "./realtime-voice-tool-conversation.js";
 
 const SETUP_MILLISECONDS = 25_000;
 const CLIENT_LEASE_MILLISECONDS = 15_000;
@@ -23,6 +25,13 @@ type StartCall = {
 };
 type Lease = { leaseMilliseconds: number };
 type StartAnswer = Lease & { answerSdp: string };
+type AgentReplies = {
+  readonly thread: RealtimeVoiceToolThread;
+  readonly unavailableReason: (scope: RequestScope, threadId: string) => {
+    readonly code: "realtime_reply_tools_unavailable" | "realtime_reply_runtime_unavailable";
+    readonly message: string;
+  } | null;
+};
 type Call = {
   readonly key: string;
   readonly scope: RequestScope;
@@ -31,6 +40,7 @@ type Call = {
   readonly id: string;
   readonly threadId: string;
   readonly delegationSpeech: RealtimeDelegationSpeech;
+  readonly replyMode: RealtimeReplyMode;
   readonly standbySeconds: number | null;
   readonly inactivityMilliseconds: number;
   readonly transcriptEnds: Partial<Record<TranscriptType, number>>;
@@ -46,7 +56,7 @@ type Call = {
   cleanup?: Promise<void>;
   untrack?: () => void;
   provider?: RealtimeVoiceProviderConnection;
-  conversation?: RealtimeVoiceConversation;
+  conversation?: RealtimeVoiceConversation | RealtimeVoiceToolConversation;
 };
 
 function scopeKey(scope: RequestScope): string {
@@ -67,7 +77,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /** Authority, signaling and delegation stay at the signed-in principal's Sedes server. */
-export class RealtimeVoiceService {
+export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
   readonly #calls = new Map<string, Call>();
   readonly #inactivityEnds = new Map<string, {
     readonly callId: string;
@@ -79,8 +89,9 @@ export class RealtimeVoiceService {
   constructor(private readonly input: {
     readonly provider?: RealtimeVoiceProvider;
     readonly thread: RealtimeVoiceThread;
+    readonly agentReplies?: AgentReplies;
     readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences,
-      "realtimeDelegationSpeech" | "realtimeInactivityMinutes" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
+      "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeInactivityMinutes" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -110,6 +121,7 @@ export class RealtimeVoiceService {
       key, scope: { ...scope }, id: request.callId, clientId: request.clientId, threadId: request.threadId,
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
       delegationSpeech: preferences.realtimeDelegationSpeech,
+      replyMode: preferences.realtimeReplyMode,
       standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
       phase: "connecting", standby: false, deadline: performance.now() + SETUP_MILLISECONDS,
@@ -144,6 +156,14 @@ export class RealtimeVoiceService {
     const call = this.#calls.get(scopeKey(scope));
     if (!call || call.id !== callId || call.clientId !== clientId || call.phase === "ending" || this.#expire(call) || !call.provider) throw ended();
     if (mediaConnected) {
+      if (call.replyMode === "agent_tool") {
+        try {
+          this.#requireReplyTools(call);
+        } catch (error) {
+          void this.#beginEnd(call);
+          throw error;
+        }
+      }
       if (call.phase === "connecting") {
         call.phase = "active";
         call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
@@ -172,6 +192,32 @@ export class RealtimeVoiceService {
     return { endedForInactivity: inactivityEnd?.callId === callId && inactivityEnd.clientId === clientId };
   }
 
+  listPendingVoiceRequests(scope: RequestScope, threadId: string) {
+    return this.#activeToolConversation(scope, threadId)?.listPending() ?? { requests: [] };
+  }
+
+  async submitVoiceResult(scope: RequestScope, threadId: string, requestIds: readonly string[], text: string, signal?: AbortSignal) {
+    const conversation = this.#activeToolConversation(scope, threadId);
+    if (!conversation) throw ended();
+    return conversation.submitResult(requestIds, text, signal);
+  }
+
+  #activeToolConversation(scope: RequestScope, threadId: string): RealtimeVoiceToolConversation | undefined {
+    const call = this.#calls.get(scopeKey(scope));
+    if (!call || call.threadId !== threadId || call.phase !== "active" ||
+        !(call.conversation instanceof RealtimeVoiceToolConversation) || this.#expire(call)) return undefined;
+    if (this.input.agentReplies?.unavailableReason(call.scope, call.threadId)) return undefined;
+    return call.conversation;
+  }
+
+  #requireReplyTools(call: Call): AgentReplies {
+    const replies = this.input.agentReplies;
+    if (!replies) throw new DomainError("realtime_reply_runtime_unavailable", "Agent tool replies are unavailable on this server.");
+    const reason = replies.unavailableReason(call.scope, call.threadId);
+    if (reason) throw new DomainError(reason.code, reason.message);
+    return replies;
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
     for (const { timer } of this.#inactivityEnds.values()) clearTimeout(timer);
@@ -185,8 +231,9 @@ export class RealtimeVoiceService {
     await untilAborted(this.input.thread.checkTarget(call.scope, call.threadId), signal);
     if (this.#expire(call)) throw ended();
     signal.throwIfAborted();
+    const replyTools = call.replyMode === "agent_tool" ? this.#requireReplyTools(call) : undefined;
     const upstream = await provider.start({
-      offerSdp, standbySeconds: call.standbySeconds, signal,
+      offerSdp, replyMode: call.replyMode, standbySeconds: call.standbySeconds, signal,
       onEvent: event => {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
@@ -202,22 +249,38 @@ export class RealtimeVoiceService {
     call.provider = upstream;
     if (this.#expire(call)) throw ended();
     signal.throwIfAborted();
-    call.conversation = new RealtimeVoiceConversation({
+    const isCurrent = () => call.phase === "active" && !this.#expire(call);
+    const shared = {
       signal,
       delegationSpeech: call.delegationSpeech,
-      send: event => {
-        if (call.phase === "active" && !this.#expire(call)) upstream.send(event);
+      send: (event: Readonly<Record<string, unknown>>) => {
+        if (isCurrent()) upstream.send(event);
+        else if (replyTools) throw ended();
       },
       disconnect: () => { void this.#beginEnd(call); },
-      submit: (text, onAdmitted) => {
-        if (call.phase !== "active" || this.#expire(call)) throw ended();
-        return this.input.thread.submit({
-          scope: call.scope, threadId: call.threadId, clientId: call.clientId, text, signal,
-          isCurrent: () => call.phase === "active" && !this.#expire(call),
-          onAdmitted,
-        });
-      },
-    });
+    };
+    const target = { scope: call.scope, threadId: call.threadId, clientId: call.clientId, signal, isCurrent };
+    if (replyTools) {
+      this.#requireReplyTools(call);
+      call.conversation = new RealtimeVoiceToolConversation({
+        ...shared,
+        canSubmitResult: () => isCurrent() && !replyTools.unavailableReason(call.scope, call.threadId),
+        admit: async (requestId, text) => {
+          if (!isCurrent()) throw ended();
+          if (replyTools.unavailableReason(call.scope, call.threadId)) return { status: "reply_tools_unavailable" };
+          return replyTools.thread.admit({ ...target, requestId, text });
+        },
+        readDelivery: requestId => replyTools.thread.readDelivery(call.scope, call.threadId, requestId),
+      });
+    } else {
+      call.conversation = new RealtimeVoiceConversation({
+        ...shared,
+        submit: (text, onAdmitted) => {
+          if (!isCurrent()) throw ended();
+          return this.input.thread.submit({ ...target, text, onAdmitted });
+        },
+      });
+    }
     return { answerSdp: upstream.answerSdp, ...this.#grantLease(call) };
   }
 

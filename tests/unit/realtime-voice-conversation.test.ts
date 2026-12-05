@@ -45,6 +45,19 @@ describe("Realtime voice speech selection", () => {
     expect(f.submit).toHaveBeenCalledExactlyOnceWith(expected, expect.any(Function));
   });
 
+  it("does not delegate the latest utterance if an assistant turn ended after it", async () => {
+    const f = fixture("latest_utterance");
+    f.transcript("caller", "What can you do?", 100, 300);
+    f.transcript("assistant", "I can relay your requests.", 350, 800, "output");
+    f.delegate("stale", 900);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: "stale", content: expect.stringContaining("repeat"),
+    }));
+  });
+
   it("settles late fragments, including speech across the delegation offset once", async () => {
     const f = fixture();
     f.transcript("opening", "Build", 100, 250);

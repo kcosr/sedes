@@ -57,6 +57,25 @@ public final class NativeRealtimeVoiceTest {
         }
     }
 
+    @Test public void replyToolConflictsKeepTheirOwnReasonOnSetupAndHeartbeat() {
+        String grants = "realtime_reply_tools_unavailable";
+        String runtime = "realtime_reply_runtime_unavailable";
+        for (String code : new String[] { grants, runtime }) {
+            JSONObject unavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", code));
+            assertEquals(code, NativeRealtimeVoice.startError(409, unavailable));
+            assertEquals(code, NativeRealtimeVoice.heartbeatError(409, unavailable));
+            assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatError(404, unavailable));
+            assertFalse(NativeRealtimeVoice.canConfirmInactivity("active", code));
+        }
+        assertEquals("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
+            NativeVoiceRuntime.message(grants));
+        assertEquals("The default thread’s backend can’t run voice reply tools. Check its status in Settings or choose Automatic replies.",
+            NativeVoiceRuntime.message(runtime));
+        assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(409,
+            NativeVoiceJson.object("error", NativeVoiceJson.object("code", "conflict"))));
+        assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatError(404, null));
+    }
+
     @Test public void onlyANormalEndOfAnActiveCallQualifiesForTheHangupCue() {
         assertTrue(NativeRealtimeVoice.normalHangup("active", null));
         assertFalse(NativeRealtimeVoice.normalHangup("connecting", null));

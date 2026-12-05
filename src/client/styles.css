@@ -6000,6 +6000,14 @@ textarea:disabled {
   background: var(--secondary);
 }
 
+.realtime-voice-message-label {
+  display: block;
+  margin: 0 4px 3px;
+  color: var(--muted-foreground);
+  font-size: var(--text-meta);
+  text-align: right;
+}
+
 .agent-input-disclosure {
   min-width: 0;
   overflow: hidden;

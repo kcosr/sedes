@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
+import type { RealtimeVoiceInputOrigin } from "../../shared/protocol/conversation.js";
 import { queuedSendDisposition } from "../db/repositories/queued-input-repository.js";
 import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
-import type { RealtimeVoiceThread, RealtimeVoiceTurnOutcome } from "../domain/realtime-voice-thread-port.js";
+import type {
+  RealtimeVoiceThread,
+  RealtimeVoiceToolAdmission,
+  RealtimeVoiceToolDelivery,
+  RealtimeVoiceToolThread,
+  RealtimeVoiceTurnOutcome,
+} from "../domain/realtime-voice-thread-port.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { QueuedInputDispatcher } from "./queued-input-dispatcher.js";
 import type { ThreadMutationGateway } from "./thread-mutation-gateway.js";
@@ -13,7 +20,7 @@ function operationKey(scope: RequestScope, threadId: string, operationId: string
 }
 
 /** Observes the ordinary scoped completion rail without owning the admitted turn. */
-export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
+export class RealtimeVoiceThreadService implements RealtimeVoiceThread, RealtimeVoiceToolThread {
   readonly #waiters = new Map<string, () => void>();
 
   constructor(readonly input: {
@@ -31,12 +38,54 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
   }
 
   async submit(input: Parameters<RealtimeVoiceThread["submit"]>[0]): Promise<RealtimeVoiceTurnOutcome> {
+    const { scope, threadId, signal, isCurrent } = input;
+    const operationId = randomUUID();
+    const admission = await this.#admit(input, operationId);
+    if (signal.aborted || !isCurrent()) return { status: "interrupted" };
+    if (admission.status !== "admitted") return admission;
+    input.onAdmitted(admission.mode);
+    return this.#waitForCompletion(scope, threadId, operationId, signal, isCurrent);
+  }
+
+  admit(input: Parameters<RealtimeVoiceToolThread["admit"]>[0]): Promise<RealtimeVoiceToolAdmission> {
+    return this.#admit(input, input.requestId, { kind: "realtime_voice", requestId: input.requestId });
+  }
+
+  readDelivery(scope: RequestScope, threadId: string, requestId: string): RealtimeVoiceToolDelivery {
+    const item = this.input.queue.findAdmittedInput(scope, threadId, requestId);
+    if (item?.inputOrigin?.kind !== "realtime_voice" || item.inputOrigin.requestId !== requestId) return "unconfirmed";
+    switch (item.state) {
+      case "accepted": {
+        // A manual Steer can accept the same row under a different operation ID.
+        const correlation = item.backendCorrelation;
+        const accepted = correlation ? this.input.completions.find(scope, threadId, correlation) : undefined;
+        return accepted && accepted.backendCorrelation === correlation ? "delivered" : "unconfirmed";
+      }
+      case "cancelled":
+        return "cancelled";
+      case "failed":
+        if (item.failureReason === "not_sent" || item.dispatchStartedAt === null) return "not_sent";
+        return item.failureAcknowledgedAt !== null ? "cancelled" : "unconfirmed";
+      case "uncertain":
+        return "unconfirmed";
+      case "pending":
+      case "dispatching":
+      case "retry_wait":
+        return "pending";
+    }
+  }
+
+  async #admit(
+    input: Omit<Parameters<RealtimeVoiceThread["submit"]>[0], "onAdmitted">,
+    operationId: string,
+    inputOrigin?: RealtimeVoiceInputOrigin,
+  ): Promise<Exclude<RealtimeVoiceToolAdmission, { status: "reply_tools_unavailable" }>> {
     const { scope, threadId, clientId, text, signal, isCurrent } = input;
     const current = () => !signal.aborted && isCurrent();
     if (!current()) return { status: "interrupted" };
-    const operationId = randomUUID();
     const request = {
       mutationId: operationId, origin: { clientId }, text, signal, isCurrent,
+      ...(inputOrigin ? { inputOrigin } : {}),
     };
     const immediate = await this.input.mutations.submitRealtimeInput(scope, threadId, request);
     if (!current()) return { status: "interrupted" };
@@ -45,8 +94,7 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread {
       : immediate;
     if (!current()) return { status: "interrupted" };
     if (admission !== "submit" && admission !== "steer" && admission !== "queue") return { status: admission };
-    input.onAdmitted(admission);
-    return this.#waitForCompletion(scope, threadId, operationId, signal, isCurrent);
+    return { status: "admitted", mode: admission };
   }
 
   #waitForCompletion(scope: RequestScope, threadId: string, operationId: string, signal: AbortSignal,

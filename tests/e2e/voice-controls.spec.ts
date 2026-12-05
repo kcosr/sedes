@@ -955,6 +955,15 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await speechScope.selectOption("all_since_last_delegation");
   expect(applicationPreferencesSchema.parse(await (await settingSaved).json()).realtimeDelegationSpeech)
     .toBe("all_since_last_delegation");
+  const replies = voiceSettings.getByRole("combobox", { name: "Spoken replies", exact: true });
+  await expect(replies).toBeEnabled();
+  await expect(replies).toHaveValue("automatic");
+  const repliesSaved = page.waitForResponse(response =>
+    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  await replies.selectOption("agent_tool");
+  expect(applicationPreferencesSchema.parse(await (await repliesSaved).json())).toMatchObject({
+    realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool",
+  });
   const inactivity = voiceSettings.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)", exact: true });
   await expect(inactivity).toHaveValue("5");
   await expect(inactivity).toBeEnabled();
@@ -963,7 +972,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
     response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
   await voiceSettings.getByRole("button", { name: "Save Disconnect after inactivity (minutes)", exact: true }).click();
   expect(applicationPreferencesSchema.parse(await (await inactivitySaved).json())).toMatchObject({
-    realtimeDelegationSpeech: "all_since_last_delegation", realtimeInactivityMinutes: 12,
+    realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool", realtimeInactivityMinutes: 12,
   });
   const standby = voiceSettings.getByRole("switch", { name: "Standby", exact: true });
   const standbySeconds = voiceSettings.getByRole("spinbutton", { name: "Standby after (seconds)", exact: true });
@@ -978,6 +987,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
+  await expect(replies).toHaveValue("agent_tool");
   await expect(inactivity).toHaveValue("12");
   await expect(standby).not.toBeChecked();
   await expect(standbySeconds).toHaveValue("20");

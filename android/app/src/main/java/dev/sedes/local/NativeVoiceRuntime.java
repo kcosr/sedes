@@ -3928,6 +3928,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "realtime_recording_pending": return "Finish or cancel the recording before switching to Realtime.";
             case "realtime_default_thread_required": return "Set a default thread before starting a call.";
             case "realtime_default_thread_unavailable": return "The default thread is unavailable.";
+            case "realtime_reply_tools_unavailable": return "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.";
+            case "realtime_reply_runtime_unavailable": return "The default thread’s backend can’t run voice reply tools. Check its status in Settings or choose Automatic replies.";
             case "realtime_registration_required": return "Connect this device to Sedes before starting a call.";
             case "realtime_call_unavailable": return "Realtime calls are unavailable on this Sedes server.";
             case "realtime_visible_app_required": return "Start the Realtime call from the visible app.";

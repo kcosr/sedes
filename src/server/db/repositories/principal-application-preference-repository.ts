@@ -4,6 +4,7 @@ import {
   realtimeStandbySeconds,
   type ApplicationPreferences,
   type RealtimeDelegationSpeech,
+  type RealtimeReplyMode,
   type UpdateApplicationPreferencesRequest,
 } from "../../../shared/protocol/application-preferences.js";
 import { DomainError } from "../../domain/errors.js";
@@ -13,6 +14,7 @@ type PreferenceRow = {
   readonly showOpenAIComposerSkills: 0 | 1;
   readonly autoRetryModelFailures: 0 | 1;
   readonly realtimeDelegationSpeech: RealtimeDelegationSpeech;
+  readonly realtimeReplyMode: RealtimeReplyMode;
   readonly realtimeInactivityMinutes: number;
   readonly realtimeStandbyEnabled: 0 | 1;
   readonly realtimeStandbySeconds: number;
@@ -24,6 +26,7 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
     showOpenAIComposerSkills: false,
     autoRetryModelFailures: true,
     realtimeDelegationSpeech: "latest_utterance",
+    realtimeReplyMode: "automatic",
     realtimeInactivityMinutes: realtimeInactivityMinutes.default,
     realtimeStandbyEnabled: true,
     realtimeStandbySeconds: realtimeStandbySeconds.default,
@@ -41,6 +44,7 @@ export class PrincipalApplicationPreferenceRepository {
             show_openai_composer_skills AS showOpenAIComposerSkills,
             auto_retry_model_failures AS autoRetryModelFailures,
             realtime_delegation_speech AS realtimeDelegationSpeech,
+            realtime_reply_mode AS realtimeReplyMode,
             realtime_inactivity_minutes AS realtimeInactivityMinutes,
             realtime_standby_enabled AS realtimeStandbyEnabled,
             realtime_standby_seconds AS realtimeStandbySeconds,
@@ -55,6 +59,7 @@ export class PrincipalApplicationPreferenceRepository {
           showOpenAIComposerSkills: row.showOpenAIComposerSkills === 1,
           autoRetryModelFailures: row.autoRetryModelFailures === 1,
           realtimeDelegationSpeech: row.realtimeDelegationSpeech,
+          realtimeReplyMode: row.realtimeReplyMode,
           realtimeInactivityMinutes: row.realtimeInactivityMinutes,
           realtimeStandbyEnabled: row.realtimeStandbyEnabled === 1,
           realtimeStandbySeconds: row.realtimeStandbySeconds,
@@ -85,11 +90,11 @@ export class PrincipalApplicationPreferenceRepository {
                 INSERT INTO principal_application_preferences(
                   tenant_id, owner_principal_id,
                   show_openai_composer_skills, auto_retry_model_failures,
-                  realtime_delegation_speech, realtime_inactivity_minutes,
+                  realtime_delegation_speech, realtime_reply_mode, realtime_inactivity_minutes,
                   realtime_standby_enabled, realtime_standby_seconds, revision,
                   created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -98,6 +103,7 @@ export class PrincipalApplicationPreferenceRepository {
               input.showOpenAIComposerSkills ? 1 : 0,
               input.autoRetryModelFailures ? 1 : 0,
               input.realtimeDelegationSpeech,
+              input.realtimeReplyMode,
               input.realtimeInactivityMinutes,
               input.realtimeStandbyEnabled ? 1 : 0,
               input.realtimeStandbySeconds,
@@ -123,6 +129,7 @@ export class PrincipalApplicationPreferenceRepository {
               SET show_openai_composer_skills = ?,
                   auto_retry_model_failures = ?,
                   realtime_delegation_speech = ?,
+                  realtime_reply_mode = ?,
                   realtime_inactivity_minutes = ?,
                   realtime_standby_enabled = ?,
                   realtime_standby_seconds = ?,
@@ -136,6 +143,7 @@ export class PrincipalApplicationPreferenceRepository {
             input.showOpenAIComposerSkills ? 1 : 0,
             input.autoRetryModelFailures ? 1 : 0,
             input.realtimeDelegationSpeech,
+            input.realtimeReplyMode,
             input.realtimeInactivityMinutes,
             input.realtimeStandbyEnabled ? 1 : 0,
             input.realtimeStandbySeconds,
