@@ -288,6 +288,7 @@ export function mapAgentToolDomainError(
       );
     case "materialization_unresolved":
     case "realtime_reply_tools_unavailable":
+    case "realtime_reply_runtime_unavailable":
     case "runtime_unavailable":
       return new CanonicalAgentToolRequestError(
         "unavailable",

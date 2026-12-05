@@ -93,12 +93,13 @@ backend's available delivery modes.
   at a time and GPT-Live acknowledges a queued or steering request. When the
   turn that handled the request finishes, Sedes sends the final reply to
   GPT-Live for speech.
-- **Agent tool replies** allows multiple outstanding requests. Enable both
+- **Agent tool replies** allows up to eight outstanding requests. Enable both
   **List pending voice requests** and **Submit voice result** under **Client
   controls** in the default thread's **Agent tools**. Sedes sends successful
   handoffs as quiet context updates. The agent can list its pending requests
   and send a spoken result for one request or a shared result for several,
   including from a later turn. Turn completion leaves pending requests open.
+  If the required tools become unavailable, Sedes ends the call.
 
 Sedes sends up to 500 tokens per spoken result. A result that arrives during
 standby may wait for speech to wake the session. The thread still shows its

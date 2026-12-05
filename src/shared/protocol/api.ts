@@ -118,6 +118,7 @@ export const apiErrorCodeSchema = z.enum([
   "client_controls_unavailable",
   "client_registration_required",
   "realtime_reply_tools_unavailable",
+  "realtime_reply_runtime_unavailable",
   "backend_unavailable",
   "backend_incompatible_protocol",
   "backend_invalid_state",

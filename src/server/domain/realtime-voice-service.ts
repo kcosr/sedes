@@ -27,7 +27,10 @@ type Lease = { leaseMilliseconds: number };
 type StartAnswer = Lease & { answerSdp: string };
 type AgentReplies = {
   readonly thread: RealtimeVoiceToolThread;
-  readonly unavailableReason: (scope: RequestScope, threadId: string) => string | null;
+  readonly unavailableReason: (scope: RequestScope, threadId: string) => {
+    readonly code: "realtime_reply_tools_unavailable" | "realtime_reply_runtime_unavailable";
+    readonly message: string;
+  } | null;
 };
 type Call = {
   readonly key: string;
@@ -153,6 +156,14 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     const call = this.#calls.get(scopeKey(scope));
     if (!call || call.id !== callId || call.clientId !== clientId || call.phase === "ending" || this.#expire(call) || !call.provider) throw ended();
     if (mediaConnected) {
+      if (call.replyMode === "agent_tool") {
+        try {
+          this.#requireReplyTools(call);
+        } catch (error) {
+          void this.#beginEnd(call);
+          throw error;
+        }
+      }
       if (call.phase === "connecting") {
         call.phase = "active";
         call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
@@ -195,14 +206,15 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     const call = this.#calls.get(scopeKey(scope));
     if (!call || call.threadId !== threadId || call.phase !== "active" ||
         !(call.conversation instanceof RealtimeVoiceToolConversation) || this.#expire(call)) return undefined;
+    if (this.input.agentReplies?.unavailableReason(call.scope, call.threadId)) return undefined;
     return call.conversation;
   }
 
   #requireReplyTools(call: Call): AgentReplies {
     const replies = this.input.agentReplies;
-    if (!replies) throw new DomainError("realtime_reply_tools_unavailable", "Agent tool replies are unavailable on this server.");
+    if (!replies) throw new DomainError("realtime_reply_runtime_unavailable", "Agent tool replies are unavailable on this server.");
     const reason = replies.unavailableReason(call.scope, call.threadId);
-    if (reason) throw new DomainError("realtime_reply_tools_unavailable", reason);
+    if (reason) throw new DomainError(reason.code, reason.message);
     return replies;
   }
 
@@ -252,9 +264,10 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       this.#requireReplyTools(call);
       call.conversation = new RealtimeVoiceToolConversation({
         ...shared,
+        canSubmitResult: () => isCurrent() && !replyTools.unavailableReason(call.scope, call.threadId),
         admit: async (requestId, text) => {
           if (!isCurrent()) throw ended();
-          if (replyTools.unavailableReason(call.scope, call.threadId)) return { status: "not_sent" };
+          if (replyTools.unavailableReason(call.scope, call.threadId)) return { status: "reply_tools_unavailable" };
           return replyTools.thread.admit({ ...target, requestId, text });
         },
         readDelivery: requestId => replyTools.thread.readDelivery(call.scope, call.threadId, requestId),

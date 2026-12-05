@@ -59,8 +59,11 @@ preferences. The server snapshots the mode at call reservation. **Automatic
 replies** defaults to one outstanding delegation and sends the final reply
 from its consuming turn. **Agent tool replies** requires both voice reply
 tools on the default thread and lets that agent submit independent speech
-results during the call. The setting uses the same server API in Android and
-Electron.
+results during the call. Each delegation uses transcript fragments that start
+before its offset and fall after the prior handoff. The matcher waits for late
+transcript delivery and keeps a fragment that straddles an offset together.
+The connected heartbeat checks that the required tools are available.
+The setting uses the same server API in Android and Electron.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.

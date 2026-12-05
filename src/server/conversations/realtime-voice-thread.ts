@@ -79,7 +79,7 @@ export class RealtimeVoiceThreadService implements RealtimeVoiceThread, Realtime
     input: Omit<Parameters<RealtimeVoiceThread["submit"]>[0], "onAdmitted">,
     operationId: string,
     inputOrigin?: RealtimeVoiceInputOrigin,
-  ): Promise<RealtimeVoiceToolAdmission> {
+  ): Promise<Exclude<RealtimeVoiceToolAdmission, { status: "reply_tools_unavailable" }>> {
     const { scope, threadId, clientId, text, signal, isCurrent } = input;
     const current = () => !signal.aborted && isCurrent();
     if (!current()) return { status: "interrupted" };

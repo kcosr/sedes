@@ -63,6 +63,21 @@ function post(body: unknown, signal: AbortSignal): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal };
 }
 
+async function realtimeReplyFailure(response: Response): Promise<string | undefined> {
+  if (response.status !== 409) {
+    await response.body?.cancel();
+    return;
+  }
+  const failure = apiErrorSchema.safeParse(await response.json().catch(() => undefined));
+  if (!failure.success) return;
+  switch (failure.data.error.code) {
+    case "realtime_reply_tools_unavailable":
+      return "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.";
+    case "realtime_reply_runtime_unavailable":
+      return "The default thread’s backend can’t run voice reply tools. Check its status in Settings or choose Automatic replies.";
+  }
+}
+
 function waitForIceGathering(peer: RTCPeerConnection, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const finished = (error?: Error) => {
@@ -231,16 +246,11 @@ export class ElectronRealtimeVoice {
     call.endRequest = call.connection.prepareRealtimeEnd(call.id);
     const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(setupRequestTimeout)]);
     const response = await call.connection.request(callsPath, post({ callId: call.id, threadId, offerSdp }, signal));
-    if (response.status === 409) {
-      const failure = apiErrorSchema.safeParse(await response.json().catch(() => undefined));
-      if (failure.success && failure.data.error.code === "realtime_reply_tools_unavailable") {
-        throw new RealtimeSetupError("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.");
-      }
-      throw new RealtimeSetupError("Sedes could not start the call. Check the default thread and current call.");
-    }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new RealtimeSetupError("Sedes could not start the Realtime call.");
+      const failure = await realtimeReplyFailure(response);
+      throw new RealtimeSetupError(failure ?? (response.status === 409
+        ? "Sedes could not start the call. Check the default thread and current call."
+        : "Sedes could not start the Realtime call."));
     }
     const { answerSdp } = realtimeVoiceStartResponseSchema.parse(await response.json());
     this.#assertCurrent(call);
@@ -270,7 +280,10 @@ export class ElectronRealtimeVoice {
       if (currentDeadline !== undefined && started >= currentDeadline) throw new Error();
       const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(controlTimeout)]);
       const response = await call.connection.request(`${callsPath}/${call.id}/heartbeat`, post({ mediaConnected }, signal));
-      if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+      if (!response.ok) {
+        this.#stop(call, await realtimeReplyFailure(response) ?? "The Sedes Realtime lease ended.");
+        return;
+      }
       const { leaseMilliseconds, standby } = realtimeVoiceHeartbeatResponseSchema.parse(await response.json());
       this.#assertCurrent(call);
       signal.throwIfAborted();

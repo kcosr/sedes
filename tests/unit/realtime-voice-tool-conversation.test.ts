@@ -20,6 +20,7 @@ function fixture(delegationSpeech: RealtimeDelegationSpeech = "all_since_last_de
   const disconnect = vi.fn<Options["disconnect"]>();
   const delivery = new Map<string, RealtimeVoiceToolDelivery>();
   const conversation = new RealtimeVoiceToolConversation({
+    canSubmitResult: () => true,
     delegationSpeech, signal: lifetime.signal, admit, send, disconnect,
     readDelivery: requestId => delivery.get(requestId) ?? "pending",
   });
@@ -73,28 +74,57 @@ describe("Realtime agent tool replies", () => {
     },
   );
 
-  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
-    "retains a lone delegation's plausible continuation after its offset using %s",
-    async mode => {
+  it.each([
+    ["latest_utterance", "before"],
+    ["latest_utterance", "after"],
+    ["all_since_last_delegation", "before"],
+    ["all_since_last_delegation", "after"],
+  ] as const)(
+    "separates closely spaced requests using %s when the second handoff arrives %s the first settles",
+    async (mode, arrives) => {
       const f = fixture(mode);
-      f.transcript("opening", "Build", 100, 250);
-      f.delegate("build", 300);
+      f.transcript("first", "Build the project.", 100, 1_000);
+      f.delegate("build", 1_100);
       await vi.advanceTimersByTimeAsync(250);
-      f.transcript("tail", " the project.", 360, 600);
-      await vi.advanceTimersByTimeAsync(500);
+      f.transcript("second", "Run the tests.", 1_500, 2_500);
+      if (arrives === "before") f.delegate("test", 2_600);
+
+      await vi.advanceTimersByTimeAsync(250);
       expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build the project.");
+      if (arrives === "after") f.delegate("test", 2_600);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Build the project.", "Run the tests."]);
       expect(f.spoken()).toEqual([]);
     },
   );
 
   it.each(["latest_utterance", "all_since_last_delegation"] as const)(
-    "declines and fences a plausible continuation when a second handoff is already known using %s",
+    "includes a late fragment crossing just one offset using %s and settles it once",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("opening", "Build", 100, 250);
+      f.delegate("build", 300);
+      await vi.advanceTimersByTimeAsync(250);
+      f.transcript("tail", " the project.", 270, 600);
+      f.transcript("tail", " the project.", 270, 600);
+      f.transcript("next", "Run the tests.", 600, 750);
+      f.delegate("test", 800);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Build the project.", "Run the tests."]);
+      expect(f.spoken()).toEqual([]);
+    },
+  );
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "declines and fences a fragment that crosses two known handoff offsets using %s",
     async mode => {
       const f = fixture(mode);
       f.transcript("opening", "Build", 100, 250);
       f.delegate("build", 300);
       f.delegate("ambiguous", 700);
-      f.transcript("tail", " the project.", 360, 800);
+      f.transcript("tail", " the project.", 270, 800);
       await vi.advanceTimersByTimeAsync(2_000);
 
       expect(f.admit).not.toHaveBeenCalled();
@@ -105,6 +135,75 @@ describe("Realtime agent tool replies", () => {
       f.say("later", "Check the logs.", 2_600);
       await vi.advanceTimersByTimeAsync(500);
       expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Check the logs.");
+    },
+  );
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "quietly closes a later handoff inside a fragment already assigned to the first using %s",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("opening", "Build", 100, 250);
+      f.delegate("build", 300);
+      f.transcript("tail", " the project.", 270, 800);
+      await vi.advanceTimersByTimeAsync(500);
+
+      f.delegate("covered", 700);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build the project.");
+      expect(f.spoken()).toEqual([]);
+      expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: "session.thinking.append", delegation_id: "covered", content: expect.stringContaining("overlaps"),
+      }));
+    },
+  );
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "keeps a second handoff quiet when its only fragment was delivered with the first using %s",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("opening", "Build", 100, 250);
+      f.delegate("build", 300);
+      f.transcript("tail", " the project.", 270, 600);
+      f.delegate("covered", 750);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build the project.");
+      expect(f.spoken()).toEqual([]);
+      expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: "session.thinking.append", delegation_id: "covered", content: expect.stringContaining("overlaps"),
+      }));
+    },
+  );
+
+  it("ignores a late old tail when the latest utterance is well separated from it", async () => {
+    const f = fixture("latest_utterance");
+    f.transcript("first", "Build.", 100, 200);
+    f.delegate("build", 300);
+    await vi.advanceTimersByTimeAsync(500);
+
+    f.transcript("late-old-tail", "Old tail.", 250, 600);
+    f.transcript("new", "Run the tests.", 5_000, 5_800);
+    f.delegate("test", 6_000);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Build.", "Run the tests."]);
+    expect(f.spoken()).toEqual([]);
+  });
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "asks for a repeat of new speech that could continue a genuinely late crossing fragment using %s",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("first", "Build.", 100, 200);
+      f.delegate("build", 300);
+      await vi.advanceTimersByTimeAsync(500);
+      f.transcript("late-old-tail", "Old tail.", 250, 600);
+      f.transcript("new", "Run the tests.", 650, 800);
+      f.delegate("test", 900);
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build.");
+      expect(f.spoken()).toMatchObject([{ delegation_id: "test", content: expect.stringMatching(/repeat/i) }]);
     },
   );
 
@@ -221,6 +320,17 @@ describe("Realtime agent tool replies", () => {
     await expect(f.conversation.submitResult([requestId!], "Done")).rejects.toMatchObject({ code: "not_found" });
   });
 
+  it("reports unavailable reply tools once and releases the undelivered request", async () => {
+    const f = fixture();
+    f.admit.mockResolvedValueOnce({ status: "reply_tools_unavailable" });
+    f.say("tools", "Build.", 500);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(f.spoken()).toMatchObject([{ delegation_id: "tools", content: expect.stringMatching(/unavailable.*agent tools/i) }]);
+    expect(f.conversation.listPending()).toEqual({ requests: [] });
+    expect(f.conversation.awaitingReply).toBe(false);
+  });
+
   it("rejects excess pending requests and fences their speech before admitting another", async () => {
     const f = fixture();
     for (let index = 0; index < MAX_PENDING_VOICE_REQUESTS; index++) {
@@ -228,7 +338,7 @@ describe("Realtime agent tool replies", () => {
     }
     f.say("refused-first", "This request won't be sent.", 26_500);
     f.say("refused-last", "Neither will this one", 29_500);
-    f.transcript("refused-tail", " including the late tail.", 29_530, 29_950);
+    f.transcript("refused-tail", " including the late tail.", 29_470, 29_950);
     await vi.advanceTimersByTimeAsync(500);
     expect(f.admit).toHaveBeenCalledTimes(MAX_PENDING_VOICE_REQUESTS);
     expect(f.spoken()).toMatchObject([

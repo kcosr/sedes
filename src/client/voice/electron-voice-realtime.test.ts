@@ -6,6 +6,20 @@ const threadId = "8f03de36-b653-42cf-89b2-c214c7325692";
 const registration = { clientId: "11111111-1111-4111-8111-111111111111", connectionToken: "c".repeat(43), resumeToken: "r".repeat(43) };
 const status = { available: true, call: null };
 const lease = { leaseMilliseconds: 15_000 };
+const replyConflicts = [
+  {
+    code: "realtime_reply_tools_unavailable",
+    message: "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
+  },
+  {
+    code: "realtime_reply_runtime_unavailable",
+    message: "The default thread’s backend can’t run voice reply tools. Check its status in Settings or choose Automatic replies.",
+  },
+];
+
+function replyConflict(code: string): Response {
+  return Response.json({ error: { code, message: "Voice replies unavailable.", retryable: false } }, { status: 409 });
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -118,18 +132,31 @@ describe("Electron Realtime audio", () => {
     h.voice.bind(undefined);
   });
 
-  it("explains missing reply tools when the server rejects call setup", async () => {
+  it.each(replyConflicts)("explains $code when the server rejects call setup", async ({ code, message }) => {
     const h = fixture();
-    h.request.mockResolvedValueOnce(Response.json({
-      error: { code: "realtime_reply_tools_unavailable", message: "The required tools are disabled.", retryable: false },
-    }, { status: 409 }));
+    h.request.mockResolvedValueOnce(replyConflict(code));
     await h.start();
-    expect(h.voice.state).toMatchObject({
-      phase: "idle",
-      error: "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
-    });
+    expect(h.voice.state).toMatchObject({ phase: "idle", error: message });
     expect(h.peer.setRemoteDescription).not.toHaveBeenCalled();
     expect(h.input.track.stop).toHaveBeenCalledOnce();
+    h.voice.bind(undefined);
+  });
+
+  it.each(replyConflicts)("stops an active call and explains $code from a heartbeat", async ({ code, message }) => {
+    const h = fixture();
+    await h.start();
+    h.connectPeer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.voice.state.phase).toBe("active");
+    expect(h.input.track.enabled).toBe(true);
+
+    h.request.mockResolvedValueOnce(replyConflict(code));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.voice.state).toMatchObject({ phase: "idle", error: message, endedForInactivity: false });
+    expect(h.input.track.enabled).toBe(false);
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    expect(h.output.pause).toHaveBeenCalledOnce();
+    expect(h.endRequest).toHaveBeenCalledOnce();
     h.voice.bind(undefined);
   });
 

@@ -12,8 +12,9 @@ import {
   MAX_DELEGATIONS,
   MAX_FRAGMENTS,
   MAX_RETAINED_SPEECH_LENGTH,
+  MAX_SPEECH_LAG_MS,
   TRANSCRIPT_WAIT_MS,
-  matchRealtimeSpeech,
+  matchRealtimeSpeechInterval,
   readRealtimeDelegation,
   readTranscriptFragment,
   transcriptWait,
@@ -27,6 +28,8 @@ const UNCONFIRMED_DELIVERY = "I could not confirm delivery. Please check your th
 const CANCELLED_DELIVERY = "The request was cancelled in your default thread.";
 const FAILED_DELIVERY = "I couldn't deliver that request. Check that your default thread can receive it, then repeat it.";
 const RESOLVE_DELIVERY = "Open your default thread and resolve the pending input, then repeat this request.";
+const REPLY_TOOLS_UNAVAILABLE = "The voice reply tools for your default thread are unavailable. Check the thread’s Agent tools and backend.";
+const OVERLAPPING_HANDOFF = "This delegation overlaps an earlier handoff.";
 const ADMISSION_NOTES: Record<RealtimeVoiceDeliveryMode, string> = {
   submit: "Request accepted for delivery to the default thread.",
   steer: "Request accepted as a Steer to the default thread.",
@@ -56,6 +59,7 @@ export class RealtimeVoiceToolConversation {
   readonly #requests = new Map<string, VoiceRequest>();
   readonly #submitted = new Map<string, string>();
   #lastOffset: number | undefined;
+  #forwardedSpeech: { offsetMs: number; endMs: number } | undefined;
   #handledThrough = 0;
   #evictedThrough = 0;
   #retainedSpeechLength = 0;
@@ -70,6 +74,7 @@ export class RealtimeVoiceToolConversation {
     readonly delegationSpeech: RealtimeDelegationSpeech;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
+    readonly canSubmitResult: () => boolean;
     readonly admit: (requestId: string, text: string) => Promise<RealtimeVoiceToolAdmission>;
     readonly readDelivery: (requestId: string) => RealtimeVoiceToolDelivery;
   }) {}
@@ -133,6 +138,7 @@ export class RealtimeVoiceToolConversation {
     const requests = this.#resultRequests(ids, signature);
     if (!requests) return { status: "submitted" };
     this.#requireActive(signal);
+    if (!this.input.canSubmitResult()) throw ended();
 
     for (const request of requests) {
       this.#requests.delete(request.requestId);
@@ -187,6 +193,12 @@ export class RealtimeVoiceToolConversation {
     this.#delegationIds.add(delegation.id);
 
     const afterOffsetMs = this.#lastOffset ?? 0;
+    const forwarded = this.#forwardedSpeech;
+    if (forwarded && delegation.offsetMs <= Math.max(forwarded.offsetMs, forwarded.endMs)) {
+      this.#lastOffset = Math.max(afterOffsetMs, delegation.offsetMs);
+      this.#send(delegation.id, OVERLAPPING_HANDOFF, "session.thinking.append");
+      return;
+    }
     if (this.#lastOffset !== undefined && delegation.offsetMs <= afterOffsetMs) {
       const overlapping = this.#speech.find(request =>
         request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
@@ -239,21 +251,9 @@ export class RealtimeVoiceToolConversation {
     while (this.#active && this.#speech.length > 0) {
       const delegation = this.#speech[0]!;
       const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs);
-      let overlappingThrough = 0;
-      for (const fragment of this.#fragments.values()) {
-        if (fragment.role === "user" && fragment.endMs > floor && fragment.startMs < delegation.offsetMs &&
-          (fragment.startMs < floor || (delegation.nextOffsetMs !== undefined && fragment.endMs > delegation.offsetMs))) {
-          overlappingThrough = Math.max(overlappingThrough, fragment.endMs);
-        }
-      }
-      // The usual matcher can accept a close continuation after an offset. If
-      // another handoff is already present, that speech is ambiguous. Match
-      // the full candidate so its end still fences the following request.
-      const { id, offsetMs, receivedAt, nextOffsetMs } = delegation;
-      const request = matchRealtimeSpeech({ id, offsetMs, receivedAt }, this.#fragments.values(), {
+      const { request, handledThrough, ambiguous } = matchRealtimeSpeechInterval(delegation, this.#fragments.values(), {
         handledThrough: floor,
         evictedThrough: this.#evictedThrough,
-        overlappingThrough,
         allSpeech: this.#allSpeech,
       });
       const wait = transcriptWait(delegation, request);
@@ -264,21 +264,27 @@ export class RealtimeVoiceToolConversation {
       }
 
       this.#speech.shift();
-      this.#handledThrough = Math.max(floor, delegation.offsetMs, request?.endMs ?? 0, overlappingThrough);
+      this.#handledThrough = handledThrough;
       for (const [id, fragment] of this.#fragments) {
         if (fragment.endMs <= this.#handledThrough) this.#removeFragment(id, fragment);
       }
       if (delegation.discarded) continue;
-      if (request?.tooLong) {
+      const forwarded = this.#forwardedSpeech;
+      if (!request && forwarded && forwarded.offsetMs <= delegation.afterOffsetMs &&
+          delegation.afterOffsetMs < forwarded.endMs && delegation.offsetMs - forwarded.endMs <= MAX_SPEECH_LAG_MS) {
+        // The preceding request already contains a whole fragment spanning this
+        // interval's lower boundary. There is no new transcript to hand off.
+        this.#send(delegation.id, OVERLAPPING_HANDOFF, "session.thinking.append");
+      } else if (request?.tooLong) {
         this.#send(delegation.id, "This request was too long to send. Please repeat it in a shorter message.");
-      } else if (!request || request.incomplete || overlappingThrough > floor || delegation.ambiguous ||
-        request.receivedAt > receivedAt + TRANSCRIPT_WAIT_MS ||
-        (nextOffsetMs !== undefined && request.endMs > offsetMs)) {
+      } else if (!request || request.incomplete || ambiguous || delegation.ambiguous ||
+        request.receivedAt > delegation.receivedAt + TRANSCRIPT_WAIT_MS) {
         this.#send(delegation.id, REPEAT_REQUEST);
       } else {
         const work: VoiceRequest = {
           requestId: randomUUID(), delegationId: delegation.id, text: request.text.trim(), state: "queued",
         };
+        this.#forwardedSpeech = { offsetMs: delegation.offsetMs, endMs: request.endMs };
         this.#requests.set(work.requestId, work);
         this.#admissions.push(work);
         void this.#admitRequests();
@@ -328,7 +334,8 @@ export class RealtimeVoiceToolConversation {
         this.#reportUnconfirmed(request);
       } else {
         const problem = outcome.status === "cancelled" ? CANCELLED_DELIVERY
-          : outcome.status === "resolution_required" ? RESOLVE_DELIVERY : FAILED_DELIVERY;
+          : outcome.status === "resolution_required" ? RESOLVE_DELIVERY
+          : outcome.status === "reply_tools_unavailable" ? REPLY_TOOLS_UNAVAILABLE : FAILED_DELIVERY;
         this.#retireUndelivered(request, problem);
       }
     }

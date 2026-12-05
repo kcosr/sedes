@@ -26,6 +26,7 @@ export type DomainErrorCode =
   | "attachment_quota_exceeded"
   | "thread_payload_too_large"
   | "realtime_reply_tools_unavailable"
+  | "realtime_reply_runtime_unavailable"
   | "runtime_unavailable";
 
 export class DomainError extends Error {

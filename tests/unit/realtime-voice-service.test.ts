@@ -224,7 +224,10 @@ describe("Realtime voice call authority", () => {
 describe("Realtime agent tool replies", () => {
   it("snapshots reply mode and checks the voice tool grant only for a call in tool mode", async () => {
     const thread: RealtimeVoiceToolThread = { admit: vi.fn(), readDelivery: vi.fn() };
-    const unavailableReason = vi.fn(() => "Enable the voice tools on the default thread.");
+    const unavailableReason = vi.fn(() => ({
+      code: "realtime_reply_tools_unavailable" as const,
+      message: "Enable the voice tools on the default thread.",
+    }));
     const validation = deferred<void>();
     let saved = preferences();
     const f = fixture({ agentReplies: { thread, unavailableReason }, validate: () => validation.promise, readPreferences: () => saved });
@@ -289,6 +292,43 @@ describe("Realtime agent tool replies", () => {
     f.service.heartbeat(scope, replacement.clientId, replacement.callId, true);
     await expect(f.service.submitVoiceResult(scope, request.threadId, requestIds, "Both passed.")).rejects.toThrow();
     expect(f.send.mock.calls.flatMap(([event]) => event.type === "session.commentary.append" ? [event.content] : [])).toEqual(["Both passed."]);
+    await f.service.close();
+  });
+
+  it.each([
+    { code: "realtime_reply_tools_unavailable", message: "The voice tool grants were removed." },
+    { code: "realtime_reply_runtime_unavailable", message: "The backend disconnected." },
+  ] as const)("ends the call and retires delivered requests when $code", async reason => {
+    let unavailable = false;
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>(async () => ({ status: "admitted", mode: "submit" }));
+    const f = fixture({
+      readPreferences: () => preferences(5, "latest_utterance", "agent_tool"),
+      agentReplies: {
+        unavailableReason: () => unavailable ? reason : null,
+        thread: { admit, readDelivery: () => "delivered" },
+      },
+    });
+    const heartbeat = () => f.service.heartbeat(scope, request.clientId, request.callId, true);
+    await f.service.start(scope, request);
+    heartbeat();
+    f.event(transcript("first", "Check Linux.", 100, 450));
+    f.event(delegate("one", 500));
+    await vi.advanceTimersByTimeAsync(500);
+    const pending = f.service.listPendingVoiceRequests(scope, request.threadId).requests;
+    expect(pending).toHaveLength(1);
+
+    const submitting = f.service.submitVoiceResult(scope, request.threadId, [pending[0]!.requestId], "Done.");
+    unavailable = true;
+    await expect(submitting).rejects.toMatchObject({ code: "not_found" });
+    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [] });
+    await expect(f.service.submitVoiceResult(scope, request.threadId, [pending[0]!.requestId], "Done."))
+      .rejects.toMatchObject({ code: "not_found" });
+    expect(heartbeat).toThrow(expect.objectContaining(reason));
+    await settle();
+    expect(admit).toHaveBeenCalledOnce();
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(f.service.status(scope, request.clientId).call).toBeNull();
+    expect(f.send.mock.calls.every(([event]) => event.type === "session.thinking.append")).toBe(true);
     await f.service.close();
   });
 });

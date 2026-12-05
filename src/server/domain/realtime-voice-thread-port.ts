@@ -8,6 +8,7 @@ export type RealtimeVoiceTurnOutcome =
 
 export type RealtimeVoiceToolAdmission =
   | { readonly status: "admitted"; readonly mode: RealtimeVoiceDeliveryMode }
+  | { readonly status: "reply_tools_unavailable" }
   | Exclude<RealtimeVoiceTurnOutcome, { status: "completed" }>;
 
 export type RealtimeVoiceToolDelivery = "pending" | "delivered" | "cancelled" | "not_sent" | "unconfirmed";

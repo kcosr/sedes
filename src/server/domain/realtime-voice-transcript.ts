@@ -3,7 +3,7 @@ import { MAX_VOICE_REQUEST_TEXT_LENGTH } from "./realtime-voice-reply-tools-port
 const SAME_UTTERANCE_PAUSE_MS = 1_000;
 const TRANSCRIPT_SETTLE_MS = 500;
 export const TRANSCRIPT_WAIT_MS = 2_000;
-const MAX_SPEECH_LAG_MS = 1_500;
+export const MAX_SPEECH_LAG_MS = 1_500;
 const MAX_TEXT_LENGTH = MAX_VOICE_REQUEST_TEXT_LENGTH;
 export const MAX_RETAINED_SPEECH_LENGTH = 2 * MAX_TEXT_LENGTH;
 export const MAX_FRAGMENTS = 112;
@@ -73,6 +73,32 @@ type TranscriptRange = {
   readonly overlappingThrough: number;
   readonly allSpeech: boolean;
 };
+
+export function matchRealtimeSpeechInterval(
+  { id, offsetMs, receivedAt, nextOffsetMs }: Delegation,
+  fragments: Iterable<Fragment>,
+  { handledThrough, evictedThrough, allSpeech }: Omit<TranscriptRange, "overlappingThrough">,
+): { request: Utterance | undefined; handledThrough: number; ambiguous: boolean } {
+  const owned: Fragment[] = [];
+  let through = Math.max(handledThrough, offsetMs);
+  let latePreviousEnd = handledThrough;
+  for (const fragment of fragments) {
+    if (fragment.startMs >= offsetMs || fragment.endMs <= handledThrough) continue;
+    // A fragment belongs to the interval where it starts. Keep it whole, and
+    // leave speech starting at or after this offset for the following handoff.
+    if (fragment.startMs >= handledThrough) owned.push(fragment);
+    else if (fragment.role === "user") latePreviousEnd = Math.max(latePreviousEnd, fragment.endMs);
+    if (fragment.role === "user") through = Math.max(through, fragment.endMs);
+  }
+  const request = matchRealtimeSpeech({ id, offsetMs, receivedAt }, owned, {
+    handledThrough, evictedThrough, overlappingThrough: 0, allSpeech,
+  });
+  const ambiguous = !!request && (
+    (latePreviousEnd > handledThrough && (allSpeech || request.startMs - latePreviousEnd <= SAME_UTTERANCE_PAUSE_MS)) ||
+    (nextOffsetMs !== undefined && request.endMs >= nextOffsetMs)
+  );
+  return { request, handledThrough: through, ambiguous };
+}
 
 export function matchRealtimeSpeech(
   delegation: Delegation,

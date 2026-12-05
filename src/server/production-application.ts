@@ -2187,12 +2187,22 @@ export async function startProductionApplication(
       agentReplies: {
         thread: realtimeVoiceThread,
         unavailableReason: (scope, threadId) => {
-          const policy = agentToolPolicies.get(scope, threadId);
-          if (!policy.enabled || !REALTIME_VOICE_REPLY_TOOL_IDS.every(id => policy.enabledToolIds.includes(id))) {
-            return "Enable List pending voice requests and Submit voice result in the default thread’s Agent tools.";
+          try {
+            const policy = agentToolPolicies.get(scope, threadId);
+            if (!policy.enabled || !REALTIME_VOICE_REPLY_TOOL_IDS.every(id => policy.enabledToolIds.includes(id))) {
+              return {
+                code: "realtime_reply_tools_unavailable",
+                message: "Enable List pending voice requests and Submit voice result in the default thread’s Agent tools.",
+              };
+            }
+            const runtime = threadAgentToolRuntimeAvailability.read(scope, threadId, policy.presentation);
+            return runtime.availability === "available" ? null : {
+              code: "realtime_reply_runtime_unavailable", message: runtime.reason.text,
+            };
+          } catch (error) {
+            if (!(error instanceof DomainError) || error.code !== "not_found") throw error;
+            return { code: "realtime_reply_runtime_unavailable", message: "The default thread is unavailable." };
           }
-          const runtime = threadAgentToolRuntimeAvailability.read(scope, threadId, policy.presentation);
-          return runtime.availability === "available" ? null : runtime.reason.text;
         },
       },
       readPreferences: scope => principalPreferences.read(scope),
