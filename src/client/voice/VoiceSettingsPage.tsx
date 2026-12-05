@@ -246,7 +246,7 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
     </SettingsField>
     <SwitchField label="Answer casual questions in the call"
       checked={account.preferences?.realtimeAnswerCasualQuestions ?? false}
-      description="Requests that need thread context, tools, or actions still go to the default thread. Applies to new calls on this server."
+      description="Requests that need thread context, tools, current information, or actions go to the default thread. Applies to new calls on this server."
       disabled={!account.preferences || account.saving}
       onCheckedChange={realtimeAnswerCasualQuestions => void account.update({ realtimeAnswerCasualQuestions })} />
     <SettingsField label="Spoken replies" description="Applies to new calls on this server. Enable both voice tools on the default thread to use Agent tool replies.">

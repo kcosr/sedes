@@ -50,6 +50,22 @@ const waitForSocket = async (index = 0) => {
   return sockets[index]!;
 };
 
+const previousAutomaticPrompt = [
+  "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
+  "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions. The thread agent has the context and can ask for any clarification it needs.",
+  "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
+  "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
+].join(" ");
+const previousAgentToolPrompt = [
+  "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
+  "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions. Delegate new requests even while previous requests are still open.",
+  "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
+  "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
+].join(" ");
+const previousAcknowledgmentPrompt =
+  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
+  "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
+
 afterEach(() => { sockets.length = 0; vi.unstubAllGlobals(); });
 
 describe("OpenAI Live server transport", () => {
@@ -101,13 +117,14 @@ describe("OpenAI Live server transport", () => {
   });
 
   it.each([
-    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false },
-    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false },
-    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false },
-    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: true },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true },
-  ] as const)("sets the $replyMode prompt with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async options => {
+    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, previousPrompt: previousAutomaticPrompt },
+    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false, previousPrompt: null },
+    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false, previousPrompt: previousAgentToolPrompt },
+    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: true,
+      previousPrompt: `${previousAgentToolPrompt} ${previousAcknowledgmentPrompt}` },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false, previousPrompt: null },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true, previousPrompt: null },
+  ] as const)("sets the $replyMode prompt with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ previousPrompt, ...options }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const start = createOpenAiLiveProvider("server-key").start({
@@ -117,24 +134,24 @@ describe("OpenAI Live server transport", () => {
     const client = await waitForSocket();
     const { session: configured } = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
     const instructions: string = configured.instructions;
-    expect(instructions).toContain("Handle greetings and requests to repeat unclear speech in the call.");
-    expect(instructions.includes("Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions.")).toBe(!options.answerCasualQuestions);
-    expect(instructions.includes("Answer casual conversation and simple self-contained questions directly")).toBe(options.answerCasualQuestions);
-    if (options.answerCasualQuestions) {
+    if (previousPrompt !== null) {
+      expect(instructions).toBe(previousPrompt);
+    } else {
+      expect(instructions).toContain("Handle greetings and requests to repeat unclear speech in the call.");
+      expect(instructions).not.toContain("Delegate every substantive question");
+      expect(instructions).toContain("Answer casual conversation and simple self-contained questions directly");
       expect(instructions).toContain("explicitly requests a handoff, follows up on or corrects delegated work");
       expect(instructions).toContain("requires thread context, tools, up-to-date information, or actions");
       expect(instructions).toContain("If unsure whether to answer directly, delegate to the default thread.");
+      if (options.replyMode === "agent_tool") {
+        expect(instructions).toContain("Delegate new requests that meet these criteria even while previous requests are still open.");
+        expect(instructions).toContain("Use admission receipts and progress context silently.");
+        expect(instructions).toContain("When asked about status, use the verified information in those updates.");
+      } else {
+        expect(instructions).toContain("Wait for the application update before saying a request was sent.");
+      }
+      expect(instructions.includes("say only “Okay” and then listen")).toBe(options.acknowledgeHandoffs);
     }
-    if (options.replyMode === "agent_tool") {
-      expect(instructions).toContain(options.answerCasualQuestions
-        ? "Delegate new requests that meet these criteria even while previous requests are still open."
-        : "Delegate new requests even while previous requests are still open.");
-      expect(instructions).toContain("Use admission receipts and progress context silently.");
-      expect(instructions).toContain("When asked about status, use the verified information in those updates.");
-    } else {
-      expect(instructions).toContain("Wait for the application update before saying a request was sent.");
-    }
-    expect(instructions.includes("say only “Okay” and then listen")).toBe(options.acknowledgeHandoffs);
     expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: 800 });
     client.open();
     const session = await start;

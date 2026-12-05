@@ -65,10 +65,10 @@ retains its usual history and tools.
 
 Turn on **Answer casual questions in the call** under **Settings → Voice →
 Voice session** to let GPT-Live answer casual questions that need no thread
-context, tools, or actions. GPT-Live still sends explicit handoffs, follow-ups
-to delegated work, and requests that need the default thread. The setting
-defaults off, works with both **Spoken replies** modes, and applies to new
-Android and Electron calls for your account on this server.
+context, tools, current information, or actions. Explicit handoffs and
+follow-ups to delegated work go to the default thread. The setting defaults
+off, works with both **Spoken replies** modes, and applies to new Android and
+Electron calls for your account on this server.
 
 Under **Settings → Voice → Voice session**, choose **Speech sent to thread**
 next to **Default thread**. **Latest utterance** uses the most recent group of
