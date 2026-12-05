@@ -607,7 +607,7 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
-- Antigravity history remains readable when a cancelled native command has missing or malformed arguments.
+- Antigravity history remains readable when a cancelled native command has unusable arguments or a cancelled system step has no payload.
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
 - Sedes accepts bounded assistant and generated-image metadata from Codex

@@ -59,6 +59,23 @@ describe("retained Antigravity native history", () => {
     expect(native.steps[0]?.command).toBeUndefined();
     expect(native.steps[1]?.response?.text).toBe("Later reply");
   });
+  it("keeps a cancelled system placeholder without projecting a continuation", async () => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5))), 101, 5);
+    f.step(db, 1, response("Later reply"));
+
+    const { native } = await f.store.read(f.identity);
+    expect(native.steps[0]).toMatchObject({ type: 101, status: 5 });
+    expect(native.steps[0]?.continuation).toBeUndefined();
+    expect(native.steps[1]?.response?.text).toBe("Later reply");
+    expect(antigravityNativeActivity(native)).toMatchObject({ active: false, unknown: false, pendingContinuations: false });
+  });
+  it.each([2, 3])("still requires a system payload for status %d", async status => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 101), field(4, status), field(5, field(3, 5))), 101, status);
+
+    await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
+  });
   it("measures each native revision once and reuses exact escaped UTF-8 wire sizes", async () => {
     const f = await fixture(), db = f.create(); f.step(db, 0, response('escaped "text" \\ and café 🌎'));
     const stringify = vi.spyOn(JSON, "stringify");
