@@ -40,7 +40,12 @@ export function antigravityExecutionEvidence(native: ExecutionHistory) {
     // progress. Check the receipt's exact native index and execution identity.
     if (unsettled.has(id) || receipt === null || (receipt && (receipt.proceededWithAutoContinue ||
         steps.get(receipt.lastStepIndex)?.executionId !== id || head.index > receipt.lastStepIndex))) continue;
-    const outcome = receipt && executorOutcome(receipt.terminationReason);
+    // NO_TOOL_CALL alone does not prove an outcome. A cleared planner at
+    // the matching frontier proves the response was discarded, even when
+    // Antigravity retained partial text in that step.
+    const clearedPlanner = receipt?.terminationReason === 4 && head.index === receipt.lastStepIndex &&
+      head.type === 15 && head.status === 5 && head.response?.stopReason === 0 && head.response.toolCalls.length === 0;
+    const outcome = clearedPlanner ? "interrupted" : receipt && executorOutcome(receipt.terminationReason);
     if (receipt && outcome) {
       terminated.set(id, { index: head.index, outcome, terminationReason: receipt.terminationReason });
       settledHeads.set(id, head.index);

@@ -212,6 +212,26 @@ describe("Antigravity native projection and exact delivery evidence", () => {
     history.steps.push(diagnostic);
     expect(projectAntigravityHistory(history, scope).snapshot.turnsById["input:0"]?.status).toBe(snapshot.turnsById["input:0"]?.status);
   });
+  it("settles old cleared planner responses only at their exact executor frontier", () => {
+    const history = native("Original input");
+    const head = history.steps[1]!;
+    history.steps[0]!.executionId = head.executionId = "cleared-execution";
+    head.status = 5;
+    head.response!.stopReason = 0;
+    head.response!.text = "Retained partial text";
+    expect(projectAntigravityHistory(history, scope).snapshot.runState).toBe("reconciling");
+
+    history.executions.push({ executionId: "cleared-execution", lastStepIndex: head.index, terminationReason: 4, proceededWithAutoContinue: false });
+    const { snapshot } = projectAntigravityHistory(history, scope);
+    expect(snapshot.turnsById["input:0"]).toMatchObject({ status: "interrupted", endedBy: "interrupted" });
+    expect(snapshot.runState).toBe("idle");
+
+    history.executions[0]!.proceededWithAutoContinue = true;
+    expect(projectAntigravityHistory(history, scope).snapshot.runState).toBe("reconciling");
+    history.executions[0]!.proceededWithAutoContinue = false;
+    history.executions[0]!.lastStepIndex = 0;
+    expect(projectAntigravityHistory(history, scope).snapshot.runState).toBe("reconciling");
+  });
   it.each([
     [0, "in_progress"], [1, "failed"], [2, "interrupted"], [3, "failed"], [4, "in_progress"],
     [5, "in_progress"], [6, "failed"], [7, "in_progress"], [8, "in_progress"], [9, "in_progress"],

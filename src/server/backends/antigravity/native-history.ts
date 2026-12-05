@@ -440,7 +440,7 @@ function projectStep(index: number, hasSubtrajectory: boolean, value: Message, s
   if (!command && nativeTool?.name === "run_command" && integer(value.type) === 132 && integer(metadata.tool_source) === 1) {
     // Current native tool input and the exact typed result are separately
     // reviewed structures; tool prose never supplies command authority.
-    // Cancelled steps can lack valid input. Preserve their tool and task
+    // Cleared steps can lack valid input. Preserve their tool and task
     // metadata without projecting an unverified command.
     const input = parseNativeCommandInput(nativeTool.argumentsJson);
     if (input) {

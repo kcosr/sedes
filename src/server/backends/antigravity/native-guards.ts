@@ -33,7 +33,7 @@ export function assertAntigravityNativeSemantics(step: Message): void {
   const type = integer(step.type), status = integer(step.status);
   const required: Readonly<Record<number, string>> = { 14: "user_input", 15: "planner_response", 101: "system_message", 132: "generic" };
   const payload = required[type];
-  // A cancelled system placeholder has no payload to project. Completed
+  // A cleared system placeholder has no payload to project. Completed
   // deliveries still require the typed message used to verify their identity.
   if (type === 101 && status === 5 &&
       Object.keys(step).every(key => key === "type" || key === "status" || key === "metadata")) return;

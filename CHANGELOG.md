@@ -607,7 +607,7 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
-- Antigravity history remains readable when a cancelled native command has unusable arguments or a cancelled system step has no payload.
+- Antigravity history remains readable when a cleared native command has unusable arguments or a cleared system step has no payload. Cleared planner responses with matching executor receipts no longer keep the thread reconciling.
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
 - Sedes accepts bounded assistant and generated-image metadata from Codex

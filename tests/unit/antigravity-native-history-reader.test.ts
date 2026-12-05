@@ -47,7 +47,7 @@ async function fixture() {
 const payloadReads = (spy: { mock: { calls: readonly (readonly unknown[])[] } }) => spy.mock.calls.filter(([sql]) => typeof sql === "string" && (sql.includes("SELECT idx, step_type") || sql.includes("SELECT idx, data FROM executor_metadata"))).length;
 
 describe("retained Antigravity native history", () => {
-  it.each(["", "{", "{}"])("retains a cancelled run_command with unusable arguments %j", async argumentsJson => {
+  it.each(["", "{", "{}"])("retains a cleared run_command with unusable arguments %j", async argumentsJson => {
     const f = await fixture(), db = f.create();
     f.step(db, 0, proto(field(1, 132), field(4, 5),
       field(5, proto(field(4, proto(field(1, "command-tool"), field(2, "run_command"), field(3, argumentsJson))), field(38, 1))),
@@ -59,7 +59,7 @@ describe("retained Antigravity native history", () => {
     expect(native.steps[0]?.command).toBeUndefined();
     expect(native.steps[1]?.response?.text).toBe("Later reply");
   });
-  it("keeps a cancelled system placeholder without projecting a continuation", async () => {
+  it("keeps a cleared system placeholder without projecting a continuation", async () => {
     const f = await fixture(), db = f.create();
     f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5))), 101, 5);
     f.step(db, 1, response("Later reply"));
