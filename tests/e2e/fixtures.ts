@@ -98,6 +98,13 @@ export const test = base.extend<{
                   /^\/api\/threads\/[^/]+\/automations\/capability$/u.test(new URL(request.url()).pathname))) ||
               (request.method() === "POST" &&
                 /^\/api\/threads\/[^/]+\/automations\/preview$/u.test(new URL(request.url()).pathname)) ||
+              // Thread switching, pausing, or closing deliberately aborts
+              // read-only thread auxiliary and worktree-root fetches.
+              (request.method() === "GET" &&
+                (/^\/api\/threads\/[^/]+\/(?:questions|bookmarks)$/u.test(new URL(request.url()).pathname) ||
+                  /^\/api\/workspaces\/[^/]+\/file-roots$/u.test(new URL(request.url()).pathname))) ||
+              (request.method() === "POST" &&
+                /^\/api\/threads\/[^/]+\/question-statuses$/u.test(new URL(request.url()).pathname)) ||
               // Settings and variable previews explicitly abort stale reads
               // on close/selection change; mutation failures remain visible.
               (request.method() === "GET" &&
