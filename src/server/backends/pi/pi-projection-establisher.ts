@@ -1,13 +1,19 @@
 import {
+  MAXIMUM_BACKEND_ITEMS_PER_TURN,
   backendConversationEventSchema,
   backendConversationSnapshotSchema,
+  backendTurnSchema,
   type BackendConversationEvent,
   type BackendConversationSnapshot,
   type BackendItem,
   type BackendTurn,
   type SequencedBackendEvent,
 } from "../../../shared/protocol/backend.js";
-import type { OperationPhase } from "../../../shared/protocol/payload.js";
+import {
+  MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES,
+  serializedUtf8Bytes,
+  type OperationPhase,
+} from "../../../shared/protocol/payload.js";
 import {
   BackendError,
   type BackendEventListener,
@@ -24,6 +30,8 @@ export interface PiProjectionEstablisherOptions {
   };
   readonly maximumBufferedEvents?: number;
 }
+
+const MAXIMUM_BACKEND_TIMELINE_TURNS = 1_000;
 
 const terminalStatuses = new Set<BackendItem["status"]>([
   "completed",
@@ -105,6 +113,9 @@ export class PiProjectionEstablisher {
   readonly #refreshProjection: PiProjectionEstablisherOptions["refreshProjection"];
   #history: EstablishedBackendProjection["history"];
   #snapshot: BackendConversationSnapshot;
+  #snapshotBytes = 0;
+  readonly #itemBytes = new Map<string, number>();
+  readonly #turnBytes = new Map<string, number>();
   #listener?: BackendEventListener;
   #subscriptionClaimed = false;
   #nextSequence = 0;
@@ -115,6 +126,7 @@ export class PiProjectionEstablisher {
     this.#snapshot = structuredClone(
       backendConversationSnapshotSchema.parse(options.initialSnapshot),
     );
+    this.#seedSnapshotAccounting();
     this.#history = structuredClone(options.initialHistory);
     this.#refreshProjection = options.refreshProjection;
     this.#maximumBufferedEvents = options.maximumBufferedEvents ?? 512;
@@ -138,11 +150,9 @@ export class PiProjectionEstablisher {
     if (parsed.type === "resnapshot_required") {
       this.#refreshRequired = true;
     } else {
-      const priorSnapshot = structuredClone(this.#snapshot);
       try {
         this.#apply(parsed);
       } catch {
-        this.#snapshot = priorSnapshot;
         this.#refreshRequired = true;
         event = {
           type: "resnapshot_required",
@@ -185,6 +195,7 @@ export class PiProjectionEstablisher {
       this.#snapshot = structuredClone(
         backendConversationSnapshotSchema.parse(refreshed.snapshot),
       );
+      this.#seedSnapshotAccounting();
       this.#history = structuredClone(refreshed.history);
       this.#refreshRequired = false;
     }
@@ -240,6 +251,18 @@ export class PiProjectionEstablisher {
     };
   }
 
+  #seedSnapshotAccounting(): void {
+    this.#itemBytes.clear();
+    this.#turnBytes.clear();
+    for (const [id, item] of Object.entries(this.#snapshot.itemsById)) {
+      this.#itemBytes.set(id, serializedUtf8Bytes(item));
+    }
+    for (const [id, turn] of Object.entries(this.#snapshot.turnsById)) {
+      this.#turnBytes.set(id, serializedUtf8Bytes(turn));
+    }
+    this.#snapshotBytes = serializedUtf8Bytes(this.#snapshot);
+  }
+
   #apply(event: BackendConversationEvent): void {
     if (event.type === "run_state_changed") {
       if (
@@ -248,55 +271,137 @@ export class PiProjectionEstablisher {
       ) {
         throw new Error("pi_projection_active_turn_missing");
       }
+      const priorRunStateBytes = serializedUtf8Bytes(this.#snapshot.runState);
+      const nextRunStateBytes = serializedUtf8Bytes(event.state);
+      const priorActiveBytes = this.#snapshot.activeBackendTurnId !== undefined
+        ? 23 + serializedUtf8Bytes(this.#snapshot.activeBackendTurnId)
+        : 0;
+      const nextActiveBytes = event.activeBackendTurnId !== undefined
+        ? 23 + serializedUtf8Bytes(event.activeBackendTurnId)
+        : 0;
+      const nextBytes =
+        this.#snapshotBytes +
+        (nextRunStateBytes - priorRunStateBytes) +
+        (nextActiveBytes - priorActiveBytes);
+      if (nextBytes > MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES) {
+        throw new Error("pi_projection_snapshot_limit_exceeded");
+      }
       this.#snapshot.runState = event.state;
       if (event.activeBackendTurnId) {
         this.#snapshot.activeBackendTurnId = event.activeBackendTurnId;
       } else {
         delete this.#snapshot.activeBackendTurnId;
       }
-    } else if (
+      this.#snapshotBytes = nextBytes;
+      return;
+    }
+
+    if (
       event.type === "turn_started" ||
       event.type === "turn_updated" ||
       event.type === "turn_completed"
     ) {
-      const existing = this.#snapshot.turnsById[event.turn.backendTurnId];
-      this.#snapshot.turnsById[event.turn.backendTurnId] = existing
-        ? mergeTurn(existing, event.turn)
+      const turnId = event.turn.backendTurnId;
+      const existing = this.#snapshot.turnsById[turnId];
+      const merged = existing
+        ? backendTurnSchema.parse(mergeTurn(existing, event.turn))
         : event.turn;
-      if (
-        !this.#snapshot.orderedBackendTurnIds.includes(event.turn.backendTurnId)
-      ) {
-        this.#snapshot.orderedBackendTurnIds.push(event.turn.backendTurnId);
+      for (const itemId of merged.orderedBackendItemIds) {
+        const item = this.#snapshot.itemsById[itemId];
+        if (!item || item.backendTurnId !== turnId) {
+          throw new Error("pi_projection_turn_item_reference_invalid");
+        }
       }
-    } else if (
+      const isNewTurn = !this.#snapshot.orderedBackendTurnIds.includes(turnId);
+      if (
+        isNewTurn &&
+        this.#snapshot.orderedBackendTurnIds.length + 1 > MAXIMUM_BACKEND_TIMELINE_TURNS
+      ) {
+        throw new Error("pi_projection_turn_limit_exceeded");
+      }
+      const nextTurnBytes = serializedUtf8Bytes(merged);
+      const priorTurnBytes = this.#turnBytes.get(turnId);
+      const turnEntryDelta = priorTurnBytes !== undefined
+        ? nextTurnBytes - priorTurnBytes
+        : serializedUtf8Bytes(turnId) +
+          1 +
+          nextTurnBytes +
+          (this.#turnBytes.size > 0 ? 1 : 0);
+      const orderedTurnDelta = isNewTurn
+        ? serializedUtf8Bytes(turnId) +
+          (this.#snapshot.orderedBackendTurnIds.length > 0 ? 1 : 0)
+        : 0;
+      const nextBytes = this.#snapshotBytes + turnEntryDelta + orderedTurnDelta;
+      if (nextBytes > MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES) {
+        throw new Error("pi_projection_snapshot_limit_exceeded");
+      }
+      this.#snapshot.turnsById[turnId] = merged;
+      this.#turnBytes.set(turnId, nextTurnBytes);
+      if (isNewTurn) {
+        this.#snapshot.orderedBackendTurnIds.push(turnId);
+      }
+      this.#snapshotBytes = nextBytes;
+      return;
+    }
+
+    if (
       event.type === "item_started" ||
       event.type === "item_updated" ||
       event.type === "item_completed"
     ) {
-      const turn = this.#snapshot.turnsById[event.item.backendTurnId];
+      const item = event.item;
+      const turn = this.#snapshot.turnsById[item.backendTurnId];
       if (!turn) throw new Error("pi_projection_item_turn_missing");
-      const existing = this.#snapshot.itemsById[event.item.backendItemId];
-      if (existing && !itemCanAdvance(existing, event.item)) {
+      const existing = this.#snapshot.itemsById[item.backendItemId];
+      if (existing && !itemCanAdvance(existing, item)) {
         throw new Error("pi_projection_item_identity_changed");
       }
-      this.#snapshot.itemsById[event.item.backendItemId] = event.item;
-      if (!turn.orderedBackendItemIds.includes(event.item.backendItemId)) {
-        const ids = [...turn.orderedBackendItemIds, event.item.backendItemId];
+      const nextItemBytes = serializedUtf8Bytes(item);
+      const priorItemBytes = this.#itemBytes.get(item.backendItemId);
+      const itemEntryDelta = priorItemBytes !== undefined
+        ? nextItemBytes - priorItemBytes
+        : serializedUtf8Bytes(item.backendItemId) +
+          1 +
+          nextItemBytes +
+          (this.#itemBytes.size > 0 ? 1 : 0);
+
+      let nextTurn: BackendTurn | undefined;
+      let nextTurnBytes = 0;
+      let turnEntryDelta = 0;
+      if (!turn.orderedBackendItemIds.includes(item.backendItemId)) {
+        if (turn.orderedBackendItemIds.length + 1 > MAXIMUM_BACKEND_ITEMS_PER_TURN) {
+          throw new Error("pi_projection_turn_item_limit_exceeded");
+        }
+        const ids = [...turn.orderedBackendItemIds, item.backendItemId];
         ids.sort((leftId, rightId) => {
-          const left = this.#snapshot.itemsById[leftId];
-          const right = this.#snapshot.itemsById[rightId];
+          const left = leftId === item.backendItemId ? item : this.#snapshot.itemsById[leftId];
+          const right = rightId === item.backendItemId ? item : this.#snapshot.itemsById[rightId];
           return (
             (left?.sourceOrder ?? 0) - (right?.sourceOrder ?? 0) ||
             leftId.localeCompare(rightId)
           );
         });
-        this.#snapshot.turnsById[event.item.backendTurnId] = {
+        nextTurn = {
           ...turn,
           orderedBackendItemIds: ids,
         };
+        nextTurnBytes = serializedUtf8Bytes(nextTurn);
+        const priorTurnBytes = this.#turnBytes.get(item.backendTurnId) ?? serializedUtf8Bytes(turn);
+        turnEntryDelta = nextTurnBytes - priorTurnBytes;
       }
+
+      const nextBytes = this.#snapshotBytes + itemEntryDelta + turnEntryDelta;
+      if (nextBytes > MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES) {
+        throw new Error("pi_projection_snapshot_limit_exceeded");
+      }
+      this.#snapshot.itemsById[item.backendItemId] = item;
+      this.#itemBytes.set(item.backendItemId, nextItemBytes);
+      if (nextTurn) {
+        this.#snapshot.turnsById[item.backendTurnId] = nextTurn;
+        this.#turnBytes.set(item.backendTurnId, nextTurnBytes);
+      }
+      this.#snapshotBytes = nextBytes;
     }
-    backendConversationSnapshotSchema.parse(this.#snapshot);
   }
 
   #assertOpen(): void {

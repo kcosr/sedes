@@ -4662,15 +4662,17 @@ export class CodexConversationHandle implements ConversationHandle {
   }
 
   readonly #consumeNotification: CodexNotificationListener = (notification) => {
+    const targetThreadId = isCodexRpcUndecodableNotification(notification)
+      ? notification.nativeThreadId
+      : notificationThreadId(notification.params);
+    if (targetThreadId !== this.binding.backendConversationId) return;
     this.#observeControlNotification(notification);
     this.#rememberSubagentCreationSettings(notification);
     if (this.#consumeConversationAdvisory(notification)) return;
     if (this.#policyHistory) {
       const lifecycle = this.#client.lifecycleSnapshot();
-      const threadId = isCodexRpcUndecodableNotification(notification)
-        ? notification.nativeThreadId : notificationThreadId(notification.params);
       if (this.#closing || this.#closed || lifecycle.state !== "ready" ||
-          notification.generation !== lifecycle.generation || threadId !== this.binding.backendConversationId ||
+          notification.generation !== lifecycle.generation ||
           !["thread/status/changed", "turn/started", "turn/completed"].includes(notification.method)) return;
       // Detached history cannot project live work. Refresh its frozen reader
       // when native activity changes, and fence a read still being captured.

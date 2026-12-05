@@ -20,6 +20,7 @@ import {
 import {
   MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
   MAXIMUM_MESSAGE_ITEM_BYTES,
+  markValidatedConversationItem,
   serializedUtf8Bytes,
 } from "../../shared/protocol/payload.js";
 import type {
@@ -35,7 +36,7 @@ import {
   backendHistoryPageSchema,
 } from "../../shared/protocol/backend.js";
 import type { BackendHistoryPage } from "../backends/contracts.js";
-import { assertBoundedSerializedPayload } from "./payload-policy.js";
+import { MAXIMUM_BROWSER_ITEM_BYTES } from "./payload-policy.js";
 import {
   canonicalUserMessageContent,
   type DeliveryInputSnapshotResolver,
@@ -519,6 +520,18 @@ export class ConversationProjector {
   /** Cheap reads of timeline scalars; timeline() copies every item. */
   get generation(): string { return this.#generation; }
   get runState(): ThreadRunState { return this.#runState; }
+  get activeTurnId(): string | undefined { return this.#activeTurnId; }
+  get backgroundActivity(): BackgroundActivity | undefined { return this.#backgroundActivity; }
+  get lastTurnId(): string | undefined { return this.#orderedTurnIds.at(-1); }
+  get invalidated(): boolean { return this.#invalidated; }
+
+  projectedTurn(turnId: string): ConversationTurn | undefined {
+    return this.#turns.get(turnId);
+  }
+
+  projectedItem(itemId: string): ConversationItem | undefined {
+    return this.#items.get(itemId);
+  }
 
   sourceTurnRevision(turnId: string): number {
     const turn = this.#turns.get(turnId);
@@ -932,10 +945,11 @@ export class ConversationProjector {
       return this.#invalidate("backend_item_turn_missing");
     }
     let itemId = this.#itemIds.get(backendItem.backendItemId);
+    const isNewItemId = !itemId;
+    let provisionalDurableItemId: string | undefined;
     if (!itemId) {
       itemId = this.#provisionalItemId(backendItem);
-      this.#itemIds.set(backendItem.backendItemId, itemId);
-      this.#provisionalToDurableItemIds.set(itemId, this.durableItemId(backendItem));
+      provisionalDurableItemId = this.durableItemId(backendItem);
     }
     const priorItem = this.#items.get(itemId);
     const item = this.#projectItem(
@@ -959,63 +973,86 @@ export class ConversationProjector {
     }
     const itemByteDelta = priorItem
       ? serializedUtf8Bytes(item) - serializedUtf8Bytes(priorItem)
-      : serializedUtf8Bytes({ [itemId]: item }) -
-        2 +
+      : serializedUtf8Bytes(itemId) +
+        1 +
+        serializedUtf8Bytes(item) +
         (this.#items.size > 0 ? 1 : 0);
-    this.#backendItems.set(backendItem.backendItemId, backendItem);
-    this.#items.set(itemId, item);
+    const nextItemCount = this.#items.size + (priorItem ? 0 : 1);
 
-    const ordered = [...backendTurn.orderedBackendItemIds];
     const priorProjectedTurn = this.#turns.get(turnId)!;
-    if (!ordered.includes(backendItem.backendItemId)) {
-      ordered.push(backendItem.backendItemId);
-      ordered.sort((leftId, rightId) => {
-        const left =
-          leftId === backendItem.backendItemId
-            ? backendItem
-            : this.#backendItems.get(leftId);
-        const right =
-          rightId === backendItem.backendItemId
-            ? backendItem
-            : this.#backendItems.get(rightId);
-        return (left?.sourceOrder ?? 0) - (right?.sourceOrder ?? 0);
-      });
-      const updatedBackendTurn = {
-        ...backendTurn,
-        orderedBackendItemIds: ordered,
-      };
-      this.#backendTurns.set(backendItem.backendTurnId, updatedBackendTurn);
-    }
-    const currentBackendTurn = this.#backendTurns.get(
-      backendItem.backendTurnId,
-    )!;
-    const candidateTurn = this.#projectApplicableTurn(
-      currentBackendTurn,
-      turnId,
-      (this.#turnRevisions.get(turnId) ?? -1) + 1,
+    const alreadyOrdered = backendTurn.orderedBackendItemIds.includes(
+      backendItem.backendItemId,
     );
-    const turnChanged = !equalConversationTurn(
-      priorProjectedTurn,
-      candidateTurn,
-    );
+    let updatedBackendTurn: BackendTurn | undefined;
+    let nextTurn: ConversationTurn | undefined;
+    let turnChanged = false;
     let turnByteDelta = 0;
-    if (turnChanged) {
-      const nextTurn = candidateTurn;
-      this.#turns.set(turnId, nextTurn);
-      if (this.#applicationPublications.byTurn.has(turnId)) this.#applicationPlacementRevision++;
-      turnByteDelta =
-        serializedUtf8Bytes(nextTurn) - serializedUtf8Bytes(priorProjectedTurn);
-      this.#turnRevisions.set(turnId, nextTurn.revision);
+    if (!priorItem || !alreadyOrdered) {
+      let currentBackendTurn = backendTurn;
+      if (!alreadyOrdered) {
+        const ordered = [...backendTurn.orderedBackendItemIds, backendItem.backendItemId];
+        ordered.sort((leftId, rightId) => {
+          const left =
+            leftId === backendItem.backendItemId
+              ? backendItem
+              : this.#backendItems.get(leftId);
+          const right =
+            rightId === backendItem.backendItemId
+              ? backendItem
+              : this.#backendItems.get(rightId);
+          return (left?.sourceOrder ?? 0) - (right?.sourceOrder ?? 0);
+        });
+        updatedBackendTurn = {
+          ...backendTurn,
+          orderedBackendItemIds: ordered,
+        };
+        currentBackendTurn = updatedBackendTurn;
+      }
+      const nextItemIds = isNewItemId
+        ? new Map([...this.#itemIds, [backendItem.backendItemId, itemId]])
+        : this.#itemIds;
+      const orderedBackendItemIds = currentBackendTurn.orderedBackendItemIds.filter(
+        (candidateBackendItemId) => nextItemIds.has(candidateBackendItemId),
+      );
+      const candidateTurn = this.#projectTurnWithItemIds(
+        { ...currentBackendTurn, orderedBackendItemIds },
+        turnId,
+        (this.#turnRevisions.get(turnId) ?? -1) + 1,
+        nextItemIds,
+      );
+      turnChanged = !equalConversationTurn(priorProjectedTurn, candidateTurn);
+      if (turnChanged) {
+        nextTurn = candidateTurn;
+        turnByteDelta =
+          serializedUtf8Bytes(nextTurn) - serializedUtf8Bytes(priorProjectedTurn);
+      }
     }
     const nextTimelineBytes =
       this.#timelineBytes + itemByteDelta + turnByteDelta;
     if (
       this.#orderedTurnIds.length > MAXIMUM_NORMALIZED_TIMELINE_TURNS ||
       this.#turns.size > MAXIMUM_NORMALIZED_TIMELINE_TURNS ||
-      this.#items.size > MAXIMUM_NORMALIZED_TIMELINE_ITEMS ||
+      nextItemCount > MAXIMUM_NORMALIZED_TIMELINE_ITEMS ||
       nextTimelineBytes > MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES
     ) {
       return this.#invalidate("normalized_timeline_limit_exceeded");
+    }
+
+    // Commit only after all aggregate limits pass so synchronous observers can
+    // never read a rejected item or turn while recovery awaits the provider.
+    if (isNewItemId) {
+      this.#itemIds.set(backendItem.backendItemId, itemId);
+      this.#provisionalToDurableItemIds.set(itemId, provisionalDurableItemId!);
+    }
+    this.#backendItems.set(backendItem.backendItemId, backendItem);
+    this.#items.set(itemId, item);
+    if (updatedBackendTurn) {
+      this.#backendTurns.set(backendItem.backendTurnId, updatedBackendTurn);
+    }
+    if (nextTurn) {
+      this.#turns.set(turnId, nextTurn);
+      if (this.#applicationPublications.byTurn.has(turnId)) this.#applicationPlacementRevision++;
+      this.#turnRevisions.set(turnId, nextTurn.revision);
     }
     this.#timelineBytes = nextTimelineBytes;
 
@@ -1168,14 +1205,16 @@ export class ConversationProjector {
       kind: semanticKind,
       revision,
     });
-    assertBoundedSerializedPayload(
-      projected,
+    const maximumBytes =
       projected.kind === "user_message" ||
-        projected.kind === "assistant_message"
+      projected.kind === "assistant_message"
         ? MAXIMUM_MESSAGE_ITEM_BYTES
-        : undefined,
-    );
-    return projected;
+        : MAXIMUM_BROWSER_ITEM_BYTES;
+    const serializedBytes = serializedUtf8Bytes(projected);
+    if (serializedBytes > maximumBytes) {
+      throw new Error("normalized_payload_exceeds_serialized_byte_limit");
+    }
+    return markValidatedConversationItem(projected, serializedBytes);
   }
 
   durableTurnId(backendTurnId: string): string {

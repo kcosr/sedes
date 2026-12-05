@@ -6,6 +6,10 @@ import {
   type SequencedBackendEvent,
 } from "../../src/shared/protocol/backend.js";
 import { PiProjectionEstablisher } from "../../src/server/backends/pi/pi-projection-establisher.js";
+import {
+  MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES,
+  serializedUtf8Bytes,
+} from "../../src/shared/protocol/payload.js";
 
 function emptySnapshot(): BackendConversationSnapshot {
   return {
@@ -328,5 +332,114 @@ describe("Pi in-memory projection generation", () => {
       establisher.establishProjection({ signal: controller.signal }),
     ).rejects.toMatchObject({ backendCode: "pi_projection_cancelled" });
     expect(establisher.snapshot()).toEqual(emptySnapshot());
+  });
+
+  it("leaves the snapshot intact and emits resnapshot_required when an update violates invariants", async () => {
+    const establisher = new PiProjectionEstablisher({
+      initialSnapshot: emptySnapshot(),
+      initialHistory: { operational: true },
+      refreshProjection: refreshEmptyProjection,
+    });
+    startTurn(establisher);
+    establisher.publish({ type: "item_started", item: assistantItem("valid") });
+    const projection = await establisher.establishProjection({
+      signal: new AbortController().signal,
+    });
+    const before = establisher.snapshot();
+    const received: SequencedBackendEvent[] = [];
+    projection.subscribeFromNext((event) => received.push(event));
+
+    establisher.publish({
+      type: "item_updated",
+      item: { ...assistantItem("bad"), backendTurnId: "missing-turn" },
+    });
+
+    expect(establisher.snapshot()).toEqual(before);
+    expect(received).toEqual([
+      {
+        handleSequence: projection.handleSequence + 1,
+        event: { type: "resnapshot_required", reason: "contradictory_state" },
+      },
+    ]);
+  });
+
+  it("rolls back both itemsById and turn orderedBackendItemIds on snapshot byte overflow and resets byte accounting on refresh", async () => {
+    const initial: BackendConversationSnapshot = {
+      orderedBackendTurnIds: ["turn-1"],
+      turnsById: {
+        "turn-1": {
+          backendTurnId: "turn-1",
+          status: "in_progress",
+          orderedBackendItemIds: ["pad-1", "pad-2"],
+        },
+      },
+      itemsById: {
+        "pad-1": {
+          ...assistantItem("x".repeat(7_500_000), "completed"),
+          backendItemId: "pad-1",
+          sourceOrder: 0,
+        },
+        "pad-2": {
+          ...assistantItem("y".repeat(7_500_000), "completed"),
+          backendItemId: "pad-2",
+          sourceOrder: 1,
+        },
+      },
+      runState: "running",
+      activeBackendTurnId: "turn-1",
+    };
+    const establisher = new PiProjectionEstablisher({
+      initialSnapshot: initial,
+      initialHistory: { operational: true },
+      refreshProjection: refreshEmptyProjection,
+    });
+    const projection = await establisher.establishProjection({
+      signal: new AbortController().signal,
+    });
+    const before = establisher.snapshot();
+    const received: SequencedBackendEvent[] = [];
+    const unsubscribe = projection.subscribeFromNext((event) =>
+      received.push(event),
+    );
+
+    const overflowBytes =
+      MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES - serializedUtf8Bytes(initial) + 4_096;
+    establisher.publish({
+      type: "item_started",
+      item: {
+        ...assistantItem("z".repeat(overflowBytes)),
+        backendItemId: "overflow-item",
+        sourceOrder: 2,
+      },
+    });
+
+    const after = establisher.snapshot();
+    expect(after).toEqual(before);
+    expect(after.itemsById["overflow-item"]).toBeUndefined();
+    expect(after.turnsById["turn-1"]?.orderedBackendItemIds).toEqual([
+      "pad-1",
+      "pad-2",
+    ]);
+    expect(received).toEqual([
+      {
+        handleSequence: projection.handleSequence + 1,
+        event: { type: "resnapshot_required", reason: "contradictory_state" },
+      },
+    ]);
+
+    // Refresh resets byte accounting cleanly so subsequent updates succeed.
+    unsubscribe();
+    const refreshed = await establisher.establishProjection({
+      signal: new AbortController().signal,
+    });
+    expect(refreshed.snapshot).toEqual(emptySnapshot());
+    startTurn(establisher);
+    establisher.publish({
+      type: "item_started",
+      item: assistantItem("fresh after refresh"),
+    });
+    expect(
+      establisher.snapshot().itemsById["assistant-live"],
+    ).toMatchObject({ markdown: { text: "fresh after refresh" } });
   });
 });

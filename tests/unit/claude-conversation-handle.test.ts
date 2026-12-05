@@ -67,6 +67,7 @@ import { ThreadMutationGateway } from "../../src/server/conversations/thread-mut
 import { rejectedConversationOperationsMigration } from "../../src/server/db/migrations/179-rejected-conversation-operations.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { inspectSupportedRasterImage } from "../../src/server/images/raster-image-inspector.js";
+import { MAXIMUM_MESSAGE_ITEM_BYTES } from "../../src/shared/protocol/payload.js";
 import type { OutputArtifactPublisher, PublishOutputImageInput } from "../../src/server/output-artifacts/contracts.js";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -8321,5 +8322,289 @@ describe("Claude manual compaction actions", () => {
     expect(after.runState).toBe("idle");
     expect(f.handle.retirementBlocked).toBe(false);
     await f.handle.close();
+  });
+});
+
+describe("Claude partial stream_event coalescing", () => {
+  function streamEvent(event: Record<string, unknown>): SDKMessage {
+    return {
+      type: "stream_event",
+      uuid: crypto.randomUUID(),
+      session_id: SESSION_ID,
+      parent_tool_use_id: null,
+      event,
+    } as unknown as SDKMessage;
+  }
+
+  function deliverSessionFixture(onError?: (error: unknown) => void) {
+    const provider = fixture();
+    let deliverMessage!: (message: SDKMessage) => Promise<void>;
+    const runtimeClient = new (class extends ClaudeSdkRuntimeAdapter {
+      override createSession(options: ClaudeRuntimeSessionOptions) {
+        deliverMessage = async (message) => {
+          await options.onMessage(message);
+        };
+        return super.createSession(options);
+      }
+    })(provider.sdk);
+    const { handle } = createHandle(provider, vi.fn(), {
+      runtimeClient,
+      ...(onError ? { onError } : {}),
+    });
+    return { provider, handle, deliver: (message: SDKMessage) => deliverMessage(message) };
+  }
+
+  it("coalesces rapid content_block_delta frames, flushes on block/message boundaries, and cancels pending timers on close", async () => {
+    const f = deliverSessionFixture();
+    await projectionSnapshot(f.handle);
+    const events: BackendConversationEvent[] = [];
+    f.handle.subscribe((event) => events.push(event));
+
+    // Start a turn so partial stream events have an active backend turn.
+    const submitPromise = f.handle.submit({
+      applicationOperationId: OPERATION_ID,
+      mutationId: OPERATION_ID,
+      reconciliationToken: OPERATION_ID,
+      source: { kind: "user" },
+      text: "hello",
+      attachments: [],
+      contextExcerpts: [],
+      taskContexts: [],
+    });
+    await f.provider.prompt()[Symbol.asyncIterator]().next();
+    await f.deliver(nativeFrames.lifecycle(OPERATION_ID, "started"));
+    await f.deliver(nativeFrames.state("running"));
+    await submitPromise;
+
+    vi.useFakeTimers();
+    try {
+      await f.deliver(nativeFrames.start("msg-1", [OPERATION_ID]));
+      await f.deliver(
+        streamEvent({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        }),
+      );
+      events.length = 0;
+
+      // Leading-edge delta emits immediately; rapid follow-ups coalesce into one timer flush.
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "A" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "B" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "C" },
+        }),
+      );
+      const updatedBeforeTimer = events.filter(
+        (event): event is Extract<BackendConversationEvent, { readonly type: "item_updated" }> =>
+          event.type === "item_updated",
+      );
+      expect(updatedBeforeTimer).toHaveLength(1);
+      expect(
+        updatedBeforeTimer[0]!.item.semanticKind === "assistant_message"
+          ? updatedBeforeTimer[0]!.item.markdown.text
+          : "",
+      ).toBe("A");
+
+      await vi.advanceTimersByTimeAsync(50);
+      const updatedAfterTimer = events.filter(
+        (event): event is Extract<BackendConversationEvent, { readonly type: "item_updated" }> =>
+          event.type === "item_updated",
+      );
+      expect(updatedAfterTimer).toHaveLength(2);
+      expect(
+        updatedAfterTimer[1]!.item.semanticKind === "assistant_message"
+          ? updatedAfterTimer[1]!.item.markdown.text
+          : "",
+      ).toBe("ABC");
+
+      // Dirty delta flushes immediately on content_block_stop without waiting 50 ms.
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "D" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "E" },
+        }),
+      );
+      expect(
+        events.filter((event) => event.type === "item_updated"),
+      ).toHaveLength(2);
+      await f.deliver(streamEvent({ type: "content_block_stop", index: 0 }));
+      const afterStop = events.filter(
+        (event): event is Extract<BackendConversationEvent, { readonly type: "item_updated" }> =>
+          event.type === "item_updated",
+      );
+      expect(afterStop).toHaveLength(3);
+      expect(
+        afterStop[2]!.item.semanticKind === "assistant_message"
+          ? afterStop[2]!.item.markdown.text
+          : "",
+      ).toBe("ABCDE");
+
+      // Dirty delta on a second block flushes immediately on message_stop.
+      await f.deliver(
+        streamEvent({
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "text", text: "" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "text_delta", text: "X" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "text_delta", text: "Y" },
+        }),
+      );
+      const countBeforeMessageStop = events.filter(
+        (event) => event.type === "item_updated",
+      ).length;
+      await f.deliver(streamEvent({ type: "message_stop" }));
+      const afterMessageStop = events.filter(
+        (event): event is Extract<BackendConversationEvent, { readonly type: "item_updated" }> =>
+          event.type === "item_updated",
+      );
+      expect(afterMessageStop).toHaveLength(countBeforeMessageStop + 1);
+      const lastAfterMessageStop = afterMessageStop.at(-1)!.item;
+      expect(
+        lastAfterMessageStop.semanticKind === "assistant_message"
+          ? lastAfterMessageStop.markdown.text
+          : "",
+      ).toBe("XY");
+
+      // A pending coalesced timer is cancelled cleanly when the handle closes.
+      await f.deliver(nativeFrames.start("msg-2", [OPERATION_ID]));
+      await f.deliver(
+        streamEvent({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "1" },
+        }),
+      );
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "2" },
+        }),
+      );
+      const countBeforeClose = events.length;
+      await f.handle.close();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(events).toHaveLength(countBeforeClose);
+    } finally {
+      await f.handle.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails immediately inside the coalescing window when JSON-escaped characters cross MAXIMUM_MESSAGE_ITEM_BYTES", async () => {
+    const errors: unknown[] = [];
+    const f = deliverSessionFixture((error) => errors.push(error));
+    await projectionSnapshot(f.handle);
+    const events: BackendConversationEvent[] = [];
+    f.handle.subscribe((event) => events.push(event));
+
+    const submitPromise = f.handle.submit({
+      applicationOperationId: OPERATION_ID,
+      mutationId: OPERATION_ID,
+      reconciliationToken: OPERATION_ID,
+      source: { kind: "user" },
+      text: "hello",
+      attachments: [],
+      contextExcerpts: [],
+      taskContexts: [],
+    });
+    await f.provider.prompt()[Symbol.asyncIterator]().next();
+    await f.deliver(nativeFrames.lifecycle(OPERATION_ID, "started"));
+    await f.deliver(nativeFrames.state("running"));
+    await submitPromise;
+
+    vi.useFakeTimers();
+    try {
+      await f.deliver(nativeFrames.start("msg-overflow", [OPERATION_ID]));
+      await f.deliver(
+        streamEvent({
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        }),
+      );
+      // Leading-edge small delta arms the 50 ms coalescing window.
+      await f.deliver(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "a" },
+        }),
+      );
+
+      // Control characters expand 6x under JSON escaping (\u0001): length * 4 is
+      // well below MAXIMUM_MESSAGE_ITEM_BYTES, while length * 6 crosses it.
+      const escapedCount = Math.ceil(MAXIMUM_MESSAGE_ITEM_BYTES / 6) + 100;
+      expect(escapedCount * 4).toBeLessThan(MAXIMUM_MESSAGE_ITEM_BYTES);
+      expect(escapedCount * 6).toBeGreaterThan(MAXIMUM_MESSAGE_ITEM_BYTES);
+
+      // Push through the real runtime stream pump so the synchronous throw from
+      // #consumePartial flows through the adapter's failure handler immediately
+      // without advancing the 50 ms coalescing timer.
+      f.provider.messages.push(
+        streamEvent({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "\u0001".repeat(escapedCount) },
+        }),
+      );
+      for (let tick = 0; tick < 20 && errors.length === 0; tick += 1) {
+        await Promise.resolve();
+      }
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({
+        code: "claude_message_payload_too_large",
+      });
+      expect(events).toContainEqual({
+        type: "resnapshot_required",
+        reason: "provider_handle_closed",
+      });
+    } finally {
+      await f.handle.close();
+      vi.useRealTimers();
+    }
   });
 });
