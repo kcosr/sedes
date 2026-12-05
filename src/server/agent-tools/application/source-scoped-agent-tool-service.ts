@@ -62,12 +62,7 @@ export class SourceScopedAgentToolService implements BackendAgentToolFacade {
     if (!this.#permitsDiscovery(policy, source, adapter)) {
       return Object.freeze([]);
     }
-    const enabled = new Set(policy.enabledToolIds);
-    return Object.freeze(
-      this.canonical
-        .catalogSummaries(adapter, "thread_agent")
-        .filter((tool) => enabled.has(tool.id)),
-    );
+    return this.canonical.catalogSummaries(adapter, "thread_agent", new Set(policy.enabledToolIds));
   }
 
   describeMany(

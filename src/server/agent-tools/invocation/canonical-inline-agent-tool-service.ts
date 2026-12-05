@@ -114,7 +114,7 @@ function catalogSummary(
     id: artifact.id,
     schemaVersion: artifact.schemaVersion,
     label: artifact.catalog.label,
-    description: boundText(artifact.description, CATALOG_DESCRIPTION_BYTES).text,
+    description: artifact.description,
     group: Object.freeze({
       id: artifact.catalog.groupId,
       order: artifact.catalog.order,
@@ -373,12 +373,22 @@ export class CanonicalInlineAgentToolService {
   catalogSummaries(
     adapter: AgentToolAdapter,
     callerKind: AgentToolCallerKind,
+    enabledToolIds?: ReadonlySet<string>,
   ): readonly AgentToolCatalogSummary[] {
-    const summaries = this.catalog(adapter, callerKind).map(catalogSummary);
-    if (bytes(deterministicJson({ tools: summaries })) > AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
+    const summaries = this.catalog(adapter, callerKind)
+      .filter(tool => !enabledToolIds || enabledToolIds.has(tool.id))
+      .map(catalogSummary);
+    if (bytes(deterministicJson({ tools: summaries })) <= AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
+      return Object.freeze(summaries);
+    }
+    const compact = summaries.map(summary => {
+      const { text, truncation } = boundText(summary.description, CATALOG_DESCRIPTION_BYTES);
+      return truncation ? Object.freeze({ ...summary, description: text }) : summary;
+    });
+    if (bytes(deterministicJson({ tools: compact })) > AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
       throw new CanonicalAgentToolRequestError("internal_error", "The tool catalog exceeds its discovery budget.");
     }
-    return Object.freeze(summaries);
+    return Object.freeze(compact);
   }
 
   describeMany(
