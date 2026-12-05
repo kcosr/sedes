@@ -8,6 +8,7 @@ import {
   type DirectInputReceiptLookup,
   type DirectInputRequest,
 } from "../../../shared/protocol/thread-input.js";
+import type { RealtimeVoiceInputOrigin } from "../../../shared/protocol/conversation.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { DomainError } from "../../domain/errors.js";
 
@@ -25,9 +26,12 @@ export type DirectInputRecord = {
 export type ImmediateDirectInputRequest = Omit<DirectInputRequest, "runningPolicy" | "pageResponse"> & {
   readonly runningPolicy: { readonly mode: "immediate" };
   readonly pageResponse?: never;
+  readonly inputOrigin?: RealtimeVoiceInputOrigin;
 };
 
-type DirectInputIdentity = DirectInputRequest | ImmediateDirectInputRequest;
+type DirectInputIdentity = (DirectInputRequest | ImmediateDirectInputRequest) & {
+  readonly inputOrigin?: RealtimeVoiceInputOrigin;
+};
 
 function fingerprint(threadId: string, request: DirectInputIdentity): string {
   return createHash("sha256").update(JSON.stringify([
@@ -39,6 +43,7 @@ function fingerprint(threadId: string, request: DirectInputIdentity): string {
     request.runningPolicy.mode === "steer" && request.runningPolicy.target.kind === "turn"
       ? request.runningPolicy.target.turnId : null,
     ...(request.pageResponse === undefined ? [] : [request.pageResponse.pageId, request.pageResponse.revision]),
+    ...(request.inputOrigin === undefined ? [] : [request.inputOrigin.kind, request.inputOrigin.requestId]),
   ])).digest("hex");
 }
 

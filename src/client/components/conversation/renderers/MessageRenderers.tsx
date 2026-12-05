@@ -207,7 +207,7 @@ export function UserMessagePresentation({
   ) : (
     <div className="message-body">{body}</div>
   );
-  if (origin) {
+  if (origin && origin.kind !== "realtime_voice") {
     const label = inputOriginLabel(origin, false);
     return (
       <details
@@ -238,8 +238,9 @@ export function UserMessagePresentation({
     );
   }
   return (
-    <article className="message-row user" data-testid="message-row">
+    <article className="message-row user" data-message-origin={origin?.kind} data-testid="message-row">
       <header className="sr-only">You</header>
+      {origin?.kind === "realtime_voice" && <span className="realtime-voice-message-label">{inputOriginLabel(origin)}</span>}
       {presentation}
     </article>
   );

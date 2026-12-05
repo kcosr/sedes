@@ -23,6 +23,7 @@ import { ImageShowAgentToolService } from "./agent-tools/tools/image-show-agent-
 import { ClientControlToolService } from "./agent-tools/tools/client-control-tools.js";
 import { ClientControlService } from "./domain/client-control-service.js";
 import { RealtimeVoiceService } from "./domain/realtime-voice-service.js";
+import { REALTIME_VOICE_REPLY_TOOL_IDS } from "./domain/realtime-voice-reply-tools-port.js";
 import { createOpenAiLiveProvider } from "./domain/realtime-voice-provider.js";
 import { RealtimeVoiceThreadService } from "./conversations/realtime-voice-thread.js";
 import { loadRealtimeVoiceKey } from "./config/realtime-voice.js";
@@ -1473,17 +1474,18 @@ export async function startProductionApplication(
       },
       { mode: "ownership_critical" },
     );
+    const threadAgentToolRuntimeAvailability = new DatabaseThreadAgentToolRuntimeAvailabilityReader({
+      inventory: inventoryRepository,
+      runtimes: runtimeModules.runtimes,
+      executionWorkspaces: piSandboxExecutionWorkspaces,
+    });
     const threadInventory = new DatabaseThreadApplicationInventoryReader({
       inventory: inventoryRepository,
       queue: queueRepository,
       completion,
       agentTools: agentToolPolicies,
       agentToolCatalog: agentToolPolicyDependencies.catalog,
-      agentToolRuntimeAvailability: new DatabaseThreadAgentToolRuntimeAvailabilityReader({
-        inventory: inventoryRepository,
-        runtimes: runtimeModules.runtimes,
-        executionWorkspaces: piSandboxExecutionWorkspaces,
-      }),
+      agentToolRuntimeAvailability: threadAgentToolRuntimeAvailability,
       directoryBrowsingAvailability: (requestScope, environmentId) =>
         execution!.directoryBrowsingAvailability(requestScope, environmentId),
       executionWorkspaces: piSandboxExecutionWorkspaces,
@@ -2182,6 +2184,17 @@ export async function startProductionApplication(
     realtimeVoiceThread = new RealtimeVoiceThreadService({ mutations, completions: completion, queue: queueDispatcher });
     const realtimeVoice = new RealtimeVoiceService({
       thread: realtimeVoiceThread,
+      agentReplies: {
+        thread: realtimeVoiceThread,
+        unavailableReason: (scope, threadId) => {
+          const policy = agentToolPolicies.get(scope, threadId);
+          if (!policy.enabled || !REALTIME_VOICE_REPLY_TOOL_IDS.every(id => policy.enabledToolIds.includes(id))) {
+            return "Enable List pending voice requests and Submit voice result in the default thread’s Agent tools.";
+          }
+          const runtime = threadAgentToolRuntimeAvailability.read(scope, threadId, policy.presentation);
+          return runtime.availability === "available" ? null : runtime.reason.text;
+        },
+      },
       readPreferences: scope => principalPreferences.read(scope),
       ...(realtimeVoiceKey ? { provider: createOpenAiLiveProvider(realtimeVoiceKey) } : {}),
       ...(authentication.required ? { trackOwner: (id, revoke) => authentication.trackClient(id, revoke) } : {}),
@@ -2310,6 +2323,7 @@ export async function startProductionApplication(
     const canonicalAgentTools = new CanonicalInlineAgentToolService({
       turnSummaries,
       clientControls: clientControlTools,
+      realtimeVoiceReplies: realtimeVoice,
       workpads: new WorkpadAgentToolService({ workpads, authorityReader: agentToolSources }),
       images: new ImageShowAgentToolService({ images,
         capturePublication: (eventScope, threadId) => actors!.captureApplicationPublication(eventScope, threadId) }),

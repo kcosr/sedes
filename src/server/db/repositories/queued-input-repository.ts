@@ -36,7 +36,7 @@ import {
   taskReferencesFromContexts,
 } from "../composer-tasks-json.js";
 import { activateParkedThread } from "./parked-thread-activation.js";
-import type { DeliveryInputOrigin } from "../../../shared/protocol/conversation.js";
+import type { DeliveryInputOrigin, RealtimeVoiceInputOrigin } from "../../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../../shared/protocol/payload.js";
 import { ThreadCompletionCallbackRepository } from "./thread-completion-callback-repository.js";
 import { boundDisplayText } from "../../conversations/payload-policy.js";
@@ -441,6 +441,7 @@ export class QueuedInputRepository {
           ))
         | {
             readonly kind: "direct_input";
+            readonly inputOrigin?: RealtimeVoiceInputOrigin;
             readonly resolvedDeliveryMode: "submit" | "queue" | "steer";
             readonly resolvedSteerTarget?: SteerTarget;
             readonly expectedThreadRevision: number;
@@ -540,6 +541,14 @@ export class QueuedInputRepository {
     ) {
       throw new DomainError("bad_request", "Page responses require page provenance and cannot invoke a selected skill.");
     }
+    const inputOrigin = input.source.kind === "automatic_retry"
+      ? { kind: "automatic_retry" as const }
+      : "inputOrigin" in input.source && input.source.inputOrigin
+        ? deliveryInputOriginSchema.parse(input.source.inputOrigin)
+        : null;
+    if (inputOrigin?.kind === "realtime_voice" && inputOrigin.requestId !== input.mutationId) {
+      throw new DomainError("bad_request", "Realtime voice provenance must match the input operation.");
+    }
     if (
       input.source.kind !== "composer" &&
       (input.contextExcerpts.length > 0 ||
@@ -577,15 +586,9 @@ export class QueuedInputRepository {
         if (
           replay.text !== input.text ||
           JSON.stringify(
-            replay.inputOrigin?.kind === "question_response" || replay.inputOrigin?.kind === "page_response" || replay.inputOrigin?.kind === "automatic_retry" || replay.inputOrigin?.kind === "thread_notification"
-              ? replay.inputOrigin
-              : null,
-          ) !==
-            JSON.stringify(
-              input.source.kind === "question_response" || input.source.kind === "page_response" || input.source.kind === "thread_notification"
-                ? deliveryInputOriginSchema.parse(input.source.inputOrigin)
-                : input.source.kind === "automatic_retry" ? { kind: "automatic_retry" } : null,
-            ) ||
+            replay.inputOrigin?.kind === "agent_message" || replay.inputOrigin?.kind === "agent_result"
+              ? null : replay.inputOrigin,
+          ) !== JSON.stringify(inputOrigin) ||
           replay.sourceFailureIdentity !== (input.source.kind === "automatic_retry" ? input.source.sourceFailureIdentity : undefined) ||
           replay.sourceThreadRevision !== (input.source.kind === "automatic_retry" ? input.source.expectedThreadRevision : undefined) ||
           replay.automaticRetryRoutedPolicy?.quiet !== (input.source.kind === "automatic_retry" ? input.source.routedPolicy?.quiet : undefined) ||
@@ -855,15 +858,11 @@ export class QueuedInputRepository {
           input.source.kind === "completion_callback"
             ? input.source.callbackId
             : null,
-          input.source.kind === "question_response" || input.source.kind === "page_response" || input.source.kind === "thread_notification"
-            ? JSON.stringify(
-                deliveryInputOriginSchema.parse(input.source.inputOrigin),
-              )
-            : input.source.kind === "automatic_retry"
-              ? JSON.stringify(storedAutomaticRetryOriginSchema.parse({ kind: "automatic_retry",
-                sourceFailureIdentity: input.source.sourceFailureIdentity, expectedThreadRevision: input.source.expectedThreadRevision,
-                executionSource: input.source.executionSource, routedPolicy: input.source.routedPolicy }))
-              : null,
+          input.source.kind === "automatic_retry"
+            ? JSON.stringify(storedAutomaticRetryOriginSchema.parse({ kind: "automatic_retry",
+              sourceFailureIdentity: input.source.sourceFailureIdentity, expectedThreadRevision: input.source.expectedThreadRevision,
+              executionSource: input.source.executionSource, routedPolicy: input.source.routedPolicy }))
+            : inputOrigin ? JSON.stringify(inputOrigin) : null,
           input.source.kind === "composer" ||
             input.source.kind === "completion_callback"
             ? input.source.requestedDeliveryMode === "steer"
@@ -2238,7 +2237,8 @@ export class QueuedInputRepository {
         }
       ).sequence;
       const id = input.id ?? randomUUID();
-      // The retry resends the same content, so it keeps the original advisory origin.
+      // Keep the composer client identity. A new operation cannot reopen a
+      // Realtime call's original request, so its structured origin is omitted below.
       new DirectInputRepository(this.database).copyOrigin(
         scope, applicationThreadId, failed.mutationId, input.mutationId,
       );
@@ -2920,7 +2920,9 @@ export class QueuedInputRepository {
       automaticRetryExecutionSource = automatic?.executionSource;
       automaticRetryRoutedPolicy = automatic?.routedPolicy;
       if (
-        (parsed.kind !== "question_response" && parsed.kind !== "page_response" && parsed.kind !== "automatic_retry" && parsed.kind !== "thread_notification") ||
+        (parsed.kind !== "question_response" && parsed.kind !== "page_response" && parsed.kind !== "automatic_retry" &&
+          parsed.kind !== "thread_notification" && parsed.kind !== "realtime_voice") ||
+        (parsed.kind === "realtime_voice" && (parsed.requestId !== row.mutationId || row.isUserInput !== 1)) ||
         row.initiatingAgentThreadId !== null ||
         row.completionCallbackId !== null ||
         row.initiatingToolClientId !== null ||

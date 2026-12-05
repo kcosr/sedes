@@ -409,8 +409,9 @@ final class NativeRealtimeVoice {
         JSONObject details = value == null ? null : value.optJSONObject("error");
         return details == null ? "" : details.optString("code");
     }
-    private static String startError(int status, JSONObject value) {
+    static String startError(int status, JSONObject value) {
         String code = errorCode(value);
+        if (status == 409 && code.equals("realtime_reply_tools_unavailable")) return code;
         if (status == 404 || code.equals("invalid_transition")) return "realtime_default_thread_unavailable";
         if (code.equals("conflict")) return "realtime_call_in_progress";
         if (status == 403 || code.equals("client_registration_required")) return "realtime_registration_required";

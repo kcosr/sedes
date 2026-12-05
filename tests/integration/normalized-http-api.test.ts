@@ -3821,6 +3821,7 @@ describe("normalized HTTP application contract", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "latest_utterance",
+      realtimeReplyMode: "automatic",
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
@@ -3828,6 +3829,7 @@ describe("normalized HTTP application contract", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
@@ -3849,6 +3851,10 @@ describe("normalized HTTP application contract", () => {
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeDelegationSpeech: "invalid", expectedRevision: 0 })
+        .expect(400);
+      await current
+        .mutate(request(current.app).put("/api/application/preferences"))
+        .send({ ...selected, realtimeReplyMode: "invalid", expectedRevision: 0 })
         .expect(400);
       await current
         .mutate(request(current.app).put("/api/application/preferences"))

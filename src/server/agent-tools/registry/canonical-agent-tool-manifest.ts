@@ -84,7 +84,7 @@ export const CANONICAL_AGENT_TOOL_GROUPS = Object.freeze([
     description: "Inspect, read, create, and control Sedes threads.",
     order: 20,
   }),
-  Object.freeze({ id: "client" as const, label: "Client controls", description: "Control the user’s current Sedes client and its basic voice settings.", order: 30,
+  Object.freeze({ id: "client" as const, label: "Client controls", description: "Control the current Sedes client, manage basic voice settings, and answer Realtime voice requests.", order: 30,
   }),
   Object.freeze({
     id: "agents" as const,
@@ -455,6 +455,22 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
     description: "Replay an ended turn\u2019s reply on the current client, queued behind voice work without navigation or automatic-playback filters. Auto-listen can record a new reply to that thread when input is available. threadId defaults to this thread; turnId to its latest ended turn with a stored reply. For an earlier turn, use turns[].id from thread.messages. Current client started this turn; Steer never changes it. Set clientId only when the user explicitly requests another client.",
     catalog: { groupId: "client", label: "Replay turn reply", order: 60 },
     effects: { application: "write", modelUsage: "none", external: "none" },
+  }),
+  "voice.list_pending": threadOnlyManifestEntry({
+    id: "voice.list_pending",
+    schemaVersion: 1,
+    environmentAuthority: { kind: "source_only" },
+    description: "List delivered voice requests awaiting a result from this thread for its connected Realtime call. Use this tool to recover request IDs when following up in later turns, including after notifications.",
+    catalog: { groupId: "client", label: "List pending voice requests", order: 70 },
+    effects: { application: "read", modelUsage: "none", external: "none" },
+  }),
+  "voice.submit_result": threadOnlyManifestEntry({
+    id: "voice.submit_result",
+    schemaVersion: 1,
+    environmentAuthority: { kind: "source_only" },
+    description: "Send one plain-text answer for one or more delivered Realtime voice requests to their originating connected call. Use the exact request IDs from this thread, including when answering in a later turn after a notification. Group IDs only when the same answer addresses all of them. Leave the requests pending while you are still gathering the answer.",
+    catalog: { groupId: "client", label: "Submit voice result", order: 80 },
+    effects: { application: "write", modelUsage: "agent_execution", external: "durable_side_effect" },
   }),
   "agent.context": threadOnlyManifestEntry({
     environmentAuthority: { kind: "source_only" },

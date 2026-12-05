@@ -904,6 +904,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 0,
@@ -912,6 +913,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 1,
@@ -935,6 +937,7 @@ describe("SettingsView", () => {
         showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
         realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeReplyMode: "agent_tool",
         realtimeInactivityMinutes: 12,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         expectedRevision: 0,
@@ -950,6 +953,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: true,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 4,
@@ -958,6 +962,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: request.showOpenAIComposerSkills,
       autoRetryModelFailures: request.autoRetryModelFailures,
       realtimeDelegationSpeech: request.realtimeDelegationSpeech,
+      realtimeReplyMode: request.realtimeReplyMode,
       realtimeInactivityMinutes: request.realtimeInactivityMinutes,
       realtimeStandbyEnabled: request.realtimeStandbyEnabled,
       realtimeStandbySeconds: request.realtimeStandbySeconds,
@@ -980,6 +985,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: true,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 4,
@@ -992,6 +998,7 @@ describe("SettingsView", () => {
       showOpenAIComposerSkills: false,
       autoRetryModelFailures: false,
       realtimeDelegationSpeech: "all_since_last_delegation",
+      realtimeReplyMode: "agent_tool",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       expectedRevision: 5,
@@ -1015,6 +1022,7 @@ describe("SettingsView", () => {
     expect(skillsToggle).toBeDisabled();
     await act(async () => completeRead({
       showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
+      realtimeReplyMode: "automatic",
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 2,
     }));
@@ -1031,6 +1039,7 @@ describe("SettingsView", () => {
     expect(read).toHaveBeenCalledTimes(2);
     await act(async () => completeRead({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
+      realtimeReplyMode: "automatic",
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
     }));

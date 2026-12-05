@@ -83,15 +83,27 @@ ends, the thread can finish its work independently. The Voice bar shows
 uses the falling hangup cue on the call route if Recognition cues are enabled
 and the app still has audio focus.
 
-Sedes accepts one outstanding request per call. It sends immediately when
-the default thread is idle. When the thread is busy, it follows that thread's
-saved Steer or Queue preference and the backend's available delivery modes.
-GPT-Live acknowledges a queued or steering request. When the turn that processed
-it finishes, Sedes sends the original reply text to GPT-Live for speech, up to
-the 500-token limit. A reply that arrives during standby
-may wait for speech to wake the session. The full reply, progress, and
-approval controls are available in the thread. Admitted work and its reply stay
-in the thread when the call ends.
+In **Settings → Voice → Voice session**, choose **Spoken replies**. The
+choice applies to new calls on Android and Electron for your account on this
+server. Requests start a turn when the default thread is idle. When it is
+busy, Sedes follows the thread's saved Steer or Queue preference and the
+backend's available delivery modes.
+
+- **Automatic replies** is the default. Sedes accepts one outstanding request
+  at a time and GPT-Live acknowledges a queued or steering request. When the
+  turn that handled the request finishes, Sedes sends the final reply to
+  GPT-Live for speech.
+- **Agent tool replies** allows multiple outstanding requests. Enable both
+  **List pending voice requests** and **Submit voice result** under **Client
+  controls** in the default thread's **Agent tools**. Sedes sends successful
+  handoffs as quiet context updates. The agent can list its pending requests
+  and send a spoken result for one request or a shared result for several,
+  including from a later turn. Turn completion leaves pending requests open.
+
+Sedes sends up to 500 tokens per spoken result. A result that arrives during
+standby may wait for speech to wake the session. The thread still shows its
+work, progress, and approval controls. Accepted work can finish in the thread
+after the call ends.
 
 ## Agent controls
 

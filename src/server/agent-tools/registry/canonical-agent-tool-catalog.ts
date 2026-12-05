@@ -8,6 +8,8 @@ import type { RuntimeAgentToolService } from "../tools/runtime-agent-tool-servic
 import { createPolicyManagementToolDefinitions } from "../tools/policy-management-tools.js";
 import type { PolicyManagementAgentToolService } from "../tools/policy-management-agent-tool-service.js";
 import { createClientControlToolDefinitions, type ClientControlToolService } from "../tools/client-control-tools.js";
+import { createRealtimeVoiceReplyToolDefinitions } from "../tools/realtime-voice-reply-tools.js";
+import type { RealtimeVoiceReplyTools } from "../../domain/realtime-voice-reply-tools-port.js";
 import { createPageToolDefinitions } from "../tools/page-management-tools.js";
 import type { PageAgentToolService } from "../tools/page-agent-tool-service.js";
 import { createImageShowToolDefinition } from "../tools/image-show-tool.js";
@@ -121,6 +123,7 @@ export function createCanonicalAgentToolDefinitions(input: {
   readonly application: AgentToolApplicationReader;
   readonly turnSummaries?: Pick<TurnSummaryService, "publish">;
   readonly clientControls?: ClientControlToolService;
+  readonly realtimeVoiceReplies?: RealtimeVoiceReplyTools;
   readonly management?: AgentManagementService;
   readonly workpads?: WorkpadAgentToolService;
   readonly pages?: PageAgentToolService;
@@ -182,6 +185,7 @@ export function createCanonicalAgentToolDefinitions(input: {
   return orderCanonicalAgentToolDefinitions([
     agentContextToolDefinition,
     ...createClientControlToolDefinitions(input.clientControls),
+    ...createRealtimeVoiceReplyToolDefinitions(input.realtimeVoiceReplies),
     ...(input.workpads ? createWorkpadToolDefinitions(input.workpads) : []),
     ...(input.pages ? createPageToolDefinitions(input.pages) : []),
     ...(input.images ? [createImageShowToolDefinition(input.images)] : []),

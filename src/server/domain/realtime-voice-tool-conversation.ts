@@ -1,0 +1,390 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
+import { DomainError } from "./errors.js";
+import {
+  MAX_PENDING_VOICE_REQUESTS,
+  MAX_VOICE_REQUEST_ID_LENGTH,
+  MAX_VOICE_RESULT_TEXT_LENGTH,
+} from "./realtime-voice-reply-tools-port.js";
+import { boundedRealtimeReply } from "./realtime-voice-result.js";
+import type { RealtimeVoiceDeliveryMode, RealtimeVoiceToolAdmission, RealtimeVoiceToolDelivery } from "./realtime-voice-thread-port.js";
+import {
+  MAX_DELEGATIONS,
+  MAX_FRAGMENTS,
+  MAX_RETAINED_SPEECH_LENGTH,
+  TRANSCRIPT_WAIT_MS,
+  matchRealtimeSpeech,
+  readRealtimeDelegation,
+  readTranscriptFragment,
+  transcriptWait,
+  type Delegation,
+  type Fragment,
+} from "./realtime-voice-transcript.js";
+
+const DELIVERY_POLL_MS = 1_000;
+const REPEAT_REQUEST = "I did not catch the whole request. Could you repeat it?";
+const UNCONFIRMED_DELIVERY = "I could not confirm delivery. Please check your thread before trying again.";
+const CANCELLED_DELIVERY = "The request was cancelled in your default thread.";
+const FAILED_DELIVERY = "I couldn't deliver that request. Check that your default thread can receive it, then repeat it.";
+const RESOLVE_DELIVERY = "Open your default thread and resolve the pending input, then repeat this request.";
+const ADMISSION_NOTES: Record<RealtimeVoiceDeliveryMode, string> = {
+  submit: "Request accepted for delivery to the default thread.",
+  steer: "Request accepted as a Steer to the default thread.",
+  queue: "Request queued in the default thread.",
+};
+
+type PendingSpeech = Delegation & { readonly afterOffsetMs: number; readonly discarded?: true; ambiguous?: true };
+type VoiceRequest = {
+  readonly requestId: string;
+  readonly delegationId: string;
+  readonly text: string;
+  state: "queued" | "admitting" | "waiting_for_delivery" | "unconfirmed" | "delivered";
+  reportedUncertainty?: true;
+};
+
+function ended(): DomainError {
+  return new DomainError("not_found", "This Realtime call has ended or is unavailable.");
+}
+
+/** In this mode a delivered request stays open across turns until the agent answers. */
+export class RealtimeVoiceToolConversation {
+  readonly #fragments = new Map<string, Fragment>();
+  readonly #fragmentIds = new Set<string>();
+  readonly #delegationIds = new Set<string>();
+  readonly #speech: PendingSpeech[] = [];
+  readonly #admissions: VoiceRequest[] = [];
+  readonly #requests = new Map<string, VoiceRequest>();
+  readonly #submitted = new Map<string, string>();
+  #lastOffset: number | undefined;
+  #handledThrough = 0;
+  #evictedThrough = 0;
+  #retainedSpeechLength = 0;
+  #admitting = false;
+  #awaitingReplySpeech = false;
+  #closed = false;
+  #settleTimer: ReturnType<typeof setTimeout> | undefined;
+  #deliveryTimer: ReturnType<typeof setInterval> | undefined;
+
+  constructor(private readonly input: {
+    readonly signal: AbortSignal;
+    readonly delegationSpeech: RealtimeDelegationSpeech;
+    readonly send: (event: Readonly<Record<string, unknown>>) => void;
+    readonly disconnect: () => void;
+    readonly admit: (requestId: string, text: string) => Promise<RealtimeVoiceToolAdmission>;
+    readonly readDelivery: (requestId: string) => RealtimeVoiceToolDelivery;
+  }) {}
+
+  get #active(): boolean { return !this.#closed && !this.input.signal.aborted; }
+  get #allSpeech(): boolean { return this.input.delegationSpeech === "all_since_last_delegation"; }
+
+  get awaitingReply(): boolean {
+    return this.#active && (this.#awaitingReplySpeech ||
+      [...this.#requests.values()].some(request => request.state === "waiting_for_delivery" || request.state === "delivered"));
+  }
+
+  observeFreshTranscript(): void { this.#awaitingReplySpeech = false; }
+
+  receive(event: Record<string, unknown>): void {
+    if (!this.#active) return;
+    if (event.type === "session.delegation.created") {
+      this.#receiveDelegation(event);
+    } else if (event.type === "session.input_transcript.delta" || (!this.#allSpeech && event.type === "session.output_transcript.delta")) {
+      this.#receiveFragment(event, event.type === "session.input_transcript.delta" ? "user" : "assistant");
+    }
+  }
+
+  close(): void {
+    this.#closed = true;
+    clearTimeout(this.#settleTimer);
+    clearInterval(this.#deliveryTimer);
+    this.#fragments.clear();
+    this.#fragmentIds.clear();
+    this.#delegationIds.clear();
+    this.#speech.length = 0;
+    this.#admissions.length = 0;
+    this.#requests.clear();
+    this.#submitted.clear();
+  }
+
+  listPending(): { requests: Array<{ requestId: string; text: string }> } {
+    const requests: Array<{ requestId: string; text: string }> = [];
+    if (this.#active) {
+      for (const request of this.#requests.values()) {
+        if (this.#hasConfirmedDelivery(request)) requests.push({ requestId: request.requestId, text: request.text });
+      }
+    }
+    return { requests };
+  }
+
+  async submitResult(requestIds: readonly string[], text: string, signal?: AbortSignal): Promise<{ status: "submitted" }> {
+    this.#requireActive(signal);
+    if (requestIds.length === 0 || requestIds.length > MAX_PENDING_VOICE_REQUESTS ||
+        requestIds.some(id => !id.trim() || id.length > MAX_VOICE_REQUEST_ID_LENGTH) ||
+        new Set(requestIds).size !== requestIds.length || !text.trim() || text.length > MAX_VOICE_RESULT_TEXT_LENGTH) {
+      throw new DomainError("bad_request", "Choose distinct pending voice request IDs and provide a spoken answer.");
+    }
+    const ids = [...requestIds].sort();
+    const signature = createHash("sha256").update(JSON.stringify([ids, text])).digest("hex");
+    if (!this.#resultRequests(ids, signature)) return { status: "submitted" };
+
+    // Tokenization can yield while the call ends or another invocation claims a request.
+    const content = await boundedRealtimeReply(text);
+    this.#requireActive(signal);
+    const requests = this.#resultRequests(ids, signature);
+    if (!requests) return { status: "submitted" };
+    this.#requireActive(signal);
+
+    for (const request of requests) {
+      this.#requests.delete(request.requestId);
+      this.#submitted.set(request.requestId, signature);
+    }
+    this.#awaitingReplySpeech = true;
+    const [primary, ...covered] = requests;
+    if (!this.#send(primary!.delegationId, content)) throw ended();
+    for (const request of covered) {
+      this.#send(request.delegationId, "This request is covered by the combined answer.", "session.thinking.append");
+    }
+    return { status: "submitted" };
+  }
+
+  #requireActive(signal?: AbortSignal): void {
+    signal?.throwIfAborted();
+    if (!this.#active) throw ended();
+  }
+
+  #resultRequests(ids: readonly string[], signature: string): VoiceRequest[] | undefined {
+    if (ids.every(id => this.#submitted.get(id) === signature)) return;
+    if (ids.some(id => this.#submitted.has(id))) {
+      throw new DomainError("conflict", "At least one voice request already has a different submitted result.");
+    }
+
+    return ids.map(id => {
+      const request = this.#requests.get(id);
+      if (!request) throw new DomainError("not_found", "A specified voice request is unavailable.");
+      if (!this.#hasConfirmedDelivery(request)) {
+        throw new DomainError("invalid_transition", "Voice request delivery is not confirmed yet. Try again after delivery is confirmed.", true);
+      }
+      return request;
+    });
+  }
+
+  #readDelivery(request: VoiceRequest): RealtimeVoiceToolDelivery {
+    try { return this.input.readDelivery(request.requestId); }
+    catch { return "unconfirmed"; }
+  }
+
+  #hasConfirmedDelivery(request: VoiceRequest): boolean {
+    return request.state === "delivered" || (request.state !== "queued" && this.#readDelivery(request) === "delivered");
+  }
+
+  #receiveDelegation(event: Record<string, unknown>): void {
+    const delegation = readRealtimeDelegation(event);
+    if (!delegation || this.#delegationIds.has(delegation.id)) return;
+    if (this.#delegationIds.size >= MAX_DELEGATIONS) {
+      this.#disconnect();
+      return;
+    }
+    this.#delegationIds.add(delegation.id);
+
+    const afterOffsetMs = this.#lastOffset ?? 0;
+    if (this.#lastOffset !== undefined && delegation.offsetMs <= afterOffsetMs) {
+      const overlapping = this.#speech.find(request =>
+        request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
+      if (overlapping) overlapping.ambiguous = true;
+      this.#send(delegation.id, REPEAT_REQUEST);
+      this.#settle();
+      return;
+    }
+    this.#lastOffset = delegation.offsetMs;
+    const previous = this.#speech.at(-1);
+    if (previous) previous.nextOffsetMs ??= delegation.offsetMs;
+    const matchingRequests = this.#speech.filter(request => !request.discarded).length;
+    if (matchingRequests + this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) {
+      // Finish this audio range even though no message will be sent. Consecutive
+      // refusals share one range so a burst cannot grow the matching queue.
+      if (previous?.discarded) {
+        this.#speech[this.#speech.length - 1] = { ...delegation, afterOffsetMs: previous.afterOffsetMs, discarded: true };
+      } else {
+        this.#speech.push({ ...delegation, afterOffsetMs, discarded: true });
+      }
+      this.#send(delegation.id, "Your call has too many pending requests. Please repeat this request after an answer.");
+      this.#settle();
+      return;
+    }
+
+    this.#speech.push({ ...delegation, afterOffsetMs });
+    this.#send(delegation.id, "", "session.thinking.append");
+    this.#settle();
+  }
+
+  #receiveFragment(event: Record<string, unknown>, role: Fragment["role"]): void {
+    const parsed = readTranscriptFragment(event, role);
+    if (!parsed || this.#fragmentIds.has(parsed.id) || this.#fragments.has(parsed.id)) return;
+    const { id, fragment } = parsed;
+    if (fragment.endMs <= this.#handledThrough) return;
+    this.#fragmentIds.add(id);
+    if (this.#fragmentIds.size > 512) this.#fragmentIds.delete(this.#fragmentIds.values().next().value!);
+    this.#fragments.set(id, fragment);
+    if (this.#allSpeech && fragment.role === "user") {
+      this.#retainedSpeechLength += fragment.text.length;
+      while (this.#retainedSpeechLength > MAX_RETAINED_SPEECH_LENGTH) this.#evictFirstFragment();
+    } else if (this.#fragments.size > MAX_FRAGMENTS) {
+      this.#evictFirstFragment();
+    }
+    this.#settle();
+  }
+
+  #settle(): void {
+    clearTimeout(this.#settleTimer);
+    while (this.#active && this.#speech.length > 0) {
+      const delegation = this.#speech[0]!;
+      const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs);
+      let overlappingThrough = 0;
+      for (const fragment of this.#fragments.values()) {
+        if (fragment.role === "user" && fragment.endMs > floor && fragment.startMs < delegation.offsetMs &&
+          (fragment.startMs < floor || (delegation.nextOffsetMs !== undefined && fragment.endMs > delegation.offsetMs))) {
+          overlappingThrough = Math.max(overlappingThrough, fragment.endMs);
+        }
+      }
+      // The usual matcher can accept a close continuation after an offset. If
+      // another handoff is already present, that speech is ambiguous. Match
+      // the full candidate so its end still fences the following request.
+      const { id, offsetMs, receivedAt, nextOffsetMs } = delegation;
+      const request = matchRealtimeSpeech({ id, offsetMs, receivedAt }, this.#fragments.values(), {
+        handledThrough: floor,
+        evictedThrough: this.#evictedThrough,
+        overlappingThrough,
+        allSpeech: this.#allSpeech,
+      });
+      const wait = transcriptWait(delegation, request);
+      if (wait > 0) {
+        this.#settleTimer = setTimeout(() => this.#settle(), Math.ceil(wait));
+        this.#settleTimer.unref();
+        return;
+      }
+
+      this.#speech.shift();
+      this.#handledThrough = Math.max(floor, delegation.offsetMs, request?.endMs ?? 0, overlappingThrough);
+      for (const [id, fragment] of this.#fragments) {
+        if (fragment.endMs <= this.#handledThrough) this.#removeFragment(id, fragment);
+      }
+      if (delegation.discarded) continue;
+      if (request?.tooLong) {
+        this.#send(delegation.id, "This request was too long to send. Please repeat it in a shorter message.");
+      } else if (!request || request.incomplete || overlappingThrough > floor || delegation.ambiguous ||
+        request.receivedAt > receivedAt + TRANSCRIPT_WAIT_MS ||
+        (nextOffsetMs !== undefined && request.endMs > offsetMs)) {
+        this.#send(delegation.id, REPEAT_REQUEST);
+      } else {
+        const work: VoiceRequest = {
+          requestId: randomUUID(), delegationId: delegation.id, text: request.text.trim(), state: "queued",
+        };
+        this.#requests.set(work.requestId, work);
+        this.#admissions.push(work);
+        void this.#admitRequests();
+      }
+    }
+  }
+
+  #evictFirstFragment(): void {
+    const [id, fragment] = this.#fragments.entries().next().value!;
+    if (fragment.role === "user") this.#evictedThrough = Math.max(this.#evictedThrough, fragment.endMs);
+    this.#removeFragment(id, fragment);
+  }
+
+  #removeFragment(id: string, fragment: Fragment): void {
+    this.#fragments.delete(id);
+    if (this.#allSpeech && fragment.role === "user") this.#retainedSpeechLength -= fragment.text.length;
+  }
+
+  async #admitRequests(): Promise<void> {
+    if (this.#admitting) return;
+    this.#admitting = true;
+    try {
+      while (this.#active && this.#admissions.length > 0) {
+        const request = this.#admissions.shift()!;
+        request.state = "admitting";
+        let outcome: RealtimeVoiceToolAdmission;
+        try {
+          outcome = await this.input.admit(request.requestId, request.text);
+        } catch {
+          outcome = { status: "unconfirmed" };
+        }
+        if (this.#active && this.#requests.has(request.requestId)) this.#recordAdmission(request, outcome);
+      }
+    } finally {
+      this.#admitting = false;
+    }
+  }
+
+  #recordAdmission(request: VoiceRequest, outcome: RealtimeVoiceToolAdmission): void {
+    if (this.#hasConfirmedDelivery(request)) request.state = "delivered";
+    if (outcome.status === "admitted") {
+      if (request.state !== "delivered") request.state = "waiting_for_delivery";
+      this.#send(request.delegationId, ADMISSION_NOTES[outcome.mode], "session.thinking.append");
+    } else if (request.state !== "delivered") {
+      if (outcome.status === "unconfirmed" || outcome.status === "interrupted") {
+        request.state = "unconfirmed";
+        this.#reportUnconfirmed(request);
+      } else {
+        const problem = outcome.status === "cancelled" ? CANCELLED_DELIVERY
+          : outcome.status === "resolution_required" ? RESOLVE_DELIVERY : FAILED_DELIVERY;
+        this.#retireUndelivered(request, problem);
+      }
+    }
+    this.#refreshDelivery();
+  }
+
+  #refreshDelivery(): void {
+    let watchDelivery = false;
+    for (const request of this.#requests.values()) {
+      if (!this.#active) return;
+      if (request.state === "queued" || request.state === "delivered") continue;
+      const delivery = this.#readDelivery(request);
+      if (delivery === "delivered") {
+        request.state = "delivered";
+      } else if (request.state !== "admitting") {
+        if (delivery === "cancelled" || delivery === "not_sent") {
+          this.#retireUndelivered(request, delivery === "cancelled" ? CANCELLED_DELIVERY : FAILED_DELIVERY);
+        } else {
+          watchDelivery = true;
+          if (delivery === "unconfirmed") this.#reportUnconfirmed(request);
+        }
+      }
+    }
+    if (watchDelivery && this.#active) {
+      this.#deliveryTimer ??= setInterval(() => this.#refreshDelivery(), DELIVERY_POLL_MS);
+      this.#deliveryTimer.unref();
+    } else {
+      clearInterval(this.#deliveryTimer);
+      this.#deliveryTimer = undefined;
+    }
+  }
+
+  #retireUndelivered(request: VoiceRequest, problem: string): void {
+    this.#requests.delete(request.requestId);
+    this.#send(request.delegationId, problem);
+  }
+
+  #reportUnconfirmed(request: VoiceRequest): void {
+    if (request.reportedUncertainty) return;
+    request.reportedUncertainty = true;
+    this.#send(request.delegationId, UNCONFIRMED_DELIVERY);
+  }
+
+  #send(id: string, content: string, type = "session.commentary.append"): boolean {
+    if (!this.#active) return false;
+    try {
+      this.input.send({ type, event_id: randomUUID(), delegation_id: id, content });
+      return true;
+    } catch {
+      this.#disconnect();
+      return false;
+    }
+  }
+
+  #disconnect(): void {
+    this.close();
+    this.input.disconnect();
+  }
+}

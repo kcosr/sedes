@@ -68,6 +68,7 @@ describe("durable model-failure retry allowance", () => {
       expect(createModelFailureRetryPolicy(current.database, current.bindings[1]!).claim("same-failure")).toBe(true);
       const preferences = new PrincipalApplicationPreferenceRepository(current.database);
       const saved = { showOpenAIComposerSkills: false, realtimeDelegationSpeech: "latest_utterance",
+        realtimeReplyMode: "automatic",
         realtimeInactivityMinutes: 5, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60 } as const;
       preferences.update(current.scope, { ...saved, autoRetryModelFailures: false, expectedRevision: 0, now: 200 });
       expect(current.policy.enabled()).toBe(false);

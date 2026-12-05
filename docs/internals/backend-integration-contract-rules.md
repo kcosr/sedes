@@ -4857,6 +4857,14 @@ backend presentations, explicit foreign targets, stale turn authority across
 approval, wrong principal scope, connection replacement, and the independent
 turn-completion/playback-drain ordering.
 
+Realtime voice replies use the thread-only `voice.list_pending` and
+`voice.submit_result` tools. The live exact-ID policy and runtime generation
+authorize the tool call. Its target comes from the authenticated principal and
+source thread, and each result requires pending requests delivered to that
+thread in its connected Realtime call. Requests can be answered from later
+turns, including notification turns. Keep the same authorization across native
+and CLI presentations, including Grok's CLI surface.
+
 ## Model policy is backend authorization
 
 Every backend instance owns exactly one installation-level `modelPolicy`.

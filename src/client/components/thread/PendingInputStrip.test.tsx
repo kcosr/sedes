@@ -926,6 +926,20 @@ describe("PendingInputStrip", () => {
     },
   );
 
+  it("labels queued Realtime speech without displaying its request ID", () => {
+    const requestId = "616946aa-4574-41f7-bd70-d3a9edd56dbd";
+    const store = new FakeStripStore(snapshot([queued("voice", 1, "pending", {
+      deliveryOperationId: requestId,
+      inputOrigin: { kind: "realtime_voice", requestId },
+      preview: { text: "How did the test finish?" },
+    })]));
+    renderStrip(store);
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("Realtime voice");
+    expect(row).toHaveTextContent("How did the test finish?");
+    expect(row).not.toHaveTextContent(requestId);
+  });
+
   it("renders the closed action set and truthful delivery statuses in order", async () => {
     const store = new FakeStripStore(
       snapshot(

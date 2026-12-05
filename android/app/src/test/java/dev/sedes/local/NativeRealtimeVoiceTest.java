@@ -57,6 +57,17 @@ public final class NativeRealtimeVoiceTest {
         }
     }
 
+    @Test public void missingReplyToolsAreReportedSeparatelyFromAnOccupiedCall() {
+        JSONObject unavailable = NativeVoiceJson.object("error",
+            NativeVoiceJson.object("code", "realtime_reply_tools_unavailable"));
+        String code = NativeRealtimeVoice.startError(409, unavailable);
+        assertEquals("realtime_reply_tools_unavailable", code);
+        assertEquals("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
+            NativeVoiceRuntime.message(code));
+        assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(409,
+            NativeVoiceJson.object("error", NativeVoiceJson.object("code", "conflict"))));
+    }
+
     @Test public void onlyANormalEndOfAnActiveCallQualifiesForTheHangupCue() {
         assertTrue(NativeRealtimeVoice.normalHangup("active", null));
         assertFalse(NativeRealtimeVoice.normalHangup("connecting", null));

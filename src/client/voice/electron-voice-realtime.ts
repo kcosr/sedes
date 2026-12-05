@@ -1,3 +1,4 @@
+import { apiErrorSchema } from "../../shared/protocol/api.js";
 import {
   realtimeVoiceHeartbeatResponseSchema, realtimeVoiceStartResponseSchema, realtimeVoiceStatusSchema,
   type RealtimeVoiceEndResponse,
@@ -230,10 +231,16 @@ export class ElectronRealtimeVoice {
     call.endRequest = call.connection.prepareRealtimeEnd(call.id);
     const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(setupRequestTimeout)]);
     const response = await call.connection.request(callsPath, post({ callId: call.id, threadId, offerSdp }, signal));
+    if (response.status === 409) {
+      const failure = apiErrorSchema.safeParse(await response.json().catch(() => undefined));
+      if (failure.success && failure.data.error.code === "realtime_reply_tools_unavailable") {
+        throw new RealtimeSetupError("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.");
+      }
+      throw new RealtimeSetupError("Sedes could not start the call. Check the default thread and current call.");
+    }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new RealtimeSetupError(response.status === 409 ? "Sedes could not start the call. Check the default thread and current call."
-        : "Sedes could not start the Realtime call.");
+      throw new RealtimeSetupError("Sedes could not start the Realtime call.");
     }
     const { answerSdp } = realtimeVoiceStartResponseSchema.parse(await response.json());
     this.#assertCurrent(call);

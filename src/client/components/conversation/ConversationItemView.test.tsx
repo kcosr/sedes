@@ -984,6 +984,18 @@ describe("normalized conversation renderers", () => {
     expect(container.querySelector(".agent-input-disclosure-source")).toBeNull();
   });
 
+  it("renders a Realtime voice request as normal user text with a source label", () => {
+    const requestId = "616946aa-4574-41f7-bd70-d3a9edd56dbd";
+    const text = "What changed in the latest build?";
+    const { container } = render(<ConversationItemView item={{ ...common, kind: "user_message",
+      origin: { kind: "realtime_voice", requestId }, content: [{ kind: "text", text: { text } }],
+    }} />);
+    const row = container.querySelector('article.message-row.user[data-message-origin="realtime_voice"]');
+    expect(row).toHaveTextContent("Realtime voice");
+    expect(row?.querySelector("[data-conversation-message-text]")).toHaveTextContent(text);
+    expect(row).not.toHaveTextContent(requestId);
+  });
+
   it.each(["agent_message", "agent_result", "question_response"] as const)(
     "leaves reference-looking text literal for %s input",
     (kind) => {

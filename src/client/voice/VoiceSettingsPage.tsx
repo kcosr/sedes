@@ -1,7 +1,7 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
-import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
+import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech, type RealtimeReplyMode } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
@@ -242,6 +242,15 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
         <option value="latest_utterance">Latest utterance</option>
         <option value="all_since_last_delegation">All speech since last delegation</option>
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="Spoken replies" description="Applies to new calls on this server. Enable both voice tools on the default thread to use Agent tool replies.">
+      <NativeSelect className="max-[359px]:[&_select]:text-sm"
+        value={account.preferences?.realtimeReplyMode ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => void account.update({ realtimeReplyMode: event.currentTarget.value as RealtimeReplyMode })}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <option value="automatic">Automatic replies</option>
+        <option value="agent_tool">Agent tool replies</option>
       </NativeSelect>
     </SettingsField>
     <SwitchField label="Standby" checked={account.preferences?.realtimeStandbyEnabled ?? false}

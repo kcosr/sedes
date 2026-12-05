@@ -138,7 +138,7 @@ function associatedTask(
 
 describe("execution-target application protocol", () => {
   it("uses the current client protocol for associated task presentation", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(202);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(203);
   });
 
   it("enforces exact associated-project semantics on task projections", () => {

@@ -118,6 +118,21 @@ describe("Electron Realtime audio", () => {
     h.voice.bind(undefined);
   });
 
+  it("explains missing reply tools when the server rejects call setup", async () => {
+    const h = fixture();
+    h.request.mockResolvedValueOnce(Response.json({
+      error: { code: "realtime_reply_tools_unavailable", message: "The required tools are disabled.", retryable: false },
+    }, { status: 409 }));
+    await h.start();
+    expect(h.voice.state).toMatchObject({
+      phase: "idle",
+      error: "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
+    });
+    expect(h.peer.setRemoteDescription).not.toHaveBeenCalled();
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    h.voice.bind(undefined);
+  });
+
   it("reflects standby on the same connected call and preserves mute and hangup", async () => {
     const h = fixture();
     await h.start();

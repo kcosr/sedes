@@ -25,6 +25,7 @@ export type DomainErrorCode =
   | "operation_outcome_uncertain"
   | "attachment_quota_exceeded"
   | "thread_payload_too_large"
+  | "realtime_reply_tools_unavailable"
   | "runtime_unavailable";
 
 export class DomainError extends Error {

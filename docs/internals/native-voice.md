@@ -54,6 +54,14 @@ play, it keeps the call route and audio focus for up to two seconds while
 awaiting the End response. Otherwise it releases both as soon as media stops.
 The result updates the Voice bar even when the cue is silent.
 
+Client protocol 203 adds **Spoken replies** to the principal-scoped application
+preferences. The server snapshots the mode at call reservation. **Automatic
+replies** defaults to one outstanding delegation and sends the final reply
+from its consuming turn. **Agent tool replies** requires both voice reply
+tools on the default thread and lets that agent submit independent speech
+results during the call. The setting uses the same server API in Android and
+Electron.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

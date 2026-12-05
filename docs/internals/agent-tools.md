@@ -397,7 +397,7 @@ The canonical catalog groups operations under:
   default connections and tool-policy administration;
 - **Client controls** — current-client navigation, interaction completion,
   revision-checked basic voice settings, and spoken replay of an ended turn's
-  reply;
+  reply, plus tools to list and answer pending Realtime voice requests;
 - **Agents** — saved Agent discovery and revision-checked management;
 - **Tasks** — bounded reads and revision-checked mutation; and
 - **Images** — retain an image file and show it inline in the source conversation;
@@ -655,6 +655,26 @@ A failed client result from any client control is an `unavailable` error, or
 "The client rejected the request: <reason>." Thread policies store exact tool
 IDs, so a thread that enabled the earlier client controls does not gain
 `client.replay_turn` until the user enables it under Agent tools.
+
+### Realtime voice replies
+
+Enable **List pending voice requests** and **Submit voice result** under
+**Client controls** in the default thread's Agent tools policy to use
+**Agent tool replies** in Realtime Voice settings. The tools use the signed-in
+caller's scope and the authenticated source thread.
+
+- `voice.list_pending` takes `{}` and returns `{requests: [{requestId, text}]}`
+  for delivered requests still awaiting a result from this thread. The list
+  is empty when the thread has no such requests in a connected call.
+- `voice.submit_result` takes `{requestIds, text}`. Supply one to eight distinct
+  delivered request IDs and one plain-text answer for the entire group. Submit
+  a group only when the same answer addresses each request. Sedes returns
+  `submitted` when it sends up to 500 tokens to GPT-Live for the originating call.
+
+Requests remain pending across turns, so an agent can end its turn while
+waiting on another thread and answer the voice requests from a later
+notification. Repeating an already submitted ID set with the same answer
+returns the same receipt. Ending the call expires its pending requests.
 
 ### Research web search
 
