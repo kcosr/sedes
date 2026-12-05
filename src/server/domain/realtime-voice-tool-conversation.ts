@@ -43,6 +43,7 @@ type PendingSpeech = Delegation & { readonly afterOffsetMs: number; readonly dis
 type VoiceRequest = {
   readonly requestId: string;
   readonly delegationId: string;
+  readonly delegationOffsetMs: number;
   readonly text: string;
   state: "queued" | "admitting" | "waiting_for_delivery" | "unconfirmed" | "delivered";
   reportedUncertainty?: true;
@@ -297,7 +298,8 @@ export class RealtimeVoiceToolConversation {
         this.#send(delegation.id, REPEAT_REQUEST);
       } else {
         const work: VoiceRequest = {
-          requestId: randomUUID(), delegationId: delegation.id, text: request.text.trim(), state: "queued",
+          requestId: randomUUID(), delegationId: delegation.id, delegationOffsetMs: delegation.offsetMs,
+          text: request.text.trim(), state: "queued",
         };
         this.#forwardedSpeech = { offsetMs: delegation.offsetMs, endMs: request.endMs, includedContinuation: hasContinuation };
         this.#requests.set(work.requestId, work);
@@ -359,12 +361,6 @@ export class RealtimeVoiceToolConversation {
     if (outcome.status === "admitted") {
       if (request.state !== "delivered") request.state = "waiting_for_delivery";
       this.#send(request.delegationId, ADMISSION_NOTES[outcome.mode], "session.thinking.append");
-      if (this.input.acknowledgeHandoffs) {
-        const now = performance.now();
-        const shouldAcknowledge = now >= this.#nextHandoffAcknowledgmentAt;
-        this.#nextHandoffAcknowledgmentAt = now + HANDOFF_ACKNOWLEDGMENT_GAP_MS;
-        if (shouldAcknowledge) this.#send(request.delegationId, "Okay.");
-      }
     } else if (request.state !== "delivered") {
       if (outcome.status === "unconfirmed" || outcome.status === "interrupted") {
         request.state = "unconfirmed";
@@ -377,6 +373,20 @@ export class RealtimeVoiceToolConversation {
       }
     }
     this.#refreshDelivery();
+    if (outcome.status === "admitted" && this.input.acknowledgeHandoffs) this.#acknowledgeHandoff(request);
+  }
+
+  #acknowledgeHandoff(request: VoiceRequest): void {
+    if (!this.#requests.has(request.requestId) || request.reportedUncertainty) return;
+    // A spoken acknowledgment can interrupt a newer request that is already underway.
+    const newerSpeech = this.#lastOffset !== request.delegationOffsetMs ||
+      [...this.#fragments.values()].some(fragment => fragment.role === "user" && fragment.endMs > this.#handledThrough);
+    if (newerSpeech) return;
+
+    const now = performance.now();
+    const shouldAcknowledge = now >= this.#nextHandoffAcknowledgmentAt;
+    this.#nextHandoffAcknowledgmentAt = now + HANDOFF_ACKNOWLEDGMENT_GAP_MS;
+    if (shouldAcknowledge) this.#send(request.delegationId, "Okay.");
   }
 
   #refreshDelivery(): void {

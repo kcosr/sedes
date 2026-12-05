@@ -73,9 +73,12 @@ Sedes snapshots it at call reservation for **Agent tool replies**. The
 delegation and admission receipts still use `session.thinking.append`.
 When enabled, Sedes sends `session.commentary.append` with `Okay.` after
 a successful admission, with one request for speech per burst of acceptances
-less than one second apart. The session prompt asks GPT-Live to say the single
-word. The acknowledgment confirms admission for delivery. The reply tool
-still supplies the eventual answer.
+less than one second apart. Sedes checks delivery and skips the acknowledgment
+when delivery is uncertain or unsuccessful, or newer speech is already
+buffered. The session prompt asks GPT-Live to say the single word and to keep
+listening if the caller has started speaking again. The acknowledgment
+confirms admission for delivery. The reply tool still supplies the eventual
+answer.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.

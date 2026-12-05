@@ -45,7 +45,8 @@ const AGENT_REPLY_INSTRUCTIONS = [
 ].join(" ");
 
 const HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS =
-  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen.";
+  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
+  "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
