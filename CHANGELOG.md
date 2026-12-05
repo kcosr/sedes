@@ -8,13 +8,13 @@ User-facing changes are collected here before release. See the
 ### Breaking Changes
 
 - Upgrade server and clients together for client protocol **203**, native voice bridge **23** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216))
 
 - Update the server, sidecars, and Sedes tool executables together for
   `agent_tools_cli@8`, the 64 KiB discovery budget, and the Execution catalog
   group. OpenCode uses MCP helper protocol **5**. See
   [agent-managed configuration](docs/operator/configuration.md#agent-managed-configuration).
-  ([#152](https://github.com/kcosr/sedes/pull/152))
+  ([#152](https://github.com/kcosr/sedes/pull/152), [#216](https://github.com/kcosr/sedes/pull/216))
 
 - Execution Settings uses client protocol **179** and runtime wire **18**.
   Upgrade clients, the server, sidecar and bundled workers together. On a current host, adding a supported
@@ -156,8 +156,9 @@ User-facing changes are collected here before release. See the
 
 - **Agent tool replies** lets GPT-Live accept several requests quietly. Enable
   the voice tools on the default thread to have the agent answer one or more
-  requests, including from a later turn. **Automatic replies** stays the
-  default. See [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
+  requests, including from a later turn. The default is **Automatic replies**.
+  See [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
+  ([#216](https://github.com/kcosr/sedes/pull/216))
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.
