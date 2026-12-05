@@ -442,12 +442,15 @@ function projectStep(index: number, hasSubtrajectory: boolean, value: Message, s
     // reviewed structures; tool prose never supplies command authority.
     // Cleared steps can lack valid input. Preserve their tool and task
     // metadata without projecting an unverified command.
-    const input = parseNativeCommandInput(nativeTool.argumentsJson);
+    const status = integer(value.status);
+    const input = status === 5
+      ? parseNativeCommandInput(nativeTool.argumentsJson)
+      : nativeCommandInput.parse(JSON.parse(nativeTool.argumentsJson));
     if (input) {
       projected.command = { command: input.CommandLine,
         cwd: genericCommand && string(genericCommand.cwd) ? string(genericCommand.cwd) : input.Cwd ?? cwd,
         ...(task ? { commandId: string(task.id) } : {}),
-        ...(genericCommand && integer(value.status) === 3 && genericCommand.exit_code_unknown !== true ? { exitCode: integer(genericCommand.exit_code) } : {}),
+        ...(genericCommand && status === 3 && genericCommand.exit_code_unknown !== true ? { exitCode: integer(genericCommand.exit_code) } : {}),
         output: result, persistent: task?.is_daemon === true || input.IsDaemon === true };
     }
   }

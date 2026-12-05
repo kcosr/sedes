@@ -231,6 +231,12 @@ describe("Antigravity native projection and exact delivery evidence", () => {
     history.executions[0]!.proceededWithAutoContinue = false;
     history.executions[0]!.lastStepIndex = 0;
     expect(projectAntigravityHistory(history, scope).snapshot.runState).toBe("reconciling");
+    history.executions[0]!.lastStepIndex = head.index;
+    head.response!.toolCalls = [{ id: "tool", name: "run_command", argumentsJson: "{}" }];
+    expect(projectAntigravityHistory(history, scope).snapshot.runState).toBe("reconciling");
+    head.response!.toolCalls = [];
+    head.response!.stopReason = 10;
+    expect(projectAntigravityHistory(history, scope).snapshot.runState).toBe("reconciling");
   });
   it.each([
     [0, "in_progress"], [1, "failed"], [2, "interrupted"], [3, "failed"], [4, "in_progress"],

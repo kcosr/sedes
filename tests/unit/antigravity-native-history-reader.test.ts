@@ -59,6 +59,16 @@ describe("retained Antigravity native history", () => {
     expect(native.steps[0]?.command).toBeUndefined();
     expect(native.steps[1]?.response?.text).toBe("Later reply");
   });
+  it.each([2, 3])("still requires valid run_command arguments for status %d", async status => {
+    for (const argumentsJson of ["", "{", "{}"]) {
+      const f = await fixture(), db = f.create();
+      f.step(db, 0, proto(field(1, 132), field(4, status),
+        field(5, proto(field(4, proto(field(1, "command-tool"), field(2, "run_command"), field(3, argumentsJson))), field(38, 1))),
+        field(140, Buffer.alloc(0))), 132, status);
+
+      await expect(f.store.read(f.identity)).rejects.toThrow();
+    }
+  });
   it("keeps a cleared system placeholder without projecting a continuation", async () => {
     const f = await fixture(), db = f.create();
     f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5))), 101, 5);
@@ -73,6 +83,12 @@ describe("retained Antigravity native history", () => {
   it.each([2, 3])("still requires a system payload for status %d", async status => {
     const f = await fixture(), db = f.create();
     f.step(db, 0, proto(field(1, 101), field(4, status), field(5, field(3, 5))), 101, status);
+
+    await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
+  });
+  it("still rejects a cleared system step with unexpected extra payload fields", async () => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5)), field(24, Buffer.alloc(0))), 101, 5);
 
     await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
   });
