@@ -113,7 +113,7 @@ describe("Realtime agent tool replies", () => {
     f.conversation.close();
   });
 
-  it("acknowledges the later handoff when it is already waiting for admission", async () => {
+  it("acknowledges accepted work when the next handoff is already waiting for admission", async () => {
     const f = fixture("latest_utterance", true);
     const admission = deferred<RealtimeVoiceToolAdmission>();
     f.admit.mockReturnValueOnce(admission.promise);
@@ -125,7 +125,49 @@ describe("Realtime agent tool replies", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(f.admit).toHaveBeenCalledTimes(2);
-    expect(f.spoken()).toMatchObject([{ delegation_id: "test", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Okay." }]);
+    f.conversation.close();
+  });
+
+  it("acknowledges accepted work after a duplicate handoff", async () => {
+    const f = fixture("latest_utterance", true);
+    const admission = deferred<RealtimeVoiceToolAdmission>();
+    f.admit.mockReturnValueOnce(admission.promise);
+    f.transcript("opening", "Build", 100, 230);
+    f.delegate("build", 300);
+    f.transcript("tail", " the project.", 320, 900);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build the project.");
+
+    f.delegate("duplicate", 1_100);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.thinking.append", delegation_id: "duplicate", content: expect.stringContaining("overlaps"),
+    }));
+
+    admission.resolve({ status: "admitted", mode: "steer" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.admit).toHaveBeenCalledOnce();
+    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Okay." }]);
+    f.conversation.close();
+  });
+
+  it("acknowledges accepted work even if a later handoff asks for a repeat", async () => {
+    const f = fixture("latest_utterance", true);
+    const admission = deferred<RealtimeVoiceToolAdmission>();
+    f.admit.mockReturnValueOnce(admission.promise);
+    f.say("build", "Build the project.", 500);
+    await vi.advanceTimersByTimeAsync(500);
+    f.delegate("unmatched", 2_500);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.admit).toHaveBeenCalledOnce();
+
+    admission.resolve({ status: "admitted", mode: "steer" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.spoken()).toMatchObject([
+      { delegation_id: "unmatched", content: expect.stringMatching(/repeat/i) },
+      { delegation_id: "build", content: "Okay." },
+    ]);
     f.conversation.close();
   });
 
