@@ -737,6 +737,8 @@ independent. A native Pi source cannot invoke through the SDK adapter or vice
 versa. Historical checksummed artifacts remain archival evidence and are not
 accepted by the current contract parser. Agents should
 discover the live catalog because enabled IDs and versions are thread-specific.
+Discovery bounds the description in each summary to keep the full catalog
+within the transport budget. Describe an operation for its complete guidance.
 
 ## Compiled backend presentation dispositions
 

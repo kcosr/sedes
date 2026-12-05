@@ -14,6 +14,7 @@ import { deterministicJson } from "../../canonical-json.js";
 import { DomainError } from "../../domain/errors.js";
 import { WorkpadValidationError } from "../../domain/workpad-validation.js";
 import { BackendError } from "../../backends/contracts.js";
+import { boundText } from "../../conversations/payload-policy.js";
 import { projectRemovalAdmissionError } from "../../db/project-removal-errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import type {
@@ -80,6 +81,7 @@ function bytes(value: string): number {
 }
 
 const AGENT_TOOL_ID_PATTERN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+const CATALOG_DESCRIPTION_BYTES = 320;
 
 export function assertAgentToolDescriptionIds(
   toolIds: readonly string[],
@@ -112,7 +114,7 @@ function catalogSummary(
     id: artifact.id,
     schemaVersion: artifact.schemaVersion,
     label: artifact.catalog.label,
-    description: artifact.description,
+    description: boundText(artifact.description, CATALOG_DESCRIPTION_BYTES).text,
     group: Object.freeze({
       id: artifact.catalog.groupId,
       order: artifact.catalog.order,

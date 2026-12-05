@@ -165,7 +165,7 @@ describe("AgentToolRegistry", () => {
         ({ id, schemaVersion }) => `${id}@${schemaVersion}`,
       ),
     );
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(96);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(98);
   });
 
   it("assembles the complete production catalog only with every domain adapter", () => {
@@ -263,7 +263,7 @@ describe("AgentToolRegistry", () => {
     });
     const summaries = canonical.catalogSummaries("cli", "thread_agent");
 
-    expect(summaries).toHaveLength(96);
+    expect(summaries).toHaveLength(98);
     expect(
       Buffer.byteLength(JSON.stringify({ tools: summaries }), "utf8"),
     ).toBeLessThanOrEqual(AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES);
@@ -273,13 +273,18 @@ describe("AgentToolRegistry", () => {
       expect(summary).not.toHaveProperty("execution");
       expect(summary).not.toHaveProperty("adapters");
     }
+    const summary = summaries.find(tool => tool.id === "page.publish")!;
+    const [description] = canonical.describeMany("cli", "thread_agent", [summary.id]);
+    expect(summary.description.endsWith("…")).toBe(true);
+    expect(description?.description.startsWith(summary.description.slice(0, -1))).toBe(true);
+    expect(description?.description).toBe(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === summary.id)?.description);
   });
 
   it("rejects a producer catalog beyond the shared discovery budget", () => {
     const canonical = new CanonicalInlineAgentToolService({
       application: { readThreadStatus: async () => undefined },
     });
-    for (let index = 0; index < 24; index++) {
+    for (let index = 0; index < 100; index++) {
       const id = `example.catalog_${index}`;
       canonical.registry.register(definition({
         id, description: "x".repeat(2_000),

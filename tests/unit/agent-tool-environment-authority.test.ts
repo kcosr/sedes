@@ -201,7 +201,7 @@ describe("agent-tool environment authority", () => {
   });
 
   it("declares an explicit disposition for the complete canonical catalog", () => {
-    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(96);
+    expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES).toHaveLength(98);
     expect(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === "turn.publish_summary")).toMatchObject({
       callerEligibility: ["thread_agent"], environmentAuthority: { kind: "summary_delivery" },
     });

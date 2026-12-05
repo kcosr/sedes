@@ -369,7 +369,7 @@ describe("Sedes CLI", () => {
     });
 
     expect(exit, output.stderr()).toBe(0);
-    expect(JSON.parse(output.stdout()).tools).toHaveLength(8);
+    expect(JSON.parse(output.stdout()).tools).toEqual(summaries());
     expect(fetch).toHaveBeenCalledOnce();
   });
 
