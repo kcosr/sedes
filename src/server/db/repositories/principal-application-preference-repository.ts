@@ -14,6 +14,7 @@ type PreferenceRow = {
   readonly showOpenAIComposerSkills: 0 | 1;
   readonly autoRetryModelFailures: 0 | 1;
   readonly realtimeDelegationSpeech: RealtimeDelegationSpeech;
+  readonly realtimeAnswerCasualQuestions: 0 | 1;
   readonly realtimeReplyMode: RealtimeReplyMode;
   readonly realtimeHandoffAcknowledgment: 0 | 1;
   readonly realtimeInactivityMinutes: number;
@@ -27,6 +28,7 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
     showOpenAIComposerSkills: false,
     autoRetryModelFailures: true,
     realtimeDelegationSpeech: "latest_utterance",
+    realtimeAnswerCasualQuestions: false,
     realtimeReplyMode: "automatic",
     realtimeHandoffAcknowledgment: false,
     realtimeInactivityMinutes: realtimeInactivityMinutes.default,
@@ -46,6 +48,7 @@ export class PrincipalApplicationPreferenceRepository {
             show_openai_composer_skills AS showOpenAIComposerSkills,
             auto_retry_model_failures AS autoRetryModelFailures,
             realtime_delegation_speech AS realtimeDelegationSpeech,
+            realtime_answer_casual_questions AS realtimeAnswerCasualQuestions,
             realtime_reply_mode AS realtimeReplyMode,
             realtime_handoff_acknowledgment AS realtimeHandoffAcknowledgment,
             realtime_inactivity_minutes AS realtimeInactivityMinutes,
@@ -62,6 +65,7 @@ export class PrincipalApplicationPreferenceRepository {
           showOpenAIComposerSkills: row.showOpenAIComposerSkills === 1,
           autoRetryModelFailures: row.autoRetryModelFailures === 1,
           realtimeDelegationSpeech: row.realtimeDelegationSpeech,
+          realtimeAnswerCasualQuestions: row.realtimeAnswerCasualQuestions === 1,
           realtimeReplyMode: row.realtimeReplyMode,
           realtimeHandoffAcknowledgment: row.realtimeHandoffAcknowledgment === 1,
           realtimeInactivityMinutes: row.realtimeInactivityMinutes,
@@ -94,12 +98,13 @@ export class PrincipalApplicationPreferenceRepository {
                 INSERT INTO principal_application_preferences(
                   tenant_id, owner_principal_id,
                   show_openai_composer_skills, auto_retry_model_failures,
-                  realtime_delegation_speech, realtime_reply_mode, realtime_handoff_acknowledgment,
+                  realtime_delegation_speech, realtime_answer_casual_questions,
+                  realtime_reply_mode, realtime_handoff_acknowledgment,
                   realtime_inactivity_minutes,
                   realtime_standby_enabled, realtime_standby_seconds, revision,
                   created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -108,6 +113,7 @@ export class PrincipalApplicationPreferenceRepository {
               input.showOpenAIComposerSkills ? 1 : 0,
               input.autoRetryModelFailures ? 1 : 0,
               input.realtimeDelegationSpeech,
+              input.realtimeAnswerCasualQuestions ? 1 : 0,
               input.realtimeReplyMode,
               input.realtimeHandoffAcknowledgment ? 1 : 0,
               input.realtimeInactivityMinutes,
@@ -135,6 +141,7 @@ export class PrincipalApplicationPreferenceRepository {
               SET show_openai_composer_skills = ?,
                   auto_retry_model_failures = ?,
                   realtime_delegation_speech = ?,
+                  realtime_answer_casual_questions = ?,
                   realtime_reply_mode = ?,
                   realtime_handoff_acknowledgment = ?,
                   realtime_inactivity_minutes = ?,
@@ -150,6 +157,7 @@ export class PrincipalApplicationPreferenceRepository {
             input.showOpenAIComposerSkills ? 1 : 0,
             input.autoRetryModelFailures ? 1 : 0,
             input.realtimeDelegationSpeech,
+            input.realtimeAnswerCasualQuestions ? 1 : 0,
             input.realtimeReplyMode,
             input.realtimeHandoffAcknowledgment ? 1 : 0,
             input.realtimeInactivityMinutes,

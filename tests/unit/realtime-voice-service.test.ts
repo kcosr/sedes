@@ -17,7 +17,7 @@ const delegate = (id: string, offset: number) => ({
 });
 const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance", replyMode: RealtimeReplyMode = "automatic") => ({
   realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech, realtimeReplyMode: replyMode,
-  realtimeHandoffAcknowledgment: false,
+  realtimeAnswerCasualQuestions: false, realtimeHandoffAcknowledgment: false,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -103,6 +103,30 @@ describe("Realtime voice call authority", () => {
     await settle();
     expect(f.start).not.toHaveBeenCalled();
     expect(f.service.status(scope, "phone").call).toBeNull();
+  });
+
+  it.each(["automatic", "agent_tool"] as const)("applies the casual-question preference when reserving the next %s call", async replyMode => {
+    let saved = { ...preferences(), realtimeReplyMode: replyMode };
+    const validation = deferred<void>();
+    const f = fixture({
+      readPreferences: () => saved,
+      validate: () => validation.promise,
+      agentReplies: { unavailableReason: () => null, thread: { admit: vi.fn(), readDelivery: vi.fn() } },
+    });
+
+    const starting = f.service.start(scope, request);
+    await settle();
+    expect(f.start).not.toHaveBeenCalled();
+    saved = { ...saved, realtimeAnswerCasualQuestions: true };
+    validation.resolve();
+    await starting;
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ replyMode, answerCasualQuestions: false });
+    f.service.end(scope, request.clientId, request.callId);
+    await settle();
+
+    await f.service.start(scope, { ...request, callId: "next" });
+    expect(f.start.mock.calls[1]![0]).toMatchObject({ replyMode, answerCasualQuestions: true });
+    await f.service.close();
   });
 
   it.each(["End", "HTTP abort"])("closes a late provider session after %s without returning an SDP answer", async reason => {

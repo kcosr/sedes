@@ -52,6 +52,7 @@ describe("principal application preferences", () => {
         showOpenAIComposerSkills: true,
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "latest_utterance",
+        realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 5,
@@ -79,6 +80,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 5,
@@ -108,6 +110,7 @@ describe("principal application preferences", () => {
         showOpenAIComposerSkills: false,
         autoRetryModelFailures: true,
         realtimeDelegationSpeech: "latest_utterance",
+        realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 5,
@@ -117,6 +120,7 @@ describe("principal application preferences", () => {
         showOpenAIComposerSkills: true,
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeAnswerCasualQuestions: true,
         realtimeReplyMode: "agent_tool",
         realtimeHandoffAcknowledgment: true,
         realtimeInactivityMinutes: 12,
@@ -162,6 +166,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
@@ -188,6 +193,7 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
+        realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
       });
@@ -212,6 +218,29 @@ describe("principal application preferences", () => {
         realtimeReplyMode: "agent_tool", realtimeHandoffAcknowledgment: false, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_handoff_acknowledgment = 2")
+        .run()).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults casual answers off for existing preferences without changing their revision or reply settings", () => {
+    const current = savedAgentDatabase(195);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills,
+          realtime_reply_mode, realtime_handoff_acknowledgment, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'agent_tool', 1, 3, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toMatchObject({
+        realtimeAnswerCasualQuestions: false,
+        realtimeReplyMode: "agent_tool",
+        realtimeHandoffAcknowledgment: true,
+        revision: 3,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_answer_casual_questions = 2")
         .run()).toThrow(/CHECK constraint failed/);
     } finally {
       current.database.close();

@@ -41,6 +41,7 @@ type Call = {
   readonly threadId: string;
   readonly delegationSpeech: RealtimeDelegationSpeech;
   readonly replyMode: RealtimeReplyMode;
+  readonly answerCasualQuestions: boolean;
   readonly acknowledgeHandoffs: boolean;
   readonly standbySeconds: number | null;
   readonly inactivityMilliseconds: number;
@@ -92,7 +93,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     readonly thread: RealtimeVoiceThread;
     readonly agentReplies?: AgentReplies;
     readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences,
-      "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeHandoffAcknowledgment" |
+      "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeAnswerCasualQuestions" | "realtimeHandoffAcknowledgment" |
       "realtimeInactivityMinutes" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
@@ -124,6 +125,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
       delegationSpeech: preferences.realtimeDelegationSpeech,
       replyMode: preferences.realtimeReplyMode,
+      answerCasualQuestions: preferences.realtimeAnswerCasualQuestions,
       acknowledgeHandoffs: preferences.realtimeReplyMode === "agent_tool" && preferences.realtimeHandoffAcknowledgment,
       standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
@@ -236,7 +238,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     signal.throwIfAborted();
     const replyTools = call.replyMode === "agent_tool" ? this.#requireReplyTools(call) : undefined;
     const upstream = await provider.start({
-      offerSdp, replyMode: call.replyMode, acknowledgeHandoffs: call.acknowledgeHandoffs,
+      offerSdp, replyMode: call.replyMode, answerCasualQuestions: call.answerCasualQuestions, acknowledgeHandoffs: call.acknowledgeHandoffs,
       standbySeconds: call.standbySeconds, signal,
       onEvent: event => {
         if (this.#expire(call)) return;
