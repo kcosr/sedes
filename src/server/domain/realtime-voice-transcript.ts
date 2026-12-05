@@ -59,9 +59,9 @@ export function readRealtimeDelegation(event: Record<string, unknown>): Delegati
   return { id, offsetMs, receivedAt: performance.now() };
 }
 
-export function transcriptWait(delegation: Delegation, request: Utterance | undefined): number {
+export function transcriptWait(delegation: Delegation, request: Utterance | undefined, waitUntilDeadline = false): number {
   const deadline = delegation.receivedAt + TRANSCRIPT_WAIT_MS;
-  const readyAt = request
+  const readyAt = request && !waitUntilDeadline
     ? Math.min(deadline, Math.max(delegation.receivedAt, request.receivedAt) + TRANSCRIPT_SETTLE_MS)
     : deadline;
   return readyAt - performance.now();
@@ -78,31 +78,49 @@ export function matchRealtimeSpeechInterval(
   { id, offsetMs, receivedAt, nextOffsetMs }: Delegation,
   fragments: Iterable<Fragment>,
   { handledThrough, evictedThrough, allSpeech }: Omit<TranscriptRange, "overlappingThrough">,
-): { request: Utterance | undefined; handledThrough: number; ambiguous: boolean } {
+): { request: Utterance | undefined; handledThrough: number; ambiguous: boolean; hasContinuation: boolean } {
   const owned: Fragment[] = [];
+  const withContinuation: Fragment[] = [];
+  let sawPostOffsetSpeech = false;
   let through = Math.max(handledThrough, offsetMs);
   let latePreviousEnd = handledThrough;
   for (const fragment of fragments) {
-    if (fragment.startMs >= offsetMs || fragment.endMs <= handledThrough) continue;
-    // A fragment belongs to the interval where it starts. Keep it whole, and
-    // leave speech starting at or after this offset for the following handoff.
-    if (fragment.startMs >= handledThrough) owned.push(fragment);
-    else if (fragment.role === "user") latePreviousEnd = Math.max(latePreviousEnd, fragment.endMs);
+    if (fragment.endMs <= handledThrough) continue;
+    if (fragment.startMs >= offsetMs) {
+      if (nextOffsetMs === undefined && fragment.startMs - offsetMs <= SAME_UTTERANCE_PAUSE_MS) {
+        withContinuation.push(fragment);
+        sawPostOffsetSpeech ||= fragment.role === "user";
+      }
+      continue;
+    }
+    if (fragment.startMs >= handledThrough) {
+      owned.push(fragment);
+      if (nextOffsetMs === undefined) withContinuation.push(fragment);
+    } else if (fragment.role === "user") {
+      latePreviousEnd = Math.max(latePreviousEnd, fragment.endMs);
+    }
     if (fragment.role === "user") through = Math.max(through, fragment.endMs);
   }
-  const request = matchRealtimeSpeech({ id, offsetMs, receivedAt }, owned, {
-    handledThrough, evictedThrough, overlappingThrough: 0, allSpeech,
-  });
+  const delegation = { id, offsetMs, receivedAt };
+  const range = { handledThrough, evictedThrough, overlappingThrough: 0, allSpeech };
+  const ownedRequest = matchRealtimeSpeech(delegation, owned, range);
+  // Close speech can finish the request that triggered the handoff. When an
+  // ensuing handoff is known, its offset gives those fragments an interval.
+  const extended = ownedRequest && sawPostOffsetSpeech ? matchRealtimeSpeech(delegation, withContinuation, range) : undefined;
+  const continuation = ownedRequest && extended && (extended.text !== ownedRequest.text ||
+    extended.endMs > ownedRequest.endMs || extended.tooLong !== ownedRequest.tooLong)
+    ? extended : undefined;
+  const request = continuation ?? ownedRequest;
   const ambiguous = !!request && (
     (latePreviousEnd > handledThrough && (allSpeech || request.startMs - latePreviousEnd <= SAME_UTTERANCE_PAUSE_MS)) ||
     (nextOffsetMs !== undefined && request.endMs >= nextOffsetMs)
   );
-  return { request, handledThrough: through, ambiguous };
+  return { request, handledThrough: Math.max(through, continuation?.endMs ?? 0), ambiguous, hasContinuation: !!continuation };
 }
 
 export function matchRealtimeSpeech(
   delegation: Delegation,
-  fragments: Iterable<Fragment>,
+  fragments: readonly Fragment[],
   { handledThrough, evictedThrough, overlappingThrough, allSpeech }: TranscriptRange,
 ): Utterance | undefined {
   const { offsetMs, nextOffsetMs } = delegation;

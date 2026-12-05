@@ -251,12 +251,14 @@ export class RealtimeVoiceToolConversation {
     while (this.#active && this.#speech.length > 0) {
       const delegation = this.#speech[0]!;
       const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs);
-      const { request, handledThrough, ambiguous } = matchRealtimeSpeechInterval(delegation, this.#fragments.values(), {
+      const { request, handledThrough, ambiguous, hasContinuation } = matchRealtimeSpeechInterval(delegation, this.#fragments.values(), {
         handledThrough: floor,
         evictedThrough: this.#evictedThrough,
         allSpeech: this.#allSpeech,
       });
-      const wait = transcriptWait(delegation, request);
+      // Only an observed continuation needs the whole window to let a second
+      // handoff claim distinct speech before the first request is submitted.
+      const wait = transcriptWait(delegation, request, hasContinuation);
       if (wait > 0) {
         this.#settleTimer = setTimeout(() => this.#settle(), Math.ceil(wait));
         this.#settleTimer.unref();

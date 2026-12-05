@@ -178,7 +178,7 @@ export class RealtimeVoiceConversation {
   }
 
   #match(delegation: Delegation): Utterance | undefined {
-    return matchRealtimeSpeech(delegation, this.#fragments.values(), {
+    return matchRealtimeSpeech(delegation, [...this.#fragments.values()], {
       handledThrough: this.#handledThrough,
       evictedThrough: this.#evictedThrough,
       overlappingThrough: this.#overlappingThrough,

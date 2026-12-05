@@ -80,7 +80,7 @@ describe("Realtime agent tool replies", () => {
     ["all_since_last_delegation", "before"],
     ["all_since_last_delegation", "after"],
   ] as const)(
-    "separates closely spaced requests using %s when the second handoff arrives %s the first settles",
+    "separates closely spaced requests using %s when the second handoff arrives %s the normal wait",
     async (mode, arrives) => {
       const f = fixture(mode);
       f.transcript("first", "Build the project.", 100, 1_000);
@@ -90,10 +90,55 @@ describe("Realtime agent tool replies", () => {
       if (arrives === "before") f.delegate("test", 2_600);
 
       await vi.advanceTimersByTimeAsync(250);
+      if (arrives === "after") {
+        expect(f.admit).not.toHaveBeenCalled();
+        f.delegate("test", 2_600);
+      }
       expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build the project.");
-      if (arrives === "after") f.delegate("test", 2_600);
       await vi.advanceTimersByTimeAsync(500);
 
+      expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Build the project.", "Run the tests."]);
+      expect(f.spoken()).toEqual([]);
+    },
+  );
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "waits for a competing handoff and includes a lone request's continuation once using %s",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("opening", "Delete", 100, 250);
+      f.delegate("delete", 300);
+      await vi.advanceTimersByTimeAsync(250);
+      f.transcript("tail", " the temp files.", 320, 900);
+
+      await vi.advanceTimersByTimeAsync(1_749);
+      expect(f.admit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Delete the temp files.");
+
+      f.delegate("covered", 1_100);
+      f.say("fresh", "Run the tests.", 2_700);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Delete the temp files.", "Run the tests."]);
+      expect(f.spoken()).toEqual([]);
+      expect(f.send).toHaveBeenCalledWith(expect.objectContaining({
+        type: "session.thinking.append", delegation_id: "covered", content: expect.stringContaining("overlaps"),
+      }));
+    },
+  );
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "does not delay the first request when the later speech arrives after it settles using %s",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("first", "Build the project.", 100, 1_000);
+      f.delegate("build", 1_100);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Build the project.");
+
+      f.transcript("second", "Run the tests.", 1_500, 2_500);
+      f.delegate("test", 2_600);
+      await vi.advanceTimersByTimeAsync(500);
       expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Build the project.", "Run the tests."]);
       expect(f.spoken()).toEqual([]);
     },
