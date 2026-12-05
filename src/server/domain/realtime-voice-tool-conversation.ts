@@ -14,6 +14,7 @@ import {
   MAX_RETAINED_SPEECH_LENGTH,
   MAX_SPEECH_LAG_MS,
   TRANSCRIPT_WAIT_MS,
+  isCloseContinuation,
   matchRealtimeSpeechInterval,
   readRealtimeDelegation,
   readTranscriptFragment,
@@ -30,6 +31,7 @@ const FAILED_DELIVERY = "I couldn't deliver that request. Check that your defaul
 const RESOLVE_DELIVERY = "Open your default thread and resolve the pending input, then repeat this request.";
 const REPLY_TOOLS_UNAVAILABLE = "The voice reply tools for your default thread are unavailable. Check the thread’s Agent tools and backend.";
 const OVERLAPPING_HANDOFF = "This delegation overlaps an earlier handoff.";
+const OVERLAPPING_REQUEST = "That request may overlap one already sent. Check your default thread to see what was sent.";
 const ADMISSION_NOTES: Record<RealtimeVoiceDeliveryMode, string> = {
   submit: "Request accepted for delivery to the default thread.",
   steer: "Request accepted as a Steer to the default thread.",
@@ -59,7 +61,7 @@ export class RealtimeVoiceToolConversation {
   readonly #requests = new Map<string, VoiceRequest>();
   readonly #submitted = new Map<string, string>();
   #lastOffset: number | undefined;
-  #forwardedSpeech: { offsetMs: number; endMs: number } | undefined;
+  #forwardedSpeech: { offsetMs: number; endMs: number; includedContinuation: boolean } | undefined;
   #handledThrough = 0;
   #evictedThrough = 0;
   #retainedSpeechLength = 0;
@@ -251,7 +253,7 @@ export class RealtimeVoiceToolConversation {
     while (this.#active && this.#speech.length > 0) {
       const delegation = this.#speech[0]!;
       const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs);
-      const { request, handledThrough, ambiguous, hasContinuation } = matchRealtimeSpeechInterval(delegation, this.#fragments.values(), {
+      const { request, handledThrough, ambiguous, hasContinuation } = matchRealtimeSpeechInterval(delegation, [...this.#fragments.values()], {
         handledThrough: floor,
         evictedThrough: this.#evictedThrough,
         allSpeech: this.#allSpeech,
@@ -277,6 +279,10 @@ export class RealtimeVoiceToolConversation {
         // The preceding request already contains a whole fragment spanning this
         // interval's lower boundary. There is no new transcript to hand off.
         this.#send(delegation.id, OVERLAPPING_HANDOFF, "session.thinking.append");
+      } else if (request && forwarded?.includedContinuation && isCloseContinuation(request.startMs, forwarded.endMs, forwarded.endMs)) {
+        // This could be the rest of the assumed continuation from the prior
+        // deadline. A partial request should not be dispatched on its own.
+        this.#send(delegation.id, OVERLAPPING_REQUEST);
       } else if (request?.tooLong) {
         this.#send(delegation.id, "This request was too long to send. Please repeat it in a shorter message.");
       } else if (!request || request.incomplete || ambiguous || delegation.ambiguous ||
@@ -286,7 +292,7 @@ export class RealtimeVoiceToolConversation {
         const work: VoiceRequest = {
           requestId: randomUUID(), delegationId: delegation.id, text: request.text.trim(), state: "queued",
         };
-        this.#forwardedSpeech = { offsetMs: delegation.offsetMs, endMs: request.endMs };
+        this.#forwardedSpeech = { offsetMs: delegation.offsetMs, endMs: request.endMs, includedContinuation: hasContinuation };
         this.#requests.set(work.requestId, work);
         this.#admissions.push(work);
         void this.#admitRequests();

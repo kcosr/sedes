@@ -76,13 +76,14 @@ type TranscriptRange = {
 
 export function matchRealtimeSpeechInterval(
   { id, offsetMs, receivedAt, nextOffsetMs }: Delegation,
-  fragments: Iterable<Fragment>,
+  fragments: readonly Fragment[],
   { handledThrough, evictedThrough, allSpeech }: Omit<TranscriptRange, "overlappingThrough">,
 ): { request: Utterance | undefined; handledThrough: number; ambiguous: boolean; hasContinuation: boolean } {
   const owned: Fragment[] = [];
   const withContinuation: Fragment[] = [];
   let sawPostOffsetSpeech = false;
-  let through = Math.max(handledThrough, offsetMs);
+  const intervalEnd = Math.max(handledThrough, offsetMs);
+  let through = intervalEnd;
   let latePreviousEnd = handledThrough;
   for (const fragment of fragments) {
     if (fragment.endMs <= handledThrough) continue;
@@ -110,6 +111,14 @@ export function matchRealtimeSpeechInterval(
   const continuation = ownedRequest && extended && (extended.text !== ownedRequest.text ||
     extended.endMs > ownedRequest.endMs || extended.tooLong !== ownedRequest.tooLong)
     ? extended : undefined;
+  const openContinuation = !!continuation && (continuation.receivedAt + TRANSCRIPT_SETTLE_MS > receivedAt + TRANSCRIPT_WAIT_MS ||
+    fragments.some(fragment => fragment.role === "user" && fragment.startMs >= offsetMs &&
+      fragment.endMs > continuation.endMs && fragment.startMs - continuation.endMs <= SAME_UTTERANCE_PAUSE_MS));
+  // Leave post-offset speech available for its own handoff if the proposed
+  // continuation is still growing or only covers the start of more speech.
+  if (openContinuation) {
+    return { request: ownedRequest, handledThrough: intervalEnd, ambiguous: true, hasContinuation: true };
+  }
   const request = continuation ?? ownedRequest;
   const ambiguous = !!request && (
     (latePreviousEnd > handledThrough && (allSpeech || request.startMs - latePreviousEnd <= SAME_UTTERANCE_PAUSE_MS)) ||
