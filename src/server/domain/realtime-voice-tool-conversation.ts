@@ -24,6 +24,7 @@ import {
 } from "./realtime-voice-transcript.js";
 
 const DELIVERY_POLL_MS = 1_000;
+const HANDOFF_ACKNOWLEDGMENT_GAP_MS = 1_000;
 const REPEAT_REQUEST = "I did not catch the whole request. Could you repeat it?";
 const UNCONFIRMED_DELIVERY = "I could not confirm delivery. Please check your thread before trying again.";
 const CANCELLED_DELIVERY = "The request was cancelled in your default thread.";
@@ -67,6 +68,7 @@ export class RealtimeVoiceToolConversation {
   #evictedThrough = 0;
   #retainedSpeechLength = 0;
   #admitting = false;
+  #nextHandoffAcknowledgmentAt = 0;
   #awaitingReplySpeech = false;
   #closed = false;
   #settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -75,6 +77,7 @@ export class RealtimeVoiceToolConversation {
   constructor(private readonly input: {
     readonly signal: AbortSignal;
     readonly delegationSpeech: RealtimeDelegationSpeech;
+    readonly acknowledgeHandoffs: boolean;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
     readonly canSubmitResult: () => boolean;
@@ -356,6 +359,12 @@ export class RealtimeVoiceToolConversation {
     if (outcome.status === "admitted") {
       if (request.state !== "delivered") request.state = "waiting_for_delivery";
       this.#send(request.delegationId, ADMISSION_NOTES[outcome.mode], "session.thinking.append");
+      if (this.input.acknowledgeHandoffs) {
+        const now = performance.now();
+        const shouldAcknowledge = now >= this.#nextHandoffAcknowledgmentAt;
+        this.#nextHandoffAcknowledgmentAt = now + HANDOFF_ACKNOWLEDGMENT_GAP_MS;
+        if (shouldAcknowledge) this.#send(request.delegationId, "Okay.");
+      }
     } else if (request.state !== "delivered") {
       if (outcome.status === "unconfirmed" || outcome.status === "interrupted") {
         request.state = "unconfirmed";

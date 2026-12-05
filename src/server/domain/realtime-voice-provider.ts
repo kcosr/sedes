@@ -13,6 +13,7 @@ export interface RealtimeVoiceProvider {
   start(input: {
     offerSdp: string;
     replyMode: RealtimeReplyMode;
+    acknowledgeHandoffs: boolean;
     standbySeconds: number | null;
     signal: AbortSignal;
     onEvent: (event: Record<string, unknown>) => void;
@@ -42,6 +43,9 @@ const AGENT_REPLY_INSTRUCTIONS = [
   "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
   "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
+
+const HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS =
+  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen.";
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -214,8 +218,11 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, replyMode, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, replyMode, acknowledgeHandoffs, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
+      const instructions = replyMode === "automatic" ? LIVE_INSTRUCTIONS : acknowledgeHandoffs
+        ? `${AGENT_REPLY_INSTRUCTIONS} ${HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS}`
+        : AGENT_REPLY_INSTRUCTIONS;
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
       const response = await fetch(LIVE_SESSIONS, {
@@ -225,7 +232,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
         body: JSON.stringify({
           session: {
             model: "gpt-live-1.1",
-            instructions: replyMode === "agent_tool" ? AGENT_REPLY_INSTRUCTIONS : LIVE_INSTRUCTIONS,
+            instructions,
             audio: { output: { voice: "marin" } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),

@@ -1,3 +1,4 @@
+import { realtimeHandoffAcknowledgmentMigration } from "./migrations/195-realtime-handoff-acknowledgment.js";
 import { realtimeReplyModeMigration } from "./migrations/194-realtime-reply-mode.js";
 import { turnSummarySearchTextMigration } from "./migrations/193-turn-summary-search-text.js";
 import { realtimeStandbyMigration } from "./migrations/192-realtime-standby.js";
@@ -403,6 +404,7 @@ export const backendNormalizedMigrations = [
   realtimeStandbyMigration,
   turnSummarySearchTextMigration,
   realtimeReplyModeMigration,
+  realtimeHandoffAcknowledgmentMigration,
 ] as const;
 
 export type DatabaseMigration = {

@@ -17,6 +17,7 @@ const delegate = (id: string, offset: number) => ({
 });
 const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance", replyMode: RealtimeReplyMode = "automatic") => ({
   realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech, realtimeReplyMode: replyMode,
+  realtimeHandoffAcknowledgment: false,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -229,13 +230,14 @@ describe("Realtime agent tool replies", () => {
       message: "Enable the voice tools on the default thread.",
     }));
     const validation = deferred<void>();
-    let saved = preferences();
+    let saved = { ...preferences(), realtimeHandoffAcknowledgment: true };
     const f = fixture({ agentReplies: { thread, unavailableReason }, validate: () => validation.promise, readPreferences: () => saved });
     const starting = f.service.start(scope, request);
     saved = { ...saved, realtimeReplyMode: "agent_tool" };
     validation.resolve();
     await starting;
     expect(f.start.mock.calls[0]![0].replyMode).toBe("automatic");
+    expect(f.start.mock.calls[0]![0].acknowledgeHandoffs).toBe(false);
     expect(unavailableReason).not.toHaveBeenCalled();
     f.service.end(scope, request.clientId, request.callId);
     await settle();
@@ -245,6 +247,41 @@ describe("Realtime agent tool replies", () => {
     });
     expect(unavailableReason).toHaveBeenCalledWith(scope, request.threadId);
     expect(f.start).toHaveBeenCalledOnce();
+    await f.service.close();
+  });
+
+  it("applies the spoken acknowledgment preference only on the next agent tool replies call", async () => {
+    let saved = preferences(5, "latest_utterance", "agent_tool");
+    const f = fixture({
+      readPreferences: () => saved,
+      agentReplies: {
+        unavailableReason: () => null,
+        thread: { admit: async () => ({ status: "admitted", mode: "steer" }), readDelivery: () => "delivered" },
+      },
+    });
+
+    await f.service.start(scope, request);
+    saved = { ...saved, realtimeHandoffAcknowledgment: true };
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event(transcript("speech", "Build the project.", 100, 400));
+    f.event(delegate("build", 500));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.start.mock.calls[0]![0].acknowledgeHandoffs).toBe(false);
+    expect(f.send.mock.calls.map(([event]) => event.type)).toEqual(["session.thinking.append", "session.thinking.append"]);
+    f.service.end(scope, request.clientId, request.callId);
+    await settle();
+
+    const next = { ...request, callId: "next" };
+    await f.service.start(scope, next);
+    f.service.heartbeat(scope, next.clientId, next.callId, true);
+    const provider = f.start.mock.calls[1]![0];
+    expect(provider.acknowledgeHandoffs).toBe(true);
+    provider.onEvent(transcript("speech", "Run the tests.", 100, 400));
+    provider.onEvent(delegate("test", 500));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: "test", content: "Okay.",
+    }));
     await f.service.close();
   });
 
