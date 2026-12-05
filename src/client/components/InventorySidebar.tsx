@@ -11,6 +11,7 @@ import {
   createContext,
   Fragment,
   forwardRef,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -3750,27 +3751,31 @@ function FlatRowItemContent(
   const [pinPending, setPinPending] = useState(false);
   const [actionError, setActionError] = useState("");
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
+  const [parkDialogMounted, setParkDialogMounted] = useState(false);
   const [parkImpact, setParkImpact] = useState<ThreadArchiveImpact>();
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [snoozeDialogMounted, setSnoozeDialogMounted] = useState(false);
+  if (parkChoicesOpen && !parkDialogMounted) setParkDialogMounted(true);
+  if (snoozeOpen && !snoozeDialogMounted) setSnoozeDialogMounted(true);
   const titleEdit = useThreadRename(store, thread, renameSurface);
   const renaming = Boolean(titleEdit.edit);
   const restoreRowFocus = useRef(false);
   const listItem = useRef<HTMLElement | null>(null);
-  /**
-   * FlatThreadRow owns its internal link button (no ref surface), so the
-   * focus target for the menu's snooze dialog is resolved from the list item
-   * after every render — the button remounts when a rename ends.
-   */
   const rowLink = useRef<HTMLElement | null>(null);
+  const setRowLink = useCallback(
+    (node: HTMLButtonElement | null) => {
+      rowLink.current = node;
+      if (stackFace) stackFace.returnFocusRef.current = node;
+    },
+    [stackFace],
+  );
   useEffect(() => {
-    rowLink.current =
-      listItem.current?.querySelector<HTMLElement>(".flat-row-link") ?? null;
     if (stackFace) stackFace.returnFocusRef.current = rowLink.current;
-  });
+  }, [stackFace]);
   useEffect(() => {
     if (renaming || !restoreRowFocus.current) return;
     restoreRowFocus.current = false;
-    listItem.current?.querySelector<HTMLElement>(".flat-row-link")?.focus();
+    rowLink.current?.focus();
   }, [renaming]);
   const quickAction =
     thread.inventoryState === "snoozed"
@@ -3917,6 +3922,7 @@ function FlatRowItemContent(
     </div>
   ) : (
     <FlatThreadRow
+      linkRef={setRowLink}
       thread={thread}
       backgroundWorkCurrent={backgroundWorkCurrent}
       density={density}
@@ -4005,21 +4011,25 @@ function FlatRowItemContent(
             wrapper out of layout so FlatThreadRow's CSS applies unchanged. */}
         <div style={{ display: "contents" }}>{row}</div>
       </ThreadContextMenu>
-      <ParkImpactDialog
-        open={parkChoicesOpen}
-        parkUntilTurnEnd={thread.parkUntilTurnEnd === true}
-        onOpenChange={setParkChoicesOpen}
-        impact={parkImpact}
-        loadImpact={() => store.getThreadArchiveImpact(thread.id)}
-        onPark={(options) => store.mutateInventory(thread, "park", options)}
-        returnFocusRef={rowLink}
-      />
-      <SnoozeDialog
-        open={snoozeOpen}
-        onOpenChange={setSnoozeOpen}
-        onSnooze={(options) => store.mutateInventory(thread, "snooze", options)}
-        returnFocusRef={rowLink}
-      />
+      {parkDialogMounted && (
+        <ParkImpactDialog
+          open={parkChoicesOpen}
+          parkUntilTurnEnd={thread.parkUntilTurnEnd === true}
+          onOpenChange={setParkChoicesOpen}
+          impact={parkImpact}
+          loadImpact={() => store.getThreadArchiveImpact(thread.id)}
+          onPark={(options) => store.mutateInventory(thread, "park", options)}
+          returnFocusRef={rowLink}
+        />
+      )}
+      {snoozeDialogMounted && (
+        <SnoozeDialog
+          open={snoozeOpen}
+          onOpenChange={setSnoozeOpen}
+          onSnooze={(options) => store.mutateInventory(thread, "snooze", options)}
+          returnFocusRef={rowLink}
+        />
+      )}
       {actionError && (
         <p className="thread-row-error" role="alert">
           {actionError}
@@ -4484,8 +4494,12 @@ function ThreadRow({
   >();
   const [quickActionError, setQuickActionError] = useState("");
   const [parkChoicesOpen, setParkChoicesOpen] = useState(false);
+  const [parkDialogMounted, setParkDialogMounted] = useState(false);
   const [parkImpact, setParkImpact] = useState<ThreadArchiveImpact>();
   const [snoozeOpen, setSnoozeOpen] = useState(false);
+  const [snoozeDialogMounted, setSnoozeDialogMounted] = useState(false);
+  if (parkChoicesOpen && !parkDialogMounted) setParkDialogMounted(true);
+  if (snoozeOpen && !snoozeDialogMounted) setSnoozeDialogMounted(true);
   const [placementPending, setPlacementPending] = useState(false);
   const [placementError, setPlacementError] = useState("");
   // Archive directly when there is nothing to choose; otherwise the choices
@@ -4993,21 +5007,25 @@ function ThreadRow({
       >
         {row}
       </ThreadContextMenu>
-      <ParkImpactDialog
-        open={parkChoicesOpen}
-        parkUntilTurnEnd={thread.parkUntilTurnEnd === true}
-        onOpenChange={setParkChoicesOpen}
-        impact={parkImpact}
-        loadImpact={() => store.getThreadArchiveImpact(thread.id)}
-        onPark={(options) => store.mutateInventory(thread, "park", options)}
-        returnFocusRef={rowLink}
-      />
-      <SnoozeDialog
-        open={snoozeOpen}
-        onOpenChange={setSnoozeOpen}
-        onSnooze={(options) => store.mutateInventory(thread, "snooze", options)}
-        returnFocusRef={rowLink}
-      />
+      {parkDialogMounted && (
+        <ParkImpactDialog
+          open={parkChoicesOpen}
+          parkUntilTurnEnd={thread.parkUntilTurnEnd === true}
+          onOpenChange={setParkChoicesOpen}
+          impact={parkImpact}
+          loadImpact={() => store.getThreadArchiveImpact(thread.id)}
+          onPark={(options) => store.mutateInventory(thread, "park", options)}
+          returnFocusRef={rowLink}
+        />
+      )}
+      {snoozeDialogMounted && (
+        <SnoozeDialog
+          open={snoozeOpen}
+          onOpenChange={setSnoozeOpen}
+          onSnooze={(options) => store.mutateInventory(thread, "snooze", options)}
+          returnFocusRef={rowLink}
+        />
+      )}
       {quickActionError && (
         <p className="thread-row-error" role="alert">
           {quickActionError}

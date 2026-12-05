@@ -128,17 +128,27 @@ export function ThreadWorktreePicker({
     }
   }, [pendingPreference, thread]);
 
+  const loadAbortRef = useRef<AbortController | undefined>(undefined);
+
   const loadRoots = useCallback(
     async (background = false) => {
+      loadAbortRef.current?.abort();
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
       const sequence = ++requestSequence.current;
       if (!background) setLoading(true);
       setError("");
       try {
-        const result = await api.listWorkspaceFileRoots(workspaceId);
+        const result = await api.listWorkspaceFileRoots(
+          workspaceId,
+          controller.signal,
+        );
         if (requestSequence.current === sequence) setRoots(result.roots);
       } catch (cause) {
+        if (controller.signal.aborted) return;
         if (requestSequence.current === sequence) setError(messageFor(cause));
       } finally {
+        if (loadAbortRef.current === controller) loadAbortRef.current = undefined;
         if (requestSequence.current === sequence) setLoading(false);
       }
     },
@@ -154,6 +164,8 @@ export function ThreadWorktreePicker({
     setError("");
     return () => {
       requestSequence.current += 1;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = undefined;
     };
   }, [thread.id, workspaceId]);
 

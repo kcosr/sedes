@@ -1086,4 +1086,159 @@ describe("application stream close diagnostics", () => {
       expect(log).toHaveBeenCalledTimes(gate ? 1 : 0);
     }
   });
+
+  it("delivers an authoritative replacement and suffix arriving during a backpressured handshake drain", async () => {
+    const hub = new ApplicationEventHub();
+    const baseline = hub.publish({
+      type: "snapshot",
+      generation: hub.generation,
+      snapshot: emptySnapshot,
+    });
+    const request = new FakeRequest();
+    const response = new FakeResponse();
+    let releaseCapture!: () => void;
+    const captureGate = new Promise<void>((resolve) => {
+      releaseCapture = resolve;
+    });
+
+    const serving = serveApplicationEventStream(
+      request as unknown as Request,
+      response as unknown as Response,
+      hub,
+      async () => {
+        await captureGate;
+        return { envelope: baseline };
+      },
+      { pendingEventLimit: 2 },
+    );
+
+    const delta1 = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(1),
+    });
+    const delta2 = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(2),
+    });
+
+    let writeCount = 0;
+    response.writeResult = () => {
+      writeCount += 1;
+      // Block on the second pending write (3rd write overall: baseline, delta1, delta2).
+      return writeCount !== 3;
+    };
+    releaseCapture();
+    await vi.waitFor(() => {
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+
+    // While delta2 is waiting for drain, a replacement snapshot and its suffix arrive.
+    const replacement = hub.publish({
+      type: "snapshot",
+      generation: hub.generation,
+      snapshot: { ...emptySnapshot, environments: [renamedEnvironment(3)] },
+    });
+    const suffix = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(4),
+    });
+
+    response.writeResult = () => true;
+    response.emit("drain");
+    await serving;
+
+    expect(response.destroy).not.toHaveBeenCalled();
+    expect(envelopes(response).map((event) => event.eventId)).toEqual([
+      baseline.eventId,
+      delta1.eventId,
+      delta2.eventId,
+      replacement.eventId,
+      suffix.eventId,
+    ]);
+    expect(response.writes.at(-1)).toBe("event: application-live\ndata: {}\n\n");
+    request.emit("close");
+    hub.close();
+  });
+
+  it("counts only unread pending entries across repeated backpressured drains at a small queue limit", async () => {
+    const hub = new ApplicationEventHub();
+    const baseline = hub.publish({
+      type: "snapshot",
+      generation: hub.generation,
+      snapshot: emptySnapshot,
+    });
+    const request = new FakeRequest();
+    const response = new FakeResponse();
+    let releaseCapture!: () => void;
+    const captureGate = new Promise<void>((resolve) => {
+      releaseCapture = resolve;
+    });
+
+    const serving = serveApplicationEventStream(
+      request as unknown as Request,
+      response as unknown as Response,
+      hub,
+      async () => {
+        await captureGate;
+        return { envelope: baseline };
+      },
+      { pendingEventLimit: 2 },
+    );
+
+    const d1 = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(1),
+    });
+    const d2 = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(2),
+    });
+
+    let writeCount = 0;
+    response.writeResult = () => {
+      writeCount += 1;
+      // Backpressure on every pending event write after the baseline.
+      return writeCount === 1;
+    };
+    releaseCapture();
+    // Wait for d1 to block; 1 event (d2) remains unread, so 1 new event fits in limit 2.
+    await vi.waitFor(() => {
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+    const d3 = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(3),
+    });
+    response.emit("drain");
+    await vi.waitFor(() => {
+      expect(writeCount).toBe(3);
+      expect(response.listenerCount("drain")).toBe(1);
+    });
+    const d4 = hub.publish({
+      type: "environment_upsert",
+      generation: hub.generation,
+      environment: renamedEnvironment(4),
+    });
+    response.writeResult = () => true;
+    response.emit("drain");
+    await serving;
+
+    expect(response.destroy).not.toHaveBeenCalled();
+    expect(envelopes(response).map((event) => event.eventId)).toEqual([
+      baseline.eventId,
+      d1.eventId,
+      d2.eventId,
+      d3.eventId,
+      d4.eventId,
+    ]);
+    expect(response.writes.at(-1)).toBe("event: application-live\ndata: {}\n\n");
+    request.emit("close");
+    hub.close();
+  });
 });

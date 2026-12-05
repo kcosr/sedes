@@ -1272,6 +1272,10 @@ describe("thread references", () => {
     expect(composer).toHaveClass("thread-drag-active");
     fireEvent.drop(composer, { dataTransfer: transfer });
     expect(inlineReferenceNodes()[0]).toHaveTextContent("Other thread");
+    expect(inlineReferenceNodes()[0]).toHaveAttribute(
+      "aria-description",
+      "claude · Project: Sedes · Environment: Local",
+    );
     expect(composerText(screen.getByRole("textbox"))).toContain("Keep body");
     expect(store.deliver).not.toHaveBeenCalled();
   });

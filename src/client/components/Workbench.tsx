@@ -83,27 +83,35 @@ export const Workbench = memo(function Workbench({
 }): React.JSX.Element {
   // Only the welcome view's Continue recent follows the sidebar's search.
   const welcome = route.name === "home" || route.name === "settings";
+  const selectedThreadId = route.name === "thread" ? route.threadId : undefined;
   const selectApplication = useCallback(
     (state: ApplicationClientState) => ({
-      snapshot: state.snapshot,
+      projects: state.snapshot?.projects,
+      workspaces: state.snapshot?.workspaces,
+      environments: state.snapshot?.environments,
+      executionTargets: state.snapshot?.executionTargets,
+      groups: state.snapshot?.groups,
       experimentalUsageEnabled: state.experimentalUsageEnabled,
+      threadWorkspaceId: selectedThreadId
+        ? applicationStore.workspaceIdForThread(selectedThreadId)
+        : undefined,
       recent: welcome
         ? state.visibleThreads.find(
             (thread) => thread.inventoryState === "active",
           )
         : undefined,
     }),
-    [welcome],
+    [welcome, selectedThreadId, applicationStore],
   );
   const application = useApplicationStoreSelector(
     applicationStore,
     selectApplication,
     sameSelectedFields,
   );
-  const projects = application.snapshot?.projects ?? [];
-  const workspaces = application.snapshot?.workspaces ?? [];
-  const environments = application.snapshot?.environments ?? [];
-  const executionTargets = application.snapshot?.executionTargets ?? [];
+  const projects = application.projects ?? [];
+  const workspaces = application.workspaces ?? [];
+  const environments = application.environments ?? [];
+  const executionTargets = application.executionTargets ?? [];
   // The sidebar's scope as it applies to this snapshot; stale persisted
   // selections resolve to All, so creation never narrows by them.
   const sidebarInventory = useSidebarInventoryScope({
@@ -111,32 +119,26 @@ export const Workbench = memo(function Workbench({
     executionTargets,
     projects,
     workspaces,
-    groups: application.snapshot?.groups ?? [],
+    groups: application.groups ?? [],
   });
   const sidebarScope = sidebarInventory.scope;
   const environmentColorsEnabled = useEnvironmentColorsEnabled();
-  const lastThreadRoute = useRef<string | undefined>(
-    route.name === "thread" ? route.threadId : undefined,
-  );
-  const selectedThreadId = route.name === "thread" ? route.threadId : undefined;
+  const lastThreadRoute = useRef<string | undefined>(selectedThreadId);
   useEffect(() => {
     if (!selectedThreadId) return;
     threadRegistry.retain(selectedThreadId);
     return () => threadRegistry.release(selectedThreadId);
   }, [selectedThreadId, threadRegistry]);
-  const threadWorkspaceId =
-    route.name === "thread"
-      ? applicationStore.workspaceIdForThread(route.threadId)
-      : undefined;
-  const threadEnvironmentId = application.snapshot?.workspaces.find(
+  const threadWorkspaceId = application.threadWorkspaceId;
+  const threadEnvironmentId = application.workspaces?.find(
     ({ id }) => id === threadWorkspaceId,
   )?.environmentId;
   const environmentTintEnabled =
     environmentColorsEnabled &&
-    (application.snapshot?.environments.length ?? 0) > 1;
+    (application.environments?.length ?? 0) > 1;
   const environmentIds = useMemo(
-    () => application.snapshot?.environments.map(({ id }) => id) ?? [],
-    [application.snapshot?.environments],
+    () => application.environments?.map(({ id }) => id) ?? [],
+    [application.environments],
   );
   const workspaceFileLinkHandler = useMemo(
     () =>

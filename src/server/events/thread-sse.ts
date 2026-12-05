@@ -294,6 +294,7 @@ export async function serveThreadEventStream(
   let drainTimer: NodeJS.Timeout | undefined;
   let finishInitialDrain: ((drained: boolean) => void) | undefined;
   let flushIndex = 0;
+  let drainIndex = 0;
   let recoveringOverflow = false;
   let summaryRecoveryRequired = false;
   let recoverSummaries: (() => Promise<boolean>) | undefined;
@@ -323,9 +324,21 @@ export async function serveThreadEventStream(
     subscription?.close();
   };
 
+  const pendingCount = (): number => (live ? pending.length : pending.length - drainIndex);
+  const compactDrainPending = (): void => {
+    if (drainIndex >= pending.length) {
+      pending = [];
+      pendingBytes = 0;
+      drainIndex = 0;
+    } else if (drainIndex > 64 && drainIndex * 2 >= pending.length) {
+      pending = pending.slice(drainIndex);
+      drainIndex = 0;
+    }
+  };
+
   const logClose = (reason: string): void => {
     debugStream?.(
-      `close reason=${reason} live=${live ? 1 : 0} pendingEvents=${pending.length} pendingBytes=${pendingBytes}`,
+      `close reason=${reason} live=${live ? 1 : 0} pendingEvents=${pendingCount()} pendingBytes=${pendingBytes}`,
     );
   };
 
@@ -346,7 +359,7 @@ export async function serveThreadEventStream(
   const armDrain = (): void => {
     if (closed || waitingForDrain) return;
     debugStream?.(
-      `drain_wait pendingEvents=${pending.length} pendingBytes=${pendingBytes}`,
+      `drain_wait pendingEvents=${pendingCount()} pendingBytes=${pendingBytes}`,
     );
     waitingForDrain = true;
     writer.onceDrain(flushAfterDrain);
@@ -374,10 +387,11 @@ export async function serveThreadEventStream(
     const encoded = encode(envelope);
     pending = [{ envelope, encoded }];
     pendingBytes = 0;
-    // A replacement supersedes the entire pending array. The prior flush
-    // index belongs to that discarded array and must never skip the new
+    // A replacement supersedes the entire pending array. The prior flush/drain
+    // indices belong to that discarded array and must never skip the new
     // authoritative anchor after backpressure drains.
     flushIndex = 0;
+    drainIndex = 0;
     overflowed = pending.length > pendingEventLimit;
   };
 
@@ -392,12 +406,12 @@ export async function serveThreadEventStream(
     const encoded = encode(envelope);
     const bytes = encoded.bytes;
     if (
-      pending.length + 1 > pendingEventLimit ||
+      pendingCount() + 1 > pendingEventLimit ||
       pendingBytes + bytes > pendingByteLimit
     ) {
       overflowed = true;
       debugStream?.(
-        `overflow pendingEvents=${pending.length} pendingBytes=${pendingBytes}`,
+        `overflow pendingEvents=${pendingCount()} pendingBytes=${pendingBytes}`,
       );
       return;
     }
@@ -467,8 +481,12 @@ export async function serveThreadEventStream(
     const encodeStartedAt = performance.now();
     const encodedCheckpoint =
       "event" in envelope ? undefined : encodeCurrent(envelope);
-    const frame = encodedCheckpoint?.frame ??
-      (encodedEnvelope ?? encode(envelope as ThreadEventEnvelope)).frame;
+    const resolvedFrame =
+      encodedCheckpoint ??
+      encodedEnvelope ??
+      encode(envelope as ThreadEventEnvelope);
+    const frame = resolvedFrame.frame;
+    const frameBytes = resolvedFrame.bytes;
     const snapshot =
       "event" in envelope
         ? envelope.event.type === "snapshot"
@@ -476,7 +494,7 @@ export async function serveThreadEventStream(
           : undefined
         : envelope.snapshot;
     if (snapshot) {
-      lastSnapshotFrameBytes = Buffer.byteLength(frame, "utf8");
+      lastSnapshotFrameBytes = frameBytes;
       lastSnapshotHandshake = handshake;
     }
     // Adaptive selection may have encoded this checkpoint before writeInitial.
@@ -486,7 +504,7 @@ export async function serveThreadEventStream(
       performance.now() - encodeStartedAt;
     const writeStartedAt = performance.now();
     const snapshotWritten =
-      writer.write(frame) || (await waitForInitialDrain());
+      writer.write(frame, frameBytes) || (await waitForInitialDrain());
     const snapshotWriteMilliseconds = performance.now() - writeStartedAt;
     if (!snapshotWritten || !snapshot) {
       return snapshotWritten;
@@ -530,7 +548,7 @@ export async function serveThreadEventStream(
         snapshotWriteMilliseconds: roundedMilliseconds(
           snapshotWriteMilliseconds,
         ),
-        snapshotFrameBytes: Buffer.byteLength(frame, "utf8"),
+        snapshotFrameBytes: frameBytes,
         turnCount: snapshot.orderedTurnIds.length,
         itemCount,
         largestTurnItemCount,
@@ -623,6 +641,7 @@ export async function serveThreadEventStream(
     return checkpoint;
   };
   let useReplay = canReplay;
+  let preencodedReplayFrames: Map<ThreadEventEnvelope, ThreadFrame> | undefined;
   try {
     let candidate: ThreadCheckpoint | undefined;
     const replayBytes = hub.replayBytesAfter(replayCursor);
@@ -634,12 +653,22 @@ export async function serveThreadEventStream(
       candidate = captureInitialCheckpoint();
       if (candidate) {
         const checkpointBytes = encodeCurrent(candidate).bytes;
-        // Raw tool/reasoning updates can shrink substantially in summary mode.
-        // Stop costing as soon as the actual projected suffix exceeds a checkpoint.
-        useReplay =
-          hub.replayCostExceeds(replayCursor!, checkpointBytes, (event) =>
-            encode(event).bytes,
-          ) !== true;
+        if (activityDetail === "full") {
+          // Full replay bytes are already tracked exactly at publish time.
+          useReplay = replayBytes <= checkpointBytes;
+        } else {
+          // Raw tool/reasoning updates can shrink substantially in summary mode.
+          // Stop costing as soon as the actual projected suffix exceeds a checkpoint,
+          // and reuse the encoded frames if replay wins so each event serializes once.
+          const cachedFrames = new Map<ThreadEventEnvelope, ThreadFrame>();
+          useReplay =
+            hub.replayCostExceeds(replayCursor!, checkpointBytes, (event) => {
+              const encoded = encode(event);
+              cachedFrames.set(event, encoded);
+              return encoded.bytes;
+            }) !== true;
+          if (useReplay) preencodedReplayFrames = cachedFrames;
+        }
       }
     }
     if (useReplay) {
@@ -722,6 +751,7 @@ export async function serveThreadEventStream(
       pending = [];
       pendingBytes = 0;
       flushIndex = 0;
+      drainIndex = 0;
       overflowed = false;
       if (
         closed ||
@@ -733,9 +763,10 @@ export async function serveThreadEventStream(
       ) {
         return false;
       }
-      pending = pending.filter(
+      pending = pending.slice(drainIndex).filter(
         ({ envelope }) => sequenceOf(hub, envelope) > baselineSequence,
       );
+      drainIndex = 0;
       pendingBytes = pending.reduce(
         (total, item) => total + pendingIncrementalBytes(item),
         0,
@@ -748,22 +779,28 @@ export async function serveThreadEventStream(
     ): Promise<boolean> => {
       if (summaryRecoveryRequired) return recoverFromOverflow(false);
       if (overflowed) return recoverFromOverflow();
-      while (pending.length > 0) {
-        const item = pending.shift()!;
+      while (drainIndex < pending.length) {
+        const item = pending[drainIndex]!;
+        drainIndex += 1;
         const { envelope, encoded } = item;
-        pendingBytes -= pendingIncrementalBytes(item);
+        pendingBytes = Math.max(0, pendingBytes - pendingIncrementalBytes(item));
         if (
           minimumExclusive !== undefined &&
           sequenceOf(hub, envelope) <= minimumExclusive
         ) {
+          compactDrainPending();
           continue;
         }
         if (closed || !(await writeInitial(envelope, undefined, 0, encoded))) return false;
         if (summaryRecoveryRequired) return recoverFromOverflow(false);
         if (overflowed) return recoverFromOverflow();
+        compactDrainPending();
       }
-      if (overflowed) return recoverFromOverflow();
+      pending = [];
+      pendingBytes = 0;
       flushIndex = 0;
+      drainIndex = 0;
+      if (overflowed) return recoverFromOverflow();
       live = true;
       const openHandshake =
         lastSnapshotHandshake ??
@@ -792,8 +829,10 @@ export async function serveThreadEventStream(
     if (useReplay) {
       for (const envelope of subscription.replay) {
         if (summaryRecoveryRequired) break;
-        if (closed || !(await writeInitial(envelope))) return;
+        const cached = preencodedReplayFrames?.get(envelope);
+        if (closed || !(await writeInitial(envelope, undefined, 0, cached))) return;
       }
+      preencodedReplayFrames?.clear();
       if (!(await drainPending(subscription.watermark))) return;
       return;
     } else if (initialCheckpoint) {

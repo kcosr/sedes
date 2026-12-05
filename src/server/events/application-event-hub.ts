@@ -7,6 +7,7 @@ import { EventHub, type EventHubOptions } from "./event-hub.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { ApplicationProjection } from "./application-projection.js";
 import { assertBoundedSseFrame } from "./sse-frame.js";
+import { MAXIMUM_SSE_EVENT_BYTES } from "../../shared/protocol/payload.js";
 
 export const DEFAULT_APPLICATION_EVENT_HUB_REPLAY_LIMIT = 32;
 export const DEFAULT_APPLICATION_EVENT_HUB_REPLAY_BYTE_LIMIT = 64 * 1_024;
@@ -35,10 +36,12 @@ function immutable<T>(value: T): T {
   return value;
 }
 function delivery(envelope: ApplicationEventEnvelope): ApplicationDelivery {
-  const frame = assertBoundedSseFrame(
-    `id: ${envelope.eventId}\nevent: application\ndata: ${JSON.stringify(envelope)}\n\n`,
-  );
-  return { envelope, frame, bytes: Buffer.byteLength(frame, "utf8") };
+  const frame = `id: ${envelope.eventId}\nevent: application\ndata: ${JSON.stringify(envelope)}\n\n`;
+  const bytes = Buffer.byteLength(frame, "utf8");
+  if (bytes > MAXIMUM_SSE_EVENT_BYTES) {
+    assertBoundedSseFrame(frame);
+  }
+  return { envelope, frame, bytes };
 }
 
 /** Co-owned projection, stream position and replay. Only the publication boundary writes. */
@@ -174,12 +177,16 @@ export class ApplicationEventHub {
     if (event.type !== "snapshot" && this.#state !== "ready")
       throw new Error("application_projection_snapshot_required");
     // All fallible preparation precedes the sequence commit and subscriber callbacks.
+    // `event` was just validated and deep-frozen above, so ApplicationProjection
+    // can skip repeating the exact same schema parse.
     const projection =
       event.type === "snapshot"
-        ? new ApplicationProjection(event.snapshot)
+        ? new ApplicationProjection(event.snapshot, { validated: true })
         : this.#projection!;
     const fold =
-      event.type === "snapshot" ? () => {} : projection.prepare(event);
+      event.type === "snapshot"
+        ? () => {}
+        : projection.prepare(event, { validated: true });
     const envelope: ApplicationEventEnvelope = Object.freeze({
       eventId: this.eventIdAt(this.watermark + 1),
       applicationGeneration: this.generation,
@@ -378,14 +385,20 @@ export class ScopedApplicationEventHubs {
     this.#evict();
   }
   #evict(): void {
+    let idleCount = 0;
+    let idleBytes = 0;
+    for (const entry of this.#hubs.values()) {
+      if (!entry.hub.subscriberCount) {
+        idleCount += 1;
+        idleBytes += entry.hub.accountedBytes;
+      }
+    }
+    if (idleCount <= this.#max && idleBytes <= this.#idleBytes) return;
     const idle = [...this.#hubs]
       .filter(([, entry]) => !entry.hub.subscriberCount)
       .sort((a, b) => a[1].idleSince - b[1].idleSince);
-    let count = idle.length,
-      bytes = idle.reduce(
-        (sum, [, entry]) => sum + entry.hub.accountedBytes,
-        0,
-      );
+    let count = idle.length;
+    let bytes = idleBytes;
     for (const [key, entry] of idle) {
       if (count <= this.#max && bytes <= this.#idleBytes) break;
       count--;

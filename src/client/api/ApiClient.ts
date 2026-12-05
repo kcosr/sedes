@@ -1969,19 +1969,30 @@ export class ApiClient {
     return result;
   }
 
-  listQuestionRequests(threadId: string): Promise<QuestionRequestsResult> {
+  listQuestionRequests(
+    threadId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<QuestionRequestsResult> {
     return this.#request(
       `/api/threads/${encodeURIComponent(threadId)}/questions`,
-      {},
+      options?.signal ? { signal: options.signal } : {},
       questionRequestsResultSchema,
     );
   }
 
-  listQuestionStatuses(threadId: string, sourceItemIds: string[]): Promise<QuestionStatusesResult> {
+  listQuestionStatuses(
+    threadId: string,
+    sourceItemIds: string[],
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<QuestionStatusesResult> {
     return this.#mutation(
       `/api/threads/${encodeURIComponent(threadId)}/question-statuses`,
       questionStatusesResultSchema,
-      { method: "POST", body: JSON.stringify({ sourceItemIds }) },
+      {
+        method: "POST",
+        body: JSON.stringify({ sourceItemIds }),
+        ...(options?.signal ? { signal: options.signal } : {}),
+      },
     );
   }
 
@@ -2009,10 +2020,13 @@ export class ApiClient {
     );
   }
 
-  listTurnBookmarks(threadId: string): Promise<ListTurnBookmarksResult> {
+  listTurnBookmarks(
+    threadId: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<ListTurnBookmarksResult> {
     return this.#request(
       `/api/threads/${encodeURIComponent(threadId)}/bookmarks`,
-      {},
+      options?.signal ? { signal: options.signal } : {},
       listTurnBookmarksResultSchema,
     );
   }

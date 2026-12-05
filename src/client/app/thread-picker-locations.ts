@@ -7,6 +7,28 @@ export interface ThreadReferenceLocation {
   readonly environment: string | undefined;
 }
 
+export function resolveThreadReferenceLocation(
+  catalog: ProjectLocationCatalog | undefined,
+  workspaceId: string,
+): ThreadReferenceLocation | undefined {
+  const { projects, workspaces, environments } = catalog ?? {};
+  if (!projects || !workspaces || !environments) return undefined;
+  const workspace = workspaces.find(({ id }) => id === workspaceId);
+  if (!workspace) return undefined;
+  const projectLocations = describeProjectLocations({
+    projects,
+    workspaces,
+    environments,
+  });
+  const environment = environments.find(({ id }) => id === workspace.environmentId);
+  return {
+    project: projectLocations.projectFolderLabel(workspace.id),
+    environment: environment
+      ? environmentDisplayLabel(environment, environments)
+      : undefined,
+  };
+}
+
 /** The same workspace labels for thread references and voice destinations. */
 export function useThreadPickerLocations(catalog: ProjectLocationCatalog | undefined): ReadonlyMap<string, ThreadReferenceLocation> {
   const { projects, workspaces, environments } = catalog ?? {};

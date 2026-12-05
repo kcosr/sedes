@@ -898,3 +898,50 @@ it("reads context only from the current attachment and never reconnects to fill 
     expect(session.closed).toBe(false);
   } finally { await client.close(); }
 });
+
+it("forwards probe cache intent through sidecar admission on every call and verifies version assessment", async () => {
+  const { client, options } = setup();
+  const probePayload = {
+    cliRelease: "2.1.287",
+    account: { apiProvider: "firstParty", subscriptionType: "Claude Max", tokenSource: "oauth" },
+    models: [],
+    commands: [],
+    skillNames: [],
+    terminalCommandNames: [],
+  };
+  try {
+    await client.attachment();
+    const firstConnection = connectionState.instances[0]!;
+    firstConnection.execute.mockResolvedValue(probePayload);
+    const firstAssessment = vi.fn();
+    const secondAssessment = vi.fn();
+    const baseProbe = {
+      executablePath: options.executablePath,
+      cwd: options.cwd,
+      timeoutMs: options.initializationTimeoutMs,
+      environment: {},
+    };
+
+    await client.probe({ ...baseProbe, cache: "allow", onVersionAssessment: firstAssessment });
+    expect(firstConnection.execute).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "probe",
+        request: { cwd: options.cwd, cache: "allow" },
+      }),
+    );
+    expect(firstAssessment).toHaveBeenCalledOnce();
+
+    // Every call traverses sidecar admission so live policy/worker checks are never bypassed.
+    await client.probe({ ...baseProbe, onVersionAssessment: secondAssessment });
+    expect(firstConnection.execute).toHaveBeenCalledTimes(2);
+    expect(firstConnection.execute).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: "probe",
+        request: { cwd: options.cwd },
+      }),
+    );
+    expect(secondAssessment).toHaveBeenCalledOnce();
+  } finally {
+    await client.close();
+  }
+});

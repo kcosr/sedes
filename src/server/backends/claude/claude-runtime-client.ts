@@ -48,6 +48,12 @@ export interface ClaudeRuntimeProbeInput {
   readonly cwd: string;
   readonly timeoutMs: number;
   readonly environment: Readonly<Record<string, string | undefined>>;
+  /**
+   * Controls whether a generation-scoped runtime probe cache may satisfy this
+   * request. Defaults to `"bypass"` so health checks and explicit refreshes
+   * always probe live; `"allow"` permits reuse within a live worker generation.
+   */
+  readonly cache?: "allow" | "bypass";
   readonly onNewerVersion?: (warning: ClaudeRuntimeVersionWarning) => void;
   readonly onVersionAssessment?: (
     assessment: VerifiedClaudeRuntimeVersion,

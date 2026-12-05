@@ -436,7 +436,13 @@ export class ClaudePersistentRuntimeHost {
         });
         return { observation: { observationId: report.observationId, usage: report.usage, verifiedSessions } };
       }
-      case "probe": return await this.input.client.probe({ executablePath: config.executablePath, timeoutMs: config.initializationTimeoutMs, environment: {}, cwd: command.request.cwd });
+      case "probe": return await this.input.client.probe({
+        executablePath: config.executablePath,
+        timeoutMs: config.initializationTimeoutMs,
+        environment: {},
+        cwd: command.request.cwd,
+        ...(command.request.cache ? { cache: command.request.cache } : {}),
+      });
       case "list": return { sessions: await this.input.client.listSessions(command.request, {}) };
       case "info":
         await this.#settledForkLaunch(command.request.sessionId);

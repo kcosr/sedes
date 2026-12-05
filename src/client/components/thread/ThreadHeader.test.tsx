@@ -992,6 +992,7 @@ describe("ThreadHeader project context row", () => {
     await waitFor(() =>
       expect(applicationStore.api.listWorkspaceFileRoots).toHaveBeenCalledWith(
         "workspace-1",
+        expect.any(AbortSignal),
       ),
     );
   });

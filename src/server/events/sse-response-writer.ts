@@ -68,9 +68,10 @@ export class SseResponseWriter extends EventEmitter {
     this.#response.flushHeaders();
   }
 
-  write(frame: string): boolean {
+  write(frame: string, knownBytes?: number): boolean {
     if (this.writableEnded || this.#response.destroyed || this.#response.writableEnded) return false;
-    if (Buffer.byteLength(frame, "utf8") > MAXIMUM_SSE_EVENT_BYTES) throw new Error("sse_event_frame_byte_limit_exceeded");
+    const frameBytes = knownBytes ?? Buffer.byteLength(frame, "utf8");
+    if (frameBytes > MAXIMUM_SSE_EVENT_BYTES) throw new Error("sse_event_frame_byte_limit_exceeded");
     this.start();
     return this.#codec ? this.#codec.write(frame, "utf8") : this.#response.write(frame);
   }

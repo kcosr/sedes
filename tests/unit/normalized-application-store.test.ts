@@ -1106,4 +1106,72 @@ describe("normalized application store incremental events", () => {
       reason: "application_inventory_reference_invalid",
     });
   });
+
+  it("still rejects invalid foreign-key updates on thread_upsert, task_upsert, and account_usages_changed", () => {
+    const store = new NormalizedApplicationStore();
+    seedStore(store, snapshot());
+    expect(
+      store.apply(
+        envelope(5, {
+          type: "thread_upsert",
+          generation: "application-1",
+          thread: thread({ threadRevision: 1, workspaceId: "missing-workspace" }),
+        }),
+      ),
+    ).toEqual({
+      kind: "resnapshot_required",
+      reason: "application_inventory_reference_invalid",
+    });
+
+    const store2 = new NormalizedApplicationStore();
+    seedStore(store2, snapshot());
+    expect(
+      store2.apply(
+        envelope(5, {
+          type: "task_upsert",
+          generation: "application-1",
+          task: {
+            ...task(1),
+            scope: { kind: "project", projectId: "00000000-0000-4000-8000-0000000000ff" },
+            associatedProjectId: "00000000-0000-4000-8000-0000000000ff",
+          },
+        }),
+      ),
+    ).toEqual({
+      kind: "resnapshot_required",
+      reason: "application_inventory_reference_invalid",
+    });
+
+    const store3 = new NormalizedApplicationStore();
+    seedStore(store3, snapshot());
+    expect(
+      store3.apply(
+        envelope(5, {
+          type: "account_usages_changed",
+          generation: "application-1",
+          accountUsages: [
+            {
+              backendInstanceId: "claude-default",
+              executionEnvironmentId: "missing-environment",
+              capturedAt: 1_700_000_000_000,
+              accountId: "acct-1",
+              plan: "Max",
+              includedUsageAllowed: true,
+              windows: [
+                {
+                  scope: { kind: "account" },
+                  remainingPercent: 80,
+                  durationMinutes: 300,
+                  resetsAt: null,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: "resnapshot_required",
+      reason: "application_inventory_reference_invalid",
+    });
+  });
 });

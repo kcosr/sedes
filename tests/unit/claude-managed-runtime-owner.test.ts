@@ -414,6 +414,173 @@ describe("ClaudeManagedRuntimeOwner", () => {
       "managed_worker_local_cleanup_unproven",
     );
   });
+
+  it("caches probe({ cache: 'allow' }) per live generation, isolates caller callbacks, prevents stale allow overwrite, and clears on worker loss", async () => {
+    let probeCalls = 0;
+    const makePayload = (skill: string) => ({
+      cliRelease: "2.1.287",
+      account: { apiProvider: "firstParty" as const, subscriptionType: "Claude Max", tokenSource: "oauth" },
+      models: [],
+      commands: [],
+      skillNames: [skill],
+      terminalCommandNames: [],
+    });
+    let pendingAllowResolve: ((value: ReturnType<typeof makePayload>) => void) | undefined;
+    let mode: "normal" | "hold_first" = "normal";
+    const harness = runtimeHarness(undefined, undefined, async () => {
+      probeCalls += 1;
+      const callNumber = probeCalls;
+      if (mode === "hold_first" && pendingAllowResolve === undefined) {
+        return await new Promise<ReturnType<typeof makePayload>>((resolve) => {
+          pendingAllowResolve = resolve;
+        });
+      }
+      return makePayload(`skill-${callNumber}`);
+    });
+    const owner = harness.owner();
+    const baseProbe = {
+      executablePath: "/usr/bin/claude",
+      cwd: "/workspace",
+      timeoutMs: 30_000,
+      environment: {},
+    };
+    // Keep one active session so the worker generation stays resident across probes.
+    const session = owner.createSession({
+      executablePath: "/usr/bin/claude",
+      initializationTimeoutMs: 30_000,
+      sessionId: randomUUID(),
+      cwd: "/workspace",
+      launch: "new",
+      environment: {},
+      onMessage: () => {},
+    });
+    try {
+      // Warm generation and populate cache.
+      await listSessions(owner);
+      const first = await owner.probe({ ...baseProbe, cache: "allow" });
+      expect(first.skillNames).toEqual(["skill-1"]);
+      expect(probeCalls).toBe(1);
+
+      // Warm cache hit does not invoke worker probe again, and fires caller callbacks.
+      const hitAssessment = vi.fn();
+      const second = await owner.probe({ ...baseProbe, cache: "allow", onVersionAssessment: hitAssessment });
+      expect(second.skillNames).toEqual(["skill-1"]);
+      expect(probeCalls).toBe(1);
+      expect(hitAssessment).toHaveBeenCalledOnce();
+
+      // Default ("bypass") refreshes the cache.
+      const third = await owner.probe(baseProbe);
+      expect(third.skillNames).toEqual(["skill-2"]);
+      expect(probeCalls).toBe(2);
+
+      // Concurrent in-flight "allow" calls share one probe and isolate caller callback failures.
+      vi.useFakeTimers();
+      vi.advanceTimersByTime(61_000);
+      mode = "hold_first";
+      pendingAllowResolve = undefined;
+      const caller2Assessment = vi.fn();
+      const p1 = owner.probe({
+        ...baseProbe,
+        cache: "allow",
+        onVersionAssessment: () => { throw new Error("caller_1_callback_failed"); },
+      });
+      const p2 = owner.probe({
+        ...baseProbe,
+        cache: "allow",
+        onVersionAssessment: caller2Assessment,
+      });
+      await vi.waitFor(() => {
+        expect(pendingAllowResolve).toBeDefined();
+      });
+      expect(probeCalls).toBe(3);
+      // While the older "allow" is in flight, a newer "bypass" completes first.
+      const bypassResult = await owner.probe(baseProbe);
+      expect(bypassResult.skillNames).toEqual(["skill-4"]);
+      expect(probeCalls).toBe(4);
+      // Now the older "allow" resolves — it must NOT overwrite the newer bypass cache entry,
+      // and Caller 1's throwing callback must NOT fail Caller 2.
+      pendingAllowResolve!(makePayload("stale-allow"));
+      await expect(p1).rejects.toThrow("caller_1_callback_failed");
+      await expect(p2).resolves.toMatchObject({ skillNames: ["stale-allow"] });
+      expect(caller2Assessment).toHaveBeenCalledOnce();
+      const afterRace = await owner.probe({ ...baseProbe, cache: "allow" });
+      expect(afterRace.skillNames).toEqual(["skill-4"]);
+      expect(probeCalls).toBe(4);
+      vi.useRealTimers();
+
+      // Native worker exit invalidates the cache so the next "allow" probes the replacement worker.
+      mode = "normal";
+      harness.generations[0]!.finish({
+        reason: "exit",
+        exitCode: CLAUDE_RUNTIME_WORKER_CLEANUP_PROVEN_FAILURE_EXIT_CODE,
+        signal: null,
+      });
+      await waitUntil(() => harness.backgroundErrors.length === 1);
+      const afterLoss = await owner.probe({ ...baseProbe, cache: "allow" });
+      expect(afterLoss.skillNames).toEqual(["skill-5"]);
+      expect(probeCalls).toBe(5);
+      expect(harness.open).toHaveBeenCalledTimes(2);
+    } finally {
+      await session.close();
+      await owner.close();
+    }
+  });
+
+  it("never caches a probe result from a replaced worker generation", async () => {
+    let probeCount = 0;
+    let releaseFirstProbe!: () => void;
+    const firstProbeGate = new Promise<void>((resolve) => {
+      releaseFirstProbe = resolve;
+    });
+    const harness = runtimeHarness(undefined, undefined, async () => {
+      probeCount += 1;
+      const current = probeCount;
+      if (current === 1) await firstProbeGate;
+      return {
+        cliRelease: "2.1.287",
+        account: { apiProvider: "firstParty" as const, subscriptionType: "Claude Max", tokenSource: "oauth" },
+        models: [],
+        commands: [],
+        skillNames: [`gen-${current}`],
+        terminalCommandNames: [],
+      };
+    });
+    const owner = harness.owner();
+    const baseProbe = {
+      executablePath: "/usr/bin/claude",
+      cwd: "/workspace",
+      timeoutMs: 30_000,
+      environment: {},
+    };
+    const session = owner.createSession({
+      executablePath: "/usr/bin/claude",
+      initializationTimeoutMs: 30_000,
+      sessionId: randomUUID(),
+      cwd: "/workspace",
+      launch: "new",
+      environment: {},
+      onMessage: () => {},
+    });
+    try {
+      await listSessions(owner);
+      const firstProbe = owner.probe({ ...baseProbe, cache: "allow" });
+      await waitUntil(() => probeCount === 1);
+      // Crash generation 1 while probe 1 is in flight.
+      harness.generations[0]!.finish({ reason: "exit", exitCode: 0, signal: null });
+      releaseFirstProbe();
+      await expect(firstProbe).rejects.toThrow();
+      // Start generation 2 and verify fresh probe is served and cached under generation 2.
+      await listSessions(owner);
+      const gen2First = await owner.probe({ ...baseProbe, cache: "allow" });
+      expect(gen2First.skillNames).toEqual(["gen-2"]);
+      const gen2Second = await owner.probe({ ...baseProbe, cache: "allow" });
+      expect(gen2Second.skillNames).toEqual(["gen-2"]);
+      expect(probeCount).toBe(2);
+    } finally {
+      await session.close();
+      await owner.close();
+    }
+  });
 });
 
 function channels(
@@ -435,7 +602,11 @@ function listSessions(owner: ClaudeManagedRuntimeOwner) {
   );
 }
 
-function runtimeHarness(ownerScope: EnvironmentChannelScope = { ...scope, executionEnvironmentId: randomUUID() }, history?: readonly HistoryMessage[]) {
+function runtimeHarness(
+  ownerScope: EnvironmentChannelScope = { ...scope, executionEnvironmentId: randomUUID() },
+  history?: readonly HistoryMessage[],
+  probeHandler?: ClaudeRuntimeV4WorkerHandlers["probe"],
+) {
   const artifact = {
     buildId: "owner-lifecycle-test",
     artifactSha256: "a".repeat(64),
@@ -453,6 +624,7 @@ function runtimeHarness(ownerScope: EnvironmentChannelScope = { ...scope, execut
       launch.identity.sessionNonce,
       artifact,
       history,
+      probeHandler,
     );
     generations.push(generation);
     return generation.stream;
@@ -482,6 +654,7 @@ function memoryWorkerGeneration(
   sessionNonce: string,
   artifact: ManagedWorkerArtifactRegistration,
   history?: readonly HistoryMessage[],
+  probeHandler?: ClaudeRuntimeV4WorkerHandlers["probe"],
 ) {
   const historyPager = new ClaudeHistoryPager<HistoryMessage>();
   const ownerToWorker = new PassThrough();
@@ -532,10 +705,16 @@ function memoryWorkerGeneration(
   });
   const registry = new SidecarOperationRegistry();
   const handlers = lifecycleHandlers();
-  registerClaudeRuntimeV4WorkerOperations(registry, history ? {
+  registerClaudeRuntimeV4WorkerOperations(registry, {
     ...handlers,
-    getSessionMessages: ({ sessionId, ...options }) => historyPager.getPage(sessionId, options, async () => history),
-  } : handlers);
+    ...(history
+      ? {
+          getSessionMessages: ({ sessionId, ...options }) =>
+            historyPager.getPage(sessionId, options, async () => history),
+        }
+      : {}),
+    ...(probeHandler ? { probe: probeHandler } : {}),
+  });
   registerControlV3Operations(registry, {
     buildId: artifact.buildId,
     artifactSha256: artifact.artifactSha256,

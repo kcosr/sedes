@@ -363,6 +363,15 @@ export class ThreadClientStore {
   #bookmarkLoadGeneration = 0;
   #questionLoadGeneration = 0;
   #questionStatusLoadGeneration = 0;
+  #bookmarkAbort?: AbortController;
+  #questionLoadAbort?: AbortController;
+  #questionStatusAbort?: AbortController;
+  #initialBookmarksPending = false;
+  #questionLoadPending = false;
+  #questionStatusNeedsScan = true;
+  #lastQuestionStatusRevision = -1;
+  readonly #knownQuestionItemIds = new Set<string>();
+  #submissionItemsDirty = true;
   #questionStatusProjectionKey = "";
   #questionStatusAcceptedSourceKey = "";
   #questionStatusRevision = -1;
@@ -421,6 +430,8 @@ export class ThreadClientStore {
       // A batched flush derives once at batch end; per-envelope derives
       // inside the batch are wasted work.
       if (this.#applyingBatch) return;
+      this.#questionStatusNeedsScan = true;
+      this.#submissionItemsDirty = true;
       this.#deriveNormalizedState();
     });
   }
@@ -535,8 +546,11 @@ export class ThreadClientStore {
     if (!this.#started) {
       this.#started = true;
       recordThreadLoadDiagnostic(this.#loadAttempt, "store_start_requested");
+      // Defer non-critical bookmarks fetch until the first snapshot/checkpoint
+      // or thread-live arrives so cold switches do not compete with SSE startup
+      // on HTTP/1.1 connection slots.
+      this.#initialBookmarksPending = true;
       this.#subscribeToEvents();
-      void this.loadBookmarks();
     } else {
       recordThreadLoadDiagnostic(this.#loadAttempt, "retained_store_reused", {
         status: this.#state.status,
@@ -597,6 +611,17 @@ export class ThreadClientStore {
   pause(reason: "inactive"): void {
     if (this.#disposed || this.#paused) return;
     this.#paused = true;
+    if (this.#bookmarkAbort !== undefined || this.#state.bookmarkStatus === "loading") {
+      this.#initialBookmarksPending = true;
+    }
+    if (this.#questionLoadAbort !== undefined || this.#state.questionStatus === "loading") {
+      this.#questionLoadPending = true;
+    }
+    if (this.#questionStatusAbort !== undefined) {
+      this.#questionStatusProjectionKey = "";
+      this.#questionStatusNeedsScan = true;
+    }
+    this.#abortAuxiliaryRequests();
     this.#steerAbandonment.suspend();
     this.#subscriptionEpoch += 1;
     this.#cancelEnvelopeFlush();
@@ -627,6 +652,7 @@ export class ThreadClientStore {
 
   dispose(): void {
     this.#disposed = true;
+    this.#abortAuxiliaryRequests();
     this.#steerAbandonment.dispose();
     this.#providerFeatureAttempts.clear();
     this.#serverSubmissions.dispose();
@@ -1624,17 +1650,64 @@ export class ThreadClientStore {
     return operation;
   }
 
+  #abortAuxiliaryRequests(): void {
+    if (this.#bookmarkAbort) {
+      this.#bookmarkLoadGeneration += 1;
+      this.#bookmarkAbort.abort();
+      this.#bookmarkAbort = undefined;
+    }
+    if (this.#questionLoadAbort) {
+      this.#questionLoadGeneration += 1;
+      this.#questionLoadAbort.abort();
+      this.#questionLoadAbort = undefined;
+    }
+    if (this.#questionStatusAbort) {
+      this.#questionStatusLoadGeneration += 1;
+      this.#questionStatusAbort.abort();
+      this.#questionStatusAbort = undefined;
+    }
+  }
+
+  #triggerDeferredInitialBookmarks(): void {
+    if (!this.#initialBookmarksPending || this.#disposed || this.#paused) return;
+    this.#initialBookmarksPending = false;
+    void this.loadBookmarks();
+  }
+
+  #triggerPendingQuestionRequests(): void {
+    if (!this.#questionLoadPending || this.#disposed || this.#paused) return;
+    this.#questionLoadPending = false;
+    void this.loadQuestionRequests();
+  }
+
   async loadQuestionRequests(): Promise<void> {
     if (this.#disposed) return;
+    if (this.#paused) {
+      this.#questionLoadPending = true;
+      return;
+    }
+    this.#questionLoadPending = false;
+    this.#questionLoadAbort?.abort();
+    const controller = new AbortController();
+    this.#questionLoadAbort = controller;
     const generation = ++this.#questionLoadGeneration;
     const revisionAtStart = this.#state.questionRevision;
     try {
-      const result = await this.#api.listQuestionRequests(this.threadId);
-      if (this.#disposed || generation !== this.#questionLoadGeneration) return;
+      const result = await this.#api.listQuestionRequests(this.threadId, {
+        signal: controller.signal,
+      });
+      if (
+        this.#disposed ||
+        this.#paused ||
+        controller.signal.aborted ||
+        generation !== this.#questionLoadGeneration
+      )
+        return;
       this.#applyQuestionRequests(result);
     } catch (error) {
       if (
         this.#disposed ||
+        controller.signal.aborted ||
         generation !== this.#questionLoadGeneration ||
         this.#state.questionRevision > revisionAtStart
       )
@@ -1644,6 +1717,10 @@ export class ThreadClientStore {
         questionStatus: "error",
         questionError: messageFrom(error),
       });
+    } finally {
+      if (this.#questionLoadAbort === controller) {
+        this.#questionLoadAbort = undefined;
+      }
     }
   }
 
@@ -1816,9 +1893,17 @@ export class ThreadClientStore {
 
   async loadBookmarks(background = false): Promise<void> {
     if (this.#disposed) return;
+    if (this.#paused) {
+      this.#initialBookmarksPending = true;
+      return;
+    }
+    this.#initialBookmarksPending = false;
     // A quiet conflict check must not invalidate a foreground reload that owns
     // the loading indicator, especially if the quiet request would then fail.
     if (background && this.#state.bookmarkStatus === "loading") return;
+    this.#bookmarkAbort?.abort();
+    const controller = new AbortController();
+    this.#bookmarkAbort = controller;
     const generation = ++this.#bookmarkLoadGeneration;
     if (!background) {
       this.#replaceState({
@@ -1828,9 +1913,13 @@ export class ThreadClientStore {
       });
     }
     try {
-      const result = await this.#api.listTurnBookmarks(this.threadId);
+      const result = await this.#api.listTurnBookmarks(this.threadId, {
+        signal: controller.signal,
+      });
       if (
         this.#disposed ||
+        this.#paused ||
+        controller.signal.aborted ||
         generation !== this.#bookmarkLoadGeneration ||
         result.revision < this.#state.bookmarkRevision
       )
@@ -1854,6 +1943,7 @@ export class ThreadClientStore {
     } catch (error) {
       if (
         this.#disposed || background ||
+        controller.signal.aborted ||
         generation !== this.#bookmarkLoadGeneration
       ) return;
       this.#replaceState({
@@ -1861,6 +1951,10 @@ export class ThreadClientStore {
         bookmarkStatus: "error",
         bookmarkError: messageFrom(error),
       });
+    } finally {
+      if (this.#bookmarkAbort === controller) {
+        this.#bookmarkAbort = undefined;
+      }
     }
   }
 
@@ -2556,6 +2650,8 @@ export class ThreadClientStore {
         this.#streamWasLive = true;
         this.usage.invalidate();
         this.normalized.confirmReplayCaughtUp();
+        this.#triggerDeferredInitialBookmarks();
+        this.#triggerPendingQuestionRequests();
         this.#replaceState({ ...this.#state, connection });
       },
       // The live marker is the server's replay-handshake boundary. Apply the
@@ -2899,33 +2995,56 @@ export class ThreadClientStore {
     let diagnosticSnapshotApplied = false;
     this.#applyingBatch = true;
     try {
-      for (const envelope of batch) {
-        const result = this.#applyEnvelope(envelope);
-        if (result.kind === "resnapshot_required") {
-          resnapshot = result.reason;
-          break;
+      this.normalized.runBatch(() => {
+        for (const envelope of batch) {
+          const result = this.#applyEnvelope(envelope);
+          if (result.kind === "resnapshot_required") {
+            resnapshot = result.reason;
+            break;
+          }
+          if (result.kind === "applied") {
+            if (envelope === diagnosticSnapshot) {
+              diagnosticSnapshotApplied = true;
+            }
+            if (envelope.event.type === "usage_revision_changed") this.usage.invalidate(envelope.event.revision);
+            if (envelope.event.type === "snapshot") {
+              this.usage.invalidate();
+              this.#questionStatusNeedsScan = true;
+              this.#submissionItemsDirty = true;
+              this.#triggerDeferredInitialBookmarks();
+            } else if (envelope.event.type === "history_prepend") {
+              this.#questionStatusNeedsScan = true;
+              this.#submissionItemsDirty = true;
+            } else if (envelope.event.type === "item_upsert") {
+              const item = envelope.event.item;
+              if (
+                (item.kind === "assistant_message" && item.nonblockingQuestions !== undefined) ||
+                this.#knownQuestionItemIds.has(item.id)
+              ) {
+                this.#questionStatusNeedsScan = true;
+              }
+              if (item.kind === "user_message") {
+                this.#submissionItemsDirty = true;
+              }
+            } else if (envelope.event.type === "queue_changed") {
+              this.#submissionItemsDirty = true;
+            }
+            if (envelope.event.type === "questions_changed") {
+              this.#applyQuestionRequests(envelope.event);
+            } else if (envelope.event.type === "snapshot") {
+              this.#questionStatusProjectionKey = "";
+              void this.loadQuestionRequests();
+            }
+            if (envelope.event.type === "snapshot" || envelope.event.type === "queue_changed" ||
+                (envelope.event.type === "item_upsert" && envelope.event.item.kind === "user_message")) {
+              this.#observeServerSubmissions();
+            }
+            this.#observeComposerQueuePresentation(envelope);
+            applied += 1;
+            if (envelope.event.type !== "snapshot") madeProgress = true;
+          }
         }
-        if (result.kind === "applied") {
-          if (envelope === diagnosticSnapshot) {
-            diagnosticSnapshotApplied = true;
-          }
-          if (envelope.event.type === "usage_revision_changed") this.usage.invalidate(envelope.event.revision);
-          if (envelope.event.type === "snapshot") this.usage.invalidate();
-          if (envelope.event.type === "questions_changed") {
-            this.#applyQuestionRequests(envelope.event);
-          } else if (envelope.event.type === "snapshot") {
-            this.#questionStatusProjectionKey = "";
-            void this.loadQuestionRequests();
-          }
-          if (envelope.event.type === "snapshot" || envelope.event.type === "queue_changed" ||
-              (envelope.event.type === "item_upsert" && envelope.event.item.kind === "user_message")) {
-            this.#observeServerSubmissions();
-          }
-          this.#observeComposerQueuePresentation(envelope);
-          applied += 1;
-          if (envelope.event.type !== "snapshot") madeProgress = true;
-        }
-      }
+      });
     } finally {
       this.#applyingBatch = false;
     }
@@ -3014,6 +3133,9 @@ export class ThreadClientStore {
         this.summaries.acceptBaseline();
         this.usage.invalidate();
         this.#questionStatusProjectionKey = "";
+        this.#questionStatusNeedsScan = true;
+        this.#submissionItemsDirty = true;
+        this.#triggerDeferredInitialBookmarks();
         void this.loadQuestionRequests();
         this.#observeServerSubmissions();
         this.#observeComposerQueuePresentation({
@@ -3150,10 +3272,13 @@ export class ThreadClientStore {
         }
       }
     }
+    const scanItems = this.#submissionItemsDirty;
+    this.#submissionItemsDirty = false;
     this.#serverSubmissions.observe(
       snapshot,
       this.normalized.state.authoritative && !this.#paused && !this.#disposed,
       new Set(this.#state.pendingComposerTransfers.map(transfer => transfer.operationId)),
+      { scanItems },
     );
   }
 
@@ -3825,23 +3950,38 @@ export class ThreadClientStore {
     this.#state = pendingQuestionReplies.length === state.pendingQuestionReplies.length
       ? state : { ...state, pendingQuestionReplies };
     this.summaries.setAuthority(this.#state.authoritative && this.#state.connection === "connected" && this.#streamWasLive);
-    this.#refreshProjectedQuestionStatuses();
+    if (!this.#applyingBatch) this.#refreshProjectedQuestionStatuses();
     for (const listener of this.#listeners) listener();
   }
 
   #refreshProjectedQuestionStatuses(): void {
-    const sourceItemIds = [...new Set(
-      Object.values(this.#state.snapshot?.itemsById ?? {}).flatMap((item) =>
-        item.kind === "assistant_message" && item.nonblockingQuestions
-          ? [item.nonblockingQuestions.sourceItemId] : [],
-      ),
-    )].sort();
+    if (this.#disposed || this.#paused) return;
     const revision = this.#state.questionRevision;
+    if (
+      !this.#questionStatusNeedsScan &&
+      revision === this.#lastQuestionStatusRevision &&
+      this.#questionStatusProjectionKey !== ""
+    ) {
+      return;
+    }
+    this.#questionStatusNeedsScan = false;
+    this.#lastQuestionStatusRevision = revision;
+    this.#knownQuestionItemIds.clear();
+    const uniqueSourceIds = new Set<string>();
+    for (const item of Object.values(this.#state.snapshot?.itemsById ?? {})) {
+      if (item.kind === "assistant_message" && item.nonblockingQuestions) {
+        this.#knownQuestionItemIds.add(item.id);
+        uniqueSourceIds.add(item.nonblockingQuestions.sourceItemId);
+      }
+    }
+    const sourceItemIds = [...uniqueSourceIds].sort();
     const sourceKey = JSON.stringify(sourceItemIds);
     const key = JSON.stringify([revision, sourceItemIds]);
     if (key === this.#questionStatusProjectionKey) return;
     const forceRefresh = this.#questionStatusProjectionKey === "";
     this.#questionStatusProjectionKey = key;
+    this.#questionStatusAbort?.abort();
+    this.#questionStatusAbort = undefined;
     const generation = ++this.#questionStatusLoadGeneration;
     // Retain durable evidence while refreshing, but never accumulate off-page
     // entries. Pending actions remain governed by the current inbox authority.
@@ -3860,15 +4000,29 @@ export class ThreadClientStore {
       return;
     }
     if (sourceItemIds.length === 0 || this.#disposed) return;
+    const controller = new AbortController();
+    this.#questionStatusAbort = controller;
     void Promise.resolve().then(async () => {
-      if (this.#disposed || generation !== this.#questionStatusLoadGeneration) return;
+      if (
+        this.#disposed ||
+        this.#paused ||
+        controller.signal.aborted ||
+        generation !== this.#questionStatusLoadGeneration
+      ) return;
       try {
         const statuses: Record<string, QuestionRequestStatus> = {};
         let resultRevision: number | undefined;
         for (let offset = 0; offset < sourceItemIds.length; offset += 100) {
           const batch = sourceItemIds.slice(offset, offset + 100);
-          const result = await this.#api.listQuestionStatuses(this.threadId, batch);
-          if (this.#disposed || generation !== this.#questionStatusLoadGeneration) return;
+          const result = await this.#api.listQuestionStatuses(this.threadId, batch, {
+            signal: controller.signal,
+          });
+          if (
+            this.#disposed ||
+            this.#paused ||
+            controller.signal.aborted ||
+            generation !== this.#questionStatusLoadGeneration
+          ) return;
           if (
             result.revision < Math.max(revision, this.#questionStatusRevision) ||
             (resultRevision !== undefined && result.revision !== resultRevision)
@@ -3884,6 +4038,10 @@ export class ThreadClientStore {
       } catch {
         // Status decoration is optional. The inbox remains usable when this
         // read fails; the next snapshot, page, or question revision retries it.
+      } finally {
+        if (this.#questionStatusAbort === controller) {
+          this.#questionStatusAbort = undefined;
+        }
       }
     });
   }

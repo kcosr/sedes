@@ -117,16 +117,17 @@ export async function sendJsonResponse(
     json = json.replace(/[<>&]/gu, character =>
       character === "<" ? "\\u003c" : character === ">" ? "\\u003e" : "\\u0026");
   }
-  let body: string | Buffer = json;
+  const payload = Buffer.from(json, "utf8");
+  let body: Buffer = payload;
   let encoding: "gzip" | "identity" = "identity";
-  const inputBytes = Buffer.byteLength(json, "utf8");
+  const inputBytes = payload.byteLength;
   if (selected.encoding === "gzip" &&
       (inputBytes >= MINIMUM_JSON_COMPRESSION_BYTES || !selected.identityAllowed)) {
     const lease = compression.tryJson(inputBytes);
     if (!lease && !selected.identityAllowed) throw responseCompressionBusy();
     if (lease) {
       try {
-        const compressed = await gzipAsync(json, {
+        const compressed = await gzipAsync(payload, {
           level: 1,
           maxOutputLength: inputBytes * 2 + 65_536,
         });

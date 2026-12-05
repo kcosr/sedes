@@ -10,6 +10,7 @@ import {
   type BoundedText,
 } from "../../../shared/protocol/payload.js";
 import { ComposerAttachmentRepository } from "./composer-attachment-repository.js";
+import { prepareCached } from "../prepared-statements.js";
 
 export type SubmissionCompletionObservationRecord = {
   readonly tenantId: string;
@@ -445,19 +446,46 @@ export class SubmissionCompletionRepository {
   listUnacknowledged(
     scope: RequestScope,
   ): SubmissionCompletionObservationRecord[] {
-    const rows = this.database
-      .prepare(
-        `
-          SELECT ${columns}
-          FROM submission_completion_observations
-          WHERE tenant_id = ? AND owner_principal_id = ?
-            AND attention_created_at IS NOT NULL
-            AND acknowledged_at IS NULL
-          ORDER BY attention_created_at, application_thread_id, operation_id
-        `,
-      )
-      .all(scope.tenantId, scope.principalId) as ObservationRow[];
+    const rows = prepareCached(
+      this.database,
+      `
+        SELECT ${columns}
+        FROM submission_completion_observations
+        WHERE tenant_id = ? AND owner_principal_id = ?
+          AND attention_created_at IS NOT NULL
+          AND acknowledged_at IS NULL
+        ORDER BY attention_created_at, application_thread_id, operation_id
+      `,
+    ).all(scope.tenantId, scope.principalId) as ObservationRow[];
     return rows.map(present);
+  }
+
+  /**
+   * Returns only the latest unacknowledged attention metadata for one thread
+   * without loading or parsing completion results from other threads.
+   * Ordering matches `listUnacknowledged(scope).filter(...).at(-1)` exactly.
+   */
+  latestUnacknowledgedAttention(
+    scope: RequestScope,
+    applicationThreadId: string,
+  ): { readonly operationId: string; readonly attentionCreatedAt: number } | undefined {
+    const row = prepareCached(
+      this.database,
+      `
+        SELECT operation_id AS operationId,
+          attention_created_at AS attentionCreatedAt
+        FROM submission_completion_observations
+        WHERE tenant_id = ? AND owner_principal_id = ?
+          AND application_thread_id = ?
+          AND attention_created_at IS NOT NULL
+          AND acknowledged_at IS NULL
+        ORDER BY attention_created_at DESC, operation_id DESC
+        LIMIT 1
+      `,
+    ).get(scope.tenantId, scope.principalId, applicationThreadId) as
+      | { readonly operationId: string; readonly attentionCreatedAt: number }
+      | undefined;
+    return row;
   }
 
   /**

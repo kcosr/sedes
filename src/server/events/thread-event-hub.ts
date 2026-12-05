@@ -483,7 +483,10 @@ export class ThreadEventHub {
         // A complete reset clears removed items, and includes both newly
         // admitted page items and every changed turn in one consistent frame.
         event = normalizedThreadEventSchema.parse({ type: "snapshot", generation: event.generation, snapshot: fitted.snapshot });
-      } else if (event.type === "turn_upsert") {
+      } else if (
+        event.type === "turn_upsert" &&
+        fitted.snapshot.turnsById[event.turn.id] !== event.turn
+      ) {
         event = normalizedThreadEventSchema.parse({ ...event, turn: fitted.snapshot.turnsById[event.turn.id] });
       }
       this.#sourceSnapshot = nextSource;
@@ -836,6 +839,7 @@ function recordMapByteDelta(previous: Readonly<Record<string, unknown>>, next: R
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
   return JSON.stringify(left) === JSON.stringify(right);
 }
 

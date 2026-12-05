@@ -54,7 +54,24 @@ function transportCursor(eventId: string): TransportCursor {
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+const entitySerializedBytes = new WeakMap<object, number>();
+
+function cachedEntityBytes(value: object): number {
+  let bytes = entitySerializedBytes.get(value);
+  if (bytes === undefined) {
+    bytes = serializedUtf8Bytes(value);
+    entitySerializedBytes.set(value, bytes);
+  }
+  return bytes;
+}
+
+function cachedRecordEntryBytes(key: string, value: object): number {
+  // Byte length of `"<key>":<value>` without allocating a wrapper object.
+  return serializedUtf8Bytes(key) + 1 + cachedEntityBytes(value);
 }
 
 function mapById<T extends { readonly id: string }>(
@@ -77,6 +94,9 @@ export class NormalizedThreadStore {
   #capabilityThreadRevision = 0;
   #capabilityRunState?: NormalizedThreadSnapshot["runState"];
   #checkpointHandshake = false;
+  #batchDepth = 0;
+  #batchDirty = false;
+  #batchItemsById?: Record<string, ConversationItem>;
   // Validate ordered SSE against its own queue/draft baseline. HTTP receipts
   // can advance the rendered fields while earlier events are still in flight.
   #streamApplication?: StreamApplicationProjection;
@@ -303,6 +323,31 @@ export class NormalizedThreadStore {
     });
   }
 
+  /**
+   * Runs a synchronous batch of envelope applications while reusing a single
+   * scratch copy of `itemsById` for consecutive `item_upsert` deltas. Listener
+   * notifications are deferred until the outermost batch completes and the
+   * scratch reference is released, so subscribers never observe a snapshot
+   * whose `itemsById` map is subsequently mutated.
+   */
+  runBatch<T>(operation: () => T): T {
+    this.#batchDepth += 1;
+    let notify = false;
+    try {
+      return operation();
+    } finally {
+      this.#batchDepth -= 1;
+      if (this.#batchDepth === 0) {
+        this.#batchItemsById = undefined;
+        notify = this.#batchDirty;
+        this.#batchDirty = false;
+      }
+      if (notify) {
+        for (const listener of this.#listeners) listener();
+      }
+    }
+  }
+
   apply(rawEnvelope: unknown): NormalizedThreadApplyResult {
     const parsed = threadEventEnvelopeSchema.safeParse(rawEnvelope);
     if (!parsed.success) {
@@ -316,6 +361,7 @@ export class NormalizedThreadStore {
     if (envelope.event.type === "snapshot") {
       const invalid = validateSnapshotDerivedState(envelope.event.snapshot);
       if (invalid) return this.#invalidate(invalid);
+      this.#batchItemsById = undefined;
       const sameGeneration = envelope.event.generation === this.#state.generation;
       const sameCapabilityRevision = envelope.event.snapshot.capabilities.revision === this.#state.snapshot?.capabilities.revision;
       if (!sameGeneration) {
@@ -410,6 +456,7 @@ export class NormalizedThreadStore {
     if (cursorResult) return cursorResult;
     const invalid = validateSnapshotDerivedState(checkpoint.snapshot);
     if (invalid) return this.#invalidate(invalid);
+    this.#batchItemsById = undefined;
     if (checkpoint.projectionGeneration !== this.#state.generation) {
       this.#clearReceiptFences();
     }
@@ -807,8 +854,8 @@ export class NormalizedThreadStore {
         return "conflict";
       return;
     }
-    const bytes = prior ? serializedUtf8Bytes(summary) - serializedUtf8Bytes(prior)
-      : serializedUtf8Bytes({ [id]: summary }) - 2 + (this.#summaryCount > 0 ? 1 : 0);
+    const bytes = prior ? cachedEntityBytes(summary) - cachedEntityBytes(prior)
+      : cachedRecordEntryBytes(id, summary) + (this.#summaryCount > 0 ? 1 : 0);
     return { map: { ...map, [id]: summary }, bytes, added: !prior };
   }
 
@@ -823,9 +870,11 @@ export class NormalizedThreadStore {
     const prior = snapshot.turnsById[turn.id];
     const revision = revisionResult(prior, turn);
     if (revision) return this.#invalidate(revision);
+    // revisionResult already confirmed deep equality when prior.revision === turn.revision;
+    // when turn.revision > prior.revision the turns cannot be equal.
     if (
       prior &&
-      sameValue(prior, turn) &&
+      prior.revision === turn.revision &&
       !update && sameValue(snapshot.forksByTurnId[turn.id], fork)
     ) {
       return { kind: "ignored" };
@@ -856,16 +905,14 @@ export class NormalizedThreadStore {
       this.#snapshotBytes +
       (update?.bytes ?? 0) +
       (prior
-        ? serializedUtf8Bytes(turn) - serializedUtf8Bytes(prior)
-        : serializedUtf8Bytes({ [turn.id]: turn }) -
-          2 +
+        ? cachedEntityBytes(turn) - cachedEntityBytes(prior)
+        : cachedRecordEntryBytes(turn.id, turn) +
           (hasEntries(snapshot.turnsById) ? 1 : 0) +
           serializedUtf8Bytes(turn.id) +
           (snapshot.orderedTurnIds.length > 0 ? 1 : 0)) +
       (priorFork
-        ? serializedUtf8Bytes(fork) - serializedUtf8Bytes(priorFork)
-        : serializedUtf8Bytes({ [turn.id]: fork }) -
-          2 +
+        ? cachedEntityBytes(fork) - cachedEntityBytes(priorFork)
+        : cachedRecordEntryBytes(turn.id, fork) +
           (hasEntries(snapshot.forksByTurnId) ? 1 : 0));
     if (
       next.orderedTurnIds.length > MAXIMUM_NORMALIZED_TIMELINE_TURNS ||
@@ -892,18 +939,16 @@ export class NormalizedThreadStore {
     const prior = snapshot.itemsById[item.id];
     const revision = revisionResult(prior, item);
     if (revision) return this.#invalidate(revision);
-    if (prior && sameValue(prior, item)) return { kind: "ignored" };
+    // revisionResult already proved equality when prior.revision === item.revision;
+    // when item.revision > prior.revision the items cannot be equal.
+    if (prior && prior.revision === item.revision) return { kind: "ignored" };
     const priorItemCount = itemCount(snapshot.itemsById);
-    const itemsById = { ...snapshot.itemsById, [item.id]: item };
     const nextItemCount = prior ? priorItemCount : priorItemCount + 1;
-    itemCounts.set(itemsById, nextItemCount);
-    const next = { ...snapshot, itemsById };
     const snapshotBytes =
       this.#snapshotBytes +
       (prior
-        ? serializedUtf8Bytes(item) - serializedUtf8Bytes(prior)
-        : serializedUtf8Bytes({ [item.id]: item }) -
-          2 +
+        ? cachedEntityBytes(item) - cachedEntityBytes(prior)
+        : cachedRecordEntryBytes(item.id, item) +
           (priorItemCount > 0 ? 1 : 0));
     if (
       nextItemCount > MAXIMUM_NORMALIZED_TIMELINE_ITEMS ||
@@ -911,6 +956,18 @@ export class NormalizedThreadStore {
     ) {
       return this.#invalidate("timeline_window_limit_exceeded");
     }
+    let itemsById: Record<string, ConversationItem>;
+    if (this.#batchDepth > 0) {
+      if (!this.#batchItemsById || this.#batchItemsById !== snapshot.itemsById) {
+        this.#batchItemsById = { ...snapshot.itemsById };
+      }
+      itemsById = this.#batchItemsById;
+      itemsById[item.id] = item;
+    } else {
+      itemsById = { ...snapshot.itemsById, [item.id]: item };
+    }
+    itemCounts.set(itemsById, nextItemCount);
+    const next = { ...snapshot, itemsById };
     return this.#setSnapshot(
       next,
       "timeline_window_limit_exceeded",
@@ -1096,6 +1153,10 @@ export class NormalizedThreadStore {
 
   #replaceState(state: NormalizedThreadState): void {
     this.#state = state;
+    if (this.#batchDepth > 0) {
+      this.#batchDirty = true;
+      return;
+    }
     for (const listener of this.#listeners) listener();
   }
 }

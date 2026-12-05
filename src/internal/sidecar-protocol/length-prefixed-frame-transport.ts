@@ -351,6 +351,21 @@ export class LengthPrefixedSidecarFrameTransport implements SidecarFrameTranspor
     }
     if (this.#pendingBytes < HEADER_BYTES + length) return undefined;
     this.#consume(HEADER_BYTES);
+    const first = this.#pendingChunks[0];
+    if (
+      first &&
+      first.byteLength - this.#pendingOffset >= length &&
+      first.byteLength <= Math.max(length * 2, 65_536)
+    ) {
+      // Zero-copy Uint8Array view when the frame sits wholly in a bounded owned chunk.
+      const frame = new Uint8Array(
+        first.buffer,
+        first.byteOffset + this.#pendingOffset,
+        length,
+      );
+      this.#consume(length);
+      return { bytes: frame, encoding, decodedLength };
+    }
     const frame = new Uint8Array(length);
     this.#consume(length, frame);
     return { bytes: frame, encoding, decodedLength };
