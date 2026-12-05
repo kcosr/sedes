@@ -318,13 +318,12 @@ describe("durable Codex critical receipt handoff", () => {
     expect(ownerProof()).toBe(proofs);
   });
 
-  it("settles only historical starts and preserves an existing steer proof for the same observation", () => {
+  it("settles historical steers and starts with separate proof for the same observation", () => {
     const { store, input, ownerProof } = acceptedTurn("steer");
     expect(store.reconcileReleasedThread(authority.scope, releasedThread, replacement.runtimeId)).toBe(true);
-    expect(ownerProof()).toBe("{}");
-    expect(store.pending(authority)[0]?.state).toBe("recorded");
-    expect(store.reconcileRecordedApplicationState(authority)).toBe(1);
+    expect(store.hasPendingForThread(authority.scope, releasedThread.applicationThreadId)).toBe(false);
     const steerProof = JSON.parse(ownerProof()).steer;
+    expect(steerProof).toMatchObject({ kind: "steer", operationId: input.operationId, runtimeId: authority.runtimeId });
     const start = { ...input, operationId: "start-wire", method: "turn/start", correlation: { ...input.correlation, kind: "start" as const } };
     store.reserve(authority, start);
     store.recordOutcome(authority, { operationId: start.operationId, status: "completed", method: start.method,

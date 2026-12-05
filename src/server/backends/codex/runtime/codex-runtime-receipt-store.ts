@@ -262,8 +262,8 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
   }
 
   /** A released native inspection applies to precisely this binding. Historical
-   * starts are settled locally under their own runtime IDs. The coordinator
-   * still checks for any remaining durable work before committing Archive. */
+   * starts and steers are settled locally under their own runtime IDs.
+   * The coordinator still checks for any remaining durable work before committing Archive. */
   reconcileReleasedThread(scope: ProviderTransportScope, target: ReleasedThread, currentRuntimeId?: string): boolean {
     return this.database.transaction(() => {
       const binding = this.#binding(scope, target.applicationThreadId);
@@ -272,7 +272,8 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
         this.reconcileRecordedApplicationState({ scope, runtimeId: currentRuntimeId }, target.applicationThreadId);
       }
       const rows = this.database.prepare(`SELECT ${columns}, runtime_id AS runtimeId FROM codex_runtime_receipts
-        WHERE ${whereScope} AND application_thread_id = ? AND state = 'recorded' AND kind = 'start' AND method = 'turn/start'
+        WHERE ${whereScope} AND application_thread_id = ? AND state = 'recorded'
+          AND ((kind = 'start' AND method = 'turn/start') OR (kind = 'steer' AND method = 'turn/steer'))
           AND runtime_id IS NOT ?`)
         .all(...scopeKey(scope), target.applicationThreadId, currentRuntimeId ?? null) as (Row & { runtimeId: string })[];
       for (const { runtimeId, ...row } of rows) this.#transferApplicationProof({ scope, runtimeId }, row);

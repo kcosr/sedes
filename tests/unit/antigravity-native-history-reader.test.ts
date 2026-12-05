@@ -47,6 +47,18 @@ async function fixture() {
 const payloadReads = (spy: { mock: { calls: readonly (readonly unknown[])[] } }) => spy.mock.calls.filter(([sql]) => typeof sql === "string" && (sql.includes("SELECT idx, step_type") || sql.includes("SELECT idx, data FROM executor_metadata"))).length;
 
 describe("retained Antigravity native history", () => {
+  it.each(["", "{", "{}"])("retains a cancelled run_command with unusable arguments %j", async argumentsJson => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 132), field(4, 5),
+      field(5, proto(field(4, proto(field(1, "command-tool"), field(2, "run_command"), field(3, argumentsJson))), field(38, 1))),
+      field(140, Buffer.alloc(0))), 132, 5);
+    f.step(db, 1, response("Later reply"));
+
+    const { native } = await f.store.read(f.identity);
+    expect(native.steps[0]).toMatchObject({ status: 5, tool: { id: "command-tool", name: "run_command", argumentsJson } });
+    expect(native.steps[0]?.command).toBeUndefined();
+    expect(native.steps[1]?.response?.text).toBe("Later reply");
+  });
   it("measures each native revision once and reuses exact escaped UTF-8 wire sizes", async () => {
     const f = await fixture(), db = f.create(); f.step(db, 0, response('escaped "text" \\ and café 🌎'));
     const stringify = vi.spyOn(JSON, "stringify");

@@ -362,6 +362,24 @@ function tool(value: Message) {
   const id = string(value.id);
   return id ? { id, name: string(value.name), argumentsJson: string(value.arguments_json) } : undefined;
 }
+const nativeCommandInput = z.object({
+  CommandLine: z.string().max(8 * 1024 * 1024),
+  Cwd: z.string().max(4096).optional(),
+  IsDaemon: z.boolean().optional(),
+});
+
+function parseNativeCommandInput(argumentsJson: string) {
+  let value: unknown;
+  try {
+    value = JSON.parse(argumentsJson);
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+  const parsed = nativeCommandInput.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
 function projectStep(index: number, hasSubtrajectory: boolean, value: Message, sessionId: string, cwd: string): AntigravityNativeStep {
   const metadata = message(value.metadata);
   const started = time(metadata.created_at), completed = time(metadata.completed_at), executionStarted = time(metadata.started_at);
@@ -422,13 +440,16 @@ function projectStep(index: number, hasSubtrajectory: boolean, value: Message, s
   if (!command && nativeTool?.name === "run_command" && integer(value.type) === 132 && integer(metadata.tool_source) === 1) {
     // Current native tool input and the exact typed result are separately
     // reviewed structures; tool prose never supplies command authority.
-    const input = z.object({ CommandLine: z.string().max(8 * 1024 * 1024), Cwd: z.string().max(4096).optional(), IsDaemon: z.boolean().optional() })
-      .parse(JSON.parse(nativeTool.argumentsJson));
-    projected.command = { command: input.CommandLine,
-      cwd: genericCommand && string(genericCommand.cwd) ? string(genericCommand.cwd) : input.Cwd ?? cwd,
-      ...(task ? { commandId: string(task.id) } : {}),
-      ...(genericCommand && integer(value.status) === 3 && genericCommand.exit_code_unknown !== true ? { exitCode: integer(genericCommand.exit_code) } : {}),
-      output: result, persistent: task?.is_daemon === true || input.IsDaemon === true };
+    // Cancelled steps can lack valid input. Preserve their tool and task
+    // metadata without projecting an unverified command.
+    const input = parseNativeCommandInput(nativeTool.argumentsJson);
+    if (input) {
+      projected.command = { command: input.CommandLine,
+        cwd: genericCommand && string(genericCommand.cwd) ? string(genericCommand.cwd) : input.Cwd ?? cwd,
+        ...(task ? { commandId: string(task.id) } : {}),
+        ...(genericCommand && integer(value.status) === 3 && genericCommand.exit_code_unknown !== true ? { exitCode: integer(genericCommand.exit_code) } : {}),
+        output: result, persistent: task?.is_daemon === true || input.IsDaemon === true };
+    }
   }
   if (hasSubtrajectory) {
     if (!value.subtrajectory) projected.subtrajectoryState = "unknown";

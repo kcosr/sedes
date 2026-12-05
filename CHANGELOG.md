@@ -607,6 +607,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Antigravity history remains readable when a cancelled native command has missing or malformed arguments.
+- Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
+
 - Sedes accepts bounded assistant and generated-image metadata from Codex
   0.174.0 in live transcripts and saved history. See
   [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
