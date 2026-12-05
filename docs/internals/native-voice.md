@@ -63,8 +63,9 @@ results during the call. The matcher assigns fragments to successive handoffs
 using their audio offsets and keeps fragments that straddle an offset together.
 A close continuation can extend the first request after a wait of up to two
 seconds for a second handoff. Ongoing speech at that deadline prompts a repeat
-and leaves the post-offset audio available for its own handoff. The connected
-heartbeat checks that the required tools are available.
+and leaves the post-offset audio available for a nearby handoff. A later,
+separate repeat starts after that declined speech. The connected heartbeat
+checks that the required tools are available.
 The setting uses the same server API in Android and Electron.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and

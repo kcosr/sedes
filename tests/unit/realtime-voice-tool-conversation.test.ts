@@ -143,16 +143,44 @@ describe("Realtime agent tool replies", () => {
 
       if (continuation === "near the deadline") await vi.advanceTimersByTimeAsync(1_500);
       f.transcript("second-middle", " the integration", 1_500, 2_350);
-      if (continuation === "beyond the continuation window") f.transcript("second-end", " tests.", 2_350, 3_300);
+      if (continuation === "beyond the continuation window") f.transcript("second-end", " tests.", 2_350, 3_900);
       await vi.advanceTimersByTimeAsync(continuation === "near the deadline" ? 250 : 1_750);
 
       expect(f.admit).not.toHaveBeenCalled();
       expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: expect.stringContaining("repeat") }]);
 
-      if (continuation === "near the deadline") f.transcript("second-end", " tests.", 2_350, 3_300);
-      f.delegate("test", 3_400);
+      f.delegate("test", 4_200);
+      if (continuation === "near the deadline") {
+        await vi.advanceTimersByTimeAsync(250);
+        f.transcript("second-end", " tests.", 2_350, 3_900);
+      }
       await vi.advanceTimersByTimeAsync(500);
       expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Run the integration tests.");
+      expect(f.spoken()).toHaveLength(1);
+    },
+  );
+
+  it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+    "omits a declined continuation when the caller repeats after a pause using %s",
+    async mode => {
+      const f = fixture(mode);
+      f.transcript("first", "Build the project.", 100, 1_000);
+      f.delegate("first", 1_100);
+      await vi.advanceTimersByTimeAsync(250);
+      f.transcript("declined-start", "Run the", 1_300, 1_500);
+      await vi.advanceTimersByTimeAsync(1_500);
+      f.transcript("declined-middle", " integration", 1_500, 2_300);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(f.admit).not.toHaveBeenCalled();
+      expect(f.spoken()).toMatchObject([{ delegation_id: "first", content: expect.stringContaining("repeat") }]);
+
+      f.transcript("fresh", "Run only the unit tests.", 5_000, 7_000);
+      f.delegate("retry", 7_100);
+      await vi.advanceTimersByTimeAsync(250);
+      f.transcript("old-end", " slow jobs.", 3_500, 3_700);
+      f.transcript("old-bridge", " tests including the", 2_300, 3_200);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(f.admit).toHaveBeenCalledExactlyOnceWith(expect.any(String), "Run only the unit tests.");
       expect(f.spoken()).toHaveLength(1);
     },
   );

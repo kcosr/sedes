@@ -62,6 +62,7 @@ export class RealtimeVoiceToolConversation {
   readonly #submitted = new Map<string, string>();
   #lastOffset: number | undefined;
   #forwardedSpeech: { offsetMs: number; endMs: number; includedContinuation: boolean } | undefined;
+  #retainedContinuationEnd: number | undefined;
   #handledThrough = 0;
   #evictedThrough = 0;
   #retainedSpeechLength = 0;
@@ -111,6 +112,7 @@ export class RealtimeVoiceToolConversation {
     this.#admissions.length = 0;
     this.#requests.clear();
     this.#submitted.clear();
+    this.#retainedContinuationEnd = undefined;
   }
 
   listPending(): { requests: Array<{ requestId: string; text: string }> } {
@@ -252,8 +254,9 @@ export class RealtimeVoiceToolConversation {
     clearTimeout(this.#settleTimer);
     while (this.#active && this.#speech.length > 0) {
       const delegation = this.#speech[0]!;
-      const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs);
-      const { request, handledThrough, ambiguous, hasContinuation } = matchRealtimeSpeechInterval(delegation, [...this.#fragments.values()], {
+      const fragments = [...this.#fragments.values()];
+      const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs, this.#staleContinuationEnd(delegation.offsetMs, fragments));
+      const { request, handledThrough, ambiguous, hasContinuation, retainedContinuationEnd } = matchRealtimeSpeechInterval(delegation, fragments, {
         handledThrough: floor,
         evictedThrough: this.#evictedThrough,
         allSpeech: this.#allSpeech,
@@ -269,6 +272,7 @@ export class RealtimeVoiceToolConversation {
 
       this.#speech.shift();
       this.#handledThrough = handledThrough;
+      this.#retainedContinuationEnd = retainedContinuationEnd;
       for (const [id, fragment] of this.#fragments) {
         if (fragment.endMs <= this.#handledThrough) this.#removeFragment(id, fragment);
       }
@@ -298,6 +302,22 @@ export class RealtimeVoiceToolConversation {
         void this.#admitRequests();
       }
     }
+  }
+
+  #staleContinuationEnd(offsetMs: number, fragments: readonly Fragment[]): number {
+    const retainedEnd = this.#retainedContinuationEnd;
+    if (retainedEnd === undefined || offsetMs - retainedEnd <= MAX_SPEECH_LAG_MS) return 0;
+    // A declined continuation can gain late fragments before the next handoff
+    // seals. Follow only its contiguous audio; the next separate speech stays.
+    const trailingSpeech = fragments.filter(fragment => fragment.role === "user" &&
+      fragment.startMs >= this.#handledThrough && fragment.startMs < offsetMs && fragment.endMs > retainedEnd)
+      .sort((a, b) => a.startMs - b.startMs);
+    let endMs = retainedEnd;
+    for (const fragment of trailingSpeech) {
+      if (!isCloseContinuation(fragment.startMs, endMs, endMs)) break;
+      endMs = Math.max(endMs, fragment.endMs);
+    }
+    return offsetMs - endMs > MAX_SPEECH_LAG_MS ? endMs : 0;
   }
 
   #evictFirstFragment(): void {

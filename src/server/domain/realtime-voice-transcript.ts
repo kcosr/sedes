@@ -78,7 +78,13 @@ export function matchRealtimeSpeechInterval(
   { id, offsetMs, receivedAt, nextOffsetMs }: Delegation,
   fragments: readonly Fragment[],
   { handledThrough, evictedThrough, allSpeech }: Omit<TranscriptRange, "overlappingThrough">,
-): { request: Utterance | undefined; handledThrough: number; ambiguous: boolean; hasContinuation: boolean } {
+): {
+  request: Utterance | undefined;
+  handledThrough: number;
+  ambiguous: boolean;
+  hasContinuation: boolean;
+  retainedContinuationEnd?: number;
+} {
   const owned: Fragment[] = [];
   const withContinuation: Fragment[] = [];
   let sawPostOffsetSpeech = false;
@@ -117,7 +123,10 @@ export function matchRealtimeSpeechInterval(
   // Leave post-offset speech available for its own handoff if the proposed
   // continuation is still growing or only covers the start of more speech.
   if (openContinuation) {
-    return { request: ownedRequest, handledThrough: intervalEnd, ambiguous: true, hasContinuation: true };
+    return {
+      request: ownedRequest, handledThrough: intervalEnd, ambiguous: true, hasContinuation: true,
+      retainedContinuationEnd: continuation.endMs,
+    };
   }
   const request = continuation ?? ownedRequest;
   const ambiguous = !!request && (
