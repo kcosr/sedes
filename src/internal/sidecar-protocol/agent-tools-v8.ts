@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_TOOL_CLI_CAPABILITY } from "../agent-tool-cli-protocol/capability.js";
 import {
   agentToolCatalogSummariesSchema,
   agentToolCliErrorSchema,
@@ -35,8 +36,7 @@ const toolIdsSchema = z
   });
 
 export const agentToolsCatalogOperation = defineSidecarOperation({
-  capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  ...AGENT_TOOL_CLI_CAPABILITY,
   operation: "catalog.list",
   lane: "operation",
   maximumDeadlineMilliseconds: 30_000,
@@ -51,8 +51,7 @@ export const agentToolsCatalogOperation = defineSidecarOperation({
 });
 
 export const agentToolsDescribeOperation = defineSidecarOperation({
-  capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  ...AGENT_TOOL_CLI_CAPABILITY,
   operation: "catalog.describe",
   lane: "operation",
   maximumDeadlineMilliseconds: 30_000,
@@ -71,8 +70,7 @@ export const agentToolsDescribeOperation = defineSidecarOperation({
 });
 
 export const agentToolsInvokeOperation = defineSidecarOperation({
-  capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  ...AGENT_TOOL_CLI_CAPABILITY,
   operation: "tool.invoke",
   lane: "operation",
   maximumDeadlineMilliseconds: "caller_abort",
@@ -89,7 +87,7 @@ export const agentToolsInvokeOperation = defineSidecarOperation({
   ]),
 });
 
-export const agentToolsV7Operations = Object.freeze([
+export const agentToolsV8Operations = Object.freeze([
   agentToolsCatalogOperation,
   agentToolsDescribeOperation,
   agentToolsInvokeOperation,

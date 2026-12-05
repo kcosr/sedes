@@ -737,9 +737,7 @@ independent. A native Pi source cannot invoke through the SDK adapter or vice
 versa. Historical checksummed artifacts remain archival evidence and are not
 accepted by the current contract parser. Agents should
 discover the live catalog because enabled IDs and versions are thread-specific.
-Discovery lists the tools authorized for the caller. When that list reaches
-the transport budget, short previews keep long descriptions from crowding
-out operations. Describe an operation for its complete guidance.
+Discovery lists the tools authorized for the caller within the transport budget.
 
 ## Compiled backend presentation dispositions
 
@@ -836,9 +834,9 @@ native Pi, Codex, Claude, Grok, OpenCode, and Antigravity, plus their admitted
 remote relays.
 Pi SDK SSH and Grok SSH CLI topologies remain unsupported.
 The owner-only local CLI frame and managed relay capability use
-`agent_tools_cli@7`, which admits the closed Images and Execution catalog groups
-and carries bounded model media separately from JSON output. Stale peers fail closed and
-must be upgraded together.
+`agent_tools_cli@8`. The catalog response supports up to 64 KiB of UTF-8
+summaries and keeps their full descriptions. Update the server, execution
+sidecars, and separately installed Sedes CLI/MCP executables together.
 The in-memory conformance backend exercises normalized catalog,
 admission, and invocation behavior without creating a production presentation
 contract. Missing presentation eligibility must omit or disable the surface;
@@ -1077,16 +1075,13 @@ into a native multimodal tool. This is
 transient model-visible content, independent of durable page revisions and
 output-artifact publication.
 
-The sidecar's `agent_tools_cli@7` and OpenCode's private `opencode_tools@3`
-reverse operation carry the same validated result. Their exact capability
-versions are negotiated before dispatch; there is no fallback to the earlier
-media-free contracts. OpenCode's ephemeral local MCP bridge additionally
-requires handshake protocol version 4 and validates every reply against its
-operation's exact schema, preserving PNG fields above the generic JSON string
-limit. Workpad content uses its existing 262,144-unit allowance in narrowly
-validated document/edit fields; ordinary output and input strings retain their
-65,536-unit limit. Rebuild Sedes CLI executables and execution sidecars together
-when upgrading these private contracts.
+The sidecar's `agent_tools_cli@8` and OpenCode's private `opencode_tools@3`
+reverse operation carry the same validated invocation result. OpenCode
+discovery uses `agent_tools_cli@8`. Its local MCP bridge requires handshake
+protocol version 5 and validates every reply against the operation's exact
+schema, including the 64 KiB catalog response and the bounded PNG field in a
+tool result. Workpad document and edit fields keep their 262,144-unit limit.
+Ordinary output and input strings have a 65,536-unit limit.
 
 The selected CLI mode is injected as `SEDES_AGENT_TOOL_CLI_MODE` for a managed
 thread-agent process. It is a deterministic presentation hint, not a security
@@ -1279,7 +1274,7 @@ references for one thread and ingress differ, and the server derives the
 calling adapter (`cli` for discovery and `http` for invocation over HTTP,
 `cli` over the relay, or `mcp`) from the reference rather than from the
 request. Both presentations therefore share the same routes and
-`agent_tools_cli@7` frames without a wire discriminator, and admission rejects
+`agent_tools_cli@8` frames without a wire discriminator, and admission rejects
 a reference whose presentation does not match the thread's current surface.
 CLI references keep the bytes issued before MCP presentation existed.
 
@@ -1308,16 +1303,16 @@ Sedes adds CLI variables, so injection cannot discard its normal `HOME`,
 `PATH`, or external login.
 
 Codex over SSH can use CLI presentation only when the environment explicitly
-enables `agent_tools_cli` and the sidecar advertises `agent_tools_cli@7`.
+enables `agent_tools_cli` and the sidecar advertises `agent_tools_cli@8`.
 Sedes deploys one owner-only Unix socket beside the managed sidecar, and the
-sidecar relays the strict v6 agent-tool protocol over its current persistent-service
+sidecar relays the strict v8 agent-tool protocol over its current persistent-service
 connection. Codex and sidecar health remain independent. Missing
 capability, unavailable sidecar, imported thread, disabled network policy, or
 unverifiable environment isolation fails closed. Network access is currently
 still required for this admission even though the agent endpoint itself is a
 Unix socket.
 
-Claude over SSH or an outbound connection uses the same independently admitted `agent_tools_cli@7` relay
+Claude over SSH or an outbound connection uses the same independently admitted `agent_tools_cli@8` relay
 with its exact thread/query context. The sidecar retains the provider query
 when main disconnects, but tool invocation still needs current main-server
 authority and fails closed while that connection is absent. Remote Grok
@@ -1328,7 +1323,7 @@ admitted sidecar relay over SSH/outbound. Its resident process retains scoped
 CLI credentials while every invocation rechecks current main-server authority.
 
 Antigravity uses the admitted host endpoint locally and the independently
-authorized `agent_tools_cli@7` relay on SSH/outbound hosts for both MCP and CLI.
+authorized `agent_tools_cli@8` relay on SSH/outbound hosts for both MCP and CLI.
 OpenCode uses its private tool relay on qualified remote Linux runtimes.
 
 A Pi SDK SSH target never receives the CLI in remote Bash. The Pi SDK model loop and

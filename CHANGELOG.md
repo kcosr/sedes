@@ -10,9 +10,9 @@ User-facing changes are collected here before release. See the
 - Upgrade server and clients together for client protocol **203**, native voice bridge **23** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195))
 
-- Remote Sedes tools require the server and sidecars to use the
-  `agent_tools_cli@7` contract. Rebuild/update them together for the new Execution
-  catalog group; older tool relays fail closed. See
+- Update the server, sidecars, and Sedes tool executables together for
+  `agent_tools_cli@8`, the 64 KiB discovery budget, and the Execution catalog
+  group. OpenCode uses MCP helper protocol **5**. See
   [agent-managed configuration](docs/operator/configuration.md#agent-managed-configuration).
   ([#152](https://github.com/kcosr/sedes/pull/152))
 

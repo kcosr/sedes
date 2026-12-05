@@ -43,7 +43,7 @@ const workspaceCapability = Object.freeze({
 });
 const agentToolCapability = Object.freeze({
   capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  majorVersion: 8,
 });
 const agentToolInventory = Object.freeze({
   ...agentToolCapability,
@@ -67,7 +67,7 @@ const workspaceEchoOperation = defineSidecarOperation({
 
 const agentToolCatalogOperation = defineSidecarOperation({
   capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  majorVersion: 8,
   operation: "catalog.list",
   lane: "operation",
   maximumDeadlineMilliseconds: 1_000,
@@ -76,7 +76,7 @@ const agentToolCatalogOperation = defineSidecarOperation({
 });
 const agentToolDescribeOperation = defineSidecarOperation({
   capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  majorVersion: 8,
   operation: "catalog.describe",
   lane: "operation",
   maximumDeadlineMilliseconds: 1_000,
@@ -85,7 +85,7 @@ const agentToolDescribeOperation = defineSidecarOperation({
 });
 const agentToolInvokeOperation = defineSidecarOperation({
   capabilityId: "agent_tools_cli",
-  majorVersion: 7,
+  majorVersion: 8,
   operation: "tool.invoke",
   lane: "operation",
   maximumDeadlineMilliseconds: "caller_abort",
@@ -332,6 +332,18 @@ describe("sidecar private protocol", () => {
     await fixture.sedes.close("test_complete");
   });
 
+  it("omits the agent-tool capability when only v7 is offered", async () => {
+    const fixture = peerFixture();
+    const hello = await fixture.sedes.call(
+      controlHelloOperation,
+      helloRequest([{ ...agentToolInventory, majorVersion: 7 }]),
+    );
+    expect(hello.sedesCapabilities).toEqual([]);
+    expect(fixture.sidecar.supportsOperation(agentToolCatalogOperation)).toBe(false);
+    expect(fixture.sidecar.supportsOperation({ ...agentToolCatalogOperation, majorVersion: 7 })).toBe(false);
+    await fixture.sedes.close("test_complete");
+  });
+
   it("rejects partial and reordered Sedes capability offers", async () => {
     const fixture = peerFixture();
     for (const operations of [
@@ -555,7 +567,7 @@ describe("sidecar private protocol", () => {
         requestNamespace: "sedes",
         requestId: randomUUID(),
         capabilityId: "agent_tools_cli",
-        majorVersion: 7,
+        majorVersion: 8,
         operation: "catalog.list",
         deadline: { mode: "finite", milliseconds: 1_000 },
         payload: { sourceCapability },

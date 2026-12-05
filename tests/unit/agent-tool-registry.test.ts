@@ -273,21 +273,18 @@ describe("AgentToolRegistry", () => {
       expect(summary).not.toHaveProperty("execution");
       expect(summary).not.toHaveProperty("adapters");
     }
-    const summary = summaries.find(tool => tool.id === "page.publish")!;
-    const [description] = canonical.describeMany("cli", "thread_agent", [summary.id]);
-    expect(summary.description.endsWith("…")).toBe(true);
-    expect(description?.description.startsWith(summary.description.slice(0, -1))).toBe(true);
-    expect(description?.description).toBe(CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.find(tool => tool.id === summary.id)?.description);
-    expect(canonical.catalogSummaries("cli", "thread_agent", new Set([summary.id]))).toEqual([
-      { ...summary, description: description?.description },
-    ]);
+    expect(summaries.map(({ description }) => description)).toEqual(
+      CANONICAL_AGENT_TOOL_MANIFEST_ENTRIES.map(({ description }) => description),
+    );
+    const selected = summaries.find(tool => tool.id === "page.publish")!;
+    expect(canonical.catalogSummaries("cli", "thread_agent", new Set([selected.id]))).toEqual([selected]);
   });
 
   it("rejects a producer catalog beyond the shared discovery budget", () => {
     const canonical = new CanonicalInlineAgentToolService({
       application: { readThreadStatus: async () => undefined },
     });
-    for (let index = 0; index < 100; index++) {
+    for (let index = 0; index < 32; index++) {
       const id = `example.catalog_${index}`;
       canonical.registry.register(definition({
         id, description: "x".repeat(2_000),

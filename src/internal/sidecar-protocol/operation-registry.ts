@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AGENT_TOOL_CLI_CAPABILITY } from "../agent-tool-cli-protocol/capability.js";
 
 export interface SidecarOperationKey {
   readonly capabilityId: string;
@@ -138,8 +139,8 @@ function validateDefinition(
     (definition.capabilityId === "opencode_tools" &&
       definition.majorVersion === 3 && definition.operation === "tools.invoke" &&
       definition.lane === "operation") ||
-    (definition.capabilityId === "agent_tools_cli" &&
-      definition.majorVersion === 7 &&
+    (definition.capabilityId === AGENT_TOOL_CLI_CAPABILITY.capabilityId &&
+      definition.majorVersion === AGENT_TOOL_CLI_CAPABILITY.majorVersion &&
       definition.operation === "tool.invoke" &&
       definition.lane === "operation") ||
     (definition.capabilityId === "claude_runtime" &&

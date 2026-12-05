@@ -14,7 +14,6 @@ import { deterministicJson } from "../../canonical-json.js";
 import { DomainError } from "../../domain/errors.js";
 import { WorkpadValidationError } from "../../domain/workpad-validation.js";
 import { BackendError } from "../../backends/contracts.js";
-import { boundText } from "../../conversations/payload-policy.js";
 import { projectRemovalAdmissionError } from "../../db/project-removal-errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import type {
@@ -81,7 +80,6 @@ function bytes(value: string): number {
 }
 
 const AGENT_TOOL_ID_PATTERN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
-const CATALOG_DESCRIPTION_BYTES = 320;
 
 export function assertAgentToolDescriptionIds(
   toolIds: readonly string[],
@@ -378,17 +376,10 @@ export class CanonicalInlineAgentToolService {
     const summaries = this.catalog(adapter, callerKind)
       .filter(tool => !enabledToolIds || enabledToolIds.has(tool.id))
       .map(catalogSummary);
-    if (bytes(deterministicJson({ tools: summaries })) <= AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
-      return Object.freeze(summaries);
-    }
-    const compact = summaries.map(summary => {
-      const { text, truncation } = boundText(summary.description, CATALOG_DESCRIPTION_BYTES);
-      return truncation ? Object.freeze({ ...summary, description: text }) : summary;
-    });
-    if (bytes(deterministicJson({ tools: compact })) > AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
+    if (bytes(deterministicJson({ tools: summaries })) > AGENT_TOOL_MAXIMUM_CATALOG_SUMMARY_BYTES) {
       throw new CanonicalAgentToolRequestError("internal_error", "The tool catalog exceeds its discovery budget.");
     }
-    return Object.freeze(compact);
+    return Object.freeze(summaries);
   }
 
   describeMany(

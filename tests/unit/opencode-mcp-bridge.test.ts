@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OpenCodeMcpIngress } from "../../src/server/backends/opencode/opencode-mcp-ingress.js";
 import { runSedesOpenCodeMcp } from "../../src/cli/sedes-opencode-mcp.js";
-import { OPENCODE_MCP_CREDENTIAL, OPENCODE_MCP_ENDPOINT, OPENCODE_MCP_MAXIMUM_BYTES } from "../../src/internal/opencode-mcp/contracts.js";
+import { OPENCODE_MCP_CREDENTIAL, OPENCODE_MCP_ENDPOINT, OPENCODE_MCP_MAXIMUM_BYTES, OPENCODE_MCP_PROTOCOL_VERSION } from "../../src/internal/opencode-mcp/contracts.js";
 import { SEDES_MCP_MAXIMUM_INBOUND_LINE_BYTES } from "../../src/internal/agent-tool-mcp/mcp-protocol.js";
 import { AGENT_TOOL_MAXIMUM_RESPONSE_BYTES } from "../../src/server/agent-tools/contracts/agent-tool-transport-limits.js";
 import { BackendAgentToolRequestError } from "../../src/server/agent-tools/adapters/backend-facade.js";
@@ -30,6 +30,23 @@ const call = (sessionID?: string) => ({ name: "sedes_catalog", arguments: { acti
   ...(sessionID ? { _meta: { "ai.opencode/sessionID": sessionID } } : {}) });
 
 describe("OpenCode per-call MCP bridge", () => {
+  it("preserves full descriptions in a catalog over 40 KiB", async () => {
+    const { cli: _cli, ...summary } = catalog[0]!;
+    const expandedCatalog = Array.from({ length: 32 }, (_, index) => ({
+      ...summary,
+      id: `fixture.tool_${index}`,
+      description: `Tool ${index}. ${"Full description. ".repeat(75)}`,
+    }));
+    expect(Buffer.byteLength(JSON.stringify({ tools: expandedCatalog }))).toBeGreaterThan(40 * 1024);
+    const invoke = vi.fn(async () => ({ tools: expandedCatalog }));
+    const f = await fixture(invoke, expandedCatalog);
+    f.send(2, "tools/call", call("ses_a"));
+    const response = await f.reply(2);
+    expect(response.result.isError).toBeUndefined();
+    expect(response.result.structuredContent).toEqual({ tools: expandedCatalog });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "list", sessionID: "ses_a" }, expect.any(AbortSignal));
+  });
+
   it.each([
     { name: "65,537 ASCII units", content: "x".repeat(65_537) },
     { name: "262,144 emoji units", content: "🙂".repeat(131_072) },
@@ -240,7 +257,7 @@ it("exits on a silent lifetime watchdog without waiting for stdin EOF", async ()
   try {
     const input = new PassThrough(); let stdout = "";
     const wire = new ReadableStream<Uint8Array>({ start(controller) {
-      controller.enqueue(Buffer.from(`${JSON.stringify({ protocolVersion: 4, streamID: "00000000-0000-4000-8000-000000000001", catalog: [] })}\n`));
+      controller.enqueue(Buffer.from(`${JSON.stringify({ protocolVersion: OPENCODE_MCP_PROTOCOL_VERSION, streamID: "00000000-0000-4000-8000-000000000001", catalog: [] })}\n`));
     } });
     const running = runSedesOpenCodeMcp([], { input, environment: { SEDES_OPENCODE_MCP_ENDPOINT: "http://127.0.0.1:4096", SEDES_OPENCODE_MCP_CREDENTIAL: "a".repeat(43) },
       fetch: vi.fn(async () => new Response(wire, { headers: { "content-type": "application/x-ndjson" } })),
