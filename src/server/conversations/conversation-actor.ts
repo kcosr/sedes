@@ -11,7 +11,13 @@ import type {
   BackendEffectiveSettings,
   BackendTurn,
 } from "../../shared/protocol/backend.js";
-import { conversationTurnSourceRevision, MAXIMUM_NORMALIZED_TIMELINE_ITEMS } from "../../shared/protocol/conversation.js";
+import {
+  conversationTurnSourceRevision,
+  MAXIMUM_NORMALIZED_TIMELINE_ITEMS,
+  type ConversationItem,
+  type ConversationTurn,
+  type ThreadRunState,
+} from "../../shared/protocol/conversation.js";
 import type {
   BackendActionResult,
   BackendMutationReconciliation,
@@ -373,6 +379,8 @@ export class ConversationActor {
   #awaitingAuthoritativeIdle?: { readonly recipientSubmitId?: string };
   #synchronousCoalescerOutputs?: ProjectionCoalescerOutput[];
   #snapshotState?: ConversationActorSnapshotState;
+  #snapshotTimelineDirty = false;
+  #hadParkTarget = false;
 
   readonly #nativeEffects: ConversationNativeEffectFence;
   readonly #providerIdleObservers = new Set<() => void>();
@@ -497,7 +505,7 @@ export class ConversationActor {
   }
 
   captureApplicationPublicationAnchor(): ApplicationPublicationAnchor | undefined {
-    const observed = this.peekInputState();
+    const observed = this.peekInputRuntime();
     if (!observed?.authoritative || observed.settled) return undefined;
     return this.#projector.captureApplicationPublicationAnchor();
   }
@@ -558,7 +566,7 @@ export class ConversationActor {
 
   /** Positive local evidence also blocks a disconnected projection. */
   get archiveHasLiveWork(): boolean {
-    const background = this.#snapshotState && this.#projector.timeline().backgroundActivity;
+    const background = this.#snapshotState && this.#projector.backgroundActivity;
     return this.#pendingInteractions.size > 0 || background?.state === "known" && hasOutstandingBackgroundActivity(background);
   }
 
@@ -567,16 +575,16 @@ export class ConversationActor {
     if (!this.hasArchiveOwnerProbe || this.readOnly) return false;
     if (this.archiveHasLiveWork || this.#awaitingAuthoritativeIdle || this.#handle.retirementBlocked) return true;
     if (!this.#snapshotState) return false;
-    const timeline = this.#projector.timeline();
-    return timeline.activeTurnId !== undefined || ["starting", "running", "waiting_for_approval", "waiting_for_input", "stopping"].includes(timeline.runState);
+    const runState = this.#projector.runState;
+    return this.#projector.activeTurnId !== undefined || ["starting", "running", "waiting_for_approval", "waiting_for_input", "stopping"].includes(runState);
   }
 
   /** A lost projection alone cannot establish provider work or quiescence. */
   get archiveStateUncertain(): boolean {
     if (this.readOnly || this.archiveHasLiveWork) return false;
     if (!this.#snapshotState) return this.initialProjectionUnavailable;
-    const timeline = this.#projector.timeline();
-    return timeline.runState === "disconnected" || timeline.runState === "reconciling";
+    const runState = this.#projector.runState;
+    return runState === "disconnected" || runState === "reconciling";
   }
 
   /** An established owner's live rail can recover without opening a replacement.
@@ -672,17 +680,18 @@ export class ConversationActor {
     }
     this.#listeners.add(listener);
     try {
-      if (!this.#snapshotState) {
+      const state = this.#materializeSnapshotState();
+      if (!state) {
         throw new Error("conversation_actor_snapshot_state_unavailable");
       }
       listener({
         type: "projection_replaced",
-        state: this.#snapshotState,
+        state,
       });
       this.#publishSnapshotSubmissions(listener);
       this.#publishSnapshotCompletions(listener);
       for (const event of this.#pendingInteractions.values()) {
-        listener({ type: "backend_event", generation: this.#snapshotState.timeline.generation, event });
+        listener({ type: "backend_event", generation: state.timeline.generation, event });
       }
     } catch (error) {
       this.#listeners.delete(listener);
@@ -777,7 +786,7 @@ export class ConversationActor {
     const cancellation = new AbortController();
     this.#historyAborts.add(cancellation);
     return this.#enqueue(async () => {
-      const state = this.#snapshotState;
+      const state = this.#materializeSnapshotState();
       const current = this.#projector.resolveCurrentTurn(turnId);
       let source: SummarySourceTurn | undefined;
       if (state && current && current.canonicalTurnId === turnId) {
@@ -1186,12 +1195,47 @@ export class ConversationActor {
    * same mailbox, so an authoritative publication must not reread the backend
    * or rebuild history merely to capture an already-current state.
    */
+  #isProjectorLive(state: ConversationActorSnapshotState): boolean {
+    return (
+      !this.#projector.invalidated &&
+      state.timeline.generation === this.#projector.generation
+    );
+  }
+
+  #materializeSnapshotState(): ConversationActorSnapshotState | undefined {
+    if (!this.#snapshotState) return undefined;
+    if (
+      this.#snapshotTimelineDirty &&
+      this.#isProjectorLive(this.#snapshotState)
+    ) {
+      this.#snapshotState = {
+        ...this.#snapshotState,
+        timeline: this.#projector.timeline(),
+      };
+      this.#snapshotTimelineDirty = false;
+    }
+    return this.#snapshotState;
+  }
+
+  #liveRunState(state: ConversationActorSnapshotState): ThreadRunState {
+    return this.#isProjectorLive(state)
+      ? this.#projector.runState
+      : state.timeline.runState;
+  }
+
+  #liveActiveTurnId(state: ConversationActorSnapshotState): string | undefined {
+    return this.#isProjectorLive(state)
+      ? this.#projector.activeTurnId
+      : state.timeline.activeTurnId;
+  }
+
   captureSnapshotState(): Promise<ConversationActorSnapshotState> {
     return this.#enqueue(() => {
-      if (!this.#snapshotState) {
+      const state = this.#materializeSnapshotState();
+      if (!state) {
         throw new Error("conversation_actor_snapshot_state_unavailable");
       }
-      return this.#snapshotState;
+      return state;
     });
   }
 
@@ -1203,13 +1247,13 @@ export class ConversationActor {
    * publish a draft, queue, inventory, or settings change.
    */
   peekSnapshotState(): ConversationActorSnapshotState | undefined {
-    return this.#snapshotState;
+    return this.#materializeSnapshotState();
   }
 
   /** Admission has already read back the exact scoped source digest and reply.
    * An ordinary replacement can retain that authority while a later turn starts. */
   providerReplySourceCurrent(observation: ProviderStartedReplyObservation, phase: "observation" | "admission" = "observation"): boolean {
-    const state = this.#snapshotState;
+    const state = this.#materializeSnapshotState();
     const owner = this.#providerReplyObservations.get(observation);
     if (!owner || owner.context.isCurrent?.() === false || !state) return false;
     const authority = this.#projectionAuthority(state);
@@ -1237,7 +1281,7 @@ export class ConversationActor {
     ids: readonly string[],
     historical = false,
   ): void {
-    const current = this.#snapshotState?.timeline;
+    const current = this.#materializeSnapshotState()?.timeline;
     if (this.#closed || this.#closing || this.#handleReplacementRequired || this.#projectionRecoveryRequired || !current) {
       throw new DomainError("runtime_unavailable", "The conversation changed while its summary state was loading.", true);
     }
@@ -1257,20 +1301,25 @@ export class ConversationActor {
   }
 
   #projectionAuthority(state: ConversationActorSnapshotState): "current" | "reestablishing" | undefined {
+    const runState = this.#liveRunState(state);
     if (!this.#started || this.#closing || this.#closed || this.readOnly || this.#handleReplacementRequired ||
-        this.#projectionRecoveryRequired || state.timeline.runState === "disconnected") return undefined;
+        this.#projectionRecoveryRequired || runState === "disconnected") return undefined;
     if (!this.#establishing && this.#unsubscribeProjection !== undefined &&
         state.timeline.generation === this.#projector.generation) return "current";
     // In-place projection replacement retains the original owner's foreground
     // facts. A failed replacement or a reconciling cut has no such authority.
-    if (this.#replacingProjection && state.timeline.runState !== "reconciling") return "reestablishing";
+    if (this.#replacingProjection && runState !== "reconciling") return "reestablishing";
     return undefined;
   }
 
   currentTurnForParking(): string | undefined {
     const state = this.#snapshotState;
-    const id = state?.timeline.activeTurnId;
-    if (!state || !id || state.timeline.turnsById[id]?.status !== "in_progress") return undefined;
+    if (!state) return undefined;
+    const live = this.#isProjectorLive(state);
+    const id = live ? this.#projector.activeTurnId : state.timeline.activeTurnId;
+    if (!id) return undefined;
+    const status = live ? this.#projector.projectedTurn(id)?.status : state.timeline.turnsById[id]?.status;
+    if (status !== "in_progress") return undefined;
     // A confirmed foreground can be parked even when reconciliation blocks input.
     return this.#projectionAuthority(state) ? id : undefined;
   }
@@ -1286,9 +1335,10 @@ export class ConversationActor {
 
   /** Current local input facts; never queues work, repairs projection, or reads the provider. */
   peekInputState(): ConversationActorInputState | undefined {
-    const state = this.#snapshotState;
+    const state = this.#materializeSnapshotState();
     if (!this.#started || this.#closing || this.#closed || !state) return undefined;
-    const authority = state.timeline.runState === "reconciling" ? undefined : this.#projectionAuthority(state);
+    const runState = state.timeline.runState;
+    const authority = runState === "reconciling" ? undefined : this.#projectionAuthority(state);
     const authoritative = authority === "current";
     const reestablishing = authority === "reestablishing";
     return {
@@ -1298,8 +1348,59 @@ export class ConversationActor {
       // Derived from `state` and the awaiting-idle flag, which change in the
       // same synchronous steps, so a half-installed replacement cannot mix facts.
       settled: (authoritative || reestablishing) && !this.#awaitingAuthoritativeIdle &&
-        (state.timeline.runState === "idle" || state.timeline.runState === "failed"),
+        (runState === "idle" || runState === "failed"),
       blockingInteractionIds: [...this.#pendingInteractions.keys()].sort(),
+    };
+  }
+
+  /** Zero-copy input runtime view for high-frequency observers without cloning the full timeline. */
+  peekInputRuntime(sourceTurnId?: string): {
+    readonly generation: string;
+    readonly authoritative: boolean;
+    readonly reestablishing: boolean;
+    readonly runState: ThreadRunState;
+    readonly settled: boolean;
+    readonly activeTurnId?: string;
+    readonly sourceTurnId?: string;
+    readonly sourceTurnStatus?: ConversationTurn["status"];
+    readonly firstInput?: { readonly operationId?: string };
+    readonly inputOperationIds: readonly string[];
+    readonly blockingInteractionIds: readonly string[];
+    readonly backendCapabilities: BackendCapabilityDocument;
+  } | undefined {
+    const state = this.#snapshotState;
+    if (!this.#started || this.#closing || this.#closed || !state) return undefined;
+    const live = this.#isProjectorLive(state);
+    const runState = live ? this.#projector.runState : state.timeline.runState;
+    const authority = runState === "reconciling" ? undefined : this.#projectionAuthority(state);
+    const authoritative = authority === "current";
+    const reestablishing = authority === "reestablishing";
+    const activeTurnId = live ? this.#projector.activeTurnId : state.timeline.activeTurnId;
+    const turnId = sourceTurnId ?? activeTurnId ?? (live ? this.#projector.lastTurnId : state.timeline.orderedTurnIds.at(-1));
+    const turn = turnId ? (live ? this.#projector.projectedTurn(turnId) : state.timeline.turnsById[turnId]) : undefined;
+    let firstInput: ConversationItem | undefined;
+    const inputOperationIds: string[] = [];
+    for (const id of turn?.orderedItemIds ?? []) {
+      const item = live ? this.#projector.projectedItem(id) : state.timeline.itemsById[id];
+      if (item?.kind !== "user_message") continue;
+      firstInput ??= item;
+      if (item.deliveryOperationId) inputOperationIds.push(item.deliveryOperationId);
+    }
+    return {
+      generation: state.timeline.generation,
+      authoritative,
+      reestablishing,
+      runState,
+      settled: (authoritative || reestablishing) && !this.#awaitingAuthoritativeIdle &&
+        (runState === "idle" || runState === "failed"),
+      ...(activeTurnId ? { activeTurnId } : {}),
+      ...(turn ? { sourceTurnId: turn.id, sourceTurnStatus: turn.status } : {}),
+      ...(firstInput?.kind === "user_message" ? { firstInput: {
+        ...(firstInput.deliveryOperationId ? { operationId: firstInput.deliveryOperationId } : {}),
+      } } : {}),
+      inputOperationIds,
+      blockingInteractionIds: [...this.#pendingInteractions.keys()].sort(),
+      backendCapabilities: state.backendCapabilities,
     };
   }
 
@@ -1780,6 +1881,10 @@ export class ConversationActor {
         .filter((turn) => turn.status === "in_progress")
         .map((turn) => turn.backendTurnId),
     );
+    // Freeze the last accepted timeline onto #snapshotState before replacing the
+    // projector generation so synchronous observers reading during the usage()
+    // await never fall back to a stale pre-delta snapshot.
+    this.#materializeSnapshotState();
     const timeline = this.#projector.replace(
       established.snapshot,
       established.handleSequence,
@@ -1834,6 +1939,8 @@ export class ConversationActor {
     this.#earlyReplyBaselineRevision = earlyReplyGapRevision;
     this.#completionBaselineGapRevision = completionGapRevision;
     this.#snapshotState = state;
+    this.#snapshotTimelineDirty = false;
+    this.#hadParkTarget = this.currentTurnForParking() !== undefined;
     this.#publish({ type: "projection_replaced", state });
     this.#publishSnapshotSubmissions();
     this.#publishSnapshotCompletions();
@@ -1928,7 +2035,8 @@ export class ConversationActor {
 
   #publishProviderReply(capture: CapturedProviderReply, corrected: boolean): void {
     const { proof, context } = capture;
-    if (!this.#snapshotState || this.#closed || this.#closing || this.#handleReplacementRequired ||
+    const state = this.#materializeSnapshotState();
+    if (!state || this.#closed || this.#closing || this.#handleReplacementRequired ||
         this.#projectionRecoveryRequired || context.isCurrent?.() === false ||
         (corrected && (this.#providerReplyGapRevision !== capture.gapRevision || performance.now() > capture.deadline)) ||
         this.#recoveredProviderReplyTurns?.has(proof.backendTurnId)) {
@@ -1939,7 +2047,7 @@ export class ConversationActor {
       this.#providerReplyDiagnostic(proof.backendTurnId, "duplicate");
       return;
     }
-    const observation = projectProviderStartedReply(proof, this.#projector, this.#snapshotState.timeline, context, capture.observedAt);
+    const observation = projectProviderStartedReply(proof, this.#projector, state.timeline, context, capture.observedAt);
     if (!observation) {
       this.#providerReplyDiagnostic(proof.backendTurnId, "reply_mismatch");
       return;
@@ -1949,7 +2057,7 @@ export class ConversationActor {
     if (this.#observedProviderReplies.size > MAXIMUM_REMEMBERED_COMPLETION_PROVENANCES) {
       this.#observedProviderReplies.delete(this.#observedProviderReplies.values().next().value!);
     }
-    this.#providerReplyObservations.set(observation, { context, orderedTurnIds: this.#snapshotState.timeline.orderedTurnIds });
+    this.#providerReplyObservations.set(observation, { context, orderedTurnIds: state.timeline.orderedTurnIds });
     this.#publish({ type: "provider_started_reply", observation });
   }
 
@@ -2060,17 +2168,17 @@ export class ConversationActor {
           if ((nativeEvent.type === "item_completed" || nativeEvent.type === "item_updated") && nativeEvent.liveProgress &&
               nativeEvent.item.semanticKind === "assistant_message" && nativeEvent.item.status === "completed" &&
               (nativeEvent.item.responsePhase === "provisional" || nativeEvent.item.responsePhase === "partial") && nativeEvent.item.markdown.text.trim()) {
-            const timeline = this.#projector.timeline();
             const item = this.#projector.itemForBackendId(nativeEvent.item.backendItemId);
             const backendTurn = this.#projector.backendTurns().find(turn => turn.backendTurnId === nativeEvent.item.backendTurnId);
             if (item && backendTurn?.status === "in_progress" && backendTurn.completionCorrelations?.length &&
-                timeline.activeTurnId === item.turnId && timeline.runState === "running") {
+                this.#projector.activeTurnId === item.turnId && this.#projector.runState === "running") {
               progress = { type: "live_progress", applicationTurnId: item.turnId, applicationItemId: this.#projector.durableItemId(nativeEvent.item),
                 ...(nativeEvent.item.responsePhase === "provisional" && progressParkRevision !== undefined ? {progressParkRevision} : {}),
                 backendCorrelations: backendTurn.completionCorrelations, phase: nativeEvent.item.responsePhase, text: boundText(nativeEvent.item.markdown.text, MAX_LIVE_PROGRESS_BYTES) };
             }
           }
-          this.#earlyReply?.accept(nativeEvent, this.#projector, this.#snapshotState?.timeline.activeTurnId,
+          const activeTurnId = this.#snapshotState ? this.#liveActiveTurnId(this.#snapshotState) : undefined;
+          this.#earlyReply?.accept(nativeEvent, this.#projector, activeTurnId,
             this.#snapshotState?.backendCapabilities.liveSpeechStarts,
             !this.#closing && !this.#handleReplacementRequired && this.#earlyReplyBaselineRevision === this.#earlyReplyGapRevision,
             !this.#closing && earlyReplyGapRevision === this.#earlyReplyBaselineRevision, newSpeechStart, progress?.phase === "provisional", progressParkRevision);
@@ -2227,6 +2335,8 @@ export class ConversationActor {
 
   async #applyProjection(application: ProjectionApplication): Promise<void> {
     if (application.kind === "resnapshot_required") {
+      // Preserve the last accepted cut before recovery awaits the provider.
+      this.#materializeSnapshotState();
       if (interruptsCompletionObservation(application.reason)) {
         this.#completionObservationGapRevision += 1;
       }
@@ -2238,14 +2348,13 @@ export class ConversationActor {
       const runStateChanged = application.events.some(
         (event) => event.type === "run_state",
       );
-      const hadParkTarget = this.currentTurnForParking() !== undefined;
+      const hadParkTarget = this.#hadParkTarget;
       if (this.#snapshotState) {
-        this.#snapshotState = {
-          ...this.#snapshotState,
-          timeline: this.#projector.timeline(),
-        };
+        this.#snapshotTimelineDirty = true;
       }
-      const parkTargetChanged = hadParkTarget !== (this.currentTurnForParking() !== undefined);
+      const hasParkTarget = this.currentTurnForParking() !== undefined;
+      this.#hadParkTarget = hasParkTarget;
+      const parkTargetChanged = hadParkTarget !== hasParkTarget;
       const outputs: ProjectionCoalescerOutput[] = [];
       this.#synchronousCoalescerOutputs = outputs;
       try {
@@ -2685,7 +2794,15 @@ export class ConversationActor {
   }
 
   #publish(event: ConversationActorEvent): void {
-    this.#notifyInputStateChanged();
+    const isNonInputItemDeltaOnly =
+      event.type === "projection_events" &&
+      event.events.length > 0 &&
+      event.events.every(
+        (entry) => entry.type === "item_upsert" && entry.item.kind !== "user_message",
+      );
+    if (!isNonInputItemDeltaOnly) {
+      this.#notifyInputStateChanged();
+    }
     for (const listener of [...this.#listeners]) {
       try {
         listener(event);

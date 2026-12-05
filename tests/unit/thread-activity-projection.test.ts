@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
   conversationItemSchema,
+  historyPageSchema,
+  normalizedThreadSnapshotSchema,
   type ConversationItem,
+  type HistoryPage,
 } from "../../src/shared/protocol/conversation.js";
-import { projectConversationItemActivity } from "../../src/server/conversations/thread-activity-projection.js";
+import {
+  projectConversationItemActivity,
+  projectThreadEventEnvelopeActivity,
+  projectThreadSnapshotActivity,
+} from "../../src/server/conversations/thread-activity-projection.js";
+import {
+  MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
+  serializedUtf8Bytes,
+} from "../../src/shared/protocol/payload.js";
+import { normalizedThreadSnapshot } from "../support/normalized-thread-snapshot.js";
 
 const marker = "ACTIVITY_DETAIL_MUST_NOT_REACH_BROWSER";
 const reasoningSummary = "Inspecting the server projection";
@@ -187,5 +199,123 @@ describe("thread activity viewer projection", () => {
       "summary",
     );
     expect(projectConversationItemActivity(first, "summary")).toBe(first);
+  });
+
+  it("revalidates and rejects summary projections when expanding minimal web_search items crosses the 32 MiB limit", () => {
+    const fullSnapshot = normalizedThreadSnapshot();
+    const turnId = "turn-boundary";
+    const searchItems = Array.from({ length: 20 }, (_, index) => ({
+      id: `ws-${index}`,
+      turnId,
+      kind: "web_search" as const,
+      status: "completed" as const,
+      revision: 0,
+      phase: "completed" as const,
+    }));
+    const orderedItemIds = [
+      "pad-1",
+      "pad-2",
+      "pad-3",
+      ...searchItems.map((item) => item.id),
+    ];
+    fullSnapshot.orderedTurnIds = [turnId];
+    fullSnapshot.turnsById = {
+      [turnId]: {
+        id: turnId,
+        status: "completed",
+        endedBy: "agent_settled",
+        revision: 0,
+        orderedItemIds,
+      },
+    };
+    fullSnapshot.forksByTurnId = {
+      [turnId]: {
+        sourceTurnId: turnId,
+        expectedTurnRevision: 0,
+        available: false,
+        unavailableReason: { text: "Unavailable" },
+      },
+    };
+    fullSnapshot.itemsById = {
+      "pad-1": {
+        id: "pad-1",
+        turnId,
+        kind: "assistant_message",
+        status: "completed",
+        revision: 0,
+        markdown: { text: "x".repeat(12_000_000) },
+      },
+      "pad-2": {
+        id: "pad-2",
+        turnId,
+        kind: "assistant_message",
+        status: "completed",
+        revision: 0,
+        markdown: { text: "w".repeat(12_000_000) },
+      },
+      "pad-3": {
+        id: "pad-3",
+        turnId,
+        kind: "assistant_message",
+        status: "completed",
+        revision: 0,
+        markdown: { text: "" },
+      },
+      ...Object.fromEntries(searchItems.map((item) => [item.id, item])),
+    };
+    const remaining =
+      MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES -
+      serializedUtf8Bytes(fullSnapshot) -
+      64;
+    const pad3 = fullSnapshot.itemsById["pad-3"];
+    if (pad3?.kind !== "assistant_message" || remaining <= 0) {
+      throw new Error("unexpected boundary fixture");
+    }
+    pad3.markdown.text = "y".repeat(remaining);
+    expect(normalizedThreadSnapshotSchema.safeParse(fullSnapshot).success).toBe(
+      true,
+    );
+    expect(() => projectThreadSnapshotActivity(fullSnapshot, "summary")).toThrow(
+      /exceeds the serialized byte limit/,
+    );
+
+    const page: HistoryPage = {
+      orderedTurnIds: fullSnapshot.orderedTurnIds,
+      turnsById: fullSnapshot.turnsById,
+      itemsById: {
+        ...fullSnapshot.itemsById,
+        "pad-3": {
+          ...pad3,
+          markdown: { text: "" },
+        },
+      },
+      summariesByTurnId: {},
+      forkSource: fullSnapshot.forkSource,
+      forksByTurnId: fullSnapshot.forksByTurnId,
+    };
+    const pageRemaining =
+      MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES -
+      serializedUtf8Bytes(page) -
+      64;
+    const pagePad3 = page.itemsById["pad-3"];
+    if (pagePad3?.kind !== "assistant_message" || pageRemaining <= 0) {
+      throw new Error("unexpected history page fixture");
+    }
+    pagePad3.markdown.text = "z".repeat(pageRemaining);
+    expect(historyPageSchema.safeParse(page).success).toBe(true);
+    expect(() =>
+      projectThreadEventEnvelopeActivity(
+        {
+          eventId: "1",
+          projectionGeneration: "gen-boundary",
+          event: {
+            type: "history_prepend",
+            generation: "gen-boundary",
+            page,
+          },
+        },
+        "summary",
+      ),
+    ).toThrow(/exceeds the serialized byte limit/);
   });
 });

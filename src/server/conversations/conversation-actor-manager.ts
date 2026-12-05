@@ -536,34 +536,23 @@ export class ConversationActorManager {
     sourceTurnId?: string,
   ): ConversationInputRuntimeObservation | undefined {
     const entry = this.#observableExecutionEntry(scope, applicationThreadId);
-    const observed = entry?.actor?.peekInputState();
+    const observed = entry?.actor?.peekInputRuntime(sourceTurnId);
     if (!entry || !observed) return undefined;
-    const timeline = observed.state.timeline;
-    const turnId = sourceTurnId ?? timeline.activeTurnId ?? timeline.orderedTurnIds.at(-1);
-    const turn = turnId ? timeline.turnsById[turnId] : undefined;
-    let firstInput: ConversationItem | undefined;
-    const inputOperationIds: string[] = [];
-    for (const id of turn?.orderedItemIds ?? []) {
-      const item = timeline.itemsById[id];
-      if (item?.kind !== "user_message") continue;
-      firstInput ??= item;
-      if (item.deliveryOperationId) inputOperationIds.push(item.deliveryOperationId);
-    }
     return {
-      generation: `${entry.unprojectedGeneration}:${timeline.generation}`,
+      generation: `${entry.unprojectedGeneration}:${observed.generation}`,
       ownerGeneration: entry.unprojectedGeneration,
       authoritative: observed.authoritative,
       reestablishing: observed.reestablishing,
-      runState: timeline.runState,
+      runState: observed.runState,
       settled: observed.settled,
-      ...(timeline.activeTurnId ? { activeTurnId: timeline.activeTurnId } : {}),
-      ...(turn ? { sourceTurnId: turn.id, sourceTurnStatus: turn.status } : {}),
-      ...(firstInput?.kind === "user_message" ? { firstInput: {
-        ...(firstInput.deliveryOperationId ? { operationId: firstInput.deliveryOperationId } : {}),
-      } } : {}),
-      inputOperationIds,
+      ...(observed.activeTurnId ? { activeTurnId: observed.activeTurnId } : {}),
+      ...(observed.sourceTurnId && observed.sourceTurnStatus
+        ? { sourceTurnId: observed.sourceTurnId, sourceTurnStatus: observed.sourceTurnStatus }
+        : {}),
+      ...(observed.firstInput ? { firstInput: observed.firstInput } : {}),
+      inputOperationIds: observed.inputOperationIds,
       blockingInteractionIds: observed.blockingInteractionIds,
-      backendCapabilities: observed.state.backendCapabilities,
+      backendCapabilities: observed.backendCapabilities,
     };
   }
 

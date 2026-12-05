@@ -6,7 +6,8 @@ import type {
   NormalizedThreadSnapshot,
   ThreadEventEnvelope,
 } from "../../src/shared/protocol/conversation.js";
-import { MAXIMUM_NORMALIZED_TIMELINE_TURNS, normalizedThreadSnapshotSchema, pageItemSchema, threadEventEnvelopeSchema, type PageItem } from "../../src/shared/protocol/conversation.js";
+import { MAXIMUM_NORMALIZED_TIMELINE_TURNS, normalizedThreadSnapshotSchema, pageItemSchema, threadCheckpointSchema, threadEventEnvelopeSchema, type PageItem } from "../../src/shared/protocol/conversation.js";
+import { ConversationProjector } from "../../src/server/conversations/conversation-projector.js";
 import { ScopedThreadEventHubRegistry } from "../../src/server/events/thread-runtime-coordinator.js";
 import { ThreadEventHub, THREAD_SSE_SMALL_REPLAY_BYTES } from "../../src/server/events/thread-event-hub.js";
 import { threadEventFrame } from "../../src/server/events/thread-event-frames.js";
@@ -1766,5 +1767,173 @@ describe("transient runtime notice lifecycle", () => {
     expect(hub.currentCheckpoint()).toBe(current);
     registry.dismissNotice(scope, "thread", request);
     expect(hub.currentCheckpoint()!.notices).toEqual([]);
+  });
+
+  it("accounts exact replay frame bytes for a projector-validated item_upsert with zero subscribers and deep-freezes it", () => {
+    const projector = new ConversationProjector({
+      backendInstanceId: "local-pi",
+      bindingIdentity: "thread-exact-bytes",
+    });
+    const replaced = projector.replace(
+      {
+        orderedBackendTurnIds: ["turn-1"],
+        turnsById: {
+          "turn-1": {
+            backendTurnId: "turn-1",
+            status: "in_progress",
+            orderedBackendItemIds: ["item-1"],
+          },
+        },
+        itemsById: {
+          "item-1": {
+            backendItemId: "item-1",
+            backendTurnId: "turn-1",
+            semanticKind: "assistant_message",
+            status: "streaming",
+            sourceOrder: 0,
+            markdown: { text: "hi" },
+          },
+        },
+        runState: "running",
+        activeBackendTurnId: "turn-1",
+      },
+      0,
+    );
+    const hub = new ThreadEventHub();
+    const initial = snapshot();
+    const turnId = replaced.orderedTurnIds[0]!;
+    initial.orderedTurnIds = [...replaced.orderedTurnIds];
+    initial.turnsById = { ...replaced.turnsById };
+    initial.itemsById = { ...replaced.itemsById };
+    initial.forksByTurnId = {
+      [turnId]: {
+        sourceTurnId: turnId,
+        expectedTurnRevision: 0,
+        available: false,
+        unavailableReason: { text: "Unavailable" },
+      },
+    };
+    hub.publish({ type: "snapshot", generation: replaced.generation, snapshot: initial });
+    const beforeBytes = hub.retainedBytes;
+
+    const applied = projector.apply({
+      handleSequence: 1,
+      event: {
+        type: "item_updated",
+        item: {
+          backendItemId: "item-1",
+          backendTurnId: "turn-1",
+          semanticKind: "assistant_message",
+          status: "streaming",
+          sourceOrder: 0,
+          markdown: { text: "Hello 🌍 \"quoted\"\nline 2" },
+        },
+      },
+    });
+    expect(applied.kind).toBe("events");
+    if (applied.kind !== "events") throw new Error("expected events");
+    const itemUpsert = applied.events.find(
+      (event): event is Extract<NormalizedThreadEvent, { readonly type: "item_upsert" }> =>
+        event.type === "item_upsert",
+    );
+    expect(itemUpsert).toBeDefined();
+    expect(payload.isValidatedConversationItem(itemUpsert!.item)).toBe(true);
+    expect(Object.isFrozen(itemUpsert!.item)).toBe(true);
+    if (itemUpsert!.item.kind === "assistant_message") {
+      expect(Object.isFrozen(itemUpsert!.item.markdown)).toBe(true);
+    }
+
+    const envelope = hub.publish(itemUpsert!)!;
+    expect(hub.subscriberCount).toBe(0);
+    expect(hub.retainedBytes - beforeBytes).toBe(threadEventFrame(envelope, "full").bytes);
+  });
+
+  it("rejects turn_upsert past MAXIMUM_NORMALIZED_TIMELINE_TURNS after history_prepend without invalidating checkpoints", () => {
+    const hub = new ThreadEventHub();
+    const initial = snapshot();
+    initial.orderedTurnIds = ["turn-0"];
+    initial.turnsById = {
+      "turn-0": {
+        id: "turn-0",
+        status: "completed",
+        endedBy: "agent_settled",
+        revision: 0,
+        orderedItemIds: [],
+      },
+    };
+    initial.forksByTurnId = {
+      "turn-0": {
+        sourceTurnId: "turn-0",
+        expectedTurnRevision: 0,
+        available: false,
+        unavailableReason: { text: "Unavailable" },
+      },
+    };
+    hub.publish({ type: "snapshot", generation: "max-turns", snapshot: initial });
+
+    // Fill remaining slots up to MAXIMUM_NORMALIZED_TIMELINE_TURNS via history_prepend
+    // (each history page accepts up to 500 turns).
+    const prependRange = (start: number, endExclusive: number) => {
+      const olderTurnIds: string[] = [];
+      const olderTurnsById: NormalizedThreadSnapshot["turnsById"] = {};
+      const olderForksByTurnId: NormalizedThreadSnapshot["forksByTurnId"] = {};
+      for (let index = start; index < endExclusive; index += 1) {
+        const id = `older-${index}`;
+        olderTurnIds.push(id);
+        olderTurnsById[id] = {
+          id,
+          status: "completed",
+          endedBy: "agent_settled",
+          revision: 0,
+          orderedItemIds: [],
+        };
+        olderForksByTurnId[id] = {
+          sourceTurnId: id,
+          expectedTurnRevision: 0,
+          available: false,
+          unavailableReason: { text: "Unavailable" },
+        };
+      }
+      hub.publish({
+        type: "history_prepend",
+        generation: "max-turns",
+        page: {
+          orderedTurnIds: olderTurnIds,
+          turnsById: olderTurnsById,
+          itemsById: {},
+          summariesByTurnId: {},
+          forkSource: initial.forkSource,
+          forksByTurnId: olderForksByTurnId,
+        },
+      });
+    };
+    prependRange(500, MAXIMUM_NORMALIZED_TIMELINE_TURNS);
+    prependRange(1, 500);
+    expect(hub.snapshot?.orderedTurnIds).toHaveLength(MAXIMUM_NORMALIZED_TIMELINE_TURNS);
+
+    expect(() =>
+      hub.publish({
+        type: "turn_upsert",
+        generation: "max-turns",
+        turn: {
+          id: "turn-overflow",
+          status: "in_progress",
+          revision: 0,
+          orderedItemIds: [],
+        },
+        fork: {
+          sourceTurnId: "turn-overflow",
+          expectedTurnRevision: 0,
+          available: false,
+          unavailableReason: { text: "Unavailable" },
+        },
+      }),
+    ).toThrow(expect.objectContaining({ code: "thread_payload_too_large" }));
+
+    const checkpoint = hub.currentCheckpoint();
+    expect(checkpoint?.snapshot.orderedTurnIds).toHaveLength(
+      MAXIMUM_NORMALIZED_TIMELINE_TURNS,
+    );
+    expect(threadCheckpointSchema.safeParse(checkpoint).success).toBe(true);
   });
 });

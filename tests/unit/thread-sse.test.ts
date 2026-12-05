@@ -460,12 +460,15 @@ describe("serveThreadEventStream", () => {
         await serveThreadEventStream(asRequest(request), asResponse(response), hub, source(hub, { capture: vi.fn() }), { activityDetail });
         return { request, response, activityDetail };
       }));
-      // The hub captures one checkpoint; both full-detail attaches share its frame.
-      expect(checkpointParse).toHaveBeenCalledTimes(1);
+      // The hub captures one checkpoint without re-parsing the already-validated snapshot;
+      // both full-detail attaches share its frame.
+      expect(checkpointParse).not.toHaveBeenCalled();
       expect(streams[0]!.response.writes[0]).toBe(streams[1]!.response.writes[0]);
       const checkpointFrames = stringify.mock.calls.filter(([value]) =>
         typeof value === "object" && value !== null && "capabilityRunState" in value).length;
       expect(checkpointFrames).toBe(2);
+      checkpointParse.mockRestore();
+      expect(threadCheckpointSchema.safeParse(hub.currentCheckpoint()).success).toBe(true);
 
       stringify.mockClear();
       const assistant = hub.snapshot!.itemsById["assistant-1"]!;

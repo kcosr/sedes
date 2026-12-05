@@ -219,7 +219,7 @@ supported receipt:
 | `ERROR` (1) | Failed |
 | `USER_CANCELED` (2) | Interrupted |
 | `MAX_INVOCATIONS` (3), `MAX_FORCED_INVOCATIONS` (6), `MAX_TOKEN_BUDGET_EXCEEDED` (11) | Failed; the executor exhausted its limit |
-| `NO_TOOL_CALL` (4) | No receipt-only outcome; require the terminal planner response |
+| `NO_TOOL_CALL` (4) | Require a terminal planner response. A `CLEARED` planner at the exact receipt frontier, with no stop reason or tool calls, is interrupted. |
 | `EARLY_CONTINUE` (7), `CHAINED` (12) | No receipt-only outcome; execution may continue |
 | `TERMINAL_STEP_TYPE` (8), `TERMINAL_CUSTOM_HOOK` (9), `INJECTED_RESPONSE` (10) | Intentionally unsupported as receipt-only outcomes; the enum does not establish success, failure, or cancellation |
 | `UNSPECIFIED` (0), reserved 5, or unrecognized values | No terminal proof |

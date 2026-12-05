@@ -3,7 +3,10 @@ import type {
   ConversationTurn,
 } from "../../shared/protocol/conversation.js";
 import type { ActorThreadEvent } from "./conversation-projector.js";
-import { serializedUtf8Bytes } from "../../shared/protocol/payload.js";
+import {
+  cachedSerializedUtf8Bytes,
+  serializedUtf8Bytes,
+} from "../../shared/protocol/payload.js";
 
 export interface ProjectionEventClock {
   now(): number;
@@ -66,6 +69,11 @@ interface SeenItem {
   revision: number;
   terminal: boolean;
 }
+
+const ITEM_UPSERT_EVENT_OVERHEAD_BYTES = Buffer.byteLength(
+  '{"type":"item_upsert","generation":,"item":}',
+  "utf8",
+);
 
 const defaultClock: ProjectionEventClock = {
   now: () => Date.now(),
@@ -363,6 +371,12 @@ export class ProjectionEventCoalescer {
   }
 
   #serializedBytes(event: ActorThreadEvent): number {
+    if (event.type === "item_upsert" && Object.keys(event).length === 3) {
+      const itemBytes = cachedSerializedUtf8Bytes(event.item);
+      if (itemBytes !== undefined) {
+        return ITEM_UPSERT_EVENT_OVERHEAD_BYTES + serializedUtf8Bytes(event.generation) + itemBytes;
+      }
+    }
     return serializedUtf8Bytes(event);
   }
 

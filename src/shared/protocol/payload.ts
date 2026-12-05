@@ -31,14 +31,59 @@ const nodeBuffer = (globalThis as {
   readonly Buffer?: { byteLength(value: string, encoding: "utf8"): number };
 }).Buffer;
 
+// Immutable validated entities (such as projected ConversationItems) record
+// their exact serialized UTF-8 byte length once at a deep-frozen boundary so
+// downstream byte accounting and upper-bound checks avoid re-stringifying
+// unchanged payloads without risking stale sizes from nested mutation.
+const rememberedSerializedBytes = new WeakMap<object, number>();
+const validatedConversationItems = new WeakSet<object>();
+
+function deepFreezeValue(value: unknown): void {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      deepFreezeValue(value[index]);
+    }
+    return;
+  }
+  for (const nested of Object.values(value as Record<string, unknown>)) {
+    deepFreezeValue(nested);
+  }
+}
+
+export function markValidatedConversationItem<T extends object>(
+  value: T,
+  bytes: number,
+): T {
+  deepFreezeValue(value);
+  validatedConversationItems.add(value);
+  rememberedSerializedBytes.set(value, bytes);
+  return value;
+}
+
+export function isValidatedConversationItem(value: unknown): boolean {
+  return typeof value === "object" && value !== null && validatedConversationItems.has(value);
+}
+
+export function cachedSerializedUtf8Bytes(value: unknown): number | undefined {
+  return typeof value === "object" && value !== null
+    ? rememberedSerializedBytes.get(value)
+    : undefined;
+}
+
 export function serializedUtf8Bytes(value: unknown): number {
+  if (typeof value === "object" && value !== null) {
+    const cached = rememberedSerializedBytes.get(value);
+    if (cached !== undefined) return cached;
+  }
   const json = JSON.stringify(value) as string | undefined;
   if (json === undefined) return 0;
   return nodeBuffer ? nodeBuffer.byteLength(json, "utf8") : utf8Encoder.encode(json).byteLength;
 }
 
 /** Values beyond this many JSON nodes are measured exactly instead of bounded. */
-const SERIALIZED_BOUND_NODE_BUDGET = 512;
+const SERIALIZED_BOUND_NODE_BUDGET = 100_000;
 // The longest JSON rendering of a finite number, such as -0.0000012345678901234567, is 25 bytes.
 const SERIALIZED_NUMBER_BYTES_BOUND = 25;
 
@@ -73,6 +118,8 @@ function boundSerializedValue(
       return 5;
     case "object": {
       if (value === null) return 4;
+      const cached = rememberedSerializedBytes.get(value);
+      if (cached !== undefined) return cached;
       // JSON.stringify calls toJSON on arrays as well as on plain objects.
       if ("toJSON" in value) return Number.POSITIVE_INFINITY;
       let total = 2;

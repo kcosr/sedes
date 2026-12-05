@@ -20,6 +20,8 @@ import {
 } from "./event-hub.js";
 import {
   MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
+  cachedSerializedUtf8Bytes,
+  isValidatedConversationItem,
   serializedUtf8Bytes,
 } from "../../shared/protocol/payload.js";
 import { SerializedMailbox } from "../conversations/serialized-mailbox.js";
@@ -98,6 +100,8 @@ export class ThreadEventHub {
   #visibleApplicationIds: ReadonlySet<string> = new Set();
   #sourcePages: ReadonlyMap<string, ApplicationPublicationItem> = new Map();
   #checkpoint?: ThreadCheckpoint;
+  readonly #unreferencedItems = new Set<string>();
+  #checkpointNeedsSchemaValidation = false;
   #notices: readonly RuntimeNotice[] = [];
   #noticeBytesFor?: readonly RuntimeNotice[];
   #noticeBytes = 0;
@@ -411,6 +415,12 @@ export class ThreadEventHub {
       }
       const summariesByTurnId = this.#projectSummaries(rawEvent.page, rawEvent.page.orderedTurnIds);
       event = normalizedThreadEventSchema.parse({ ...rawEvent, page: { ...rawEvent.page, summariesByTurnId } });
+    } else if (
+      rawEvent.type === "item_upsert" &&
+      isValidatedConversationItem(rawEvent.item) &&
+      Object.keys(rawEvent).length === 3
+    ) {
+      event = rawEvent;
     } else {
       event = normalizedThreadEventSchema.parse(rawEvent);
     }
@@ -422,6 +432,8 @@ export class ThreadEventHub {
       const sameGeneration = event.generation === priorGeneration;
       this.#projectionGeneration = event.generation;
       this.#snapshot = event.snapshot;
+      this.#unreferencedItems.clear();
+      this.#checkpointNeedsSchemaValidation = false;
       if (!sameGeneration) this.#notices = [];
       if (!sameGeneration || event.snapshot.capabilities.revision !== priorCapabilityRevision) {
         this.#capabilityThreadRevision = event.snapshot.thread.threadRevision;
@@ -483,6 +495,27 @@ export class ThreadEventHub {
       this.#sourcePages = pages;
       this.#snapshot = fitted.snapshot;
       if (event.type === "snapshot") {
+        this.#unreferencedItems.clear();
+        this.#checkpointNeedsSchemaValidation = false;
+      } else if (event.type === "item_upsert") {
+        if (!Object.hasOwn(source!.itemsById, event.item.id)) {
+          this.#unreferencedItems.add(event.item.id);
+        }
+        if (event.item.providerFeatures?.length) {
+          this.#checkpointNeedsSchemaValidation = true;
+        }
+      } else if (event.type === "turn_upsert") {
+        for (const itemId of event.turn.orderedItemIds) {
+          this.#unreferencedItems.delete(itemId);
+        }
+      } else if (
+        event.type === "capabilities_changed" ||
+        event.type === "application_state_changed" ||
+        event.type === "run_state"
+      ) {
+        this.#checkpointNeedsSchemaValidation = true;
+      }
+      if (event.type === "snapshot") {
         if (event.snapshot.capabilities.revision !== priorCapabilityRevision) {
           this.#capabilityThreadRevision = event.snapshot.thread.threadRevision;
           this.#capabilityRunState = event.snapshot.capabilities.runState;
@@ -535,7 +568,22 @@ export class ThreadEventHub {
       projectionGeneration: event.generation,
       event,
     });
-    const { bytes } = threadEventFrame(envelope, "full");
+    let bytes: number;
+    if (
+      this.subscriberCount === 0 &&
+      event.type === "item_upsert" &&
+      Object.keys(event).length === 3
+    ) {
+      const itemBytes = cachedSerializedUtf8Bytes(event.item);
+      if (itemBytes !== undefined) {
+        const prefix = `id: ${envelope.eventId}\nevent: thread\ndata: {"eventId":${JSON.stringify(envelope.eventId)},"projectionGeneration":${JSON.stringify(envelope.projectionGeneration)},"event":{"type":"item_upsert","generation":${JSON.stringify(event.generation)},"item":`;
+        bytes = Buffer.byteLength(prefix, "utf8") + itemBytes + 4; // "}}\n\n"
+      } else {
+        bytes = threadEventFrame(envelope, "full").bytes;
+      }
+    } else {
+      bytes = threadEventFrame(envelope, "full").bytes;
+    }
     return this.#hub.publish(event.type, envelope, { bytes, retain: true }).data;
   }
 
@@ -645,14 +693,34 @@ export class ThreadEventHub {
   /** Captures only already-published state; never reads or publishes provider state. */
   currentCheckpoint(): ThreadCheckpoint | undefined {
     if (this.#summaryDirty || !this.#snapshot || !this.#projectionGeneration) return undefined;
-    this.#checkpoint ??= threadCheckpointSchema.parse({
-      eventId: this.eventIdAt(this.watermark),
-      projectionGeneration: this.#projectionGeneration,
-      snapshot: this.#snapshot,
-      notices: this.#notices,
-      capabilityThreadRevision: this.#capabilityThreadRevision,
-      capabilityRunState: this.#capabilityRunState,
-    });
+    if (!this.#checkpoint) {
+      const mustValidate =
+        this.#checkpointNeedsSchemaValidation ||
+        this.#unreferencedItems.size > 0 ||
+        this.#capabilityThreadRevision > this.#snapshot.thread.threadRevision;
+      if (mustValidate) {
+        this.#checkpoint = threadCheckpointSchema.parse({
+          eventId: this.eventIdAt(this.watermark),
+          projectionGeneration: this.#projectionGeneration,
+          snapshot: this.#snapshot,
+          notices: this.#notices,
+          capabilityThreadRevision: this.#capabilityThreadRevision,
+          capabilityRunState: this.#capabilityRunState,
+        });
+        this.#checkpointNeedsSchemaValidation = false;
+      } else {
+        // Every constituent (snapshot, notices, revisions, runState, eventId,
+        // turn/item counts, references, and byte limits) is enforced on admission.
+        this.#checkpoint = {
+          eventId: this.eventIdAt(this.watermark),
+          projectionGeneration: this.#projectionGeneration,
+          snapshot: this.#snapshot,
+          notices: [...this.#notices],
+          capabilityThreadRevision: this.#capabilityThreadRevision,
+          capabilityRunState: this.#capabilityRunState,
+        };
+      }
+    }
     return this.#checkpoint;
   }
 
@@ -972,6 +1040,9 @@ function applyIncremental(
           [event.turn.id]: clampTurnFork(event.fork, snapshot.forkSource),
         },
       };
+      if (next.orderedTurnIds.length > MAXIMUM_NORMALIZED_TIMELINE_TURNS) {
+        throw threadPayloadTooLarge();
+      }
       break;
     case "fork_source_state_changed":
       next = {

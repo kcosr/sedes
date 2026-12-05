@@ -47,6 +47,51 @@ async function fixture() {
 const payloadReads = (spy: { mock: { calls: readonly (readonly unknown[])[] } }) => spy.mock.calls.filter(([sql]) => typeof sql === "string" && (sql.includes("SELECT idx, step_type") || sql.includes("SELECT idx, data FROM executor_metadata"))).length;
 
 describe("retained Antigravity native history", () => {
+  it.each(["", "{", "{}"])("retains a cleared run_command with unusable arguments %j", async argumentsJson => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 132), field(4, 5),
+      field(5, proto(field(4, proto(field(1, "command-tool"), field(2, "run_command"), field(3, argumentsJson))), field(38, 1))),
+      field(140, Buffer.alloc(0))), 132, 5);
+    f.step(db, 1, response("Later reply"));
+
+    const { native } = await f.store.read(f.identity);
+    expect(native.steps[0]).toMatchObject({ status: 5, tool: { id: "command-tool", name: "run_command", argumentsJson } });
+    expect(native.steps[0]?.command).toBeUndefined();
+    expect(native.steps[1]?.response?.text).toBe("Later reply");
+  });
+  it.each([2, 3])("still requires valid run_command arguments for status %d", async status => {
+    for (const argumentsJson of ["", "{", "{}"]) {
+      const f = await fixture(), db = f.create();
+      f.step(db, 0, proto(field(1, 132), field(4, status),
+        field(5, proto(field(4, proto(field(1, "command-tool"), field(2, "run_command"), field(3, argumentsJson))), field(38, 1))),
+        field(140, Buffer.alloc(0))), 132, status);
+
+      await expect(f.store.read(f.identity)).rejects.toThrow();
+    }
+  });
+  it("keeps a cleared system placeholder without projecting a continuation", async () => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5))), 101, 5);
+    f.step(db, 1, response("Later reply"));
+
+    const { native } = await f.store.read(f.identity);
+    expect(native.steps[0]).toMatchObject({ type: 101, status: 5 });
+    expect(native.steps[0]?.continuation).toBeUndefined();
+    expect(native.steps[1]?.response?.text).toBe("Later reply");
+    expect(antigravityNativeActivity(native)).toMatchObject({ active: false, unknown: false, pendingContinuations: false });
+  });
+  it.each([2, 3])("still requires a system payload for status %d", async status => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 101), field(4, status), field(5, field(3, 5))), 101, status);
+
+    await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
+  });
+  it("still rejects a cleared system step with unexpected extra payload fields", async () => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5)), field(24, Buffer.alloc(0))), 101, 5);
+
+    await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
+  });
   it("measures each native revision once and reuses exact escaped UTF-8 wire sizes", async () => {
     const f = await fixture(), db = f.create(); f.step(db, 0, response('escaped "text" \\ and café 🌎'));
     const stringify = vi.spyOn(JSON, "stringify");

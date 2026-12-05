@@ -38,6 +38,7 @@ import {
   usageSnapshotSchema,
   type UsageSnapshot,
 } from "../../../shared/protocol/conversation.js";
+import { MAXIMUM_MESSAGE_ITEM_BYTES } from "../../../shared/protocol/payload.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import {
   boundDisplayText,
@@ -343,14 +344,18 @@ export class ClaudeConversationHandle implements ConversationHandle {
   readonly #partialItems = new Map<
     string,
     {
+      readonly backendItemId: string;
       readonly backendTurnId: string;
       readonly messageId: string;
       readonly blockIndex: number;
       readonly semanticKind: "assistant_message" | "reasoning";
       readonly sourceOrder: number;
       text: string;
+      dirty: boolean;
+      lastEmittedAt: number | undefined;
     }
   >();
+  #partialFlushTimer: ReturnType<typeof setTimeout> | undefined;
   #partialMessageId: string | undefined;
   #partialMessageSourceOrderBase: number | undefined;
   readonly #startupSupersededMessageUuids = new Set<string>();
@@ -1860,6 +1865,8 @@ export class ClaudeConversationHandle implements ConversationHandle {
   async close(options?: { readonly reason: "evicted" }): Promise<void> {
     if (this.#closed) return this.#closePromise;
     this.#closed = true;
+    // A closed handle must not emit delayed deltas after teardown.
+    this.#clearPartialFlushTimer();
     this.#contextUsage.close();
     this.#controlLifetime.abort();
     this.#viewedImages.close();
@@ -2031,6 +2038,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       return;
     }
     if (message.type === "result") {
+      this.#flushDirtyPartialItems();
       this.#consumeResult(message, liveReplyEvidence);
       this.#refreshContextUsage();
       // Claude's running turn ended here, whatever turn Sedes settled.
@@ -2075,6 +2083,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
       for (const [key, partial] of this.#partialItems) {
         if (partial.messageId === messageId) this.#partialItems.delete(key);
       }
+      if (this.#partialItems.size === 0) this.#clearPartialFlushTimer();
     }
     if (message.type === "user" && message.uuid &&
         this.#settings.listSteerOperations(this.#scope, this.binding.applicationThreadId).get(message.uuid) === null) {
@@ -2206,6 +2215,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
 
   #rewriteProjection(retractedUuids: readonly string[]): void {
     this.#partialItems.clear();
+    this.#clearPartialFlushTimer();
     this.#partialMessageId = undefined;
     this.#partialMessageSourceOrderBase = undefined;
     if (retractedUuids.length) this.#loseReplyObservation();
@@ -2333,6 +2343,7 @@ export class ClaudeConversationHandle implements ConversationHandle {
     this.#contextUsage.close();
     this.#viewedImages.close();
     this.#partialItems.clear();
+    this.#clearPartialFlushTimer();
     this.#partialMessageId = undefined;
     this.#partialMessageSourceOrderBase = undefined;
     this.#projectionInvalidated = true;
@@ -2827,20 +2838,22 @@ export class ClaudeConversationHandle implements ConversationHandle {
           : event.content_block.type === "thinking"
             ? event.content_block.thinking
             : "";
-      const partial: {
-        readonly backendTurnId: string;
-        readonly messageId: string;
-        readonly blockIndex: number;
-        readonly semanticKind: "assistant_message" | "reasoning";
-        readonly sourceOrder: number;
-        text: string;
-      } = {
+      const backendItemId = partialItemId(
+        this.binding.backendConversationId,
+        messageId,
+        event.index,
+        semanticKind,
+      );
+      const partial = {
+        backendItemId,
         backendTurnId: activeBackendTurnId,
         messageId,
         blockIndex: event.index,
         semanticKind,
         sourceOrder: sourceOrderBase + event.index * 2,
         text,
+        dirty: false,
+        lastEmittedAt: undefined as number | undefined,
       };
       const item = partialItem(
         this.binding.backendConversationId,
@@ -2864,18 +2877,96 @@ export class ClaudeConversationHandle implements ConversationHandle {
             : "";
       if (!delta) return;
       const text = partial.text + delta;
-      const item = partialItem(
-        this.binding.backendConversationId,
-        activeBackendTurnId,
-        { ...partial, text },
-      );
+      const now = Date.now();
+      // JSON escaping can expand each UTF-16 code unit to at most 6 UTF-8 bytes
+      // (\uXXXX), so any text below this bound cannot exceed the item byte limit.
+      const nearLimit =
+        partial.semanticKind === "assistant_message" &&
+        text.length * 6 >= MAXIMUM_MESSAGE_ITEM_BYTES - 4_096;
+      if (
+        nearLimit ||
+        partial.lastEmittedAt === undefined ||
+        now - partial.lastEmittedAt >= CLAUDE_PARTIAL_FLUSH_INTERVAL_MS
+      ) {
+        const item = partialItem(
+          this.binding.backendConversationId,
+          activeBackendTurnId,
+          { ...partial, text },
+        );
+        partial.text = text;
+        partial.dirty = false;
+        partial.lastEmittedAt = now;
+        this.#emit({ type: "item_updated", item });
+        return;
+      }
       partial.text = text;
-      this.#emit({ type: "item_updated", item });
+      partial.dirty = true;
+      this.#schedulePartialFlush();
+      return;
+    }
+    if (event.type === "content_block_stop") {
+      const messageId = this.#partialMessageId;
+      if (!messageId) return;
+      const partial = this.#partialItems.get(`${messageId}\0${event.index}`);
+      if (partial?.dirty) this.#emitPartial(partial);
       return;
     }
     if (event.type === "message_stop") {
+      this.#flushDirtyPartialItems();
       this.#partialMessageId = undefined;
       this.#partialMessageSourceOrderBase = undefined;
+    }
+  }
+
+  #clearPartialFlushTimer(): void {
+    if (this.#partialFlushTimer !== undefined) {
+      clearTimeout(this.#partialFlushTimer);
+      this.#partialFlushTimer = undefined;
+    }
+  }
+
+  #schedulePartialFlush(): void {
+    if (this.#partialFlushTimer !== undefined || this.#closed || this.#projectionInvalidated) return;
+    this.#partialFlushTimer = setTimeout(() => {
+      this.#partialFlushTimer = undefined;
+      if (this.#closed || this.#projectionInvalidated) return;
+      try {
+        this.#flushDirtyPartialItems();
+      } catch (error) {
+        // Route delayed partial-flush failures through the same attachment
+        // failure path as synchronous stream_event failures.
+        this.#partialItems.clear();
+        this.#fail(error);
+      }
+    }, CLAUDE_PARTIAL_FLUSH_INTERVAL_MS);
+    this.#partialFlushTimer.unref?.();
+  }
+
+  #emitPartial(partial: {
+    readonly backendItemId: string;
+    readonly backendTurnId: string;
+    readonly messageId: string;
+    readonly blockIndex: number;
+    readonly semanticKind: "assistant_message" | "reasoning";
+    readonly sourceOrder: number;
+    text: string;
+    dirty: boolean;
+    lastEmittedAt: number | undefined;
+  }): void {
+    const item = partialItem(
+      this.binding.backendConversationId,
+      partial.backendTurnId,
+      partial,
+    );
+    partial.dirty = false;
+    partial.lastEmittedAt = Date.now();
+    this.#emit({ type: "item_updated", item });
+  }
+
+  #flushDirtyPartialItems(): void {
+    this.#clearPartialFlushTimer();
+    for (const partial of this.#partialItems.values()) {
+      if (partial.dirty) this.#emitPartial(partial);
     }
   }
 
@@ -3738,10 +3829,24 @@ function reopenedTurn(turn: BackendTurn): BackendTurn {
   return { ...active, status: "in_progress" };
 }
 
+const CLAUDE_PARTIAL_FLUSH_INTERVAL_MS = 50;
+
+function partialItemId(
+  sessionId: string,
+  messageId: string,
+  blockIndex: number,
+  semanticKind: "assistant_message" | "reasoning",
+): string {
+  return `claude-item:${createHash("sha256")
+    .update(`${sessionId}\0${messageId}\0${blockIndex}\0${semanticKind}`)
+    .digest("base64url")}`;
+}
+
 function partialItem(
   sessionId: string,
   backendTurnId: string,
   partial: {
+    readonly backendItemId?: string;
     readonly messageId: string;
     readonly blockIndex: number;
     readonly semanticKind: "assistant_message" | "reasoning";
@@ -3753,11 +3858,14 @@ function partialItem(
   { readonly semanticKind: "assistant_message" | "reasoning" }
 > {
   const item = {
-    backendItemId: `claude-item:${createHash("sha256")
-      .update(
-        `${sessionId}\0${partial.messageId}\0${partial.blockIndex}\0${partial.semanticKind}`,
-      )
-      .digest("base64url")}`,
+    backendItemId:
+      partial.backendItemId ??
+      partialItemId(
+        sessionId,
+        partial.messageId,
+        partial.blockIndex,
+        partial.semanticKind,
+      ),
     backendTurnId,
     semanticKind: partial.semanticKind,
     status: "streaming" as const,

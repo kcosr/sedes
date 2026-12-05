@@ -7,10 +7,11 @@ import type {
   ThreadHistorySeekResult,
 } from "../../shared/protocol/conversation.js";
 import {
+  historyPageSchema,
   normalizedThreadSnapshotSchema,
-  threadEventEnvelopeSchema,
   threadHistorySeekResultSchema,
 } from "../../shared/protocol/conversation.js";
+import { serializedUtf8Bytes } from "../../shared/protocol/payload.js";
 
 type DetailedActivityItem = Extract<
   ConversationItem,
@@ -65,14 +66,23 @@ export function projectConversationItemActivity(
 function projectItems(
   items: Readonly<Record<string, ConversationItem>>,
   detail: ActivityDetailMode,
-): Record<string, ConversationItem> {
-  if (detail === "full") return items;
-  return Object.fromEntries(
-    Object.entries(items).map(([id, item]) => [
-      id,
-      projectConversationItemActivity(item, detail),
-    ]),
-  );
+): {
+  readonly items: Readonly<Record<string, ConversationItem>>;
+  readonly byteDelta: number;
+} {
+  if (detail === "full") return { items, byteDelta: 0 };
+  let changed = false;
+  let byteDelta = 0;
+  const projected: Record<string, ConversationItem> = {};
+  for (const [id, item] of Object.entries(items)) {
+    const next = projectConversationItemActivity(item, detail);
+    if (next !== item) {
+      changed = true;
+      byteDelta += serializedUtf8Bytes(next) - serializedUtf8Bytes(item);
+    }
+    projected[id] = next;
+  }
+  return { items: changed ? projected : items, byteDelta };
 }
 
 /**
@@ -85,29 +95,36 @@ export function projectThreadSnapshotActivity(
   detail: ActivityDetailMode,
 ): NormalizedThreadSnapshot {
   if (detail === "full") return snapshot;
-  return normalizedThreadSnapshotSchema.parse(
-    projectThreadSnapshotActivityValue(snapshot, detail),
-  );
+  return projectThreadSnapshotActivityValue(snapshot, detail);
 }
 
 function projectThreadSnapshotActivityValue(
   snapshot: NormalizedThreadSnapshot,
   detail: ActivityDetailMode,
 ): NormalizedThreadSnapshot {
-  return {
+  const { items: itemsById, byteDelta } = projectItems(snapshot.itemsById, detail);
+  if (itemsById === snapshot.itemsById) return snapshot;
+  const projected: NormalizedThreadSnapshot = {
     ...snapshot,
-    itemsById: projectItems(snapshot.itemsById, detail),
+    itemsById,
   };
+  // A minimal detailed activity item (such as web_search with no optional
+  // fields) can grow slightly when converted to activity_summary; re-verify
+  // aggregate byte bounds only when the net delta is positive.
+  return byteDelta > 0 ? normalizedThreadSnapshotSchema.parse(projected) : projected;
 }
 
 function projectHistoryPageActivityValue(
   page: HistoryPage,
   detail: ActivityDetailMode,
 ): HistoryPage {
-  return {
+  const { items: itemsById, byteDelta } = projectItems(page.itemsById, detail);
+  if (itemsById === page.itemsById) return page;
+  const projected: HistoryPage = {
     ...page,
-    itemsById: projectItems(page.itemsById, detail),
+    itemsById,
   };
+  return byteDelta > 0 ? historyPageSchema.parse(projected) : projected;
 }
 
 export function projectThreadEventEnvelopeActivity(
@@ -117,30 +134,36 @@ export function projectThreadEventEnvelopeActivity(
   if (detail === "full") return envelope;
   const event = envelope.event;
   switch (event.type) {
-    case "snapshot":
-      return threadEventEnvelopeSchema.parse({
+    case "snapshot": {
+      const snapshot = projectThreadSnapshotActivityValue(event.snapshot, detail);
+      if (snapshot === event.snapshot) return envelope;
+      return {
         ...envelope,
         event: {
           ...event,
-          snapshot: projectThreadSnapshotActivityValue(event.snapshot, detail),
+          snapshot,
         },
-      });
-    case "history_prepend":
-      return threadEventEnvelopeSchema.parse({
+      };
+    }
+    case "history_prepend": {
+      const page = projectHistoryPageActivityValue(event.page, detail);
+      if (page === event.page) return envelope;
+      return {
         ...envelope,
         event: {
           ...event,
-          page: projectHistoryPageActivityValue(event.page, detail),
+          page,
         },
-      });
+      };
+    }
     case "item_upsert": {
       const item = projectConversationItemActivity(event.item, detail);
       // Messages and other undetailed items are written unchanged.
       if (item === event.item) return envelope;
-      return threadEventEnvelopeSchema.parse({
+      return {
         ...envelope,
         event: { ...event, item },
-      });
+      };
     }
     default:
       return envelope;

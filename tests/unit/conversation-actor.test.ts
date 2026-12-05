@@ -60,6 +60,7 @@ import type { DeliveryInputSnapshotRepository } from "../../src/server/db/reposi
 import { ActorBackedThreadApplicationConversationReader } from "../../src/server/conversations/thread-application-service.js";
 import type { PagePublication } from "../../src/server/conversations/application-publication-projection.js";
 import { applicationSummaryFixture } from "../support/application-summary-fixture.js";
+import { MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES } from "../../src/shared/protocol/payload.js";
 
 const scope = {
   tenantId: "tenant-1",
@@ -8930,5 +8931,189 @@ describe("provider-started reply authority", () => {
       expect(f.actor.providerReplySourceCurrent(first)).toBe(true);
       expect(f.actor.providerReplySourceCurrent({ ...first, applicationTurnId: "different-turn" })).toBe(false);
     } finally { await f.close(); }
+  });
+});
+
+describe("synchronous observer isolation across recovery and replacement", () => {
+  it("hides limit-rejected items during recovery and preserves accepted deltas while replacement pauses at usage", async () => {
+    const current = fixture();
+    const padding = "x".repeat(15_000_000);
+    const initial: BackendConversationSnapshot = {
+      orderedBackendTurnIds: ["turn-1"],
+      turnsById: {
+        "turn-1": {
+          backendTurnId: "turn-1",
+          status: "in_progress",
+          orderedBackendItemIds: ["pad-1"],
+        },
+      },
+      itemsById: {
+        "pad-1": {
+          backendItemId: "pad-1",
+          backendTurnId: "turn-1",
+          semanticKind: "assistant_message",
+          status: "completed",
+          sourceOrder: 0,
+          markdown: { text: padding },
+        },
+      },
+      runState: "running",
+      activeBackendTurnId: "turn-1",
+    };
+    current.handle.establishmentSnapshots[0] = initial;
+    current.handle.establishmentSnapshots[1] = snapshot("idle", "recovered");
+    const acquired = await current.manager.acquire({
+      scope,
+      binding,
+      workspace,
+      opaqueBindingDetail: "opaque",
+      driver: current.driver,
+    });
+    let releaseEstablish: (() => void) | undefined;
+    let releaseUsage: (() => void) | undefined;
+    try {
+      // Grow projected snapshot to ~30 MiB (under the 32 MiB normalized limit),
+      // then add an accepted user message delta without calling captureSnapshotState()
+      // so #snapshotTimelineDirty remains true until recovery/replacement.
+      current.handle.emit(
+        0,
+        {
+          type: "item_started",
+          item: {
+            backendItemId: "pad-2",
+            backendTurnId: "turn-1",
+            semanticKind: "assistant_message",
+            status: "completed",
+            sourceOrder: 1,
+            markdown: { text: padding },
+          },
+        },
+        0,
+      );
+      current.handle.emit(
+        0,
+        {
+          type: "item_started",
+          item: {
+            backendItemId: "accepted-user",
+            backendTurnId: "turn-1",
+            semanticKind: "user_message",
+            status: "completed",
+            sourceOrder: 2,
+            deliveryOperationId: "op-accepted",
+            content: [{ kind: "text", text: { text: "accepted input" } }],
+          },
+        },
+        1,
+      );
+      await vi.waitFor(() => {
+        expect(acquired.actor.peekInputRuntime()?.inputOperationIds).toEqual([
+          "op-accepted",
+        ]);
+      });
+
+      // Set separate gates on establishProjection() and usage() for recovery.
+      let enteredEstablish!: () => void;
+      const establishEntered = new Promise<void>((resolve) => {
+        enteredEstablish = resolve;
+      });
+      const establishGate = new Promise<void>((resolve) => {
+        releaseEstablish = resolve;
+      });
+      let enteredUsage!: () => void;
+      const usageEntered = new Promise<void>((resolve) => {
+        enteredUsage = resolve;
+      });
+      const usageGate = new Promise<void>((resolve) => {
+        releaseUsage = resolve;
+      });
+      const originalEstablish = current.handle.establishProjection.bind(
+        current.handle,
+      );
+      vi.spyOn(current.handle, "establishProjection").mockImplementationOnce(
+        async (input) => {
+          enteredEstablish();
+          await establishGate;
+          return await originalEstablish(input);
+        },
+      );
+      current.handle.usage.mockImplementationOnce(async () => {
+        enteredUsage();
+        await usageGate;
+        return {};
+      });
+
+      // Emit a user message under the per-item limit but over the aggregate
+      // snapshot byte ceiling so #applyItem rejects it and triggers recovery.
+      const overflowSize =
+        MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES - 29_000_000;
+      current.handle.emit(
+        0,
+        {
+          type: "item_started",
+          item: {
+            backendItemId: "rejected-user",
+            backendTurnId: "turn-1",
+            semanticKind: "user_message",
+            status: "completed",
+            sourceOrder: 3,
+            deliveryOperationId: "op-rejected",
+            content: [
+              { kind: "text", text: { text: "y".repeat(overflowSize) } },
+            ],
+          },
+        },
+        2,
+      );
+
+      // Gate 1: paused in establishProjection() during recovery.
+      // Synchronous observers must never see the rejected item.
+      await establishEntered;
+      const runtimeAtEstablish = acquired.actor.peekInputRuntime();
+      expect(runtimeAtEstablish?.inputOperationIds).toEqual(["op-accepted"]);
+      expect(runtimeAtEstablish?.firstInput?.operationId).toBe("op-accepted");
+      const inputAtEstablish = acquired.actor.peekInputState();
+      const opIdsAtEstablish = Object.values(
+        inputAtEstablish?.state.timeline.itemsById ?? {},
+      )
+        .filter((item) => item.kind === "user_message")
+        .map((item) => item.deliveryOperationId);
+      expect(opIdsAtEstablish).toEqual(["op-accepted"]);
+
+      // Gate 2: projector.replace() has run with the new generation, paused in usage().
+      // Synchronous observers must still see the materialized prior cut with op-accepted,
+      // never a regressed pre-delta snapshot or half-installed replacement generation.
+      releaseEstablish!();
+      await usageEntered;
+      const runtimeAtUsage = acquired.actor.peekInputRuntime();
+      expect(runtimeAtUsage?.runState).toBe("running");
+      expect(runtimeAtUsage?.inputOperationIds).toEqual(["op-accepted"]);
+      expect(runtimeAtUsage?.firstInput?.operationId).toBe("op-accepted");
+      const inputAtUsage = acquired.actor.peekInputState();
+      expect(inputAtUsage?.state.timeline.runState).toBe("running");
+      const opIdsAtUsage = Object.values(
+        inputAtUsage?.state.timeline.itemsById ?? {},
+      )
+        .filter((item) => item.kind === "user_message")
+        .map((item) => item.deliveryOperationId);
+      expect(opIdsAtUsage).toEqual(["op-accepted"]);
+
+      // Finish recovery and confirm the replacement snapshot is installed cleanly.
+      releaseUsage!();
+      const finalState = await acquired.actor.captureSnapshotState();
+      expect(finalState.timeline.runState).toBe("idle");
+      expect(
+        Object.values(finalState.timeline.itemsById).some(
+          (item) =>
+            item.kind === "assistant_message" &&
+            item.markdown.text === "recovered",
+        ),
+      ).toBe(true);
+    } finally {
+      releaseEstablish?.();
+      releaseUsage?.();
+      acquired.release();
+      await current.manager.close();
+    }
   });
 });

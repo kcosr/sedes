@@ -384,8 +384,8 @@ can establish that the endpoint is offline. If Sedes cannot reach the sidecar,
 authenticate the connection, or verify the endpoint identity, archive remains
 pending until it can inspect the thread. Once a registered runtime or the
 verified external endpoint confirms release, the main server rechecks the
-inspected binding. It can then settle a successful turn start from an earlier
-runtime of the same backend. The submission observation must identify the
+inspected binding. It can then settle a successful turn start or steer from an
+earlier runtime of the same backend. The submission observation must identify the
 exact application operation in both its operation ID and backend correlation.
 Competing claims or a conflicting stored proof keep the receipt pending.
 Ordinary receipt processing uses the same checks. The database transfers the
