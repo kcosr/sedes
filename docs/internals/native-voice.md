@@ -68,6 +68,18 @@ separate repeat starts after that declined speech. The connected heartbeat
 checks that the required tools are available.
 The setting uses the same server API in Android and Electron.
 
+Client protocol 204 adds the principal's **Acknowledge handoffs** setting.
+Sedes snapshots it at call reservation for **Agent tool replies**. The
+delegation and admission receipts still use `session.thinking.append`.
+When enabled, Sedes sends `session.commentary.append` with `Okay.` after
+a successful admission, with one request for speech per burst of acceptances
+less than one second apart. Sedes checks delivery and skips the acknowledgment
+when delivery is uncertain or unsuccessful, or buffered user speech extends
+beyond the most recent delegation. The session prompt asks GPT-Live to say
+the single word and to keep listening if the caller has started speaking again.
+The acknowledgment confirms admission for delivery. The reply tool still
+supplies the eventual answer.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

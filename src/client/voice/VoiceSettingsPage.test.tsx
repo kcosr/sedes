@@ -299,6 +299,7 @@ describe("voice settings page", () => {
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: saved,
       realtimeReplyMode: savedReply,
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
     }));
@@ -323,6 +324,7 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenCalledExactlyOnceWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeReplyMode: savedReply,
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
     });
@@ -335,6 +337,7 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeReplyMode: savedReply,
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
     });
@@ -349,6 +352,7 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeReplyMode: savedReply,
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
     });
@@ -361,6 +365,7 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeReplyMode: savedReply,
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
     });
@@ -370,6 +375,7 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeReplyMode: nextReply,
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 11,
     });
@@ -384,6 +390,7 @@ describe("voice settings page", () => {
     const oldPreferences: ApplicationPreferences = {
       showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "latest_utterance",
       realtimeReplyMode: "agent_tool",
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
     };
@@ -401,6 +408,7 @@ describe("voice settings page", () => {
     const currentPreferences: ApplicationPreferences = {
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "latest_utterance",
       realtimeReplyMode: "automatic",
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
     };
@@ -425,6 +433,7 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenCalledExactlyOnceWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
       realtimeReplyMode: "automatic",
+      realtimeHandoffAcknowledgment: false,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });

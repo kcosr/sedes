@@ -41,6 +41,7 @@ type Call = {
   readonly threadId: string;
   readonly delegationSpeech: RealtimeDelegationSpeech;
   readonly replyMode: RealtimeReplyMode;
+  readonly acknowledgeHandoffs: boolean;
   readonly standbySeconds: number | null;
   readonly inactivityMilliseconds: number;
   readonly transcriptEnds: Partial<Record<TranscriptType, number>>;
@@ -91,7 +92,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     readonly thread: RealtimeVoiceThread;
     readonly agentReplies?: AgentReplies;
     readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences,
-      "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeInactivityMinutes" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
+      "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeHandoffAcknowledgment" |
+      "realtimeInactivityMinutes" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -122,6 +124,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       deviceName: request.deviceName.trim().slice(0, 256) || "another device",
       delegationSpeech: preferences.realtimeDelegationSpeech,
       replyMode: preferences.realtimeReplyMode,
+      acknowledgeHandoffs: preferences.realtimeReplyMode === "agent_tool" && preferences.realtimeHandoffAcknowledgment,
       standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
       phase: "connecting", standby: false, deadline: performance.now() + SETUP_MILLISECONDS,
@@ -233,7 +236,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     signal.throwIfAborted();
     const replyTools = call.replyMode === "agent_tool" ? this.#requireReplyTools(call) : undefined;
     const upstream = await provider.start({
-      offerSdp, replyMode: call.replyMode, standbySeconds: call.standbySeconds, signal,
+      offerSdp, replyMode: call.replyMode, acknowledgeHandoffs: call.acknowledgeHandoffs,
+      standbySeconds: call.standbySeconds, signal,
       onEvent: event => {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
@@ -264,6 +268,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       this.#requireReplyTools(call);
       call.conversation = new RealtimeVoiceToolConversation({
         ...shared,
+        acknowledgeHandoffs: call.acknowledgeHandoffs,
         canSubmitResult: () => isCurrent() && !replyTools.unavailableReason(call.scope, call.threadId),
         admit: async (requestId, text) => {
           if (!isCurrent()) throw ended();

@@ -58,7 +58,8 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", fetch);
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "automatic", standbySeconds, signal: new AbortController().signal, onEvent, onDisconnect,
+      offerSdp: "offer", replyMode: "automatic", acknowledgeHandoffs: false, standbySeconds,
+      signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
     expect(fetch.mock.calls[0]![0]).toBe("https://api.openai.com/v1/live/sessions");
@@ -99,17 +100,18 @@ describe("OpenAI Live server transport", () => {
     expect(sockets).toHaveLength(1);
   });
 
-  it("prompts for multiple delegations and quiet receipts only in agent tool mode", async () => {
+  it.each([false, true])("prompts for agent tool replies with spoken handoff acknowledgments set to %s", async acknowledgeHandoffs => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "agent_tool", standbySeconds: 60, signal: new AbortController().signal,
+      offerSdp: "offer", replyMode: "agent_tool", acknowledgeHandoffs, standbySeconds: 60, signal: new AbortController().signal,
       onEvent: vi.fn(), onDisconnect: vi.fn(),
     });
     const client = await waitForSocket();
     const { session: configured } = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
     expect(configured.instructions).toContain("Delegate new requests even while previous requests are still open");
     expect(configured.instructions).toContain("Use admission receipts and progress context silently");
+    expect(configured.instructions.includes("say only “Okay” and then listen")).toBe(acknowledgeHandoffs);
     expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: 800 });
     client.open();
     const session = await start;
@@ -124,7 +126,8 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(() => response));
     const lifecycle = new AbortController();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "automatic", standbySeconds: 60, signal: lifecycle.signal, onEvent: vi.fn(), onDisconnect: vi.fn(),
+      offerSdp: "offer", replyMode: "automatic", acknowledgeHandoffs: false, standbySeconds: 60,
+      signal: lifecycle.signal, onEvent: vi.fn(), onDisconnect: vi.fn(),
     });
     const cancelled = expect(start).rejects.toThrow();
     lifecycle.abort();
@@ -140,7 +143,8 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
     const onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "automatic", standbySeconds: 60, signal: new AbortController().signal, onEvent: vi.fn(), onDisconnect,
+      offerSdp: "offer", replyMode: "automatic", acknowledgeHandoffs: false, standbySeconds: 60,
+      signal: new AbortController().signal, onEvent: vi.fn(), onDisconnect,
     });
     const client = await waitForSocket();
     client.open();

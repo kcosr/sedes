@@ -963,7 +963,15 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await replies.selectOption("agent_tool");
   expect(applicationPreferencesSchema.parse(await (await repliesSaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool",
+    realtimeHandoffAcknowledgment: false,
   });
+  const acknowledgment = voiceSettings.getByRole("switch", { name: "Acknowledge handoffs", exact: true });
+  await expect(acknowledgment).not.toBeChecked();
+  const acknowledgmentSaved = page.waitForResponse(response =>
+    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  await acknowledgment.click();
+  expect(applicationPreferencesSchema.parse(await (await acknowledgmentSaved).json()).realtimeHandoffAcknowledgment)
+    .toBe(true);
   const inactivity = voiceSettings.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)", exact: true });
   await expect(inactivity).toHaveValue("5");
   await expect(inactivity).toBeEnabled();
@@ -988,10 +996,16 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await openSettingsPage(page, "voice");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
   await expect(replies).toHaveValue("agent_tool");
+  await expect(acknowledgment).toBeChecked();
   await expect(inactivity).toHaveValue("12");
   await expect(standby).not.toBeChecked();
   await expect(standbySeconds).toHaveValue("20");
   await expect(standbySeconds).toBeDisabled();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-speech-setting-narrow.png");
+  const acknowledgmentDisabled = page.waitForResponse(response =>
+    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  await acknowledgment.click();
+  expect(applicationPreferencesSchema.parse(await (await acknowledgmentDisabled).json()).realtimeHandoffAcknowledgment)
+    .toBe(false);
 });

@@ -253,6 +253,12 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         <option value="agent_tool">Agent tool replies</option>
       </NativeSelect>
     </SettingsField>
+    {account.preferences?.realtimeReplyMode === "agent_tool" && (
+      <SwitchField label="Acknowledge handoffs" checked={account.preferences.realtimeHandoffAcknowledgment}
+        description="Ask GPT-Live to say “Okay” after a handoff. Applies to new calls on this server."
+        disabled={account.saving}
+        onCheckedChange={realtimeHandoffAcknowledgment => void account.update({ realtimeHandoffAcknowledgment })} />
+    )}
     <SwitchField label="Standby" checked={account.preferences?.realtimeStandbyEnabled ?? false}
       description="Pause GPT-Live during quiet periods. Speak to resume the same call. Applies to new calls on this server."
       disabled={!account.preferences || account.saving}

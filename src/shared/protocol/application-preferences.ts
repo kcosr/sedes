@@ -17,6 +17,7 @@ const applicationPreferenceFields = {
   autoRetryModelFailures: z.boolean(),
   realtimeDelegationSpeech: realtimeDelegationSpeechSchema,
   realtimeReplyMode: realtimeReplyModeSchema,
+  realtimeHandoffAcknowledgment: z.boolean(),
   realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),
   realtimeStandbyEnabled: z.boolean(),
   realtimeStandbySeconds: z.number().int().min(realtimeStandbySeconds.minimum).max(realtimeStandbySeconds.maximum),

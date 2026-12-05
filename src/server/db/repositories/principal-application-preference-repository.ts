@@ -15,6 +15,7 @@ type PreferenceRow = {
   readonly autoRetryModelFailures: 0 | 1;
   readonly realtimeDelegationSpeech: RealtimeDelegationSpeech;
   readonly realtimeReplyMode: RealtimeReplyMode;
+  readonly realtimeHandoffAcknowledgment: 0 | 1;
   readonly realtimeInactivityMinutes: number;
   readonly realtimeStandbyEnabled: 0 | 1;
   readonly realtimeStandbySeconds: number;
@@ -27,6 +28,7 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
     autoRetryModelFailures: true,
     realtimeDelegationSpeech: "latest_utterance",
     realtimeReplyMode: "automatic",
+    realtimeHandoffAcknowledgment: false,
     realtimeInactivityMinutes: realtimeInactivityMinutes.default,
     realtimeStandbyEnabled: true,
     realtimeStandbySeconds: realtimeStandbySeconds.default,
@@ -45,6 +47,7 @@ export class PrincipalApplicationPreferenceRepository {
             auto_retry_model_failures AS autoRetryModelFailures,
             realtime_delegation_speech AS realtimeDelegationSpeech,
             realtime_reply_mode AS realtimeReplyMode,
+            realtime_handoff_acknowledgment AS realtimeHandoffAcknowledgment,
             realtime_inactivity_minutes AS realtimeInactivityMinutes,
             realtime_standby_enabled AS realtimeStandbyEnabled,
             realtime_standby_seconds AS realtimeStandbySeconds,
@@ -60,6 +63,7 @@ export class PrincipalApplicationPreferenceRepository {
           autoRetryModelFailures: row.autoRetryModelFailures === 1,
           realtimeDelegationSpeech: row.realtimeDelegationSpeech,
           realtimeReplyMode: row.realtimeReplyMode,
+          realtimeHandoffAcknowledgment: row.realtimeHandoffAcknowledgment === 1,
           realtimeInactivityMinutes: row.realtimeInactivityMinutes,
           realtimeStandbyEnabled: row.realtimeStandbyEnabled === 1,
           realtimeStandbySeconds: row.realtimeStandbySeconds,
@@ -90,11 +94,12 @@ export class PrincipalApplicationPreferenceRepository {
                 INSERT INTO principal_application_preferences(
                   tenant_id, owner_principal_id,
                   show_openai_composer_skills, auto_retry_model_failures,
-                  realtime_delegation_speech, realtime_reply_mode, realtime_inactivity_minutes,
+                  realtime_delegation_speech, realtime_reply_mode, realtime_handoff_acknowledgment,
+                  realtime_inactivity_minutes,
                   realtime_standby_enabled, realtime_standby_seconds, revision,
                   created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -104,6 +109,7 @@ export class PrincipalApplicationPreferenceRepository {
               input.autoRetryModelFailures ? 1 : 0,
               input.realtimeDelegationSpeech,
               input.realtimeReplyMode,
+              input.realtimeHandoffAcknowledgment ? 1 : 0,
               input.realtimeInactivityMinutes,
               input.realtimeStandbyEnabled ? 1 : 0,
               input.realtimeStandbySeconds,
@@ -130,6 +136,7 @@ export class PrincipalApplicationPreferenceRepository {
                   auto_retry_model_failures = ?,
                   realtime_delegation_speech = ?,
                   realtime_reply_mode = ?,
+                  realtime_handoff_acknowledgment = ?,
                   realtime_inactivity_minutes = ?,
                   realtime_standby_enabled = ?,
                   realtime_standby_seconds = ?,
@@ -144,6 +151,7 @@ export class PrincipalApplicationPreferenceRepository {
             input.autoRetryModelFailures ? 1 : 0,
             input.realtimeDelegationSpeech,
             input.realtimeReplyMode,
+            input.realtimeHandoffAcknowledgment ? 1 : 0,
             input.realtimeInactivityMinutes,
             input.realtimeStandbyEnabled ? 1 : 0,
             input.realtimeStandbySeconds,

@@ -53,6 +53,7 @@ describe("principal application preferences", () => {
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "latest_utterance",
         realtimeReplyMode: "automatic",
+        realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 5,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         revision: 7,
@@ -79,6 +80,7 @@ describe("principal application preferences", () => {
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: false, autoRetryModelFailures: true, realtimeDelegationSpeech: "all_since_last_delegation",
         realtimeReplyMode: "automatic",
+        realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 5,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
@@ -107,6 +109,7 @@ describe("principal application preferences", () => {
         autoRetryModelFailures: true,
         realtimeDelegationSpeech: "latest_utterance",
         realtimeReplyMode: "automatic",
+        realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 5,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       } as const;
@@ -115,6 +118,7 @@ describe("principal application preferences", () => {
         autoRetryModelFailures: false,
         realtimeDelegationSpeech: "all_since_last_delegation",
         realtimeReplyMode: "agent_tool",
+        realtimeHandoffAcknowledgment: true,
         realtimeInactivityMinutes: 12,
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
       } as const;
@@ -159,6 +163,7 @@ describe("principal application preferences", () => {
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
         realtimeReplyMode: "automatic",
+        realtimeHandoffAcknowledgment: false,
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_standby_seconds = 61")
@@ -183,10 +188,30 @@ describe("principal application preferences", () => {
       applyDatabaseMigrations(current.database, backendNormalizedMigrations);
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
-        realtimeReplyMode: "automatic", realtimeInactivityMinutes: 12,
+        realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_reply_mode = 'unsupported'")
+        .run()).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults acknowledgments off for existing agent tool replies preferences", () => {
+    const current = savedAgentDatabase(194);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills,
+          realtime_reply_mode, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'agent_tool', 3, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toMatchObject({
+        realtimeReplyMode: "agent_tool", realtimeHandoffAcknowledgment: false, revision: 3,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_handoff_acknowledgment = 2")
         .run()).toThrow(/CHECK constraint failed/);
     } finally {
       current.database.close();
