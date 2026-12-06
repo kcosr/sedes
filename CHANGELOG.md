@@ -8,7 +8,7 @@ User-facing changes are collected here before release. See the
 ### Breaking Changes
 
 - Upgrade server and clients together for client protocol **206**, native voice bridge **24** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220))
+  ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221))
 
 - Update the server, sidecars, and Sedes tool executables together for
   `agent_tools_cli@8`, the 64 KiB discovery budget, and the Execution catalog
@@ -172,6 +172,7 @@ User-facing changes are collected here before release. See the
   with the default thread. Choose **GPT call model** in Voice settings. Both
   calls use the red hangup handset.
   See [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
+  ([#221](https://github.com/kcosr/sedes/pull/221))
 
 - Antigravity threads show the lower of the weekly and five-hour remaining quota
   for the selected Gemini or Claude/GPT model family, including Gemini Orchestrator.
