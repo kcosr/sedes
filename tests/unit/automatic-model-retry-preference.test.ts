@@ -55,6 +55,8 @@ describe("principal application preferences", () => {
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         revision: 7,
@@ -83,6 +85,8 @@ describe("principal application preferences", () => {
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
@@ -113,6 +117,8 @@ describe("principal application preferences", () => {
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       } as const;
@@ -123,6 +129,8 @@ describe("principal application preferences", () => {
         realtimeAnswerCasualQuestions: true,
         realtimeReplyMode: "agent_tool",
         realtimeHandoffAcknowledgment: true,
+        realtimeResponsesModel: "gpt-6-sol",
+        realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12,
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
       } as const;
@@ -144,11 +152,18 @@ describe("principal application preferences", () => {
         expectedRevision: 0,
       })).toThrow(/changed before this update/);
       expect(service.read(current.scope)).toEqual({ ...selected, revision: 1 });
-      const retryEnabled = { ...selected, autoRetryModelFailures: true, realtimeStandbyEnabled: true, realtimeReplyMode: "automatic" } as const;
+      const updated = {
+        ...selected,
+        autoRetryModelFailures: true,
+        realtimeStandbyEnabled: true,
+        realtimeReplyMode: "automatic",
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
+      } as const;
       expect(service.update(current.scope, {
-        ...retryEnabled,
+        ...updated,
         expectedRevision: 1,
-      })).toEqual({ ...retryEnabled, revision: 2 });
+      })).toEqual({ ...updated, revision: 2 });
     } finally {
       current.database.close();
     }
@@ -169,6 +184,8 @@ describe("principal application preferences", () => {
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_standby_seconds = 61")
@@ -194,6 +211,8 @@ describe("principal application preferences", () => {
       expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toEqual({
         showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: "all_since_last_delegation",
         realtimeAnswerCasualQuestions: false,
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
         realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
       });
@@ -242,6 +261,69 @@ describe("principal application preferences", () => {
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_answer_casual_questions = 2")
         .run()).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults existing GPT call preferences to Luna without changing existing settings or revision", () => {
+    const current = savedAgentDatabase(196);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills,
+          realtime_reply_mode, realtime_answer_casual_questions, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'agent_tool', 1, 3, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toMatchObject({
+        realtimeResponsesModel: "gpt-6-luna",
+        realtimeResponsesReasoningEffort: null,
+        realtimeReplyMode: "agent_tool",
+        realtimeAnswerCasualQuestions: true,
+        revision: 3,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_responses_model = ?")
+        .run("unsupported")).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("preserves the saved model and revision while adding GPT call settings", () => {
+    const current = savedAgentDatabase(197);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_responses_model,
+          revision, created_at, updated_at
+        ) VALUES (?, ?, 0, 'gpt-6-sol', 3, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      const repository = new PrincipalApplicationPreferenceRepository(current.database);
+      expect(repository.read(current.scope)).toMatchObject({
+        realtimeResponsesModel: "gpt-6-sol",
+        realtimeResponsesReasoningEffort: null,
+        revision: 3,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_responses_reasoning_effort = ?")
+        .run("max")).toThrow(/CHECK constraint failed/);
+
+      const selectModel = current.database.prepare(`
+        UPDATE principal_application_preferences
+        SET realtime_responses_model = ?, realtime_responses_reasoning_effort = ?
+      `);
+      selectModel.run("gpt-6.1-terra", "none");
+      expect(repository.read(current.scope)).toMatchObject({
+        realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none",
+      });
+      expect(() => selectModel.run("gpt-6.2-sol", "none")).toThrow(/CHECK constraint failed/);
+      selectModel.run("gpt-6.2-sol", null);
+      expect(repository.read(current.scope)).toMatchObject({
+        realtimeResponsesModel: "gpt-6.2-sol", realtimeResponsesReasoningEffort: null,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_responses_reasoning_effort = ?")
+        .run("none")).toThrow(/CHECK constraint failed/);
     } finally {
       current.database.close();
     }

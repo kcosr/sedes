@@ -175,7 +175,12 @@ public final class NativeVoiceRuntimeService extends Service {
     /** The notification's label, open action and Start eligibility share one target decision. */
     static JSONObject notificationTarget(JSONObject state) {
         JSONObject realtime = realtimeCall(state);
-        if (realtime != null) return NativeVoiceJson.object("threadId", nullable(realtime, "threadId"), "threadTitle", nullable(realtime, "threadTitle"));
+        if (realtime != null) {
+            JSONObject target = realtime.optJSONObject("target");
+            return target != null && target.optString("kind").equals("thread")
+                ? NativeVoiceJson.object("threadId", nullable(target, "threadId"), "threadTitle", nullable(target, "threadTitle"))
+                : NativeVoiceJson.object("threadId", null, "threadTitle", null);
+        }
         JSONObject active = state.optJSONObject("active"), settings = state.optJSONObject("settings");
         String phase = state.optString("phase", "starting"), threadId = null, threadTitle = null;
         if (active != null) {
@@ -214,6 +219,8 @@ public final class NativeVoiceRuntimeService extends Service {
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         JSONObject realtime = realtimeCall(state);
         if (realtime != null) {
+            JSONObject callTarget = realtime.optJSONObject("target");
+            if (callTarget != null && callTarget.optString("kind").equals("responses")) builder.setContentTitle("GPT call");
             String callPhase = realtime.optString("phase");
             boolean muted = realtime.optBoolean("muted");
             builder.setContentText(realtimeLabel(realtime));

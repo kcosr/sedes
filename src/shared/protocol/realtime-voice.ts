@@ -12,10 +12,16 @@ export const realtimeVoiceStatusSchema = z.strictObject({
 });
 export type RealtimeVoiceStatus = z.infer<typeof realtimeVoiceStatusSchema>;
 
+export const realtimeVoiceTargetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("thread"), threadId: z.uuid() }),
+  z.strictObject({ kind: z.literal("responses") }),
+]);
+export type RealtimeVoiceTarget = z.infer<typeof realtimeVoiceTargetSchema>;
+
 const sdpSchema = z.string().min(1).max(96 * 1024);
 export const realtimeVoiceStartRequestSchema = z.strictObject({
   callId: z.uuid(),
-  threadId: z.uuid(),
+  target: realtimeVoiceTargetSchema,
   offerSdp: sdpSchema,
 });
 export const realtimeVoiceCallParametersSchema = realtimeVoiceStartRequestSchema.pick({ callId: true });
@@ -26,5 +32,7 @@ export const realtimeVoiceStartResponseSchema = realtimeVoiceLeaseSchema.extend(
 export const realtimeVoiceHeartbeatSchema = z.strictObject({ mediaConnected: z.boolean() });
 export const realtimeVoiceHeartbeatResponseSchema = realtimeVoiceLeaseSchema.extend({ standby: z.boolean() });
 export type RealtimeVoiceHeartbeatResponse = z.infer<typeof realtimeVoiceHeartbeatResponseSchema>;
-export const realtimeVoiceEndResponseSchema = z.strictObject({ endedForInactivity: z.boolean() });
+const realtimeVoiceEndReasonSchema = z.enum(["inactivity", "responses_unavailable"]);
+export type RealtimeVoiceEndReason = z.infer<typeof realtimeVoiceEndReasonSchema>;
+export const realtimeVoiceEndResponseSchema = z.strictObject({ reason: realtimeVoiceEndReasonSchema.nullable() });
 export type RealtimeVoiceEndResponse = z.infer<typeof realtimeVoiceEndResponseSchema>;

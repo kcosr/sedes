@@ -62,9 +62,9 @@ const previousAgentToolPrompt = [
   "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
   "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
-const previousAcknowledgmentPrompt =
-  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
-  "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
+const automaticDelegation = {
+  type: "client", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false,
+} as const;
 
 afterEach(() => { sockets.length = 0; vi.unstubAllGlobals(); });
 
@@ -74,7 +74,7 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", fetch);
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, standbySeconds,
+      offerSdp: "offer", delegation: automaticDelegation, standbySeconds,
       signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
@@ -117,25 +117,30 @@ describe("OpenAI Live server transport", () => {
   });
 
   it.each([
-    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, previousPrompt: previousAutomaticPrompt },
-    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false, previousPrompt: null },
-    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false, previousPrompt: previousAgentToolPrompt },
+    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false,
+      expectedPrompt: previousAutomaticPrompt, acknowledgmentDelay: 800 },
+    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false,
+      expectedPrompt: null, acknowledgmentDelay: 800 },
+    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false,
+      expectedPrompt: previousAgentToolPrompt, acknowledgmentDelay: 800 },
     { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: true,
-      previousPrompt: `${previousAgentToolPrompt} ${previousAcknowledgmentPrompt}` },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false, previousPrompt: null },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true, previousPrompt: null },
-  ] as const)("sets the $replyMode prompt with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ previousPrompt, ...options }) => {
+      expectedPrompt: previousAgentToolPrompt, acknowledgmentDelay: 0 },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false,
+      expectedPrompt: null, acknowledgmentDelay: 800 },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true,
+      expectedPrompt: null, acknowledgmentDelay: 0 },
+  ] as const)("configures $replyMode with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ expectedPrompt, acknowledgmentDelay, ...options }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const start = createOpenAiLiveProvider("server-key").start({
-      ...options, offerSdp: "offer", standbySeconds: 60, signal: new AbortController().signal,
+      delegation: { type: "client", ...options }, offerSdp: "offer", standbySeconds: 60, signal: new AbortController().signal,
       onEvent: vi.fn(), onDisconnect: vi.fn(),
     });
     const client = await waitForSocket();
     const { session: configured } = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
     const instructions: string = configured.instructions;
-    if (previousPrompt !== null) {
-      expect(instructions).toBe(previousPrompt);
+    if (expectedPrompt !== null) {
+      expect(instructions).toBe(expectedPrompt);
     } else {
       expect(instructions).toContain("Handle greetings and requests to repeat unclear speech in the call.");
       expect(instructions).not.toContain("Delegate every substantive question");
@@ -150,11 +155,60 @@ describe("OpenAI Live server transport", () => {
       } else {
         expect(instructions).toContain("Wait for the application update before saying a request was sent.");
       }
-      expect(instructions.includes("say only “Okay” and then listen")).toBe(options.acknowledgeHandoffs);
     }
-    expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: 800 });
+    expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: acknowledgmentDelay });
     client.open();
     const session = await start;
+    const finishing = session.close();
+    client.receive({ type: "session.closed" });
+    await expect(finishing).resolves.toBe(true);
+  });
+
+  it.each([
+    { model: "gpt-6-luna", reasoningEffort: null },
+    { model: "gpt-6-luna", reasoningEffort: "none" },
+    { model: "gpt-6-sol", reasoningEffort: "xhigh" },
+    { model: "gpt-6.1-terra", reasoningEffort: "none" },
+    { model: "gpt-6.2-sol", reasoningEffort: "high" },
+  ] as const)("uses $model with hosted web search and $reasoningEffort effort", async ({ model, reasoningEffort }) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
+    vi.stubGlobal("fetch", fetch);
+    const onEvent = vi.fn(), onDisconnect = vi.fn();
+    const start = createOpenAiLiveProvider("server-key").start({
+      offerSdp: "offer", delegation: { type: "responses", model, reasoningEffort }, standbySeconds: 60,
+      signal: new AbortController().signal, onEvent, onDisconnect,
+    });
+    const client = await waitForSocket();
+    const payload = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
+    expect(payload).toEqual({
+      session: {
+        model: "gpt-live-1.1",
+        instructions: expect.stringContaining("For current information such as weather, news, or schedules, delegate to the backend"),
+        audio: { output: { voice: "marin" } }, wake_policy: { type: "speech" }, idle_timeout_s: 60,
+        delegation: {
+          type: "responses",
+          responses: {
+            model, tools: [{ type: "web_search" }], tool_choice: "auto",
+            ...(reasoningEffort === null ? {} : { reasoning: { effort: reasoningEffort } }),
+            instructions: expect.stringContaining("Use web search to verify current information, including current weather"),
+          },
+        },
+        client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } }, store: false,
+      },
+      transport: { type: "webrtc", sdp: "offer" },
+    });
+    client.open();
+    const session = await start;
+    expect(session.answerSdp).toBe("answer");
+    const delegation = { type: "session.delegation.created", delegation: { id: "job", target: "responses", response_id: "resp" } };
+    client.receive(delegation);
+    client.receive({ type: "response.event", delegation_id: "job", event: { type: "response.failed" } });
+    const transcript = { type: "session.output_transcript.delta", delta: "I'll need to try again." };
+    client.receive(transcript);
+    expect(onEvent.mock.calls).toEqual([[delegation], [transcript]]);
+    expect(onDisconnect).not.toHaveBeenCalled();
+    expect(client.messages).toEqual([]);
+
     const finishing = session.close();
     client.receive({ type: "session.closed" });
     await expect(finishing).resolves.toBe(true);
@@ -166,7 +220,7 @@ describe("OpenAI Live server transport", () => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(() => response));
     const lifecycle = new AbortController();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, standbySeconds: 60,
+      offerSdp: "offer", delegation: automaticDelegation, standbySeconds: 60,
       signal: lifecycle.signal, onEvent: vi.fn(), onDisconnect: vi.fn(),
     });
     const cancelled = expect(start).rejects.toThrow();
@@ -179,21 +233,27 @@ describe("OpenAI Live server transport", () => {
     await cancelled;
   });
 
-  it("signals loss once on a provider error during an open call in standby", async () => {
+  it.each([
+    { delegation: automaticDelegation, error: {}, disconnectReason: undefined },
+    { delegation: { type: "responses", model: "gpt-6-luna", reasoningEffort: null },
+      error: { code: "responses_validation_failed", message: "Provider-only error details" },
+      disconnectReason: "responses_validation_failed" },
+  ] as const)("signals loss once on a provider session error in $delegation.type standby", async ({ delegation, error, disconnectReason }) => {
     vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
-    const onDisconnect = vi.fn();
+    const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, standbySeconds: 60,
-      signal: new AbortController().signal, onEvent: vi.fn(), onDisconnect,
+      offerSdp: "offer", delegation, standbySeconds: 60,
+      signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
     client.open();
     const session = await start;
     client.receive({ type: "session.paused" });
     expect(onDisconnect).not.toHaveBeenCalled();
-    client.receive({ type: "error" });
-    client.receive({ type: "error" });
-    expect(onDisconnect).toHaveBeenCalledOnce();
+    client.receive({ type: "error", error });
+    client.receive({ type: "error", error });
+    expect(onEvent.mock.calls).toEqual([[{ type: "session.paused" }]]);
+    expect(onDisconnect.mock.calls).toEqual([[disconnectReason]]);
     const finishing = session.close();
     client.receive({ type: "session.closed" });
     await expect(finishing).resolves.toBe(true);

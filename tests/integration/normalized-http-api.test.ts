@@ -53,6 +53,7 @@ import {
 } from "../../src/shared/protocol/conversation.js";
 import { COMPOSER_ATTACHMENT_POLICY } from "../../src/shared/protocol/composer-attachments.js";
 import type { NormalizedImage } from "../../src/shared/protocol/output-artifacts.js";
+import type { RealtimeVoiceEndResponse } from "../../src/shared/protocol/realtime-voice.js";
 import {
   WORKSPACE_FILE_MAX_CONTENT_BYTES,
   WORKSPACE_FILE_MAX_DOWNLOAD_BYTES,
@@ -1829,7 +1830,7 @@ describe("normalized HTTP application contract", () => {
       status: vi.fn(() => ({ available: true, call: null })),
       start: vi.fn(async () => ({ answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 })),
       heartbeat: vi.fn(() => ({ leaseMilliseconds: 15_000, standby: true })),
-      end: vi.fn(() => ({ endedForInactivity: true })),
+      end: vi.fn<() => RealtimeVoiceEndResponse>(() => ({ reason: "inactivity" })),
     };
     const current = await fixture({ realtimeVoice });
     try {
@@ -1844,18 +1845,29 @@ describe("normalized HTTP application contract", () => {
       const browser = await register("browser");
       await status().set("X-Sedes-Client", browser.connectionToken).expect(403);
       const device = await register("android");
-      const input = { callId: randomUUID(), threadId: randomUUID(), offerSdp: "v=0\r\n" };
+      const threadId = randomUUID();
+      const input = { callId: randomUUID(), target: { kind: "thread", threadId }, offerSdp: "v=0\r\n" };
+      const callsPath = "/api/realtime-voice/calls";
       const post = (path: string) =>
         current.mutate(request(current.app).post(path)).set("X-Sedes-Client", device.connectionToken);
       await status().set("X-Sedes-Client", device.connectionToken).expect(200, { available: true, call: null });
-      await post("/api/realtime-voice/calls").set("X-Test-Foreign-Principal", "yes").send(input).expect(409);
-      await post("/api/realtime-voice/calls").send({ ...input, clientId: browser.clientId }).expect(400);
+      await post(callsPath).set("X-Test-Foreign-Principal", "yes").send(input).expect(409);
+      await post(callsPath).send({ ...input, clientId: browser.clientId }).expect(400);
+      await post(callsPath).send({ ...input, target: undefined, threadId }).expect(400);
+      for (const target of [
+        { kind: "thread" },
+        { kind: "thread", threadId: "invalid" },
+        { kind: "responses", threadId },
+        { kind: "responses", model: "gpt-6-sol" },
+      ]) {
+        await post(callsPath).send({ ...input, target }).expect(400);
+      }
       expect(realtimeVoice.start).not.toHaveBeenCalled();
-      await post("/api/realtime-voice/calls").send(input).expect(200, { answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 });
+      await post(callsPath).send(input).expect(200, { answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 });
       expect(realtimeVoice.start).toHaveBeenCalledWith(current.owner, {
         ...input, clientId: device.clientId, deviceName: "Anonymous android",
       }, expect.any(AbortSignal));
-      const call = `/api/realtime-voice/calls/${input.callId}`;
+      const call = `${callsPath}/${input.callId}`;
       await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000, standby: true });
       expect(realtimeVoice.heartbeat).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, true);
       const reason = "The default thread’s backend is unavailable.";
@@ -1863,8 +1875,23 @@ describe("normalized HTTP application contract", () => {
       await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(409, {
         error: { code: "realtime_reply_runtime_unavailable", message: reason, retryable: false },
       });
-      await post(`${call}/end`).send({}).expect(200, { endedForInactivity: true });
+      await post(`${call}/end`).send({}).expect(200, { reason: "inactivity" });
       expect(realtimeVoice.end).toHaveBeenCalledWith(current.owner, device.clientId, input.callId);
+
+      const gptInput = { ...input, callId: randomUUID(), target: { kind: "responses" } };
+      await post(callsPath).send(gptInput).expect(200, { answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 });
+      expect(realtimeVoice.start).toHaveBeenLastCalledWith(current.owner, {
+        ...gptInput, clientId: device.clientId, deviceName: "Anonymous android",
+      }, expect.any(AbortSignal));
+      const gptCall = `${callsPath}/${gptInput.callId}`;
+      realtimeVoice.heartbeat.mockImplementationOnce(() => {
+        throw new DomainError("realtime_responses_unavailable", "The GPT call model is unavailable.");
+      });
+      await post(`${gptCall}/heartbeat`).send({ mediaConnected: true }).expect(503, {
+        error: { code: "realtime_responses_unavailable", message: "The GPT call model is unavailable.", retryable: false },
+      });
+      realtimeVoice.end.mockReturnValueOnce({ reason: "responses_unavailable" });
+      await post(`${gptCall}/end`).send({}).expect(200, { reason: "responses_unavailable" });
     } finally { current.close(); }
   });
 
@@ -3829,6 +3856,8 @@ describe("normalized HTTP application contract", () => {
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: "automatic",
       realtimeHandoffAcknowledgment: false,
+      realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
@@ -3839,9 +3868,12 @@ describe("normalized HTTP application contract", () => {
       realtimeAnswerCasualQuestions: true,
       realtimeReplyMode: "agent_tool",
       realtimeHandoffAcknowledgment: true,
+      realtimeResponsesModel: "gpt-6.2-sol",
+      realtimeResponsesReasoningEffort: "xhigh",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
+    const otherSelected = { ...selected, realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none" };
     try {
       await current
         .withHost(request(current.app).get("/api/application/preferences"))
@@ -3875,6 +3907,18 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeHandoffAcknowledgment: "true", expectedRevision: 0 })
         .expect(400);
+      for (const realtimeResponsesModel of [undefined, "unsupported"]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeResponsesModel, expectedRevision: 0 })
+          .expect(400);
+      }
+      for (const realtimeResponsesReasoningEffort of [undefined, "none", "minimal", "max"]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeResponsesReasoningEffort, expectedRevision: 0 })
+          .expect(400);
+      }
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeInactivityMinutes: 0, expectedRevision: 0 })
@@ -3911,9 +3955,9 @@ describe("normalized HTTP application contract", () => {
             .put("/api/application/preferences")
             .set("X-Test-Foreign-Principal", "yes"),
         )
-        .send({ ...selected, expectedRevision: 0 })
+        .send({ ...otherSelected, expectedRevision: 0 })
         .expect(200)
-        .expect({ ...selected, revision: 1 });
+        .expect({ ...otherSelected, revision: 1 });
 
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
@@ -3928,7 +3972,7 @@ describe("normalized HTTP application contract", () => {
             .set("X-Test-Foreign-Principal", "yes"),
         )
         .expect(200)
-        .expect({ ...selected, revision: 1 });
+        .expect({ ...otherSelected, revision: 1 });
 
       await current
         .mutate(request(current.app).put("/api/application/preferences"))

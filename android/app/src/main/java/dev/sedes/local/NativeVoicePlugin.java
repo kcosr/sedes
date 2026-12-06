@@ -164,7 +164,7 @@ public final class NativeVoicePlugin extends Plugin {
     @PluginMethod public void startRealtimeCall(PluginCall call) {
         final long generation;
         try {
-            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision");
+            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision", "target");
             generation = expectedGeneration(call.getData());
             JSONObject current = runtime.snapshot();
             if (generation != current.optLong("connectionGeneration")) {
@@ -178,9 +178,7 @@ public final class NativeVoicePlugin extends Plugin {
             if (!settings.optString("audioMode").equals("realtime")) {
                 call.reject(NativeVoiceRuntime.message("realtime_mode_required"), "realtime_mode_required"); return;
             }
-            if (settings.isNull("voiceThreadId")) {
-                call.reject(NativeVoiceRuntime.message("realtime_default_thread_required"), "realtime_default_thread_required"); return;
-            }
+            NativeRealtimeVoice.Target.resolve(call.getData(), settings);
         } catch (IllegalArgumentException error) {
             String code = NativeVoiceRuntime.code(error);
             call.reject(NativeVoiceRuntime.message(code), code); return;

@@ -4,7 +4,7 @@ import type { NativeVoiceComposerHandoff, NativeVoiceInputSubmitted, NativeVoice
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 23, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 24, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
     settings: { audioMode: "speak", autoListen: true, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
@@ -12,8 +12,8 @@ export function voiceFixtureState(): NativeVoiceState {
       onlyVoiceThread: false, followComposerMode: false, inputDevice: null, recognitionStartTimeoutMs: 30000, recognitionCompletionTimeoutMs: 60000,
       recognitionResultTimeoutMs: 60000, longDictationTimeoutMs: 3_600_000, recognitionEndSilenceMs: 1200, recognizeStopCommand: true,
       recognitionCues: true, cueGain: 100, startupPreRollMs: 512, ttsGain: 100, headsetControls: true },
-    realtime: { availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false, threadId: null,
-      threadTitle: null, otherCall: null, error: null, endedForInactivity: false },
+    realtime: { availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
+      target: null, otherCall: null, error: null, endedForInactivity: false },
     speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: true, catalogStatus: "idle", catalog: null, error: null }, phase: "idle", ready: true, readiness: "ready",
     foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, active: null,
     queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
@@ -298,15 +298,21 @@ export async function installVoiceFixture(page: Page): Promise<void> {
               ...(changedProvider ? { speech: { ...current.speech, catalog: null, catalogStatus: "idle" as const, credentialConfigured: false } } : {}) });
           } else if (method === "startRealtimeCall") {
             if (args.expectedConnectionGeneration !== current.connectionGeneration || args.expectedSettingsRevision !== current.settingsRevision ||
-                current.settings.audioMode !== "realtime" || !current.settings.voiceThreadId || !current.clientConnectionToken ||
+                current.settings.audioMode !== "realtime" || !current.clientConnectionToken || current.realtime.otherCall ||
                 current.realtime.availability !== "available" || current.realtime.phase !== "idle") throw new Error("Realtime is unavailable.");
-            fixture.publish({ realtime: { ...current.realtime, phase: "connecting", generation: current.realtime.generation + 1, endedForInactivity: false,
-              threadId: current.settings.voiceThreadId, threadTitle: current.settings.voiceThreadTitle } });
+            let target: NonNullable<NativeVoiceState["realtime"]["target"]>;
+            if (args.target === "responses") {
+              target = { kind: "responses" };
+            } else if (args.target === "thread" && current.settings.voiceThreadId) {
+              target = { kind: "thread", threadId: current.settings.voiceThreadId, threadTitle: current.settings.voiceThreadTitle };
+            } else throw new Error("The Realtime call target is unavailable.");
+            fixture.publish({ realtime: { ...current.realtime, phase: "connecting",
+              generation: current.realtime.generation + 1, endedForInactivity: false, target } });
           } else if (method === "setRealtimeMuted" || method === "endRealtimeCall") {
             if (args.expectedConnectionGeneration !== current.connectionGeneration || args.expectedRealtimeGeneration !== current.realtime.generation ||
                 !["connecting", "active"].includes(current.realtime.phase)) throw new Error("The Realtime call changed.");
             if (method === "endRealtimeCall") {
-              fixture.publish({ realtime: { ...current.realtime, phase: "idle", standby: false, muted: false, threadId: null, threadTitle: null } });
+              fixture.publish({ realtime: { ...current.realtime, phase: "idle", standby: false, muted: false, target: null } });
             } else if (current.realtime.phase === "active" && typeof args.muted === "boolean") {
               fixture.publish({ realtime: { ...current.realtime, muted: args.muted } });
             } else throw new Error("The Realtime microphone is unavailable.");

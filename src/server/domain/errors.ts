@@ -27,6 +27,7 @@ export type DomainErrorCode =
   | "thread_payload_too_large"
   | "realtime_reply_tools_unavailable"
   | "realtime_reply_runtime_unavailable"
+  | "realtime_responses_unavailable"
   | "runtime_unavailable";
 
 export class DomainError extends Error {

@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RealtimeVoiceEndResponse } from "../../shared/protocol/realtime-voice.js";
 import { ElectronRealtimeVoice, type ElectronRealtimeMedia } from "./electron-voice-realtime.js";
+import type { NativeRealtimeVoiceTarget } from "./native-voice-plugin.js";
 
 const callId = "78341fae-a541-415a-984b-510d60e7fba4";
 const threadId = "8f03de36-b653-42cf-89b2-c214c7325692";
+const threadTarget = { kind: "thread", threadId, threadTitle: "Default thread" } as const;
+const responsesTarget = { kind: "responses" } as const;
+const callTargets = [
+  { target: threadTarget, requestTarget: { kind: "thread", threadId } },
+  { target: responsesTarget, requestTarget: responsesTarget },
+] as const;
 const registration = { clientId: "11111111-1111-4111-8111-111111111111", connectionToken: "c".repeat(43), resumeToken: "r".repeat(43) };
 const status = { available: true, call: null };
 const lease = { leaseMilliseconds: 15_000 };
+const responsesUnavailableError = "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
 const replyConflicts = [
   {
     code: "realtime_reply_tools_unavailable",
@@ -17,8 +26,8 @@ const replyConflicts = [
   },
 ];
 
-function replyConflict(code: string): Response {
-  return Response.json({ error: { code, message: "Voice replies unavailable.", retryable: false } }, { status: 409 });
+function failureResponse(code: string, status = 409): Response {
+  return Response.json({ error: { code, message: "Realtime unavailable.", retryable: false } }, { status });
 }
 
 function deferred<T>() {
@@ -59,7 +68,7 @@ function fixture() {
     if (path.endsWith("/heartbeat")) return Response.json({ ...lease, standby });
     throw new Error("Unexpected request.");
   });
-  const endRequest = vi.fn(async () => ({ endedForInactivity: false }));
+  const endRequest = vi.fn(async (): Promise<RealtimeVoiceEndResponse> => ({ reason: null }));
   const prepareRealtimeEnd = vi.fn((_callId: string) => endRequest);
   const setAudioActive = vi.fn(async () => {});
   const voice = new ElectronRealtimeVoice({ changed: vi.fn(), setAudioActive, uuid: () => callId, media, now: Date.now });
@@ -74,9 +83,9 @@ function fixture() {
     deliverTrack() {
       peer.dispatchEvent(Object.assign(new Event("track"), { track: remote.track }));
     },
-    async start() {
+    async start(target: NativeRealtimeVoiceTarget = threadTarget) {
       await vi.advanceTimersByTimeAsync(0);
-      voice.start(threadId, "Default thread", "usb-mic");
+      voice.start(target, "usb-mic");
       await vi.advanceTimersByTimeAsync(0);
     },
   };
@@ -85,15 +94,16 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe("Electron Realtime audio", () => {
-  it("waits for a connected peer and acknowledged lease before unmuting or playing", async () => {
+  it.each(callTargets)("waits for a connected peer and lease before unmuting or playing for $target.kind", async ({ target, requestTarget }) => {
     const h = fixture();
-    await h.start();
-    expect(h.voice.state).toMatchObject({ phase: "connecting", threadId, threadTitle: "Default thread" });
+    await h.start(target);
+    expect(h.voice.state).toMatchObject({ phase: "connecting", target });
+    expect(() => h.voice.start(target.kind === "thread" ? responsesTarget : threadTarget)).toThrow("already in progress");
     expect(h.media.openMicrophone).toHaveBeenCalledOnce();
     expect(h.media.openMicrophone).toHaveBeenCalledWith({ video: false, audio: expect.objectContaining({ deviceId: { exact: "usb-mic" }, echoCancellation: true }) });
     expect(h.peer.createDataChannel).toHaveBeenCalledWith("oai-events");
     const start = h.request.mock.calls.find(([path]) => path.endsWith("/calls"))?.[1];
-    expect(JSON.parse(String(start?.body))).toEqual({ callId, threadId, offerSdp: "gathered-offer" });
+    expect(JSON.parse(String(start?.body))).toEqual({ callId, target: requestTarget, offerSdp: "gathered-offer" });
     expect(h.peer.setRemoteDescription).toHaveBeenCalledWith({ type: "answer", sdp: "answer" });
     h.deliverTrack();
     expect(h.input.track.enabled).toBe(false);
@@ -108,7 +118,7 @@ describe("Electron Realtime audio", () => {
     expect(JSON.parse(String(renew[1]?.body))).toEqual({ mediaConnected: true });
     pending.resolve(Response.json({ ...lease, standby: false }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(h.voice.state.phase).toBe("active");
+    expect(h.voice.state).toMatchObject({ phase: "active", target });
     expect(h.input.track.enabled).toBe(true);
     expect(h.output.play).toHaveBeenCalledOnce();
 
@@ -118,6 +128,7 @@ describe("Electron Realtime audio", () => {
     expect(h.input.track.enabled).toBe(false);
     h.voice.setMuted(generation, false);
     expect(h.input.track.enabled).toBe(true);
+    h.endRequest.mockResolvedValueOnce({ reason: target.kind === "thread" ? "inactivity" : "responses_unavailable" });
     h.voice.end(generation);
     expect(h.input.track.stop).toHaveBeenCalledOnce();
     expect(h.events.close).toHaveBeenCalledOnce();
@@ -128,15 +139,29 @@ describe("Electron Realtime audio", () => {
     expect(h.prepareRealtimeEnd).toHaveBeenCalledExactlyOnceWith(callId);
     expect(h.endRequest).toHaveBeenCalledOnce();
     expect(h.setAudioActive.mock.calls).toEqual([[true], [false]]);
-    expect(h.voice.state.phase).toBe("idle");
+    expect(h.voice.state).toMatchObject({ phase: "idle", target: null, endedForInactivity: false, error: null });
     h.voice.bind(undefined);
   });
 
   it.each(replyConflicts)("explains $code when the server rejects call setup", async ({ code, message }) => {
     const h = fixture();
-    h.request.mockResolvedValueOnce(replyConflict(code));
+    h.request.mockResolvedValueOnce(failureResponse(code));
     await h.start();
     expect(h.voice.state).toMatchObject({ phase: "idle", error: message });
+    expect(h.peer.setRemoteDescription).not.toHaveBeenCalled();
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    h.voice.bind(undefined);
+  });
+
+  it.each([
+    { code: "conflict", status: 409, error: "Sedes could not start the call. Check whether another call is active." },
+    { code: "realtime_responses_unavailable", status: 503, error: responsesUnavailableError },
+    { code: "runtime_unavailable", status: 503, error: "Sedes could not start the Realtime call." },
+  ])("explains $code when Responses setup is rejected", async ({ code, status, error }) => {
+    const h = fixture();
+    h.request.mockResolvedValueOnce(failureResponse(code, status));
+    await h.start(responsesTarget);
+    expect(h.voice.state).toMatchObject({ phase: "idle", target: null, error });
     expect(h.peer.setRemoteDescription).not.toHaveBeenCalled();
     expect(h.input.track.stop).toHaveBeenCalledOnce();
     h.voice.bind(undefined);
@@ -150,7 +175,7 @@ describe("Electron Realtime audio", () => {
     expect(h.voice.state.phase).toBe("active");
     expect(h.input.track.enabled).toBe(true);
 
-    h.request.mockResolvedValueOnce(replyConflict(code));
+    h.request.mockResolvedValueOnce(failureResponse(code));
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.voice.state).toMatchObject({ phase: "idle", error: message, endedForInactivity: false });
     expect(h.input.track.enabled).toBe(false);
@@ -160,14 +185,14 @@ describe("Electron Realtime audio", () => {
     h.voice.bind(undefined);
   });
 
-  it("reflects standby on the same connected call and preserves mute and hangup", async () => {
+  it.each(callTargets)("reflects standby and preserves mute and hangup for $target.kind", async ({ target }) => {
     const h = fixture();
-    await h.start();
+    await h.start(target);
     h.setStandby(true);
     h.connectPeer();
     await vi.advanceTimersByTimeAsync(0);
     const generation = h.voice.state.generation;
-    expect(h.voice.state).toMatchObject({ phase: "active", standby: true, muted: false });
+    expect(h.voice.state).toMatchObject({ phase: "active", target, standby: true, muted: false });
     expect(h.input.track.enabled).toBe(true);
 
     h.voice.setMuted(generation, true);
@@ -213,7 +238,7 @@ describe("Electron Realtime audio", () => {
     await h.start();
     h.connectPeer();
     await vi.advanceTimersByTimeAsync(0);
-    const end = deferred<{ endedForInactivity: boolean }>();
+    const end = deferred<RealtimeVoiceEndResponse>();
     h.endRequest.mockReturnValueOnce(end.promise);
 
     if (first === "media") h.events.dispatchEvent(new Event("close"));
@@ -225,11 +250,40 @@ describe("Electron Realtime audio", () => {
     expect(h.input.track.enabled).toBe(false);
     expect(h.input.track.stop).toHaveBeenCalledOnce();
     expect(h.output.pause).toHaveBeenCalledOnce();
-    end.resolve({ endedForInactivity: true });
+    end.resolve({ reason: "inactivity" });
     await vi.advanceTimersByTimeAsync(0);
     expect(h.voice.state).toMatchObject({ phase: "idle", availability: "available", error: null, endedForInactivity: true });
-    h.voice.start(threadId, "Default thread");
+    h.voice.start(threadTarget);
     expect(h.voice.state.endedForInactivity).toBe(false);
+    h.voice.bind(undefined);
+  });
+
+  it.each(["peer close during setup", "heartbeat"] as const)("reports Responses validation failure after %s", async first => {
+    const h = fixture();
+    await h.start(responsesTarget);
+    const end = deferred<RealtimeVoiceEndResponse>();
+    h.endRequest.mockReturnValueOnce(end.promise);
+
+    if (first === "peer close during setup") {
+      expect(h.voice.state.phase).toBe("connecting");
+      h.events.dispatchEvent(new Event("close"));
+      expect(h.voice.state.error).toBe("The Realtime audio connection ended.");
+      end.resolve({ reason: "responses_unavailable" });
+    } else {
+      h.connectPeer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.voice.state.phase).toBe("active");
+      h.request.mockResolvedValueOnce(failureResponse("realtime_responses_unavailable", 503));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.voice.state.error).toBe(responsesUnavailableError);
+      end.resolve({ reason: null });
+    }
+    expect(h.voice.state.phase).toBe("ending");
+    expect(h.input.track.enabled).toBe(false);
+    expect(h.input.track.stop).toHaveBeenCalledOnce();
+    expect(h.output.pause).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.voice.state).toMatchObject({ phase: "idle", target: null, error: responsesUnavailableError, endedForInactivity: false });
     h.voice.bind(undefined);
   });
 
@@ -254,7 +308,8 @@ describe("Electron Realtime audio", () => {
     h.voice.bind({ registration, request: h.request, prepareRealtimeEnd: h.prepareRealtimeEnd });
     await vi.advanceTimersByTimeAsync(0);
     expect(h.voice.state.otherCall).toEqual({ phase: "active", standby: true, deviceName: "Android" });
-    expect(() => h.voice.start(threadId, null)).toThrow("already in progress");
+    expect(() => h.voice.start(threadTarget)).toThrow("already in progress");
+    expect(() => h.voice.start(responsesTarget)).toThrow("already in progress");
     expect(h.media.openMicrophone).not.toHaveBeenCalled();
     h.voice.bind(undefined);
   });

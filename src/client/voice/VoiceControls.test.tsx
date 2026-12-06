@@ -129,7 +129,7 @@ describe("voice controls card", () => {
     expect(lines()).toEqual(["Release review", "Voice is starting…"]);
     expect(within(card()).getByRole("button", { name: "Start voice recording" })).toBeEnabled();
   });
-  it("blocks an unavailable Realtime default and shows the owner of an existing call", async () => {
+  it("blocks only the default thread shortcut when that thread is unavailable and both when another client has a call", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "archived", voiceThreadTitle: "Archived notes" }),
       realtime: { availability: "available" } });
     voice.fake.plugin.setConnection.mockResolvedValue(native);
@@ -137,17 +137,70 @@ describe("voice controls card", () => {
     renderControls();
     const bar = await findCard();
     expect(lines()).toEqual(["Archived notes", "Default thread unavailable. Choose another thread."]);
-    const start = within(bar).getByRole("button", { name: "Start Realtime" });
+    const start = within(bar).getByRole("button", { name: "Start default thread call" });
+    const startGpt = within(bar).getByRole("button", { name: "Start GPT call" });
     expect(start).toBeDisabled();
+    expect(startGpt).toBeEnabled();
     fireEvent.click(start);
     expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 2, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
       realtime: { availability: "available", otherCall: { phase: "active", standby: true, deviceName: "Pixel" } } })));
     expect(lines()).toEqual(["Release review", "Call standby on Pixel"]);
     expect(start).toBeDisabled();
+    expect(startGpt).toBeDisabled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
       realtime: { availability: "available" } })));
     expect(start).toBeEnabled();
+    expect(startGpt).toBeEnabled();
+  });
+  it("starts a GPT call without a default thread and uses the shared microphone and hangup actions", async () => {
+    const idle = voiceSnapshot({ settingsRevision: 4, settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { availability: "available" } });
+    const connecting: NativeVoiceState = { ...idle, stateRevision: 2,
+      realtime: { ...idle.realtime, phase: "connecting", generation: 2, target: { kind: "responses" } } };
+    const active: NativeVoiceState = { ...connecting, stateRevision: 3, realtime: { ...connecting.realtime, phase: "active" } };
+    voice.fake.plugin.setConnection.mockResolvedValue(idle);
+    voice.fake.plugin.startRealtimeCall.mockResolvedValue(connecting);
+    voice.fake.plugin.setRealtimeMuted.mockResolvedValue({ ...active, stateRevision: 4, realtime: { ...active.realtime, muted: true } });
+    voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...idle, stateRevision: 5, realtime: { ...idle.realtime, generation: 2 } });
+    renderControls();
+    const bar = within(await findCard());
+    const startGpt = bar.getByRole("button", { name: "Start GPT call" });
+    const startThread = bar.getByRole("button", { name: "Start default thread call" });
+    expect(buttons().slice(-2)).toEqual(["Start GPT call", "Start default thread call"]);
+    expect(startGpt).toBeEnabled();
+    expect(startThread).toBeDisabled();
+    act(() => startGpt.focus());
+    fireEvent.click(startGpt);
+    const hangup = await bar.findByRole("button", { name: "Hang up" });
+    expect(hangup).toBe(startThread);
+    expect(hangup).toHaveFocus();
+    expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, expectedSettingsRevision: 4, target: "responses",
+    });
+    expect(lines()).toEqual(["GPT call", "Connecting call…"]);
+    act(() => voice.fake.emit("stateChanged", active));
+    expect(lines()).toEqual(["GPT call", "Call active"]);
+    expect(bar.getByRole("status")).toHaveTextContent("GPT call. Call active");
+    fireEvent.click(bar.getByRole("button", { name: "Mute microphone" }));
+    await bar.findByRole("button", { name: "Unmute microphone" });
+    expect(voice.fake.plugin.setRealtimeMuted).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2, muted: true });
+    fireEvent.click(hangup);
+    await waitFor(() => expect(bar.getByRole("button", { name: "Start GPT call" })).toBeEnabled());
+    expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2 });
+  });
+  it("blocks both Realtime starts when the server cannot start a call", async () => {
+    const settings = voiceSettings({ audioMode: "realtime", voiceThreadId: "named" });
+    voice.fake.plugin.setConnection.mockResolvedValue(voiceSnapshot({ settings, realtime: { availability: "unavailable" } }));
+    renderControls();
+    const bar = within(await findCard());
+    expect(lines()).toEqual(["Release review", "Realtime is unavailable on this server."]);
+    for (const name of ["Start GPT call", "Start default thread call"]) {
+      const start = bar.getByRole("button", { name });
+      expect(start).toBeDisabled();
+      fireEvent.click(start);
+    }
+    expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
   });
   it("explains how to start a Realtime call when the default thread is unbound", async () => {
     const bound = thread("named", "Release review");
@@ -159,7 +212,7 @@ describe("voice controls card", () => {
         <VoiceControls threads={[summary]} />
       </VoiceProvider>;
     const { rerender } = render(controls({ ...bound, backingState: "unbound" }));
-    const start = within(await findCard()).getByRole("button", { name: "Start Realtime" });
+    const start = within(await findCard()).getByRole("button", { name: "Start default thread call" });
     expect(start).toBeDisabled();
     expect(lines()).toEqual(["Release review", "Send the first message in your default thread before starting a call."]);
     fireEvent.click(start);
@@ -186,23 +239,26 @@ describe("voice controls card", () => {
         <VoiceControls threads={threads} />
       </DefaultThreadResolutionProvider>
     </VoiceProvider>);
-    const start = within(await findCard()).getByRole("button", { name: "Start Realtime" });
+    const start = within(await findCard()).getByRole("button", { name: "Start default thread call" });
     expect(start).toBeDisabled();
     await waitFor(() => expect(read).toHaveBeenCalledWith("resolved", expect.any(AbortSignal)));
     await act(async () => { resolve(resolved); });
     expect(lines()).toEqual([resolved.title.text, "Ready · Realtime"]);
     fireEvent.click(start);
-    await waitFor(() => expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedSettingsRevision: 4 }));
+    await waitFor(() => expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, expectedSettingsRevision: 4, target: "thread",
+    }));
   });
   it("keeps Realtime controls and saved dictation accessible through standby and resume", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "long", voiceThreadTitle: longTitle }),
-      realtime: { availability: "available", phase: "active", standby: true, threadId: "named", threadTitle: "Release review", generation: 6 },
+      realtime: { availability: "available", phase: "active", standby: true, generation: 6,
+        target: { kind: "thread", threadId: "named", threadTitle: "Release review" } },
       recordingRecovery: recordingRecovery() });
     const muted = { ...native, stateRevision: 2, realtime: { ...native.realtime, muted: true } };
     voice.fake.plugin.setConnection.mockResolvedValue(native);
     voice.fake.plugin.setRealtimeMuted.mockResolvedValue(muted);
     voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...native, stateRevision: 5,
-      realtime: { ...native.realtime, phase: "idle", standby: false, muted: false, threadId: null, threadTitle: null } });
+      realtime: { ...native.realtime, phase: "idle", standby: false, muted: false, target: null } });
     navigate(threadPath("long"), { replace: true });
     renderControls();
     const bar = within(await findCard());
@@ -223,8 +279,8 @@ describe("voice controls card", () => {
     act(() => voice.fake.emit("stateChanged", { ...muted, stateRevision: 4 }));
     expect(lines()[1]).toBe("Call standby · Muted");
     expect(unmute).toHaveFocus();
-    fireEvent.click(bar.getByRole("button", { name: "End Realtime" }));
-    await waitFor(() => expect(bar.getByRole("button", { name: "Start Realtime" })).toBeEnabled());
+    fireEvent.click(bar.getByRole("button", { name: "Hang up" }));
+    await waitFor(() => expect(bar.getByRole("button", { name: "Start default thread call" })).toBeEnabled());
     expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 6 });
     fireEvent.click(within(card()).getByRole("button", { name: "Saved dictation" }));
     const sheet = await screen.findByRole("dialog", { name: "Voice" });
@@ -233,7 +289,7 @@ describe("voice controls card", () => {
   });
   it("allows the Voice bar to mute a Realtime call during a settings write", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }),
-      realtime: { availability: "available", phase: "active", threadId: "named", generation: 6 } });
+      realtime: { availability: "available", phase: "active", generation: 6, target: { kind: "thread", threadId: "named", threadTitle: null } } });
     const saved = { ...native, stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, cleanSpeechText: false } };
     const muted = { ...saved, stateRevision: 3, realtime: { ...saved.realtime, muted: true } };
     voice.fake.plugin.setConnection.mockResolvedValue(native);
@@ -267,28 +323,33 @@ describe("voice controls card", () => {
   it("can end a connecting Realtime call while Start is pending", async () => {
     const idle = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }),
       realtime: { availability: "available" } });
-    const connecting = { ...idle, stateRevision: 2, realtime: { ...idle.realtime, phase: "connecting" as const, generation: 1, threadId: "named" } };
+    const connecting: NativeVoiceState = { ...idle, stateRevision: 2, realtime: { ...idle.realtime, phase: "connecting", generation: 1,
+      target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } };
     let finishStart!: (native: NativeVoiceState) => void;
     voice.fake.plugin.setConnection.mockResolvedValue(idle);
     voice.fake.plugin.startRealtimeCall.mockImplementation(() => new Promise(done => { finishStart = done; }));
     voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...idle, stateRevision: 3, realtime: { ...idle.realtime, generation: 1 } });
     renderControls();
     const bar = within(await findCard());
-    const start = bar.getByRole("button", { name: "Start Realtime" });
-    expect(buttons().at(-1)).toBe("Start Realtime");
+    const start = bar.getByRole("button", { name: "Start default thread call" });
+    const startGpt = bar.getByRole("button", { name: "Start GPT call" });
+    expect(buttons().slice(-2)).toEqual(["Start GPT call", "Start default thread call"]);
     act(() => start.focus());
     fireEvent.click(start);
+    expect(startGpt).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(startGpt);
+    expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledOnce();
     act(() => voice.fake.emit("stateChanged", connecting));
     expect(lines()[1]).toBe("Connecting call…");
-    const end = bar.getByRole("button", { name: "End Realtime" });
-    expect(buttons().at(-1)).toBe("End Realtime");
+    const end = bar.getByRole("button", { name: "Hang up" });
+    expect(buttons().at(-1)).toBe("Hang up");
     expect(end).toBe(start);
     expect(end).toHaveFocus();
     expect(end).toBeEnabled();
     fireEvent.click(end);
     await waitFor(() => expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 1 }));
     await act(async () => { finishStart(connecting); });
-    expect(bar.getByRole("button", { name: "Start Realtime" })).toBeEnabled();
+    expect(bar.getByRole("button", { name: "Start default thread call" })).toBeEnabled();
     expect(lines()[1]).toBe("Ready · Realtime");
   });
   it.each(["input", "speak"] as const)("shows the missing default thread on a connection with the device playback filter in %s mode", async audioMode => {

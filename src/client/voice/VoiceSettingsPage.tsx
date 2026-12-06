@@ -1,7 +1,10 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
-import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech, type RealtimeReplyMode } from "../../shared/protocol/application-preferences.js";
+import {
+  realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeResponsesReasoningEfforts, realtimeStandbySeconds,
+  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
+} from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
@@ -57,6 +60,19 @@ const numbers = [
   ["cueGain", "Cue gain (%)", 0, 200, "Volume of recognition cues."],
   ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and responses."],
 ] as const;
+const realtimeResponsesModelLabels = {
+  "gpt-6-luna": "GPT-6 Luna",
+  "gpt-6-sol": "GPT-6 Sol",
+  "gpt-6.1-terra": "GPT-6.1 Terra",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+} satisfies Record<RealtimeResponsesModel, string>;
+const realtimeResponsesReasoningEffortLabels = {
+  none: "None",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+} satisfies Record<RealtimeResponsesReasoningEffort, string>;
 
 export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
   store: NativeVoiceStore;
@@ -115,7 +131,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const selectedDevice = selectedInputDevice(settings.inputDevice, devices);
   const voiceThreadLabel = settings.voiceThreadTitle ?? (settings.voiceThreadId
     ? threads.find(thread => thread.id === settings.voiceThreadId)?.title.text.trim() || "Untitled thread" : "Choose thread");
-  const defaultThreadHelp = realtime ? "New Realtime calls use this thread."
+  const defaultThreadHelp = realtime ? "Receives requests from default thread calls."
     : "Shared with General settings and quick navigation. Used when pinned or when no thread is visible.";
   const defaultThreadField = <SettingsField label="Default thread" description={defaultThreadHelp}>
     <div className="flex flex-wrap gap-2"><VoiceThreadButton disabled={state.pending} onClick={() => setPicker(true)}>{voiceThreadLabel}</VoiceThreadButton>
@@ -126,7 +142,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       {errors.length === 1 ? errors[0] : <ul className="grid gap-1">{errors.map(error => <li key={error}>{error}</li>)}</ul>}
     </Callout> : null}
     <SettingsSection title="Voice session" card>
-      <SettingsField label="Audio mode" description={realtime ? realtime.canStart ? "Use the microphone in the Voice bar to start." : undefined : speechBlocked ? setupHelp
+      <SettingsField label="Audio mode" description={realtime ? realtime.canStart ? "Use the waveform in the Voice bar for a GPT call, or the handset for your default thread." : undefined : speechBlocked ? setupHelp
         : "Input keeps automatic speech silent. Speak reads selected notifications aloud. Both can auto-listen."}>
         <NativeSelect value={settings.audioMode} disabled={state.pending} onChange={event => {
           const audioMode = event.target.value as NativeVoiceSettings["audioMode"];
@@ -160,7 +176,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       <SwitchField label="Show voice bar when off" description="Keep a dimmed bar under the composer."
         checked={showBarWhenOff} onCheckedChange={setShowBarWhenOff} />
       {isSpeechMode(settings.audioMode) && native.actions.canResume ? <Button disabled={state.pending} onClick={() => { void resumeVoice(store).catch(() => undefined); }}>Resume voice</Button> : null}
-      <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.threadTitle ? ` · ${realtime.threadTitle}` : ""}</>
+      <p role="status">{realtime ? <>{realtime.status}{native.realtime.phase !== "idle" && realtime.title ? ` · ${realtime.title}` : ""}</>
         : native.ready ? voiceThreadFilterWarning(settings) ?? voiceReadiness(native.readiness) : voiceReadiness(native.readiness)}</p>
       {native.readiness === "storageUnavailable" ? <Button aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}>Retry voice connection</Button>
         : !native.clientConnectionToken && <Button disabled={state.pending} onClick={() => { void store.reconnect().catch(() => undefined); }}>Retry client connection</Button>}
@@ -234,8 +250,36 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
 
 function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
   const account = useAccountPreferences(controls);
+  const selectedModel = account.preferences?.realtimeResponsesModel;
+  const selectedEffort = account.preferences?.realtimeResponsesReasoningEffort ?? null;
+  const availableEfforts = selectedModel ? realtimeResponsesReasoningEfforts(selectedModel) : [];
   return <>
-    <SettingsField label="Speech sent to thread" description="Applies to new calls on all your devices connected to this server.">
+    <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">
+      <NativeSelect value={selectedModel ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => {
+          const model = event.currentTarget.value as RealtimeResponsesModel;
+          const effort = selectedEffort !== null && realtimeResponsesReasoningEfforts(model).includes(selectedEffort)
+            ? selectedEffort : null;
+          void account.update({ realtimeResponsesModel: model, realtimeResponsesReasoningEffort: effort });
+        }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        {realtimeResponsesModelSchema.options.map(model => <option key={model} value={model}>{realtimeResponsesModelLabels[model]}</option>)}
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="GPT call reasoning effort" description="Applies to delegated work in new GPT calls.">
+      <NativeSelect value={account.preferences ? selectedEffort ?? "default" : ""}
+        disabled={!account.preferences || account.saving} onChange={event => {
+          const effort = event.currentTarget.value;
+          void account.update({ realtimeResponsesReasoningEffort: effort === "default" ? null : effort as RealtimeResponsesReasoningEffort });
+        }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <option value="default">Model default</option>
+        {availableEfforts.map(effort => (
+          <option key={effort} value={effort}>{realtimeResponsesReasoningEffortLabels[effort]}</option>
+        ))}
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="Speech sent to thread" description="Applies to new default thread calls on this server.">
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => void account.update({ realtimeDelegationSpeech: event.currentTarget.value as RealtimeDelegationSpeech })}>
@@ -246,10 +290,10 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
     </SettingsField>
     <SwitchField label="Answer casual questions in the call"
       checked={account.preferences?.realtimeAnswerCasualQuestions ?? false}
-      description="Requests that need thread context, tools, current information, or actions go to the default thread. Applies to new calls on this server."
+      description="In default thread calls, requests that need thread context, tools, current information, or actions still go to the thread."
       disabled={!account.preferences || account.saving}
       onCheckedChange={realtimeAnswerCasualQuestions => void account.update({ realtimeAnswerCasualQuestions })} />
-    <SettingsField label="Spoken replies" description="Applies to new calls on this server. Enable both voice tools on the default thread to use Agent tool replies.">
+    <SettingsField label="Spoken replies" description="Applies to new default thread calls. Enable both voice tools on the thread to use Agent tool replies.">
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeReplyMode ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => void account.update({ realtimeReplyMode: event.currentTarget.value as RealtimeReplyMode })}>
@@ -260,7 +304,7 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
     </SettingsField>
     {account.preferences?.realtimeReplyMode === "agent_tool" && (
       <SwitchField label="Acknowledge handoffs" checked={account.preferences.realtimeHandoffAcknowledgment}
-        description="Ask GPT-Live to say “Okay” after a handoff. Applies to new calls on this server."
+        description="Let GPT-Live acknowledge a request as it starts handing it off. Applies to new default thread calls."
         disabled={account.saving}
         onCheckedChange={realtimeHandoffAcknowledgment => void account.update({ realtimeHandoffAcknowledgment })} />
     )}

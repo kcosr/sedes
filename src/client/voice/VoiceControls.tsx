@@ -180,14 +180,14 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   let tile: ReactNode, tone: string | undefined, line1: Line, line2: Line;
   const errorLook = (!off || needsStorageRetry || state.uncertainInputWarning !== undefined) && (failed || (!busy && message !== undefined));
   // The card's thread: the idle start target, the spoken notice's thread, or the recording target; Off and an error have none.
-  const [cardThread, cardTitle] = realtime ? [realtime.threadId, realtime.threadTitle ?? undefined]
+  const [cardThread, cardTitle] = realtime ? [realtime.threadId, realtime.title ?? undefined]
     : showingRecovery ? [saved.threadId, recordingRecoveryTitle(saved, threads)]
     : off || errorLook ? [] : busy ? [targetId ?? undefined, activeTitle] : [startTarget?.threadId, startTarget && (startTarget.threadTitle?.trim() || "Untitled thread")];
   if (realtime) {
     tile = native.realtime.phase === "connecting" || native.realtime.phase === "ending"
       ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : <AudioLines strokeWidth={1.8} aria-hidden="true" />;
-    tone = realtime.tone === "success" ? undefined : realtime.tone;
-    line1 = realtime.threadTitle ? { thread: realtime.threadTitle } : { parts: ["Realtime"] };
+    tone = realtime.tone === "success" ? "info" : realtime.tone;
+    line1 = realtime.title && (!busy || realtime.threadId !== null) ? { thread: realtime.title } : { parts: [realtime.title ?? "Realtime"] };
     line2 = { parts: [!busy && message ? { alert: message, tone: "warning" } : realtime.status] };
   } else if (showingRecovery) {
     const working = saved.stage === "recognizing" || saved.stage === "admitting";

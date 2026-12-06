@@ -35,6 +35,20 @@ describe("native voice bridge helpers", () => {
       { type: 11, address: null, name: "USB microphone", platform: "electron" },
     ]) expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, inputDevice } }).success).toBe(false);
   });
+  it("requires an explicit Realtime call target on the current bridge", () => {
+    const idle = voiceSnapshot();
+    expect(nativeVoiceStateSchema.parse(idle).realtime.target).toBeNull();
+    const active = voiceSnapshot({ realtime: { phase: "active" } });
+    const thread = { kind: "thread", threadId: "78341fae-a541-415a-984b-510d60e7fba4", threadTitle: "Default thread" };
+    const responses = { kind: "responses" };
+    for (const target of [thread, responses])
+      expect(nativeVoiceStateSchema.parse({ ...active, realtime: { ...active.realtime, target } }).realtime.target).toEqual(target);
+    for (const target of [undefined, { ...responses, threadId: thread.threadId }, { kind: "thread", threadTitle: "Missing ID" }])
+      expect(nativeVoiceStateSchema.safeParse({ ...active, realtime: { ...active.realtime, target } }).success).toBe(false);
+    const { target: _target, ...previousRealtime } = idle.realtime;
+    expect(nativeVoiceStateSchema.safeParse({ ...idle, realtime: { ...previousRealtime, threadId: null, threadTitle: null } }).success).toBe(false);
+    expect(nativeVoiceStateSchema.safeParse({ ...idle, version: 23 }).success).toBe(false);
+  });
   it("sends trimmed thread titles within native's 512 UTF-16 unit limit and untitled threads as null", () => {
     expect(nativeThreadTitle("  Release review  ")).toBe("Release review");
     expect(nativeThreadTitle("")).toBeNull();

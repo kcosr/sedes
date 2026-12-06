@@ -4,10 +4,15 @@ import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
-import { realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech, type RealtimeReplyMode } from "../../src/shared/protocol/application-preferences.js";
+import {
+  defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
+  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesReasoningEffort,
+} from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
-const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", threadId: "default-thread", offerSdp: "offer" };
+const threadId = "default-thread";
+const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", target: { kind: "thread", threadId } as const, offerSdp: "offer" };
+const responsesRequest = { ...request, target: { kind: "responses" } as const };
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const transcript = (id: string, delta: string, start: number, end: number) => ({
   type: "session.input_transcript.delta", event_id: id, delta, start_ms: start, end_ms: end,
@@ -18,6 +23,8 @@ const delegate = (id: string, offset: number) => ({
 const preferences = (minutes: number = realtimeInactivityMinutes.default, speech: RealtimeDelegationSpeech = "latest_utterance", replyMode: RealtimeReplyMode = "automatic") => ({
   realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech, realtimeReplyMode: replyMode,
   realtimeAnswerCasualQuestions: false, realtimeHandoffAcknowledgment: false,
+  realtimeResponsesModel: defaultRealtimeResponsesModel,
+  realtimeResponsesReasoningEffort: null as RealtimeResponsesReasoningEffort | null,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -47,7 +54,7 @@ function fixture(options?: {
   const service = new RealtimeVoiceService({ provider: { start }, thread: { checkTarget, submit }, readPreferences, trackOwner,
     ...(options?.agentReplies ? { agentReplies: options.agentReplies } : {}) });
   const event = (value: Record<string, unknown>) => start.mock.calls[0]![0].onEvent(value);
-  const elapseConnected = async (milliseconds: number, call = request) => {
+  const elapseConnected = async (milliseconds: number, call: Pick<typeof request, "clientId" | "callId"> = request) => {
     for (let remaining = milliseconds; remaining > 0;) {
       service.heartbeat(scope, call.clientId, call.callId, true);
       const interval = Math.min(remaining, 10_000);
@@ -80,7 +87,7 @@ describe("Realtime voice call authority", () => {
     });
     const otherScope = { ...scope, principalId: "other" };
     expect(f.service.status(otherScope, "phone").call).toBeNull();
-    await expect(f.service.start(scope, { ...request, clientId: "tablet", callId: "other-call" })).rejects.toMatchObject({ code: "conflict" });
+    await expect(f.service.start(scope, { ...responsesRequest, clientId: "tablet", callId: "other-call" })).rejects.toMatchObject({ code: "conflict" });
     expect(f.start).not.toHaveBeenCalled();
     target.resolve();
     const answer = await starting;
@@ -105,6 +112,102 @@ describe("Realtime voice call authority", () => {
     expect(f.service.status(scope, "phone").call).toBeNull();
   });
 
+  it("reserves a thread-independent GPT call with the principal's model and reasoning snapshot", async () => {
+    let saved = { ...preferences(5, "all_since_last_delegation", "agent_tool"),
+      realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: true };
+    const unavailableReason = vi.fn(() => ({
+      code: "realtime_reply_tools_unavailable" as const,
+      message: "Enable the voice tools on the default thread.",
+    }));
+    const admit = vi.fn();
+    const f = fixture({
+      readPreferences: () => saved,
+      validate: async () => { throw new DomainError("not_found", "Default thread unavailable."); },
+      agentReplies: { unavailableReason, thread: { admit, readDelivery: vi.fn() } },
+    });
+    const starting = f.service.start(scope, responsesRequest);
+    saved = { ...saved, realtimeResponsesModel: "gpt-6-sol", realtimeResponsesReasoningEffort: "high" };
+    await expect(starting).resolves.toEqual({ answerSdp: "answer", leaseMilliseconds: 15_000 });
+    expect(f.readPreferences).toHaveBeenCalledWith(scope);
+    expect(f.start.mock.calls[0]![0].delegation).toEqual({ type: "responses", model: "gpt-6-luna", reasoningEffort: null });
+    const otherScope = { ...scope, principalId: "other" };
+    expect(f.service.status(otherScope, "phone").call).toBeNull();
+    expect(() => f.service.heartbeat(otherScope, "phone", responsesRequest.callId, true)).toThrowError(DomainError);
+    expect(() => f.service.heartbeat(scope, "tablet", responsesRequest.callId, true)).toThrowError(DomainError);
+    expect(() => f.service.end(scope, "tablet", responsesRequest.callId)).toThrowError(DomainError);
+    await expect(f.service.start(scope, { ...request, clientId: "tablet", callId: "another" })).rejects.toMatchObject({ code: "conflict" });
+
+    expect(f.service.heartbeat(scope, "phone", responsesRequest.callId, true)).toEqual({ leaseMilliseconds: 15_000, standby: false });
+    f.event(transcript("weather", "What is the weather in Lexington?", 100, 400));
+    f.event(delegate("unexpected-client-delegation", 500));
+    f.event({ type: "session.delegation.created", offset_ms: 500,
+      delegation: { id: "lookup", target: "responses", response_id: "resp" } });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.service.listPendingVoiceRequests(scope, threadId)).toEqual({ requests: [] });
+    await expect(f.service.submitVoiceResult(scope, threadId, ["lookup"], "Sunny.")).rejects.toMatchObject({ code: "not_found" });
+    expect(f.checkTarget).not.toHaveBeenCalled();
+    expect(unavailableReason).not.toHaveBeenCalled();
+    expect(admit).not.toHaveBeenCalled();
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+
+    f.service.end(scope, "phone", responsesRequest.callId);
+    await settle();
+    const next = { ...responsesRequest, clientId: "tablet", callId: "next" };
+    await f.service.start(scope, next);
+    expect(f.start.mock.calls[1]![0].delegation).toEqual({ type: "responses", model: "gpt-6-sol", reasoningEffort: "high" });
+    await f.service.close();
+  });
+
+  it.each([
+    { stage: "create", code: "runtime_unavailable", message: "Could not start the GPT-Live call.", reason: null },
+    { stage: "sideband", code: "realtime_responses_unavailable", reason: "responses_unavailable",
+      message: "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model." },
+  ] as const)("reports the confirmed GPT setup outcome at $stage and releases the reservation", async ({ stage, code, message, reason }) => {
+    const f = fixture();
+    f.start.mockImplementationOnce(async ({ onDisconnect }) => {
+      if (stage === "create") throw new Error("Provider-only configuration and credential details");
+      onDisconnect("responses_validation_failed");
+      return f.connection;
+    });
+    await expect(f.service.start(scope, responsesRequest)).rejects.toMatchObject({ code, message });
+    await settle();
+    expect(f.service.status(scope, "phone").call).toBeNull();
+    expect(f.untrack).toHaveBeenCalledOnce();
+    expect(f.close).toHaveBeenCalledTimes(stage === "sideband" ? 1 : 0);
+    expect(f.service.end(scope, "phone", responsesRequest.callId)).toEqual({ reason });
+    await f.service.start(scope, request);
+    await f.service.close();
+  });
+
+  it("keeps confirmed validation rejection available to the call owner after provider teardown", async () => {
+    const providerClose = deferred<boolean>();
+    const f = fixture({ close: () => providerClose.promise });
+    const { clientId, callId } = responsesRequest;
+    const otherScope = { ...scope, principalId: "other" };
+    const heartbeat = () => f.service.heartbeat(scope, clientId, callId, true);
+    await f.service.start(scope, responsesRequest);
+    heartbeat();
+    f.start.mock.calls[0]![0].onDisconnect("responses_validation_failed");
+    expect(f.service.status(scope, clientId).call?.phase).toBe("ending");
+    expect(heartbeat).toThrow(expect.objectContaining({ code: "realtime_responses_unavailable" }));
+    expect(f.service.end(scope, clientId, callId)).toEqual({ reason: "responses_unavailable" });
+    providerClose.resolve(true);
+    await settle();
+
+    expect(f.service.status(scope, clientId).call).toBeNull();
+    expect(heartbeat).toThrow(expect.objectContaining({ code: "realtime_responses_unavailable" }));
+    expect(f.service.end(scope, clientId, callId)).toEqual({ reason: "responses_unavailable" });
+    expect(f.service.end(scope, "tablet", callId)).toEqual({ reason: null });
+    expect(f.service.end(otherScope, clientId, callId)).toEqual({ reason: null });
+    expect(f.service.end(scope, clientId, "other-call")).toEqual({ reason: null });
+    expect(() => f.service.heartbeat(otherScope, clientId, callId, true)).toThrow(expect.objectContaining({ code: "not_found" }));
+    expect(() => f.service.heartbeat(scope, "tablet", callId, true)).toThrow(expect.objectContaining({ code: "not_found" }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(heartbeat).toThrow(expect.objectContaining({ code: "not_found" }));
+    expect(f.service.end(scope, clientId, callId)).toEqual({ reason: null });
+  });
+
   it.each(["automatic", "agent_tool"] as const)("applies the casual-question preference when reserving the next %s call", async replyMode => {
     let saved = { ...preferences(), realtimeReplyMode: replyMode };
     const validation = deferred<void>();
@@ -120,12 +223,12 @@ describe("Realtime voice call authority", () => {
     saved = { ...saved, realtimeAnswerCasualQuestions: true };
     validation.resolve();
     await starting;
-    expect(f.start.mock.calls[0]![0]).toMatchObject({ replyMode, answerCasualQuestions: false });
+    expect(f.start.mock.calls[0]![0].delegation).toMatchObject({ type: "client", replyMode, answerCasualQuestions: false });
     f.service.end(scope, request.clientId, request.callId);
     await settle();
 
     await f.service.start(scope, { ...request, callId: "next" });
-    expect(f.start.mock.calls[1]![0]).toMatchObject({ replyMode, answerCasualQuestions: true });
+    expect(f.start.mock.calls[1]![0].delegation).toMatchObject({ type: "client", replyMode, answerCasualQuestions: true });
     await f.service.close();
   });
 
@@ -260,8 +363,7 @@ describe("Realtime agent tool replies", () => {
     saved = { ...saved, realtimeReplyMode: "agent_tool" };
     validation.resolve();
     await starting;
-    expect(f.start.mock.calls[0]![0].replyMode).toBe("automatic");
-    expect(f.start.mock.calls[0]![0].acknowledgeHandoffs).toBe(false);
+    expect(f.start.mock.calls[0]![0].delegation).toMatchObject({ type: "client", replyMode: "automatic", acknowledgeHandoffs: false });
     expect(unavailableReason).not.toHaveBeenCalled();
     f.service.end(scope, request.clientId, request.callId);
     await settle();
@@ -269,7 +371,7 @@ describe("Realtime agent tool replies", () => {
     await expect(f.service.start(scope, { ...request, callId: "next" })).rejects.toMatchObject({
       code: "realtime_reply_tools_unavailable", message: "Enable the voice tools on the default thread.",
     });
-    expect(unavailableReason).toHaveBeenCalledWith(scope, request.threadId);
+    expect(unavailableReason).toHaveBeenCalledWith(scope, threadId);
     expect(f.start).toHaveBeenCalledOnce();
     await f.service.close();
   });
@@ -289,22 +391,27 @@ describe("Realtime agent tool replies", () => {
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     f.event(transcript("speech", "Build the project.", 100, 400));
     f.event(delegate("build", 500));
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "session.thinking.append", delegation_id: "build", content: "",
+    }));
     await vi.advanceTimersByTimeAsync(500);
-    expect(f.start.mock.calls[0]![0].acknowledgeHandoffs).toBe(false);
+    expect(f.start.mock.calls[0]![0].delegation).toMatchObject({ type: "client", acknowledgeHandoffs: false });
     expect(f.send.mock.calls.map(([event]) => event.type)).toEqual(["session.thinking.append", "session.thinking.append"]);
     f.service.end(scope, request.clientId, request.callId);
     await settle();
+    f.send.mockClear();
 
     const next = { ...request, callId: "next" };
     await f.service.start(scope, next);
     f.service.heartbeat(scope, next.clientId, next.callId, true);
     const provider = f.start.mock.calls[1]![0];
-    expect(provider.acknowledgeHandoffs).toBe(true);
+    expect(provider.delegation).toMatchObject({ type: "client", acknowledgeHandoffs: true });
     provider.onEvent(transcript("speech", "Run the tests.", 100, 400));
     provider.onEvent(delegate("test", 500));
+    expect(f.send).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
-    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: "session.commentary.append", delegation_id: "test", content: "Okay.",
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "session.thinking.append", delegation_id: "test", content: "Request accepted as a Steer to the default thread.",
     }));
     await f.service.close();
   });
@@ -323,7 +430,7 @@ describe("Realtime agent tool replies", () => {
       },
     });
     await f.service.start(scope, request);
-    expect(f.start.mock.calls[0]![0].replyMode).toBe("agent_tool");
+    expect(f.start.mock.calls[0]![0].delegation).toMatchObject({ type: "client", replyMode: "agent_tool" });
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     f.event(transcript("first", "Check Linux.", 100, 450));
     f.event(delegate("one", 500));
@@ -335,23 +442,23 @@ describe("Realtime agent tool replies", () => {
     expect(f.submit).not.toHaveBeenCalled();
     expect(f.send.mock.calls.every(([event]) => event.type === "session.thinking.append")).toBe(true);
     const requestIds = [...delivered];
-    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [
+    expect(f.service.listPendingVoiceRequests(scope, threadId)).toEqual({ requests: [
       { requestId: requestIds[0], text: "Check Linux." }, { requestId: requestIds[1], text: "Check Windows." },
     ] });
-    expect(f.service.listPendingVoiceRequests({ ...scope, principalId: "other" }, request.threadId)).toEqual({ requests: [] });
+    expect(f.service.listPendingVoiceRequests({ ...scope, principalId: "other" }, threadId)).toEqual({ requests: [] });
     await expect(f.service.submitVoiceResult(scope, "other-thread", requestIds, "Both passed.")).rejects.toMatchObject({ code: "not_found" });
 
     f.event({ type: "session.paused" });
-    await expect(f.service.submitVoiceResult(scope, request.threadId, requestIds, "Both passed.")).resolves.toEqual({ status: "submitted" });
+    await expect(f.service.submitVoiceResult(scope, threadId, requestIds, "Both passed.")).resolves.toEqual({ status: "submitted" });
     expect(f.send.mock.calls.flatMap(([event]) => event.type === "session.commentary.append" ? [event.content] : [])).toEqual(["Both passed."]);
-    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [] });
+    expect(f.service.listPendingVoiceRequests(scope, threadId)).toEqual({ requests: [] });
 
     f.service.end(scope, request.clientId, request.callId);
     await settle();
     const replacement = { ...request, callId: "replacement" };
     await f.service.start(scope, replacement);
     f.service.heartbeat(scope, replacement.clientId, replacement.callId, true);
-    await expect(f.service.submitVoiceResult(scope, request.threadId, requestIds, "Both passed.")).rejects.toThrow();
+    await expect(f.service.submitVoiceResult(scope, threadId, requestIds, "Both passed.")).rejects.toThrow();
     expect(f.send.mock.calls.flatMap(([event]) => event.type === "session.commentary.append" ? [event.content] : [])).toEqual(["Both passed."]);
     await f.service.close();
   });
@@ -375,14 +482,14 @@ describe("Realtime agent tool replies", () => {
     f.event(transcript("first", "Check Linux.", 100, 450));
     f.event(delegate("one", 500));
     await vi.advanceTimersByTimeAsync(500);
-    const pending = f.service.listPendingVoiceRequests(scope, request.threadId).requests;
+    const pending = f.service.listPendingVoiceRequests(scope, threadId).requests;
     expect(pending).toHaveLength(1);
 
-    const submitting = f.service.submitVoiceResult(scope, request.threadId, [pending[0]!.requestId], "Done.");
+    const submitting = f.service.submitVoiceResult(scope, threadId, [pending[0]!.requestId], "Done.");
     unavailable = true;
     await expect(submitting).rejects.toMatchObject({ code: "not_found" });
-    expect(f.service.listPendingVoiceRequests(scope, request.threadId)).toEqual({ requests: [] });
-    await expect(f.service.submitVoiceResult(scope, request.threadId, [pending[0]!.requestId], "Done."))
+    expect(f.service.listPendingVoiceRequests(scope, threadId)).toEqual({ requests: [] });
+    await expect(f.service.submitVoiceResult(scope, threadId, [pending[0]!.requestId], "Done."))
       .rejects.toMatchObject({ code: "not_found" });
     expect(heartbeat).toThrow(expect.objectContaining(reason));
     await settle();
@@ -395,6 +502,23 @@ describe("Realtime agent tool replies", () => {
 });
 
 describe("Realtime voice inactivity", () => {
+  it("shares standby, transcript activity, and inactivity hangup with a GPT call", async () => {
+    const f = fixture({ readPreferences: () => preferences(1) });
+    const heartbeat = () => f.service.heartbeat(scope, "phone", responsesRequest.callId, true);
+    await f.service.start(scope, responsesRequest);
+    await f.elapseConnected(50_000, responsesRequest);
+    f.event({ type: "session.paused" });
+    expect(heartbeat().standby).toBe(true);
+    f.event({ ...transcript("reply", "The current temperature is 62 degrees.", 49_000, 50_000), type: "session.output_transcript.delta" });
+    expect(heartbeat().standby).toBe(false);
+
+    await f.elapseConnected(59_999, responsesRequest);
+    expect(f.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(f.service.end(scope, "phone", responsesRequest.callId)).toEqual({ reason: "inactivity" });
+  });
+
   it("uses the standby settings from call reservation and leaves the separate disconnect timeout on when standby is off", async () => {
     const target = deferred<void>();
     let saved = { ...preferences(1), realtimeStandbySeconds: 20 };
@@ -404,14 +528,14 @@ describe("Realtime voice inactivity", () => {
     target.resolve();
     await starting;
     expect(f.start.mock.calls[0]![0].standbySeconds).toBe(20);
-    expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ endedForInactivity: false });
+    expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ reason: null });
     await settle();
 
     const next = { ...request, callId: "next" };
     await f.service.start(scope, next);
     expect(f.start.mock.calls[1]![0].standbySeconds).toBeNull();
     await f.elapseConnected(60_000, next);
-    expect(f.service.end(scope, next.clientId, next.callId)).toEqual({ endedForInactivity: true });
+    expect(f.service.end(scope, next.clientId, next.callId)).toEqual({ reason: "inactivity" });
     await f.service.close();
   });
 
@@ -424,19 +548,19 @@ describe("Realtime voice inactivity", () => {
     expect(f.service.status(scope, request.clientId).call?.phase).toBe("ending");
     expect(() => f.service.heartbeat(scope, request.clientId, request.callId, true)).toThrowError(DomainError);
     expect(() => end("tablet")).toThrowError(DomainError);
-    expect(end()).toEqual({ endedForInactivity: true });
+    expect(end()).toEqual({ reason: "inactivity" });
     providerClose.resolve(true);
     await settle();
     expect(f.service.status(scope, request.clientId).call).toBeNull();
-    expect(end()).toEqual({ endedForInactivity: true });
-    expect(end("tablet")).toEqual({ endedForInactivity: false });
+    expect(end()).toEqual({ reason: "inactivity" });
+    expect(end("tablet")).toEqual({ reason: null });
     expect(f.service.end({ ...scope, principalId: "other" }, request.clientId, request.callId))
-      .toEqual({ endedForInactivity: false });
+      .toEqual({ reason: null });
     await f.service.start(scope, { ...request, callId: "next" });
-    expect(end()).toEqual({ endedForInactivity: true });
+    expect(end()).toEqual({ reason: "inactivity" });
     expect(f.service.status(scope, request.clientId).call?.phase).toBe("connecting");
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(end()).toEqual({ endedForInactivity: false });
+    expect(end()).toEqual({ reason: null });
   });
 
   it.each([false, true])("ends a silent call five minutes after connecting (standby %s)", async standby => {

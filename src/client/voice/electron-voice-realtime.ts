@@ -1,10 +1,10 @@
 import { apiErrorSchema } from "../../shared/protocol/api.js";
 import {
   realtimeVoiceHeartbeatResponseSchema, realtimeVoiceStartResponseSchema, realtimeVoiceStatusSchema,
-  type RealtimeVoiceEndResponse,
+  type RealtimeVoiceEndResponse, type RealtimeVoiceTarget,
 } from "../../shared/protocol/realtime-voice.js";
 import type { ElectronVoiceConnectionLike } from "./electron-voice-connection.js";
-import { emptyRealtimeVoiceState, type NativeRealtimeVoiceState } from "./native-voice-plugin.js";
+import { emptyRealtimeVoiceState, type NativeRealtimeVoiceState, type NativeRealtimeVoiceTarget } from "./native-voice-plugin.js";
 
 const callsPath = "/api/realtime-voice/calls";
 const statusInterval = 4_000;
@@ -12,6 +12,7 @@ const controlTimeout = 5_000;
 const setupTimeout = 45_000;
 const setupRequestTimeout = 30_000;
 const statusError = "Could not check Realtime availability. Trying again.";
+const responsesUnavailableError = "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
 
 type Connection = Pick<ElectronVoiceConnectionLike, "registration" | "request" | "prepareRealtimeEnd">;
 
@@ -33,6 +34,7 @@ const rendererMedia: ElectronRealtimeMedia = {
 
 interface LiveCall {
   id: string;
+  target: NativeRealtimeVoiceTarget;
   connection: Connection;
   abort: AbortController;
   microphone?: MediaStream;
@@ -63,13 +65,16 @@ function post(body: unknown, signal: AbortSignal): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal };
 }
 
-async function realtimeReplyFailure(response: Response): Promise<string | undefined> {
-  if (response.status !== 409) {
+async function realtimeRequestFailure(response: Response, target: NativeRealtimeVoiceTarget): Promise<string | undefined> {
+  const threadReplyConflict = target.kind === "thread" && response.status === 409;
+  const responsesUnavailable = target.kind === "responses" && response.status === 503;
+  if (!threadReplyConflict && !responsesUnavailable) {
     await response.body?.cancel();
     return;
   }
   const failure = apiErrorSchema.safeParse(await response.json().catch(() => undefined));
   if (!failure.success) return;
+  if (responsesUnavailable) return failure.data.error.code === "realtime_responses_unavailable" ? responsesUnavailableError : undefined;
   switch (failure.data.error.code) {
     case "realtime_reply_tools_unavailable":
       return "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.";
@@ -174,23 +179,23 @@ export class ElectronRealtimeVoice {
     })();
   }
 
-  start(threadId: string, threadTitle: string | null, deviceId?: string): void {
+  start(target: NativeRealtimeVoiceTarget, deviceId?: string): void {
     const connection = this.#connection;
     if (!connection?.registration) throw new Error("The Sedes connection is unavailable.");
     if (this.#call || this.#state.otherCall) throw new Error("A Realtime call is already in progress.");
     if (!this.#media.available() || this.#state.availability !== "available") throw new Error("Realtime audio is unavailable.");
     this.#clearStatus();
     const call: LiveCall = {
-      id: this.options.uuid(), connection, abort: new AbortController(),
+      id: this.options.uuid(), target, connection, abort: new AbortController(),
       answerApplied: false, renewing: false,
       pageHidden: () => this.end(),
     };
     this.#call = call;
     globalThis.window?.addEventListener("pagehide", call.pageHidden);
     call.setup = setTimeout(() => this.#stop(call, "The Realtime audio connection did not start."), setupTimeout);
-    this.#change({ phase: "connecting", generation: this.#state.generation + 1, threadId, threadTitle, muted: false,
+    this.#change({ phase: "connecting", generation: this.#state.generation + 1, target, muted: false,
       error: null, endedForInactivity: false });
-    void this.#connect(call, threadId, deviceId).catch(error => this.#stop(call,
+    void this.#connect(call, deviceId).catch(error => this.#stop(call,
       error instanceof RealtimeSetupError ? error.message : "Could not start the Realtime call."));
   }
 
@@ -199,7 +204,7 @@ export class ElectronRealtimeVoice {
     if (this.#connection !== call.connection || !call.connection.registration) throw new Error("The Sedes connection is unavailable.");
   }
 
-  async #connect(call: LiveCall, threadId: string, deviceId?: string): Promise<void> {
+  async #connect(call: LiveCall, deviceId?: string): Promise<void> {
     this.#assertCurrent(call);
     await this.options.setAudioActive(true);
     this.#assertCurrent(call);
@@ -245,12 +250,16 @@ export class ElectronRealtimeVoice {
     if (!offerSdp) throw new RealtimeSetupError("Could not prepare the Realtime audio connection.");
     call.endRequest = call.connection.prepareRealtimeEnd(call.id);
     const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(setupRequestTimeout)]);
-    const response = await call.connection.request(callsPath, post({ callId: call.id, threadId, offerSdp }, signal));
+    const target: RealtimeVoiceTarget = call.target.kind === "thread"
+      ? { kind: "thread", threadId: call.target.threadId } : call.target;
+    const response = await call.connection.request(callsPath, post({ callId: call.id, target, offerSdp }, signal));
     if (!response.ok) {
-      const failure = await realtimeReplyFailure(response);
-      throw new RealtimeSetupError(failure ?? (response.status === 409
+      const failure = await realtimeRequestFailure(response, call.target);
+      let message = "Sedes could not start the Realtime call.";
+      if (response.status === 409) message = target.kind === "thread"
         ? "Sedes could not start the call. Check the default thread and current call."
-        : "Sedes could not start the Realtime call."));
+        : "Sedes could not start the call. Check whether another call is active.";
+      throw new RealtimeSetupError(failure ?? message);
     }
     const { answerSdp } = realtimeVoiceStartResponseSchema.parse(await response.json());
     this.#assertCurrent(call);
@@ -281,7 +290,7 @@ export class ElectronRealtimeVoice {
       const signal = AbortSignal.any([call.abort.signal, AbortSignal.timeout(controlTimeout)]);
       const response = await call.connection.request(`${callsPath}/${call.id}/heartbeat`, post({ mediaConnected }, signal));
       if (!response.ok) {
-        this.#stop(call, await realtimeReplyFailure(response) ?? "The Sedes Realtime lease ended.");
+        this.#stop(call, await realtimeRequestFailure(response, call.target) ?? "The Sedes Realtime lease ended.");
         return;
       }
       const { leaseMilliseconds, standby } = realtimeVoiceHeartbeatResponseSchema.parse(await response.json());
@@ -332,7 +341,8 @@ export class ElectronRealtimeVoice {
 
   #stop(call: LiveCall, error?: string): void {
     if (this.#call !== call || call.abort.signal.aborted) return;
-    const automaticEnd = this.#state.phase === "active" && error !== undefined;
+    const wasActive = this.#state.phase === "active";
+    const automaticEnd = error !== undefined;
     // Release media synchronously. Cleanup at Sedes is bounded and best-effort.
     call.abort.abort();
     clearTimeout(call.setup); clearTimeout(call.expiry); clearTimeout(call.renewal);
@@ -344,13 +354,17 @@ export class ElectronRealtimeVoice {
     void this.options.setAudioActive(false).catch(() => undefined);
     this.#change({ phase: "ending", error: error ?? null, standby: false, muted: false });
     void (async () => {
-      let endedForInactivity = false;
-      try { endedForInactivity = (await call.endRequest?.())?.endedForInactivity === true && automaticEnd; }
+      let reason: RealtimeVoiceEndResponse["reason"] = null;
+      try { reason = (await call.endRequest?.())?.reason ?? null; }
       catch { /* The Sedes lease expires without renewals. */ }
       if (this.#call !== call) return;
       this.#call = undefined;
-      this.#change({ availability: "unknown", phase: "idle", threadId: null, threadTitle: null,
-        endedForInactivity, ...(endedForInactivity ? { error: null } : {}) });
+      const endedForInactivity = automaticEnd && wasActive && reason === "inactivity";
+      let finalError = error ?? null;
+      if (endedForInactivity) finalError = null;
+      else if (automaticEnd && call.target.kind === "responses" && reason === "responses_unavailable") finalError = responsesUnavailableError;
+      this.#change({ availability: "unknown", phase: "idle", target: null,
+        endedForInactivity, error: finalError });
       this.#pollStatus();
     })();
   }

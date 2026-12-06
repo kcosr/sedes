@@ -5014,16 +5014,92 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void onlyConnectingThreadCallsDependOnTheConfiguredDefaultThread() throws Exception {
+        for (String kind : new String[] { "thread", "responses" }) {
+            try (Fixture f = new Fixture(false, false)) {
+                boolean thread = kind.equals("thread");
+                NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
+                f.runtime.setTestSessionStarter(intent -> {});
+                f.onOwner(() -> {
+                    f.store.removeEntry(f.binding, f.mutation);
+                    set(f.runtime, "active", null);
+                });
+                f.runtime.nativeVisibility(true);
+                f.settings(NativeVoiceJson.object("audioMode", "realtime", "voiceThreadId", thread ? f.target : null));
+                JSONObject request = NativeVoiceJson.object("expectedSettingsRevision", f.runtime.snapshot().getLong("settingsRevision"),
+                    "target", kind);
+                assertNull(f.command("startRealtimeCall", request));
+
+                JSONObject connecting = f.runtime.snapshot().getJSONObject("realtime");
+                assertEquals("connecting", connecting.getString("phase"));
+                JSONObject target = connecting.getJSONObject("target");
+                assertEquals(kind, target.getString("kind"));
+                if (thread) assertEquals(f.target, target.getString("threadId"));
+                else assertEquals(1, target.length());
+
+                f.settings(NativeVoiceJson.object("voiceThreadId", UUID.randomUUID().toString()));
+                JSONObject updated = f.runtime.snapshot().getJSONObject("realtime");
+                if (thread) {
+                    assertEquals("idle", updated.getString("phase"));
+                    assertTrue(updated.isNull("target"));
+                } else {
+                    assertEquals("connecting", updated.getString("phase"));
+                    assertEquals(target.toString(), updated.getJSONObject("target").toString());
+                    assertNull(f.command("endRealtimeCall", NativeVoiceJson.object("expectedRealtimeGeneration", updated.getLong("generation"))));
+                    assertTrue(f.runtime.snapshot().getJSONObject("realtime").isNull("target"));
+                }
+            }
+        }
+    }
+
+    @Test public void responsesEndReasonExplainsAutomaticMediaClosureDuringSetup() throws Exception {
+        for (boolean manuallyEnded : new boolean[] { false, true }) {
+            try (Fixture f = new Fixture(false, false)) {
+                f.realtimeEndReason.set("responses_unavailable");
+                CountDownLatch finished = new CountDownLatch(1);
+                NativeVoiceRuntime.Observer observer = (name, state) -> {
+                    JSONObject call = state.optJSONObject("realtime");
+                    if (name.equals("stateChanged") && call != null && call.optLong("generation") == 1 && call.optString("phase").equals("idle"))
+                        finished.countDown();
+                };
+                f.runtime.observe(observer);
+                try {
+                    f.onOwner(() -> {
+                        NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
+                        long connection = f.runtime.snapshot().getLong("connectionGeneration");
+                        realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
+                            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject()), 0);
+                        Object call = field(realtime, "session");
+                        // Exercise the worker teardown without opening WebRTC or recording audio.
+                        set(call, "media", new NativeRealtimeMedia(f.context, 0, null));
+                        set(call, "hasOffer", true);
+                        if (manuallyEnded) realtime.end(1);
+                        else realtime.stop("realtime_media_disconnected");
+                    });
+                    assertTrue("The call did not finish", finished.await(10, TimeUnit.SECONDS));
+                    JSONObject call = f.runtime.snapshot().getJSONObject("realtime");
+                    assertFalse(call.getBoolean("endedForInactivity"));
+                    if (manuallyEnded) assertTrue(call.isNull("error"));
+                    else assertEquals(NativeVoiceRuntime.message("realtime_responses_unavailable"), call.getString("error"));
+                } finally {
+                    f.runtime.unobserve(observer);
+                }
+            }
+        }
+    }
+
     @Test public void realtimeHeadsetEndRechecksTheCallAndSettingsOnTheOwnerThread() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             long connection = f.runtime.snapshot().getLong("connectionGeneration");
             NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
-            NativeVoiceSettings enabled = NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "realtime"));
+            NativeVoiceSettings enabled = NativeVoiceSettings.defaults().patch(0, NativeVoiceJson.object("audioMode", "realtime",
+                "voiceThreadId", f.target, "voiceThreadTitle", "Target"));
             f.onOwner(() -> {
                 f.store.removeEntry(f.binding, f.mutation);
                 set(f.runtime, "active", null);
                 set(f.runtime, "settings", enabled);
-                realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"), f.target, "Target", 0);
+                realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
+                    NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), enabled.value), 0);
                 set(field(realtime, "session"), "standby", true);
                 f.invoke("publish", new Class<?>[0]);
             });
@@ -5059,6 +5135,7 @@ public class NativeVoiceRuntimeTest {
                     JSONObject state = snapshot.getJSONObject("realtime");
                     assertEquals("active", state.getString("phase"));
                     assertEquals(generation, state.getLong("generation"));
+                    assertEquals(f.target, state.getJSONObject("target").getString("threadId"));
                     assertEquals(standby, state.getBoolean("standby"));
                     assertTrue(state.getBoolean("muted"));
                 }
@@ -7403,6 +7480,7 @@ public class NativeVoiceRuntimeTest {
         final AtomicInteger inputAttempts = new AtomicInteger(), sessionReads = new AtomicInteger(), receiptReads = new AtomicInteger();
         final AtomicReference<JSONObject> lastRequest = new AtomicReference<>();
         final AtomicReference<JSONObject> receiptResponse = new AtomicReference<>(NativeVoiceJson.object("status", "notObserved"));
+        final AtomicReference<String> realtimeEndReason = new AtomicReference<>();
         final BlockingQueue<NativeVoiceHttp.Result> inputs = new LinkedBlockingQueue<>(), sessions = new LinkedBlockingQueue<>(), contexts = new LinkedBlockingQueue<>();
         final BlockingQueue<NativeVoiceHttp.Result> authentications = new LinkedBlockingQueue<>();
         final BlockingQueue<String> contextTargets = new LinkedBlockingQueue<>();
@@ -7454,6 +7532,10 @@ public class NativeVoiceRuntimeTest {
                     else if (path.equals("/api/client-registration")) result.done(200, NativeVoiceJson.object("clientId", request.optJSONObject("origin").optString("clientId"),
                         "connectionToken", "runtime-registered-connection-token", "resumeToken", "runtime-registered-resume-token-value"), null);
                     else if (path.equals("/api/client-controls/poll")) { /* Retain the idle control poll. */ }
+                    else if (method.equals("GET") && path.equals("/api/realtime-voice/status"))
+                        result.done(200, NativeVoiceJson.object("available", true, "call", null), null);
+                    else if (method.equals("POST") && path.startsWith("/api/realtime-voice/calls/") && path.endsWith("/end"))
+                        result.done(200, NativeVoiceJson.object("reason", realtimeEndReason.get()), null);
                     else if (method.equals("PUT") && path.endsWith("/early-reply")) {
                         interests.add(NativeVoiceJson.copy(body)); if (holdInterest) interestResults.add(result); else result.done(204, null, null);
                     }

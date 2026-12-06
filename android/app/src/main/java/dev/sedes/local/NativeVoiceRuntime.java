@@ -804,7 +804,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             throw new IllegalStateException("realtime_recording_pending");
         store.settings(binding, next); settings = next; audio.configure(next);
         boolean defaultChanged = !Objects.equals(previous.text("voiceThreadId"), next.text("voiceThreadId"));
-        if (previous.realtime() && (!next.realtime() || defaultChanged && realtime.connecting())) realtime.stop(null);
+        if (previous.realtime() && (!next.realtime() || defaultChanged && realtime.connectingToThread())) realtime.stop(null);
         updateEarlyInterest();
         boolean pinChanged = previous.flag("pinDefaultVoiceThread") != next.flag("pinDefaultVoiceThread");
         if (pinChanged || defaultChanged ||
@@ -858,16 +858,15 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         return NativeVoiceJson.integer(args, "expectedRealtimeGeneration", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
     }
     private void startRealtimeCall(JSONObject args, boolean userInitiated) {
-        NativeVoiceJson.keys(args, "expectedSettingsRevision");
+        NativeVoiceJson.keys(args, "expectedSettingsRevision", "target");
         long revision = NativeVoiceJson.integer(args, "expectedSettingsRevision", 0, NativeVoiceJson.MAX_SAFE_INTEGER);
         if (!settings.realtime()) throw new IllegalStateException("realtime_mode_required");
         if (revision != settings.revision) throw new IllegalStateException("settings_revision_conflict");
         if (!userInitiated || !nativeVisible) throw new IllegalStateException("realtime_visible_app_required");
         if (!audio.hasPermission()) throw new IllegalStateException("realtime_microphone_permission_required");
-        if (settings.text("voiceThreadId") == null) throw new IllegalStateException("realtime_default_thread_required");
-        String threadId = NativeVoiceProtocol.uuid(settings.value, "voiceThreadId");
+        NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args, settings.value);
         int cueGain = settings.flag("recognitionCues") ? settings.number("cueGain") : 0;
-        realtime.prepare(connectionGeneration, originId, threadId, settings.text("voiceThreadTitle"), cueGain);
+        realtime.prepare(connectionGeneration, originId, target, cueGain);
         scheduleSessionStart();
     }
     void realtimeNotificationAction(String action, long connection, long generation) {
@@ -3858,7 +3857,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "recognitionThreadTitle", active.targetTitle, "automatic", active.automatic, "recording", recording);
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 23, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 24, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,
@@ -3939,6 +3938,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "realtime_call_changed": return "The Realtime call has changed.";
             case "realtime_audio_failed": return "Android could not set up call audio.";
             case "realtime_start_failed": return "Sedes could not start the Realtime call.";
+            case "realtime_responses_unavailable": return "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
             case "realtime_start_timeout": return "The Realtime call did not connect in time.";
             case "realtime_lease_expired": return "Sedes stopped responding. The Realtime call ended.";
             case "realtime_media_disconnected": return "Call audio disconnected.";

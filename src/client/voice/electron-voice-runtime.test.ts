@@ -135,9 +135,43 @@ describe("Electron app-session voice", () => {
     expect(state.actions.canStart).toBe(false);
     expect(h.current().voiceStreamId).toBeNull();
     expect(h.current().callbacks.state().settings?.voice?.audioMode).toBe("realtime");
-    await expect(h.runtime.startRealtimeCall({ ...await h.command(), expectedSettingsRevision: state.settingsRevision }))
+    await expect(h.runtime.startRealtimeCall({ ...await h.command(), expectedSettingsRevision: state.settingsRevision, target: "thread" }))
       .rejects.toThrow("Choose a default thread");
     await expect(h.runtime.startManualListen({ ...await h.command(), threadId: THREAD })).rejects.toThrow("not ready");
+    expect(unused).not.toHaveBeenCalled();
+  });
+
+  it.each(["thread", "responses"] as const)("applies a default thread change during %s call setup", async target => {
+    const microphone = deferred<MediaStream>();
+    const unused = vi.fn((): never => { throw new Error("Unexpected media start."); });
+    const openMicrophone = vi.fn(() => microphone.promise);
+    const h = harness({ realtimeMedia: { available: () => true, openMicrophone, createPeer: unused,
+      createOutput: unused, createStream: unused } });
+    h.request(async path => {
+      if (path.endsWith("/status")) return Response.json({ available: true, call: null });
+      throw new Error("Unexpected request.");
+    });
+    const settings = await h.enable({ audioMode: "realtime",
+      ...(target === "thread" ? { voiceThreadId: THREAD, voiceThreadTitle: "Default thread" } : {}) });
+    await vi.waitFor(async () => expect((await h.runtime.getState()).realtime.availability).toBe("available"));
+    const command = await h.command();
+    const starting = nativeVoiceStateSchema.parse(await h.runtime.startRealtimeCall({
+      ...command, expectedSettingsRevision: settings.settingsRevision, target,
+    }));
+    expect(starting.realtime).toMatchObject({ phase: "connecting",
+      target: target === "thread" ? { kind: "thread", threadId: THREAD, threadTitle: "Default thread" } : { kind: "responses" } });
+    await vi.waitFor(() => expect(openMicrophone).toHaveBeenCalledOnce());
+    const updated = await h.runtime.updateSettings({ ...command, expectedRevision: settings.settingsRevision,
+      patch: { voiceThreadId: OTHER, voiceThreadTitle: "New default thread" } });
+    if (target === "responses") {
+      expect(updated.realtime).toMatchObject({ phase: "connecting", target: { kind: "responses" } });
+      await h.runtime.endRealtimeCall({ ...command, expectedRealtimeGeneration: starting.realtime.generation });
+    }
+    await vi.waitFor(async () => expect((await h.runtime.getState()).realtime).toMatchObject({ phase: "idle", target: null,
+      error: target === "thread" ? "The default thread changed. Start another Realtime call to use it." : null }));
+    const stop = vi.fn();
+    microphone.resolve({ getTracks: () => [{ stop }] } as unknown as MediaStream);
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledOnce());
     expect(unused).not.toHaveBeenCalled();
   });
 

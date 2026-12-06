@@ -10,22 +10,71 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public final class NativeRealtimeVoiceTest {
+    private static final String THREAD_ID = "00000000-0000-4000-8000-000000000001";
+    private static final String CALL_ID = "00000000-0000-4000-8000-000000000002";
+
     @Test public void realtimePreferenceRetainsTheAuthenticatedBindingAndDisablesOrdinaryVoice() {
         String binding = NativeVoiceStore.binding("profile", "https://sedes.example",
             "1111111111111111111111111111111111111111111111111111111111111111");
-        String thread = "00000000-0000-4000-8000-000000000001";
         NativeVoiceSettings initial = NativeVoiceSettings.defaults();
         NativeVoiceSettings realtime = initial.patch(initial.revision, NativeVoiceJson.object(
-            "audioMode", "realtime", "voiceThreadId", thread, "voiceThreadTitle", "Default", "autoListen", false));
+            "audioMode", "realtime", "voiceThreadId", THREAD_ID, "voiceThreadTitle", "Default", "autoListen", false));
         NativeVoicePreferences saved = NativeVoicePreferences.defaults().update(binding, realtime);
         NativeVoiceSettings restored = NativeVoicePreferences.fromRecord(saved.record()).settings(binding);
 
         assertTrue(restored.realtime());
         assertFalse(restored.active());
         assertFalse(restored.flag("autoListen"));
-        assertEquals(thread, restored.text("voiceThreadId"));
+        assertEquals(THREAD_ID, restored.text("voiceThreadId"));
         assertEquals("Default", restored.text("voiceThreadTitle"));
         assertTrue(restored.patch(restored.revision, NativeVoiceJson.object("audioMode", "speak")).active());
+    }
+
+    @Test public void threadTargetCapturesTheConfiguredThreadAndSendsOnlyItsIdToSedes() throws Exception {
+        JSONObject settings = NativeVoiceJson.object("voiceThreadId", THREAD_ID, "voiceThreadTitle", "Captured");
+        NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), settings);
+        NativeVoiceJson.put(settings, "voiceThreadId", null);
+
+        JSONObject snapshot = target.snapshot();
+        assertEquals("thread", snapshot.getString("kind"));
+        assertEquals(THREAD_ID, snapshot.getString("threadId"));
+        assertEquals("Captured", snapshot.getString("threadTitle"));
+        JSONObject offer = target.offerRequest(CALL_ID, "offer");
+        assertEquals(3, offer.length());
+        assertEquals(CALL_ID, offer.getString("callId"));
+        assertEquals("offer", offer.getString("offerSdp"));
+        JSONObject wire = offer.getJSONObject("target");
+        assertEquals(2, wire.length());
+        assertEquals("thread", wire.getString("kind"));
+        assertEquals(THREAD_ID, wire.getString("threadId"));
+    }
+
+    @Test public void responsesTargetDoesNotNeedOrCarryADefaultThread() throws Exception {
+        JSONObject args = NativeVoiceJson.object("target", "responses");
+        for (String defaultThread : new String[] { null, THREAD_ID }) {
+            NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(args,
+                NativeVoiceJson.object("voiceThreadId", defaultThread, "voiceThreadTitle", "Default"));
+            JSONObject snapshot = target.snapshot();
+            assertEquals(1, snapshot.length());
+            assertEquals("responses", snapshot.getString("kind"));
+            JSONObject offer = target.offerRequest(CALL_ID, "offer");
+            assertEquals(3, offer.length());
+            assertEquals(CALL_ID, offer.getString("callId"));
+            assertEquals("offer", offer.getString("offerSdp"));
+            JSONObject wire = offer.getJSONObject("target");
+            assertEquals(1, wire.length());
+            assertEquals("responses", wire.getString("kind"));
+        }
+    }
+
+    @Test public void startRequiresAnExplicitSupportedTargetAndAThreadOnlyForThreadCalls() {
+        JSONObject settings = NativeVoiceSettings.defaults().value;
+        assertEquals("invalid_target", assertThrows(IllegalArgumentException.class,
+            () -> NativeRealtimeVoice.Target.resolve(new JSONObject(), settings)).getMessage());
+        assertEquals("invalid_target", assertThrows(IllegalArgumentException.class,
+            () -> NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "other"), settings)).getMessage());
+        assertEquals("realtime_default_thread_required", assertThrows(IllegalArgumentException.class,
+            () -> NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"), settings)).getMessage());
     }
 
     @Test public void callStatusTreatsAnEndingReservationAsOccupiedEvenForItsOwner() {
@@ -60,20 +109,35 @@ public final class NativeRealtimeVoiceTest {
     @Test public void replyToolConflictsKeepTheirOwnReasonOnSetupAndHeartbeat() {
         String grants = "realtime_reply_tools_unavailable";
         String runtime = "realtime_reply_runtime_unavailable";
+        NativeRealtimeVoice.Target thread = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"),
+            NativeVoiceJson.object("voiceThreadId", THREAD_ID));
+        NativeRealtimeVoice.Target responses = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject());
         for (String code : new String[] { grants, runtime }) {
             JSONObject unavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", code));
-            assertEquals(code, NativeRealtimeVoice.startError(409, unavailable));
-            assertEquals(code, NativeRealtimeVoice.heartbeatError(409, unavailable));
-            assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatError(404, unavailable));
-            assertFalse(NativeRealtimeVoice.canConfirmInactivity("active", code));
+            assertEquals(code, NativeRealtimeVoice.startError(thread, 409, unavailable));
+            assertEquals(code, NativeRealtimeVoice.heartbeatFailure(thread, 409, unavailable));
+            assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, unavailable));
+            assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "active", code));
         }
         assertEquals("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
             NativeVoiceRuntime.message(grants));
         assertEquals("The default thread’s backend can’t run voice reply tools. Check its status in Settings or choose Automatic replies.",
             NativeVoiceRuntime.message(runtime));
-        assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(409,
-            NativeVoiceJson.object("error", NativeVoiceJson.object("code", "conflict"))));
-        assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatError(404, null));
+        JSONObject inProgress = NativeVoiceJson.object("error", NativeVoiceJson.object("code", "conflict"));
+        assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(thread, 409, inProgress));
+        assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(responses, 409, inProgress));
+        assertEquals("realtime_default_thread_unavailable", NativeRealtimeVoice.startError(thread, 404, null));
+        assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(responses, 404, null));
+        String responsesUnavailable = "realtime_responses_unavailable";
+        JSONObject providerUnavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", responsesUnavailable));
+        assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(thread, 503, providerUnavailable));
+        assertEquals(responsesUnavailable, NativeRealtimeVoice.startError(responses, 503, providerUnavailable));
+        assertEquals(responsesUnavailable, NativeRealtimeVoice.heartbeatFailure(responses, 503, providerUnavailable));
+        assertNull(NativeRealtimeVoice.heartbeatFailure(thread, 503, providerUnavailable));
+        assertNull(NativeRealtimeVoice.heartbeatFailure(responses, 503, null));
+        assertEquals("The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.",
+            NativeVoiceRuntime.message(responsesUnavailable));
+        assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, null));
     }
 
     @Test public void onlyANormalEndOfAnActiveCallQualifiesForTheHangupCue() {
@@ -86,28 +150,55 @@ public final class NativeRealtimeVoiceTest {
         assertFalse(NativeRealtimeVoice.normalHangup("connecting", "realtime_start_timeout"));
     }
 
-    @Test public void aClosedMediaConnectionOrLeaseCanBeConfirmedAsAnInactivityEnd() {
+    @Test public void automaticMediaOrLeaseClosureCanConfirmTheServerReason() {
+        NativeRealtimeVoice.Target thread = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"),
+            NativeVoiceJson.object("voiceThreadId", THREAD_ID));
+        NativeRealtimeVoice.Target responses = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject());
         for (String code : new String[] { "realtime_call_ended", "realtime_media_disconnected", "realtime_lease_expired" }) {
-            assertTrue(NativeRealtimeVoice.canConfirmInactivity("active", code));
-            assertFalse(NativeRealtimeVoice.canConfirmInactivity("connecting", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason(thread, "active", code));
+            assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "connecting", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason(responses, "active", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", code));
         }
-        assertFalse(NativeRealtimeVoice.canConfirmInactivity("active", "audio_focus_lost"));
-        assertFalse(NativeRealtimeVoice.canConfirmInactivity("active", null));
-        JSONObject inactive = NativeVoiceJson.object("endedForInactivity", true);
-        assertTrue(NativeRealtimeVoice.inactivityEnd(200, inactive));
-        assertFalse(NativeRealtimeVoice.inactivityEnd(404, inactive));
-        assertFalse(NativeRealtimeVoice.inactivityEnd(200, NativeVoiceJson.object("endedForInactivity", false)));
-        assertFalse(NativeRealtimeVoice.inactivityEnd(200, NativeVoiceJson.object("endedForInactivity", "true")));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "active", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "active", null));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", null));
+    }
+
+    @Test public void endResponseRequiresAKnownReasonOnASuccessfulStrictResponse() {
+        JSONObject inactive = NativeVoiceJson.object("reason", "inactivity");
+        JSONObject unavailable = NativeVoiceJson.object("reason", "responses_unavailable");
+        assertEquals(NativeRealtimeVoice.EndReason.INACTIVITY, NativeRealtimeVoice.endReason(200, inactive));
+        assertEquals(NativeRealtimeVoice.EndReason.RESPONSES_UNAVAILABLE, NativeRealtimeVoice.endReason(200, unavailable));
+        assertNull(NativeRealtimeVoice.endReason(404, inactive));
+        assertNull(NativeRealtimeVoice.endReason(503, unavailable));
+        assertNull(NativeRealtimeVoice.endReason(200, new JSONObject()));
+        assertNull(NativeRealtimeVoice.endReason(200, NativeVoiceJson.object("reason", null)));
+        assertNull(NativeRealtimeVoice.endReason(200, NativeVoiceJson.object("reason", true)));
+        assertNull(NativeRealtimeVoice.endReason(200, NativeVoiceJson.object("reason", "other")));
+        assertNull(NativeRealtimeVoice.endReason(200, NativeVoiceJson.object("reason", "responses_unavailable", "detail", "unexpected")));
     }
 
     @Test public void foregroundNotificationTracksTheCapturedThreadAndKeepsTheCallAwake() {
         JSONObject state = NativeVoiceJson.object("phase", "off", "active", null, "realtime",
-            NativeVoiceJson.object("phase", "connecting", "threadId", "captured", "threadTitle", "Captured thread"));
+            NativeVoiceJson.object("phase", "connecting", "target",
+                NativeVoiceJson.object("kind", "thread", "threadId", THREAD_ID, "threadTitle", "Captured thread")));
         assertTrue(NativeVoiceRuntimeService.wakeLockNeeded(state));
-        assertEquals("captured", NativeVoiceRuntimeService.notificationTarget(state).optString("threadId"));
+        assertEquals(THREAD_ID, NativeVoiceRuntimeService.notificationTarget(state).optString("threadId"));
         assertEquals("Captured thread", NativeVoiceRuntimeService.notificationTarget(state).optString("threadTitle"));
         NativeVoiceJson.put(state.optJSONObject("realtime"), "phase", "idle");
         assertFalse(NativeVoiceRuntimeService.wakeLockNeeded(state));
+    }
+
+    @Test public void responsesCallKeepsTheForegroundServiceWithoutOpeningAnyThread() {
+        JSONObject state = NativeVoiceJson.object("phase", "off", "active", null,
+            "settings", NativeVoiceJson.object("voiceThreadId", THREAD_ID, "voiceThreadTitle", "Default"),
+            "realtime", NativeVoiceJson.object("phase", "active", "target", NativeVoiceJson.object("kind", "responses")));
+        assertTrue(NativeVoiceRuntimeService.wakeLockNeeded(state));
+        JSONObject target = NativeVoiceRuntimeService.notificationTarget(state);
+        assertTrue(target.isNull("threadId"));
+        assertTrue(target.isNull("threadTitle"));
     }
 
     @Test public void foregroundNotificationReflectsStandbyAndMuteOnlyWhileConnected() {
