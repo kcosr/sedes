@@ -167,15 +167,14 @@ describe("voice quick sheet", () => {
     const { fake, store, sheet } = await renderSheet(initial);
     fireEvent.click(within(sheet).getByRole("radio", { name: "Realtime" }));
     await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Realtime" })).toBeChecked());
-    expect(within(sheet).getByRole("status")).toHaveTextContent("Choose a default thread to start a call.");
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Choose a default thread for thread calls.");
+    expect(sheet).toHaveTextContent("Realtime uses the Voice bar’s waveform for a GPT call and the handset for your default thread.");
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     fireEvent.click(within(sheet).getByRole("button", { name: "Default thread" }));
     const picker = await screen.findByRole("dialog", { name: "Default thread" });
     fireEvent.click(within(picker).getByRole("button", { name: "Daily standup notes" }));
     await waitFor(() => expect(within(sheet).getByRole("status")).toHaveTextContent("Ready · Realtime"));
     expect(within(sheet).getByRole("button", { name: "Default thread" })).toHaveAccessibleDescription("Daily standup notes");
-    expect(sheet).toHaveTextContent("Close this sheet and use the microphone in the Voice bar to start.");
-    expect(within(sheet).queryByRole("button", { name: "Start Realtime" })).not.toBeInTheDocument();
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     expect(fake.plugin.startManualListen).not.toHaveBeenCalled();
     store.dispose();

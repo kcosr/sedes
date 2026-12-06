@@ -668,13 +668,15 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
   }
   await page.setViewportSize({ width: 320, height: 780 });
+  await publishVoiceState(page, { clientConnectionToken: "a".repeat(43), realtime: { ...base.realtime, availability: "available" } });
   await voiceSheet.getByRole("radio", { name: "Realtime", exact: true }).click();
-  await expect(voiceSheet.getByRole("status")).toHaveText("Choose a default thread to start a call.");
+  await expect(voiceSheet.getByRole("status")).toHaveText("Choose a default thread for thread calls.");
   await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toHaveCount(0);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-default-needed-narrow.png");
   await voiceSheet.press("Escape");
-  await expect(toolbar.getByRole("button", { name: "Start Realtime", exact: true })).toBeDisabled();
+  await expect(toolbar.getByRole("button", { name: "Start default thread call", exact: true })).toBeDisabled();
+  await expect(toolbar.getByRole("button", { name: "Start GPT call", exact: true })).toBeEnabled();
   await toolbar.getByRole("button", { name: "Open voice controls", exact: true }).click();
   await voiceSheet.getByRole("radio", { name: "Speak", exact: true }).click();
   await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");
@@ -897,28 +899,34 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   const typedSend = page.locator(".composer-footer .send-group").getByRole("button", { name: "Send message", exact: true });
   await expect(typedSend).toBeDisabled();
   const chatSendPosition = (await typedSend.boundingBox())!.x;
-  const start = actions.getByRole("button", { name: "Start Realtime", exact: true });
-  const end = actions.getByRole("button", { name: "End Realtime", exact: true });
+  const startGptCall = actions.getByRole("button", { name: "Start GPT call", exact: true });
+  const startThreadCall = actions.getByRole("button", { name: "Start default thread call", exact: true });
+  const hangUp = actions.getByRole("button", { name: "Hang up", exact: true });
   const slot = { x: ordinarySlot.x, width: ordinarySlot.width, height: ordinarySlot.height };
   const rightmostSlot = async () => {
     const box = (await actions.getByRole("button").last().boundingBox())!;
     return { x: box.x, width: box.width, height: box.height };
   };
   await publishVoiceState(page, { phase: "off", active: null, originClientId: null, clientConnectionToken: "a".repeat(43),
-    settings: { ...base.settings, audioMode: "realtime", voiceThreadId: threadId, voiceThreadTitle: "Voice replay" },
+    settings: { ...base.settings, audioMode: "realtime" },
     realtime: { ...base.realtime, availability: "available" } });
-  await expect(start).toBeEnabled();
-  await expect(start.locator(".lucide-mic")).toBeVisible();
-  await expect(cardStatus).toHaveText("Ready · Realtime");
+  await expect(startGptCall).toBeEnabled();
+  await expect(startGptCall.locator(".voice-card-wave[data-static]")).toBeVisible();
+  await expect(startThreadCall).toBeDisabled();
+  await expect(startThreadCall.locator(".lucide-phone")).toBeVisible();
+  await expect(cardStatus).toHaveText("Choose a default thread for thread calls.");
   await expect.poll(rightmostSlot).toEqual(slot);
   await expect(typedSend).toBeDisabled();
-  await capture(page, testInfo, "voice-realtime-ready-narrow.png");
-  await start.click();
+  await startGptCall.click();
   await expect(cardStatus).toHaveText("Connecting call…");
-  await expect(end).toBeEnabled();
-  await expect(end.locator(".voice-card-stop")).toBeVisible();
+  await expect(hangUp).toBeEnabled();
+  await expect(hangUp.locator(".lucide-phone")).toBeVisible();
   await expect.poll(rightmostSlot).toEqual(slot);
+  const requestedTargets = () => page.evaluate(() => window.__voiceFixture.calls
+    .filter(call => call.method === "startRealtimeCall").map(call => call.args.target));
+  expect(await requestedTargets()).toEqual(["responses"]);
   const connecting = await page.evaluate(() => window.__voiceFixture.state.realtime);
+  expect(connecting.target).toEqual({ kind: "responses" });
   await publishVoiceState(page, { realtime: { ...connecting, phase: "active" } });
   await expect(cardStatus).toHaveText("Call active");
   await actions.getByRole("button", { name: "Mute microphone", exact: true }).click();
@@ -930,25 +938,42 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   expect((await typedSend.boundingBox())!.x).toBe(chatSendPosition);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-active-narrow.png");
-  await end.click();
-  await expect(start).toBeEnabled();
+  await hangUp.click();
+  await expect(startGptCall).toBeEnabled();
+  await expect(startThreadCall).toBeDisabled();
   await expect(composer).toHaveText("A typed draft during the call.");
 
-  await start.click();
+  await publishVoiceState(page, { settings: { ...base.settings, audioMode: "realtime", voiceThreadId: threadId, voiceThreadTitle: "Voice replay" } });
+  await expect(startThreadCall).toBeEnabled();
+  await expect(startGptCall).toBeEnabled();
+  await expect(cardStatus).toHaveText("Ready · Realtime");
+  await expect.poll(rightmostSlot).toEqual(slot);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-ready-narrow.png");
+  await startThreadCall.click();
   await expect(cardStatus).toHaveText("Connecting call…");
   const secondCall = await page.evaluate(() => window.__voiceFixture.state.realtime);
+  expect(await requestedTargets()).toEqual(["responses", "thread"]);
+  expect(secondCall.target).toEqual({ kind: "thread", threadId, threadTitle: "Voice replay" });
   await publishVoiceState(page, { realtime: { ...secondCall, phase: "active" } });
   await expect(cardStatus).toHaveText("Call active");
   await publishVoiceState(page, { realtime: { ...base.realtime, generation: secondCall.generation,
     availability: "available", endedForInactivity: true } });
   await expect(cardStatus).toHaveText("Call ended due to inactivity");
-  await expect(start).toBeEnabled();
+  await expect(startThreadCall).toBeEnabled();
+  await expect(startGptCall).toBeEnabled();
   await expect(composer).toHaveText("A typed draft during the call.");
   await capture(page, testInfo, "voice-realtime-inactivity-narrow.png");
 
   const voiceSettings = await openSettingsPage(page, "voice");
   const waitForPreferencesSave = () => page.waitForResponse(response =>
     response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  const gptCallModel = voiceSettings.getByRole("combobox", { name: "GPT call model", exact: true });
+  await expect(gptCallModel).toBeEnabled();
+  await expect(gptCallModel).toHaveValue("gpt-6-luna");
+  const modelSaved = waitForPreferencesSave();
+  await gptCallModel.selectOption("gpt-6-sol");
+  expect(applicationPreferencesSchema.parse(await (await modelSaved).json()).realtimeResponsesModel).toBe("gpt-6-sol");
   const speechScope = voiceSettings.getByRole("combobox", { name: "Speech sent to thread", exact: true });
   await expect(speechScope).toBeEnabled();
   await expect(speechScope).toHaveValue("latest_utterance");
@@ -969,7 +994,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await replies.selectOption("agent_tool");
   expect(applicationPreferencesSchema.parse(await (await repliesSaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool",
-    realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: false,
+    realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: false, realtimeResponsesModel: "gpt-6-sol",
   });
   const acknowledgment = voiceSettings.getByRole("switch", { name: "Acknowledge handoffs", exact: true });
   await expect(acknowledgment).not.toBeChecked();
@@ -998,6 +1023,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await expect(standby).toBeEnabled();
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
+  await expect(gptCallModel).toHaveValue("gpt-6-sol");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
   await expect(casualQuestions).toBeChecked();
   await expect(replies).toHaveValue("agent_tool");

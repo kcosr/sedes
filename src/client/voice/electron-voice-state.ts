@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { connectionScope, connectionScopeKey } from "../app/connection-scope.js";
-import { emptyRealtimeVoiceState, nativeEarlyReplyPlaybackModeSchema, nativeVoiceSettingsSchema, type NativeEarlyReplyPlaybackMode, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { NATIVE_VOICE_BRIDGE_VERSION, emptyRealtimeVoiceState, nativeEarlyReplyPlaybackModeSchema, nativeVoiceSettingsSchema, type NativeEarlyReplyPlaybackMode, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 
 export interface ElectronVoiceBinding { profileId: string; serverOrigin: string; identity: string }
 export interface VoicePreferenceStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
@@ -132,7 +132,7 @@ export class ElectronVoicePreferences {
 
 export function emptyElectronVoiceState(settings = electronVoiceDefaults(), early: Pick<NativeVoiceState["speech"], "earlyReplyRevision" | "earlyReplyPlayback"> = { earlyReplyPlayback: "off", earlyReplyRevision: 0 }): NativeVoiceState {
   return {
-    version: 23, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
+    version: NATIVE_VOICE_BRIDGE_VERSION, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
     originClientId: null, clientConnectionToken: null, settingsRevision: 0, settings,
     realtime: emptyRealtimeVoiceState(),
     speech: { ...early, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null },

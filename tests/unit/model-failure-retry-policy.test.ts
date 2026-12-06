@@ -71,6 +71,7 @@ describe("durable model-failure retry allowance", () => {
         realtimeAnswerCasualQuestions: false,
         realtimeReplyMode: "automatic",
         realtimeHandoffAcknowledgment: false,
+        realtimeResponsesModel: "gpt-6-luna",
         realtimeInactivityMinutes: 5, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60 } as const;
       preferences.update(current.scope, { ...saved, autoRetryModelFailures: false, expectedRevision: 0, now: 200 });
       expect(current.policy.enabled()).toBe(false);

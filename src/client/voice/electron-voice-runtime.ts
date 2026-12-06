@@ -15,7 +15,7 @@ import { automaticTargetCurrent, finalReplyBody, ElectronVoiceQueue, notificatio
 import { base64Pcm, MemoryVoiceRecording } from "./electron-voice-recording.js";
 import { ElectronRealtimeVoice, type ElectronRealtimeMedia } from "./electron-voice-realtime.js";
 import { desktopVoiceSettings, ElectronVoicePreferences, emptyElectronVoiceState, type ElectronVoiceBinding, type VoicePreferenceStorage } from "./electron-voice-state.js";
-import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { DISPLAYED_REPLY_MAX_BYTES, nativeThreadTitle, type NativeRealtimeVoiceTarget, type NativeVoiceComposerHandoff, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 import { isSpeechMode } from "./voice-session.js";
 
 interface DesktopAudio {
@@ -509,7 +509,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#preferences.save(this.#binding, next);
     this.#state.settings = next; this.#state.settingsRevision = this.#preferences.revision;
     const savedRevision = this.#state.settingsRevision;
-    if (old.voiceThreadId !== next.voiceThreadId && this.#realtime.state.phase === "connecting") {
+    const realtime = this.#realtime.state;
+    if (old.voiceThreadId !== next.voiceThreadId && realtime.phase === "connecting" && realtime.target?.kind === "thread") {
       this.#realtime.end(undefined, "The default thread changed. Start another Realtime call to use it.");
     }
     this.#syncRealtime();
@@ -640,14 +641,16 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice } = this.#state.settings;
     if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");
     if (!this.#windowVisible) throw new Error("Open the Sedes window before starting a call.");
-    if (!voiceThreadId) throw new Error("Choose a default thread before starting a call.");
+    const kind = z.enum(["thread", "responses"]).parse(input.target);
+    if (kind === "thread" && !voiceThreadId) throw new Error("Choose a default thread before starting a call.");
     // A conventional capture may still be releasing its worklet after user cancellation.
     await this.#captureStopped;
     this.#assertGeneration(input);
     if (input.expectedSettingsRevision !== this.#state.settingsRevision || !this.#windowVisible)
       throw new Error("Voice settings or window visibility changed. Try the action again.");
-    this.#realtime.start(z.uuid().parse(voiceThreadId), voiceThreadTitle,
-      inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);
+    const target: NativeRealtimeVoiceTarget = kind === "thread"
+      ? { kind, threadId: z.uuid().parse(voiceThreadId), threadTitle: voiceThreadTitle } : { kind };
+    this.#realtime.start(target, inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);
     return this.#snapshot();
   }
   async setRealtimeMuted(input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> {

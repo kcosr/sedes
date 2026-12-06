@@ -14,15 +14,15 @@ The connected phase continues to authorize microphone, mute and hangup.
 Client protocol 202 adds the account's Standby switch and delay to application
 preferences. The server snapshots both at call reservation and omits
 `idle_timeout_s` when Standby is off. Speech remains the initial wake policy.
-Mode selection persists as a device preference. The initiating client reads its
-default thread from the authenticated connection's preferences at **Start
-call**. A server-side lease binds the call to the principal, initiating client,
-and validated thread. The client renews it while its media connection is
-eligible and closes local media on expiry. Sedes exchanges WebRTC setup
-descriptions with OpenAI and processes transcript and delegation events on an
-authenticated sideband. It retains only the transcript fragments needed to
-identify the current request. Delegated inputs and replies appear in the
-ordinary thread transcript.
+Audio mode persists as a device preference. The initiating client supplies a
+target at call start. For a thread call, it reads the default thread from the
+authenticated connection's preferences. The server-side lease binds either
+call target to the principal and initiating client. The client renews it while
+its media connection is eligible and closes local media on expiry. Sedes
+exchanges WebRTC setup descriptions with OpenAI and processes transcript and
+delegation events on an authenticated sideband. It retains only the transcript
+fragments needed to identify the current thread request. Inputs delegated to
+the default thread and its replies appear in the ordinary thread transcript.
 
 The server reads the authenticated principal's **Speech sent to thread**
 preference when reserving a Realtime call. Client protocol 200 carries it on
@@ -88,6 +88,17 @@ selected reply mode. With it on, GPT-Live can handle casual conversation
 directly and uses client delegation for requests that need the default
 thread. In both cases, **Spoken replies** determines how Sedes returns the
 thread's answer, and **Speech sent to thread** controls which speech is sent.
+
+Client protocol 206 and native voice bridge v24 carry the selected call target.
+Thread targets include the selected thread ID and retain client delegation and
+thread authorization. The native snapshot includes the title for a thread
+target. A GPT call uses OpenAI-hosted Responses delegation and web search with
+the principal's saved **GPT call model**. The server reads that setting at call
+reservation. Both targets use the same media, lease, and standby behavior.
+If the provider rejects the Responses configuration, the server records the
+reason for the owning client's heartbeat or End request. The idempotent End
+response also carries the inactivity reason. This lets either client show the
+right status if local media disconnects before the next heartbeat.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.

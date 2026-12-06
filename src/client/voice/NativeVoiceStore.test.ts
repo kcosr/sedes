@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NativeVoiceStore, recentVoiceErrors, type VoiceComposerAdoption, type VoiceDetachedComposerContext } from "./NativeVoiceStore.js";
-import type { NativeVoiceState } from "./native-voice-plugin.js";
+import { NATIVE_VOICE_BRIDGE_VERSION, type NativeVoiceState } from "./native-voice-plugin.js";
 import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, VOICE_IDENTITY, voiceComposerHandoffSnapshot, voiceSettings, voiceSnapshot as snapshot } from "./native-voice-test-fixture.js";
 
 function fixture() {
@@ -968,7 +968,7 @@ describe("foreground submission to composer", () => {
   it("releases a possibly claimed offer when the claim response is malformed without adopting speech", async () => {
     const { store, plugin, listeners } = fixture();
     await store.initialize();
-    plugin.claimComposerHandoff.mockResolvedValueOnce({ version: 23 } as NativeVoiceState);
+    plugin.claimComposerHandoff.mockResolvedValueOnce({ version: NATIVE_VOICE_BRIDGE_VERSION } as NativeVoiceState);
     const accept = vi.fn();
     store.registerSubmissionComposer("named", accept, true, {});
     listeners.get("composerHandoff")!(handoffEvent());
@@ -1014,7 +1014,7 @@ describe("foreground submission to composer", () => {
     else listeners.get("stateChanged")!(snapshot({ connectionGeneration: 2, stateRevision: 3 }));
     const before = store.getSnapshot();
     if (failure === "rejected") reject(new Error("Claim response lost."));
-    else resolve({ version: 23 } as NativeVoiceState);
+    else resolve({ version: NATIVE_VOICE_BRIDGE_VERSION } as NativeVoiceState);
     await vi.waitFor(() => expect(plugin.completeComposerHandoff).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ...context, outcome: "declined", submissionPending: false, message: expect.any(String),
     })));

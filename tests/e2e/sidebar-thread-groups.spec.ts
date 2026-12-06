@@ -74,6 +74,7 @@ async function setAutomaticModelRetry(
       realtimeInactivityMinutes: current.realtimeInactivityMinutes,
       realtimeStandbyEnabled: current.realtimeStandbyEnabled,
       realtimeStandbySeconds: current.realtimeStandbySeconds,
+      realtimeResponsesModel: current.realtimeResponsesModel,
       expectedRevision: current.revision,
     },
   });

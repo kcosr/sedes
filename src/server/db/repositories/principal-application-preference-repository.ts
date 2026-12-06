@@ -1,10 +1,12 @@
 import type Database from "better-sqlite3";
 import {
+  defaultRealtimeResponsesModel,
   realtimeInactivityMinutes,
   realtimeStandbySeconds,
   type ApplicationPreferences,
   type RealtimeDelegationSpeech,
   type RealtimeReplyMode,
+  type RealtimeResponsesModel,
   type UpdateApplicationPreferencesRequest,
 } from "../../../shared/protocol/application-preferences.js";
 import { DomainError } from "../../domain/errors.js";
@@ -17,6 +19,7 @@ type PreferenceRow = {
   readonly realtimeAnswerCasualQuestions: 0 | 1;
   readonly realtimeReplyMode: RealtimeReplyMode;
   readonly realtimeHandoffAcknowledgment: 0 | 1;
+  readonly realtimeResponsesModel: RealtimeResponsesModel;
   readonly realtimeInactivityMinutes: number;
   readonly realtimeStandbyEnabled: 0 | 1;
   readonly realtimeStandbySeconds: number;
@@ -31,6 +34,7 @@ export const DEFAULT_APPLICATION_PREFERENCES: ApplicationPreferences =
     realtimeAnswerCasualQuestions: false,
     realtimeReplyMode: "automatic",
     realtimeHandoffAcknowledgment: false,
+    realtimeResponsesModel: defaultRealtimeResponsesModel,
     realtimeInactivityMinutes: realtimeInactivityMinutes.default,
     realtimeStandbyEnabled: true,
     realtimeStandbySeconds: realtimeStandbySeconds.default,
@@ -51,6 +55,7 @@ export class PrincipalApplicationPreferenceRepository {
             realtime_answer_casual_questions AS realtimeAnswerCasualQuestions,
             realtime_reply_mode AS realtimeReplyMode,
             realtime_handoff_acknowledgment AS realtimeHandoffAcknowledgment,
+            realtime_responses_model AS realtimeResponsesModel,
             realtime_inactivity_minutes AS realtimeInactivityMinutes,
             realtime_standby_enabled AS realtimeStandbyEnabled,
             realtime_standby_seconds AS realtimeStandbySeconds,
@@ -68,6 +73,7 @@ export class PrincipalApplicationPreferenceRepository {
           realtimeAnswerCasualQuestions: row.realtimeAnswerCasualQuestions === 1,
           realtimeReplyMode: row.realtimeReplyMode,
           realtimeHandoffAcknowledgment: row.realtimeHandoffAcknowledgment === 1,
+          realtimeResponsesModel: row.realtimeResponsesModel,
           realtimeInactivityMinutes: row.realtimeInactivityMinutes,
           realtimeStandbyEnabled: row.realtimeStandbyEnabled === 1,
           realtimeStandbySeconds: row.realtimeStandbySeconds,
@@ -100,11 +106,12 @@ export class PrincipalApplicationPreferenceRepository {
                   show_openai_composer_skills, auto_retry_model_failures,
                   realtime_delegation_speech, realtime_answer_casual_questions,
                   realtime_reply_mode, realtime_handoff_acknowledgment,
+                  realtime_responses_model,
                   realtime_inactivity_minutes,
                   realtime_standby_enabled, realtime_standby_seconds, revision,
                   created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
               `,
             )
             .run(
@@ -116,6 +123,7 @@ export class PrincipalApplicationPreferenceRepository {
               input.realtimeAnswerCasualQuestions ? 1 : 0,
               input.realtimeReplyMode,
               input.realtimeHandoffAcknowledgment ? 1 : 0,
+              input.realtimeResponsesModel,
               input.realtimeInactivityMinutes,
               input.realtimeStandbyEnabled ? 1 : 0,
               input.realtimeStandbySeconds,
@@ -144,6 +152,7 @@ export class PrincipalApplicationPreferenceRepository {
                   realtime_answer_casual_questions = ?,
                   realtime_reply_mode = ?,
                   realtime_handoff_acknowledgment = ?,
+                  realtime_responses_model = ?,
                   realtime_inactivity_minutes = ?,
                   realtime_standby_enabled = ?,
                   realtime_standby_seconds = ?,
@@ -160,6 +169,7 @@ export class PrincipalApplicationPreferenceRepository {
             input.realtimeAnswerCasualQuestions ? 1 : 0,
             input.realtimeReplyMode,
             input.realtimeHandoffAcknowledgment ? 1 : 0,
+            input.realtimeResponsesModel,
             input.realtimeInactivityMinutes,
             input.realtimeStandbyEnabled ? 1 : 0,
             input.realtimeStandbySeconds,

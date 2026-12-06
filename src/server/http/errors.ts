@@ -119,7 +119,7 @@ function projectApiErrorAt(
             ? 413
             : error.code === "workspace_file_download_too_large"
               ? 413
-              : error.code === "runtime_unavailable"
+              : error.code === "runtime_unavailable" || error.code === "realtime_responses_unavailable"
                 ? 503
                 : error.code.endsWith("conflict") ||
                     error.code === "cursor_invalid" ||

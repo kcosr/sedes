@@ -62,14 +62,18 @@ export const nativeRecordingTextSchema = z.strictObject({
   threadId: z.string().min(1), text: z.string().min(1),
 });
 export type NativeRecordingText = z.infer<typeof nativeRecordingTextSchema>;
+const nativeRealtimeVoiceTargetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("thread"), threadId: z.string().min(1), threadTitle: z.string().nullable() }),
+  z.strictObject({ kind: z.literal("responses") }),
+]);
+export type NativeRealtimeVoiceTarget = z.infer<typeof nativeRealtimeVoiceTargetSchema>;
 export const nativeRealtimeVoiceStateSchema = z.strictObject({
   availability: z.enum(["unknown", "available", "unavailable"]),
   phase: z.enum(["idle", "connecting", "active", "ending"]),
   generation: z.number().int().nonnegative(),
   standby: z.boolean(),
   muted: z.boolean(),
-  threadId: z.string().nullable(),
-  threadTitle: z.string().nullable(),
+  target: nativeRealtimeVoiceTargetSchema.nullable(),
   otherCall: realtimeVoiceCallOwnerSchema.nullable(),
   error: z.string().nullable(),
   endedForInactivity: z.boolean(),
@@ -78,11 +82,12 @@ export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSc
 export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
   return {
     availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
-    threadId: null, threadTitle: null, otherCall: null, error: null, endedForInactivity: false,
+    target: null, otherCall: null, error: null, endedForInactivity: false,
   };
 }
+export const NATIVE_VOICE_BRIDGE_VERSION = 24;
 export const nativeVoiceStateSchema = z.strictObject({
-  version: z.literal(23), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
+  version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
   realtime: nativeRealtimeVoiceStateSchema,
@@ -150,7 +155,7 @@ export interface NativeVoicePlugin {
   /** Releases presentation after the captured composer send attempt settles, regardless of its outcome. */
   settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string }): Promise<NativeVoiceState>;
   startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string }): Promise<NativeVoiceState>;
-  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number }): Promise<NativeVoiceState>;
+  startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
   endRealtimeCall(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
   setNextRecordingTarget(input: NativeVoiceCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;

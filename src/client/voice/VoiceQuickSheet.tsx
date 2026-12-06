@@ -26,7 +26,7 @@ const modes = [
   ["off", "Off", MicOff, "pauses voice. Choose an audio mode to use voice."],
   ["input", "Input", Mic, "keeps speech silent. Auto-listen can still reopen the mic."],
   ["speak", "Speak", Volume2, "reads selected notifications aloud."],
-  ["realtime", "Realtime", Phone, "sends requests to your default thread during a call."],
+  ["realtime", "Realtime", Phone, "uses the Voice bar’s waveform for a GPT call and the handset for your default thread."],
 ] as const;
 // Sheet rows: the menu-sheet recipe at 56px with a description and 48px without; a two-line row's icon sits on its first line.
 const rowClass = cn(menuSheetRowClass, "min-h-14 has-[:focus-visible]:bg-(--hover) [&>svg:first-child]:mt-0.5 [&>svg:first-child]:self-start");
@@ -59,8 +59,8 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
   const update = (patch: Partial<NativeVoiceSettings>) => { if (!state.pending) void store.update(patch).catch(() => undefined); };
   const filterWarning = settings ? voiceThreadFilterWarning(settings) : null;
   const message = state.uncertainInputWarning ?? state.error;
-  const realtimeStatus = realtime && native?.realtime.phase !== "idle" && realtime.threadTitle
-    ? `${realtime.status} · ${realtime.threadTitle}` : realtime?.status;
+  const realtimeStatus = realtime && native?.realtime.phase !== "idle" && realtime.title
+    ? `${realtime.status} · ${realtime.title}` : realtime?.status;
   const [status, tone] = message ? [message, "warning"] : !native ? [state.loading ? "Connecting voice to this server…" : "Voice could not connect to this server.", "warning"]
     : realtime ? [realtimeStatus, realtime.tone] : native.readiness === "storageUnavailable" ? [voiceReadiness(native.readiness), "warning"]
       : native.settings.audioMode === "off" ? ["Voice off", "muted"] : native.ready
@@ -99,8 +99,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
               disabled={speechBlocked && isSpeechMode(value)} aria-disabled={locked} data-autofocus={value === settings.audioMode ? "" : undefined}>
               <Icon className="hidden size-(--icon-md) min-[380px]:block" aria-hidden="true" />{label}</SegmentedControlItem>)}
           </SegmentedControl>
-          <p className="voice-sheet-help"><strong>{mode[1]}</strong> {speechBlocked && settings.audioMode === "off" ? "pauses voice. Set up speech in All voice settings to use Input or Speak." : mode[3]}
-            {realtime?.canStart ? " Close this sheet and use the microphone in the Voice bar to start." : null}</p>
+          <p className="voice-sheet-help"><strong>{mode[1]}</strong> {speechBlocked && settings.audioMode === "off" ? "pauses voice. Set up speech in All voice settings to use Input or Speak." : mode[3]}</p>
           {settings.audioMode === "speak" ? <>
             <SwitchRow icon={<Volume2 aria-hidden="true" />} label="Announce events" description="Speak the event and thread title"
               checked={settings.announceEvents} locked={locked} onCheckedChange={announceEvents => update({ announceEvents })} />
@@ -136,7 +135,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
       </> : <div className="-mx-3 -mt-2 flex flex-col">{settingsRow}</div>}
       <ThreadPicker threads={threads} open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}
         title={picker === "start" ? "Choose target thread" : "Default thread"}
-        description={picker === "start" ? "Choose a thread and start recording." : realtime ? "New Realtime calls use this thread." : "Used when pinned or when no thread is visible."} layer={nestedLayer}
+        description={picker === "start" ? "Choose a thread and start recording." : realtime ? "Receives requests from default thread calls." : "Used when pinned or when no thread is visible."} layer={nestedLayer}
         selectedThreadId={picker === "start" ? native?.nextRecordingTarget?.threadId : settings?.voiceThreadId}
         pinned={picker === "start" ? { threadId: visibleThreadId, label: "This thread" } : { threadId: settings?.voiceThreadId ?? null, label: "Current default thread" }}
         onSelect={thread => {

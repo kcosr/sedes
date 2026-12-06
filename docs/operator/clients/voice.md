@@ -22,15 +22,24 @@ server uses the key to create and control calls. The Android and Electron apps
 send microphone audio and receive spoken replies directly over WebRTC with
 OpenAI. Both the server and device need connectivity to OpenAI.
 
-Choose **Realtime** under **Audio mode** and select a **Default thread** for
-this device and connection. Use an available thread that has already started
-and can accept user turns. Use the microphone at the right edge of the
-**Voice bar** to start Realtime. The square Stop button appears in the same
-position and **Mute microphone** appears beside it. Android starts the call
-from the visible app, then continues it through the foreground voice service
-when the app moves to the background. Android prefers a wired, USB, or
-call-capable Bluetooth audio device and uses the loudspeaker when none can
-carry the call. It rechecks the route on device changes or Bluetooth link loss.
+Choose **Realtime** under **Audio mode**. The waveform button in the **Voice
+bar** starts a **GPT call**. The handset starts a call with this device's
+**Default thread**, which must be available and able to accept user turns.
+While connected, the bar identifies the destination and offers a microphone
+button and a red hangup handset. End the call to choose another destination.
+
+A GPT call uses OpenAI's Responses backend and can search the web for current
+information. You can start it with no default thread. Under **Settings → Voice
+→ Voice session**, choose **GPT call model**. GPT-6 Luna is the default and
+GPT-6 Sol is also available. The project key must have access to the selected
+model and web search. Your account shares the model setting across Android and
+Electron on this server. Changes apply to new calls.
+
+Android starts either call from the visible app, then continues it through
+the foreground voice service when the app moves to the background. Android
+prefers a wired, USB, or call-capable Bluetooth audio device and uses the
+loudspeaker when none can carry the call. It rechecks the route on device
+changes or Bluetooth link loss.
 With **Headset controls** enabled, an Android headset-hook or Play/Pause press
 ends a connected Realtime call, including in standby.
 Android uses the **Recognition cues** and **Cue gain** settings at the start of
@@ -58,17 +67,17 @@ inference after the first speech until the call ends. The account setting is
 shared by Android and Electron on this server and applies to new calls.
 
 While Realtime is selected, the device pauses ordinary dictation, automatic
-listening, and speech playback. Each call starts a fresh GPT-Live session
-with a built-in prompt to stay brief and delegate substantive requests. Sedes
-uses the caller's current speech to form the request. The default thread
-retains its usual history and tools.
+listening, and speech playback. Each call starts a fresh GPT-Live session.
+On a default-thread call, Sedes uses the caller's current speech to form the
+request and the thread retains its usual history and tools. A GPT call keeps
+its own conversation and handles requests through the configured GPT model.
 
 Turn on **Answer casual questions in the call** under **Settings → Voice →
 Voice session** to let GPT-Live answer casual questions that need no thread
 context, tools, current information, or actions. Explicit handoffs and
 follow-ups to delegated work go to the default thread. The setting defaults
-off, works with both **Spoken replies** modes, and applies to new Android and
-Electron calls for your account on this server.
+off, works with both **Spoken replies** modes, and applies to new default-thread
+calls on Android and Electron for your account on this server.
 
 Under **Settings → Voice → Voice session**, choose **Speech sent to thread**
 next to **Default thread**. **Latest utterance** uses the most recent group of
@@ -83,18 +92,18 @@ default is five minutes. Your account shares the setting across devices on
 this server, and new calls use the value saved when they start. The timer
 starts when the call connects. Fresh user or GPT-Live transcription resets
 it. The timer continues through standby, noise wakes, and silent audio.
-An accepted request gets the call up to two additional minutes while the
-thread prepares its reply or GPT-Live is waiting to speak it. If the call
-ends, the thread can finish its work independently. The Voice bar shows
-**Call ended due to inactivity** after the device confirms the timeout. Android
-uses the falling hangup cue on the call route if Recognition cues are enabled
-and the app still has audio focus.
+On a default-thread call, an accepted request gets up to two additional
+minutes while the thread prepares its reply or GPT-Live is waiting to speak
+it. If the call ends, the thread can finish its work independently. The Voice
+bar shows **Call ended due to inactivity** after the device confirms the
+timeout. Android uses the falling hangup cue on the call route if
+Recognition cues are enabled and the app still has audio focus.
 
-In **Settings → Voice → Voice session**, choose **Spoken replies**. The
-choice applies to new calls on Android and Electron for your account on this
-server. Requests start a turn when the default thread is idle. When it is
-busy, Sedes follows the thread's saved Steer or Queue preference and the
-backend's available delivery modes.
+In **Settings → Voice → Voice session**, choose **Spoken replies** for calls
+to the default thread. The choice applies to new Android and Electron calls
+for your account on this server. Requests start a turn when the default thread
+is idle. When it is busy, Sedes follows the thread's saved Steer or Queue
+preference and the backend's available delivery modes.
 
 - **Automatic replies** is the default. Sedes accepts one outstanding request
   at a time and GPT-Live acknowledges a queued or steering request. When the
@@ -113,10 +122,10 @@ backend's available delivery modes.
   and applies to new calls on all your devices on this server.
   If the required tools become unavailable, Sedes ends the call.
 
-Sedes sends up to 500 tokens per spoken result. A result that arrives during
-standby may wait for speech to wake the session. The thread still shows its
-work, progress, and approval controls. Accepted work can finish in the thread
-after the call ends.
+Sedes sends up to 500 tokens per spoken result from the default thread. A
+result that arrives during standby may wait for speech to wake the session.
+The thread still shows its work, progress, and approval controls. Accepted
+work can finish in the thread after the call ends.
 
 ## Agent controls
 

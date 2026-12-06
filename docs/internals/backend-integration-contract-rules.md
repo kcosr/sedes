@@ -887,6 +887,13 @@ start and assembles the current user text before ordinary input admission.
 Both selections use the same normalized delivery capabilities and operation
 identity for every compiled backend.
 
+Client protocol 206 makes the Realtime call target explicit. A default-thread
+target retains the same input authority, normalized admission, and delivery
+capabilities. A GPT call target uses OpenAI-hosted Responses delegation with
+the authenticated principal's saved model and web search. It requires no
+thread or backend binding. Both targets reserve the same principal-owned
+call lease.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

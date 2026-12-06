@@ -247,7 +247,7 @@
 .voice-card-wave i:nth-child(5) { height: 8px; animation-delay: -450ms; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .voice-card-wave i {
+  .voice-card-wave:not([data-static]) i {
     animation: voice-card-level 900ms var(--ease-emphasis) infinite alternate;
     transform-origin: center;
   }
@@ -474,6 +474,16 @@
 .voice-card-button[data-muted] {
   background: var(--primary);
   color: var(--primary-foreground);
+}
+
+.voice-card-button[data-hangup] {
+  border-color: var(--destructive-border);
+  background: var(--destructive-soft);
+  color: var(--destructive);
+}
+
+.voice-card-button[data-hangup] svg {
+  transform: rotate(135deg);
 }
 
 /* A filled square reads as media Stop; neutral, so it is never confused

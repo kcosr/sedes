@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
-import type { RealtimeReplyMode } from "../../shared/protocol/application-preferences.js";
+import type { RealtimeReplyMode, RealtimeResponsesModel } from "../../shared/protocol/application-preferences.js";
 
 export interface RealtimeVoiceProviderConnection {
   readonly answerSdp: string;
@@ -9,16 +9,20 @@ export interface RealtimeVoiceProviderConnection {
   close(): Promise<boolean>;
 }
 
+type RealtimeVoiceProviderDelegation =
+  | { type: "client"; replyMode: RealtimeReplyMode; answerCasualQuestions: boolean; acknowledgeHandoffs: boolean }
+  | { type: "responses"; model: RealtimeResponsesModel };
+
+type RealtimeVoiceDisconnectReason = "responses_validation_failed";
+
 export interface RealtimeVoiceProvider {
   start(input: {
     offerSdp: string;
-    replyMode: RealtimeReplyMode;
-    answerCasualQuestions: boolean;
-    acknowledgeHandoffs: boolean;
+    delegation: RealtimeVoiceProviderDelegation;
     standbySeconds: number | null;
     signal: AbortSignal;
     onEvent: (event: Record<string, unknown>) => void;
-    onDisconnect: () => void;
+    onDisconnect: (reason?: RealtimeVoiceDisconnectReason) => void;
   }): Promise<RealtimeVoiceProviderConnection>;
 }
 
@@ -43,6 +47,16 @@ const CASUAL_QUESTION_INSTRUCTIONS = [
 const HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS =
   "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
   "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
+
+const RESPONSES_CALL_INSTRUCTIONS = [
+  "You are the Sedes voice assistant. Speak briefly, let the caller finish, and yield when interrupted.",
+  "Answer casual conversation and simple self-contained questions directly. Delegate requests that need web search or careful reasoning to the backend.",
+  "For current information such as weather, news, or schedules, delegate to the backend and wait for verified information before answering.",
+  "Ask for essential missing details and say when a lookup is unavailable. Ask the caller to use Hang up when they want to end the call.",
+].join(" ");
+
+const RESPONSES_BACKEND_INSTRUCTIONS =
+  "Use web search to verify current information, including current weather and forecasts. Return a concise, factual result for a spoken answer. Say when you cannot verify the answer.";
 
 function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: boolean, acknowledgeHandoffs: boolean): string {
   const agentToolReplies = replyMode === "agent_tool";
@@ -103,7 +117,7 @@ class OpenAiLiveSideband {
 
   constructor(apiKey: string, sessionId: string, private readonly handlers?: {
     onEvent: (event: Record<string, unknown>) => void;
-    onDisconnect: () => void;
+    onDisconnect: (reason?: RealtimeVoiceDisconnectReason) => void;
   }) {
     this.#socket = new WebSocket(`${LIVE_SIDEBAND}/${encodeURIComponent(sessionId)}/attach`, {
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -202,20 +216,23 @@ class OpenAiLiveSideband {
       this.#lost();
     } else if (event?.type === "error") {
       // Closing can reject appends that were still waiting on the session timeline.
-      if (!this.#finishClose) this.#lost();
+      if (!this.#finishClose) {
+        const code = record(event.error)?.code;
+        this.#lost(code === "responses_validation_failed" ? code : undefined);
+      }
     } else if (event?.type === "session.input_transcript.delta" || event?.type === "session.output_transcript.delta" ||
       event?.type === "session.delegation.created" || event?.type === "session.paused" || event?.type === "session.resumed") {
       this.handlers?.onEvent(event);
     }
-    // Reflected mic and speaker audio stay off the application event path.
+    // Reflected audio and provider-hosted Responses results stay off the application event path.
   }
 
-  #lost(): void {
+  #lost(reason?: RealtimeVoiceDisconnectReason): void {
     clearInterval(this.#pingTimer);
     if (this.#finishClose) this.#finishClose(this.#finalized);
     else if (this.#opened && !this.#disposed && !this.#disconnected) {
       this.#disconnected = true;
-      this.handlers?.onDisconnect();
+      this.handlers?.onDisconnect(reason);
     }
   }
 }
@@ -233,7 +250,7 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, replyMode, answerCasualQuestions, acknowledgeHandoffs, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, delegation, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
@@ -244,11 +261,23 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
         body: JSON.stringify({
           session: {
             model: "gpt-live-1.1",
-            instructions: liveInstructions(replyMode, answerCasualQuestions, acknowledgeHandoffs),
+            instructions: delegation.type === "client"
+              ? liveInstructions(delegation.replyMode, delegation.answerCasualQuestions, delegation.acknowledgeHandoffs)
+              : RESPONSES_CALL_INSTRUCTIONS,
             audio: { output: { voice: "marin" } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
-            delegation: { type: "client", acknowledgement_delay_ms: 800 },
+            delegation: delegation.type === "client"
+              ? { type: "client", acknowledgement_delay_ms: 800 }
+              : {
+                type: "responses",
+                responses: {
+                  model: delegation.model,
+                  tools: [{ type: "web_search" }],
+                  tool_choice: "auto",
+                  instructions: RESPONSES_BACKEND_INSTRUCTIONS,
+                },
+              },
             client: { data_channel: { allowed_client_events: [], allowed_server_events: [] } },
             store: false,
           },

@@ -1,15 +1,17 @@
-import { Mic, MicOff } from "lucide-react";
+import { Mic, MicOff, Phone } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
-import type { NativeVoiceState } from "./native-voice-plugin.js";
+import type { NativeRealtimeVoiceTarget, NativeVoiceState } from "./native-voice-plugin.js";
 
 interface RealtimeVoiceView {
   readonly threadId: string | null;
-  readonly threadTitle: string | null;
+  readonly title: string | null;
   readonly status: string;
   readonly tone: "info" | "warning" | "success";
   readonly canStart: boolean;
+  readonly threadStartBlock: string | null;
 }
 
 export function useRealtimeVoiceView(
@@ -20,15 +22,20 @@ export function useRealtimeVoiceView(
   if (native?.settings.audioMode !== "realtime") return null;
   const { realtime, settings } = native;
   if (realtime.phase !== "idle") {
-    const thread = threads.find(thread => thread.id === realtime.threadId);
+    const target = realtime.target;
+    const threadTarget = target?.kind === "thread" ? target : null;
+    const thread = threadTarget && threads.find(thread => thread.id === threadTarget.threadId);
+    const title = thread ? thread.title.text.trim() || "Untitled thread"
+      : threadTarget ? threadTarget.threadTitle ?? "Untitled thread" : target?.kind === "responses" ? "GPT call" : null;
     const connectedStatus = realtime.standby ? "Call standby" : "Call active";
     return {
-      threadId: realtime.threadId,
-      threadTitle: thread ? thread.title.text.trim() || "Untitled thread" : realtime.threadTitle ?? "Untitled thread",
+      threadId: threadTarget?.threadId ?? null,
+      title,
       status: realtime.phase === "connecting" ? "Connecting call…" : realtime.phase === "ending" ? "Ending call…"
         : `${connectedStatus}${realtime.muted ? " · Muted" : ""}`,
       tone: "info",
       canStart: false,
+      threadStartBlock: null,
     };
   }
 
@@ -38,26 +45,36 @@ export function useRealtimeVoiceView(
   const usable = thread && canUseDefaultThread(thread);
   const target = {
     threadId: usable ? selectedId : null,
-    threadTitle: thread ? thread.title.text.trim() || "Untitled thread" : settings.voiceThreadTitle,
+    title: thread ? thread.title.text.trim() || "Untitled thread" : settings.voiceThreadTitle,
   };
-  const blocked = (status: string, tone: "info" | "warning" = "warning"): RealtimeVoiceView => ({ ...target, status, tone, canStart: false });
+  const blocked = (status: string, tone: "info" | "warning" = "warning"): RealtimeVoiceView => ({
+    ...target, status, tone, canStart: false, threadStartBlock: null,
+  });
   if (realtime.otherCall) {
     const { phase, standby, deviceName } = realtime.otherCall;
     return blocked(phase === "connecting" ? `Connecting on ${deviceName}…` : phase === "ending" ? `Ending call on ${deviceName}…`
       : `Call ${standby ? "standby" : "active"} on ${deviceName}`, "info");
   }
   if (native.readiness === "storageUnavailable") return blocked("Voice storage is unavailable.");
-  if (!selectedId) return blocked("Choose a default thread to start a call.");
-  if (!usable) return matchingSelection?.resolving ? blocked("Checking default thread…", "info")
-    : blocked("Default thread unavailable. Choose another thread.");
-  if (thread.backingState === "unbound") return blocked("Send the first message in your default thread before starting a call.");
-  if (thread.backingState !== "bound") return blocked("The default thread is not ready for a call.");
   if (!native.clientConnectionToken) return blocked("Connect to Sedes to start a call.");
   if (realtime.availability === "unavailable") return blocked(realtime.error ?? "Realtime is unavailable on this server.");
   const endNotice = realtime.endedForInactivity ? "Call ended due to inactivity" : null;
   const status = realtime.error ?? endNotice;
   if (realtime.availability === "unknown") return blocked(status ?? "Checking Realtime availability…", realtime.error ? "warning" : "info");
-  return { ...target, status: status ?? "Ready · Realtime", tone: realtime.error ? "warning" : endNotice ? "info" : "success", canStart: true };
+
+  const checkingThread = !usable && matchingSelection?.resolving;
+  let threadStartBlock: string | null = null;
+  if (!selectedId) threadStartBlock = "Choose a default thread for thread calls.";
+  else if (!usable) threadStartBlock = checkingThread ? "Checking default thread…" : "Default thread unavailable. Choose another thread.";
+  else if (thread.backingState === "unbound") threadStartBlock = "Send the first message in your default thread before starting a call.";
+  else if (thread.backingState !== "bound") threadStartBlock = "The default thread is not ready for a call.";
+  return {
+    ...target,
+    status: status ?? threadStartBlock ?? "Ready · Realtime",
+    tone: realtime.error ? "warning" : endNotice || checkingThread ? "info" : threadStartBlock ? "warning" : "success",
+    canStart: true,
+    threadStartBlock,
+  };
 }
 
 export function RealtimeVoiceActions({ store, native, pending, view }: {
@@ -70,26 +87,41 @@ export function RealtimeVoiceActions({ store, native, pending, view }: {
   const connection = { expectedConnectionGeneration: native.connectionGeneration };
   const context = { ...connection, expectedRealtimeGeneration: generation };
   const idle = phase === "idle";
-  const ending = phase === "ending";
-  const unavailable = idle && !view.canStart;
-  const locked = ending || (idle && pending);
-  const callLabel = idle ? "Start Realtime" : ending ? "Ending Realtime" : "End Realtime";
+  const threadStartBlock = view.canStart ? view.threadStartBlock : view.status;
+  const locked = phase === "ending" || (idle && pending);
+  const callLabel = idle ? "Start default thread call" : "Hang up";
   const muteLabel = muted ? "Unmute microphone" : "Mute microphone";
   const MicrophoneIcon = muted ? MicOff : Mic;
+  const callButton = useRef<HTMLButtonElement>(null);
+  const focusHangup = useRef(false);
+  // The waveform button disappears during connection. Keep keyboard focus in the call controls.
+  const observeGptFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return () => { focusHangup.current = document.activeElement === button; };
+  }, []);
+  useLayoutEffect(() => {
+    if (!idle && focusHangup.current) callButton.current?.focus({ preventScroll: true });
+    focusHangup.current = false;
+  }, [idle]);
+  const start = (target: NativeRealtimeVoiceTarget["kind"]) => {
+    void store.run(() => store.plugin.startRealtimeCall({ ...connection, expectedSettingsRevision: native.settingsRevision, target }))
+      .catch(() => undefined);
+  };
   return <>
-    {phase === "active" ? <button type="button" className="voice-card-button" data-muted={muted || undefined}
+    {idle ? <button ref={observeGptFocus} type="button" className="voice-card-button" aria-label="Start GPT call" title={view.canStart ? "Start GPT call" : view.status}
+      disabled={!view.canStart} aria-disabled={pending || undefined} onClick={() => {
+        if (view.canStart && !pending) start("responses");
+      }}><span className="voice-card-wave" data-static aria-hidden="true"><i /><i /><i /><i /><i /></span></button>
+      : phase === "active" ? <button type="button" className="voice-card-button" data-muted={muted || undefined}
       aria-label={muteLabel} title={muteLabel} aria-disabled={muted && pending || undefined}
       onClick={() => {
         if (!muted || !pending) void store.setRealtimeMuted({ ...context, muted: !muted }).catch(() => undefined);
       }}><MicrophoneIcon strokeWidth={1.8} aria-hidden="true" /></button> : null}
-    <button type="button" className="voice-card-button"
-      aria-label={callLabel} title={unavailable ? view.status : callLabel}
-      disabled={unavailable} aria-disabled={locked || undefined} onClick={() => {
-        if (locked || unavailable) return;
-        const operation = idle
-          ? store.run(() => store.plugin.startRealtimeCall({ ...connection, expectedSettingsRevision: native.settingsRevision }))
-          : store.endRealtimeCall(context);
-        void operation.catch(() => undefined);
-      }}>{idle ? <Mic strokeWidth={1.8} aria-hidden="true" /> : <span className="voice-card-stop" aria-hidden="true" />}</button>
+    <button ref={callButton} type="button" className="voice-card-button" data-hangup={!idle || undefined}
+      aria-label={callLabel} title={idle ? threadStartBlock ?? callLabel : callLabel}
+      disabled={idle && threadStartBlock !== null} aria-disabled={locked || undefined} onClick={() => {
+        if (locked) return;
+        if (!idle) void store.endRealtimeCall(context).catch(() => undefined);
+        else if (threadStartBlock === null) start("thread");
+      }}><Phone strokeWidth={1.8} aria-hidden="true" /></button>
   </>;
 }

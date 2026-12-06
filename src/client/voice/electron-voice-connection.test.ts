@@ -87,7 +87,10 @@ describe("Electron voice application connection", () => {
     expect(calls).toHaveLength(4);
   });
 
-  it.each(["before", "after"])("sends End %s connection close with captured registration and an independent lifetime", async timing => {
+  it.each([
+    { timing: "before", reason: "inactivity" },
+    { timing: "after", reason: "responses_unavailable" },
+  ])("sends End $timing connection close with captured registration and an independent lifetime", async ({ timing, reason }) => {
     const callId = "44444444-4444-4444-8444-444444444444";
     const endPath = `/api/realtime-voice/calls/${callId}/end`;
     const heartbeatPath = `/api/realtime-voice/calls/${callId}/heartbeat`;
@@ -118,8 +121,8 @@ describe("Electron voice application connection", () => {
     expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("csrf");
     expect(new Headers(init.headers).get("X-Sedes-Client")).toBe(registration.connectionToken);
     expect(init.signal?.aborted).toBe(false);
-    reply.resolve(Response.json({ endedForInactivity: true }));
-    await expect(ending).resolves.toEqual({ endedForInactivity: true });
+    reply.resolve(Response.json({ reason }));
+    await expect(ending).resolves.toEqual({ reason });
   });
 
   it("resumes the same anonymous client identity with a new connection token and no action replay", async () => {
