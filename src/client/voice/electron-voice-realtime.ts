@@ -12,7 +12,7 @@ const controlTimeout = 5_000;
 const setupTimeout = 45_000;
 const setupRequestTimeout = 30_000;
 const statusError = "Could not check Realtime availability. Trying again.";
-const responsesUnavailableError = "Could not start the GPT call. Check the selected model and the server’s OpenAI project access.";
+const responsesUnavailableError = "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
 
 type Connection = Pick<ElectronVoiceConnectionLike, "registration" | "request" | "prepareRealtimeEnd">;
 

@@ -135,7 +135,7 @@ public final class NativeRealtimeVoiceTest {
         assertEquals(responsesUnavailable, NativeRealtimeVoice.heartbeatFailure(responses, 503, providerUnavailable));
         assertNull(NativeRealtimeVoice.heartbeatFailure(thread, 503, providerUnavailable));
         assertNull(NativeRealtimeVoice.heartbeatFailure(responses, 503, null));
-        assertEquals("Could not start the GPT call. Check the selected model and the server’s OpenAI project access.",
+        assertEquals("The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.",
             NativeVoiceRuntime.message(responsesUnavailable));
         assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, null));
     }

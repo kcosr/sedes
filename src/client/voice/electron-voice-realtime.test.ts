@@ -14,7 +14,7 @@ const callTargets = [
 const registration = { clientId: "11111111-1111-4111-8111-111111111111", connectionToken: "c".repeat(43), resumeToken: "r".repeat(43) };
 const status = { available: true, call: null };
 const lease = { leaseMilliseconds: 15_000 };
-const responsesUnavailableError = "Could not start the GPT call. Check the selected model and the server’s OpenAI project access.";
+const responsesUnavailableError = "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
 const replyConflicts = [
   {
     code: "realtime_reply_tools_unavailable",
