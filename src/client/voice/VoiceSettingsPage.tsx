@@ -304,7 +304,7 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
     </SettingsField>
     {account.preferences?.realtimeReplyMode === "agent_tool" && (
       <SwitchField label="Acknowledge handoffs" checked={account.preferences.realtimeHandoffAcknowledgment}
-        description="Ask GPT-Live for a brief spoken receipt when Sedes accepts a handoff. Applies to new default thread calls."
+        description="Let GPT-Live acknowledge a request as it starts handing it off. Applies to new default thread calls."
         disabled={account.saving}
         onCheckedChange={realtimeHandoffAcknowledgment => void account.update({ realtimeHandoffAcknowledgment })} />
     )}

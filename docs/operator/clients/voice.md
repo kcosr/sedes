@@ -119,12 +119,9 @@ preference and the backend's available delivery modes.
   handoffs as quiet context updates. The agent can list its pending requests
   and send a spoken result for one request or a shared result for several,
   including from a later turn. Turn completion leaves pending requests open.
-  Turn on **Acknowledge handoffs** to ask GPT-Live for a brief spoken receipt
-  when Sedes accepts a request for delivery. GPT-Live may say “Got it” or
-  another short phrase. Handoffs accepted less than a second apart share one
-  acknowledgment. Sedes can skip it if the caller has started another
-  request. The switch defaults off and applies to new calls on all your
-  devices on this server.
+  Turn on **Acknowledge handoffs** to let GPT-Live acknowledge a request as it
+  starts handing it off. GPT-Live chooses the wording. The switch defaults
+  off and applies to new calls on all your devices on this server.
   If the required tools become unavailable, Sedes ends the call.
 
 Sedes sends up to 500 tokens per spoken result from the default thread. A

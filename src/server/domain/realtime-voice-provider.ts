@@ -44,10 +44,6 @@ const CASUAL_QUESTION_INSTRUCTIONS = [
   "If unsure whether to answer directly, delegate to the default thread.",
 ].join(" ");
 
-const HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS =
-  "When the application provides “Handoff accepted.” as the spoken handoff cue, acknowledge receipt in one short, natural phrase, then listen. " +
-  "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
-
 const RESPONSES_CALL_INSTRUCTIONS = [
   "You are the Sedes voice assistant. Speak briefly, let the caller finish, and yield when interrupted.",
   "Answer casual conversation and simple self-contained questions directly. Delegate requests that need web search or careful reasoning to the backend.",
@@ -58,12 +54,12 @@ const RESPONSES_CALL_INSTRUCTIONS = [
 const RESPONSES_BACKEND_INSTRUCTIONS =
   "Use web search to verify current information, including current weather and forecasts. Return a concise, factual result for a spoken answer. Say when you cannot verify the answer.";
 
-function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: boolean, acknowledgeHandoffs: boolean): string {
+function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: boolean): string {
   const agentToolReplies = replyMode === "agent_tool";
   const pendingRequestInstruction = answerCasualQuestions
     ? "Delegate new requests that meet these criteria even while previous requests are still open."
     : "Delegate new requests even while previous requests are still open.";
-  const instructions = [
+  return [
     "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
     answerCasualQuestions ? CASUAL_QUESTION_INSTRUCTIONS : DEFAULT_DELEGATION_INSTRUCTIONS,
     agentToolReplies ? pendingRequestInstruction : "The thread agent has the context and can ask for any clarification it needs.",
@@ -71,9 +67,7 @@ function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: b
     agentToolReplies
       ? "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests."
       : "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
-  ];
-  if (agentToolReplies && acknowledgeHandoffs) instructions.push(HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS);
-  return instructions.join(" ");
+  ].join(" ");
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -262,13 +256,13 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
           session: {
             model: "gpt-live-1.1",
             instructions: delegation.type === "client"
-              ? liveInstructions(delegation.replyMode, delegation.answerCasualQuestions, delegation.acknowledgeHandoffs)
+              ? liveInstructions(delegation.replyMode, delegation.answerCasualQuestions)
               : RESPONSES_CALL_INSTRUCTIONS,
             audio: { output: { voice: "marin" } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),
             delegation: delegation.type === "client"
-              ? { type: "client", acknowledgement_delay_ms: 800 }
+              ? { type: "client", acknowledgement_delay_ms: delegation.acknowledgeHandoffs ? 0 : 800 }
               : {
                 type: "responses",
                 responses: {

@@ -407,7 +407,7 @@ describe("voice settings page", () => {
     expect(replies).toHaveValue(nextReply);
     if (nextReply === "agent_tool") {
       expect(screen.getByRole("switch", { name: "Acknowledge handoffs" })).toHaveAccessibleDescription(
-        "Ask GPT-Live for a brief spoken receipt when Sedes accepts a handoff. Applies to new default thread calls.",
+        "Let GPT-Live acknowledge a request as it starts handing it off. Applies to new default thread calls.",
       );
     }
     expect(update).toHaveBeenLastCalledWith({

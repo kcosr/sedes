@@ -391,11 +391,15 @@ describe("Realtime agent tool replies", () => {
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     f.event(transcript("speech", "Build the project.", 100, 400));
     f.event(delegate("build", 500));
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "session.thinking.append", delegation_id: "build", content: "",
+    }));
     await vi.advanceTimersByTimeAsync(500);
     expect(f.start.mock.calls[0]![0].delegation).toMatchObject({ type: "client", acknowledgeHandoffs: false });
     expect(f.send.mock.calls.map(([event]) => event.type)).toEqual(["session.thinking.append", "session.thinking.append"]);
     f.service.end(scope, request.clientId, request.callId);
     await settle();
+    f.send.mockClear();
 
     const next = { ...request, callId: "next" };
     await f.service.start(scope, next);
@@ -404,9 +408,10 @@ describe("Realtime agent tool replies", () => {
     expect(provider.delegation).toMatchObject({ type: "client", acknowledgeHandoffs: true });
     provider.onEvent(transcript("speech", "Run the tests.", 100, 400));
     provider.onEvent(delegate("test", 500));
+    expect(f.send).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
-    expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: "session.commentary.append", delegation_id: "test", content: "Handoff accepted.",
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "session.thinking.append", delegation_id: "test", content: "Request accepted as a Steer to the default thread.",
     }));
     await f.service.close();
   });

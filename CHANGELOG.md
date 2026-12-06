@@ -157,7 +157,8 @@ User-facing changes are collected here before release. See the
 - **Agent tool replies** lets GPT-Live accept several requests quietly. Enable
   the voice tools on the default thread to have the agent answer one or more
   requests, including from a later turn. The default is **Automatic replies**.
-  Turn on **Acknowledge handoffs** for a brief spoken receipt after admission.
+  Turn on **Acknowledge handoffs** to let GPT-Live acknowledge requests as it
+  hands them off.
   See [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
   ([#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#221](https://github.com/kcosr/sedes/pull/221))
 

@@ -62,10 +62,6 @@ const previousAgentToolPrompt = [
   "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
   "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
-const acknowledgmentPrompt =
-  "When the application provides “Handoff accepted.” as the spoken handoff cue, acknowledge receipt in one short, natural phrase, then listen. " +
-  "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
-
 const automaticDelegation = {
   type: "client", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false,
 } as const;
@@ -121,14 +117,19 @@ describe("OpenAI Live server transport", () => {
   });
 
   it.each([
-    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, expectedPrompt: previousAutomaticPrompt },
-    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false, expectedPrompt: null },
-    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false, expectedPrompt: previousAgentToolPrompt },
+    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false,
+      expectedPrompt: previousAutomaticPrompt, acknowledgmentDelay: 800 },
+    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false,
+      expectedPrompt: null, acknowledgmentDelay: 800 },
+    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false,
+      expectedPrompt: previousAgentToolPrompt, acknowledgmentDelay: 800 },
     { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: true,
-      expectedPrompt: `${previousAgentToolPrompt} ${acknowledgmentPrompt}` },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false, expectedPrompt: null },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true, expectedPrompt: null },
-  ] as const)("sets the $replyMode prompt with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ expectedPrompt, ...options }) => {
+      expectedPrompt: previousAgentToolPrompt, acknowledgmentDelay: 0 },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false,
+      expectedPrompt: null, acknowledgmentDelay: 800 },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true,
+      expectedPrompt: null, acknowledgmentDelay: 0 },
+  ] as const)("configures $replyMode with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ expectedPrompt, acknowledgmentDelay, ...options }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const start = createOpenAiLiveProvider("server-key").start({
@@ -154,9 +155,8 @@ describe("OpenAI Live server transport", () => {
       } else {
         expect(instructions).toContain("Wait for the application update before saying a request was sent.");
       }
-      expect(instructions.includes(acknowledgmentPrompt)).toBe(options.acknowledgeHandoffs);
     }
-    expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: 800 });
+    expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: acknowledgmentDelay });
     client.open();
     const session = await start;
     const finishing = session.close();

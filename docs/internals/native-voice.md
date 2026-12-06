@@ -69,16 +69,13 @@ checks that the required tools are available.
 The setting uses the same server API in Android and Electron.
 
 Client protocol 204 adds the principal's **Acknowledge handoffs** setting.
-Sedes snapshots it at call reservation for **Agent tool replies**. The
-delegation and admission receipts still use `session.thinking.append`.
-When enabled, Sedes sends `session.commentary.append` with `Handoff accepted.`
-after a successful admission, with one request for speech per burst of
-acceptances less than one second apart. Sedes checks delivery and skips the
-acknowledgment when delivery is uncertain or unsuccessful, or buffered user
-speech extends beyond the most recent delegation. The session prompt asks
-GPT-Live for one short, natural phrase and to keep listening if the caller
-has started speaking again.
-The acknowledgment confirms admission for delivery. The reply tool still
+Sedes snapshots it at call reservation for **Agent tool replies**. With it
+enabled, `acknowledgement_delay_ms: 0` asks GPT-Live for its built-in spoken
+acknowledgment at delegation time. When disabled, Sedes configures 800 ms
+and sends an empty `session.thinking.append` at delegation to suppress that
+acknowledgment. Admission receipts use `session.thinking.append` in both
+cases. Appending thinking or commentary can cancel a pending provider
+acknowledgment. Sedes sends delivery problems for speech and the reply tool
 supplies the eventual answer.
 
 Client protocol 205 adds **Answer casual questions in the call** to the
