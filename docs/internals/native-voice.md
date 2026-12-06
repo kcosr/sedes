@@ -71,12 +71,13 @@ The setting uses the same server API in Android and Electron.
 Client protocol 204 adds the principal's **Acknowledge handoffs** setting.
 Sedes snapshots it at call reservation for **Agent tool replies**. The
 delegation and admission receipts still use `session.thinking.append`.
-When enabled, Sedes sends `session.commentary.append` with `Okay.` after
-a successful admission, with one request for speech per burst of acceptances
-less than one second apart. Sedes checks delivery and skips the acknowledgment
-when delivery is uncertain or unsuccessful, or buffered user speech extends
-beyond the most recent delegation. The session prompt asks GPT-Live to say
-the single word and to keep listening if the caller has started speaking again.
+When enabled, Sedes sends `session.commentary.append` with `Handoff accepted.`
+after a successful admission, with one request for speech per burst of
+acceptances less than one second apart. Sedes checks delivery and skips the
+acknowledgment when delivery is uncertain or unsuccessful, or buffered user
+speech extends beyond the most recent delegation. The session prompt asks
+GPT-Live for one short, natural phrase and to keep listening if the caller
+has started speaking again.
 The acknowledgment confirms admission for delivery. The reply tool still
 supplies the eventual answer.
 
@@ -99,6 +100,11 @@ If the provider rejects the Responses configuration, the server records the
 reason for the owning client's heartbeat or End request. The idempotent End
 response also carries the inactivity reason. This lets either client show the
 right status if local media disconnects before the next heartbeat.
+
+Client protocol 207 adds **GPT call reasoning effort** to the revisioned
+application preferences. The server captures it with the model when it
+reserves a GPT call. An explicit choice is sent as
+`delegation.responses.reasoning.effort`. **Model default** omits the field.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.

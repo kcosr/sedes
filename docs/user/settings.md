@@ -657,9 +657,10 @@ app does not wait for voice.
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
 - **Realtime** uses GPT-Live. Use the waveform in the Voice bar to start a
-  **GPT call** with web search. Set its model under **Voice session → GPT call
-  model**. Use the handset to call your default thread. While connected, use
-  the microphone button to mute or unmute and the red handset to hang up.
+  **GPT call** with web search. Set its model and reasoning effort under
+  **Voice session**. Use the handset to call your default thread. While
+  connected, use the microphone button to mute or unmute and the red handset
+  to hang up.
   A default-thread call follows the thread's saved Steer or Queue preference
   when it is busy. **Spoken replies** controls how it delivers its answers.
   **Speech sent to thread** defaults to **Latest utterance**. Select **All speech

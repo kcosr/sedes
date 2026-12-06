@@ -246,6 +246,10 @@
 .voice-card-wave i:nth-child(4) { height: 14px; animation-delay: -150ms; }
 .voice-card-wave i:nth-child(5) { height: 8px; animation-delay: -450ms; }
 
+.voice-card-wave[data-static] {
+  transform: scale(0.85);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .voice-card-wave:not([data-static]) i {
     animation: voice-card-level 900ms var(--ease-emphasis) infinite alternate;

@@ -1,7 +1,10 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
 import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
-import { realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeStandbySeconds, type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesModel } from "../../shared/protocol/application-preferences.js";
+import {
+  realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeResponsesReasoningEfforts, realtimeStandbySeconds,
+  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
+} from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
@@ -60,7 +63,16 @@ const numbers = [
 const realtimeResponsesModelLabels = {
   "gpt-6-luna": "GPT-6 Luna",
   "gpt-6-sol": "GPT-6 Sol",
+  "gpt-6.1-terra": "GPT-6.1 Terra",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
 } satisfies Record<RealtimeResponsesModel, string>;
+const realtimeResponsesReasoningEffortLabels = {
+  none: "None",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+} satisfies Record<RealtimeResponsesReasoningEffort, string>;
 
 export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
   store: NativeVoiceStore;
@@ -238,12 +250,33 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
 
 function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
   const account = useAccountPreferences(controls);
+  const selectedModel = account.preferences?.realtimeResponsesModel;
+  const selectedEffort = account.preferences?.realtimeResponsesReasoningEffort ?? null;
+  const availableEfforts = selectedModel ? realtimeResponsesReasoningEfforts(selectedModel) : [];
   return <>
     <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">
-      <NativeSelect value={account.preferences?.realtimeResponsesModel ?? ""} disabled={!account.preferences || account.saving}
-        onChange={event => void account.update({ realtimeResponsesModel: event.currentTarget.value as RealtimeResponsesModel })}>
+      <NativeSelect value={selectedModel ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => {
+          const model = event.currentTarget.value as RealtimeResponsesModel;
+          const effort = selectedEffort !== null && realtimeResponsesReasoningEfforts(model).includes(selectedEffort)
+            ? selectedEffort : null;
+          void account.update({ realtimeResponsesModel: model, realtimeResponsesReasoningEffort: effort });
+        }}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
         {realtimeResponsesModelSchema.options.map(model => <option key={model} value={model}>{realtimeResponsesModelLabels[model]}</option>)}
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="GPT call reasoning effort" description="Applies to delegated work in new GPT calls.">
+      <NativeSelect value={account.preferences ? selectedEffort ?? "default" : ""}
+        disabled={!account.preferences || account.saving} onChange={event => {
+          const effort = event.currentTarget.value;
+          void account.update({ realtimeResponsesReasoningEffort: effort === "default" ? null : effort as RealtimeResponsesReasoningEffort });
+        }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <option value="default">Model default</option>
+        {availableEfforts.map(effort => (
+          <option key={effort} value={effort}>{realtimeResponsesReasoningEffortLabels[effort]}</option>
+        ))}
       </NativeSelect>
     </SettingsField>
     <SettingsField label="Speech sent to thread" description="Applies to new default thread calls on this server.">
@@ -271,7 +304,7 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
     </SettingsField>
     {account.preferences?.realtimeReplyMode === "agent_tool" && (
       <SwitchField label="Acknowledge handoffs" checked={account.preferences.realtimeHandoffAcknowledgment}
-        description="Ask GPT-Live to say “Okay” after a handoff. Applies to new default thread calls."
+        description="Ask GPT-Live for a brief spoken receipt when Sedes accepts a handoff. Applies to new default thread calls."
         disabled={account.saving}
         onCheckedChange={realtimeHandoffAcknowledgment => void account.update({ realtimeHandoffAcknowledgment })} />
     )}

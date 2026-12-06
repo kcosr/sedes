@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **206**, native voice bridge **24** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **207**, native voice bridge **24** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -157,9 +157,9 @@ User-facing changes are collected here before release. See the
 - **Agent tool replies** lets GPT-Live accept several requests quietly. Enable
   the voice tools on the default thread to have the agent answer one or more
   requests, including from a later turn. The default is **Automatic replies**.
-  Turn on **Acknowledge handoffs** for a brief spoken “Okay” after admission.
+  Turn on **Acknowledge handoffs** for a brief spoken receipt after admission.
   See [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
-  ([#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217))
+  ([#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#221](https://github.com/kcosr/sedes/pull/221))
 
 - Turn on **Answer casual questions in the call** to let GPT-Live handle
   casual conversation directly. Requests that need the default thread still
@@ -169,8 +169,9 @@ User-facing changes are collected here before release. See the
 
 - The Realtime Voice bar has separate start buttons on Android and Electron.
   Use the waveform for a GPT call with web search, or the handset for a call
-  with the default thread. Choose **GPT call model** in Voice settings. Both
-  calls use the red hangup handset.
+  with the default thread. Voice settings offer GPT-6 Luna, GPT-6 Sol,
+  GPT-6.1 Terra, and GPT-6.2 Sol with model-specific reasoning effort.
+  Both calls use the red hangup handset.
   See [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
   ([#221](https://github.com/kcosr/sedes/pull/221))
 

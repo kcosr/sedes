@@ -384,7 +384,7 @@ export class RealtimeVoiceToolConversation {
     const now = performance.now();
     const shouldAcknowledge = now >= this.#nextHandoffAcknowledgmentAt;
     this.#nextHandoffAcknowledgmentAt = now + HANDOFF_ACKNOWLEDGMENT_GAP_MS;
-    if (shouldAcknowledge) this.#send(request.delegationId, "Okay.");
+    if (shouldAcknowledge) this.#send(request.delegationId, "Handoff accepted.");
   }
 
   #refreshDelivery(): void {

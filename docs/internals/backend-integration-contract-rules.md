@@ -894,6 +894,11 @@ the authenticated principal's saved model and web search. It requires no
 thread or backend binding. Both targets reserve the same principal-owned
 call lease.
 
+Client protocol 207 adds the account's reasoning effort for delegated GPT
+call work. The server snapshots it alongside the Responses model at call
+reservation. The preference API rejects unsupported model and effort pairs.
+Default-thread calls use the existing per-thread agent settings.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

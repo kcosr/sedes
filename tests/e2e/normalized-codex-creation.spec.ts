@@ -74,6 +74,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       expectedRevision: 0,
     });
     await expect(toggle).toBeEnabled();
@@ -95,6 +96,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       expectedRevision: 1,
     });
     await returnFromSettings(page);
@@ -134,6 +136,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       expectedRevision: 2,
     });
     await expect(retryToggle).toBeEnabled();
@@ -154,6 +157,7 @@ test.describe.serial("normalized Codex creation surfaces", () => {
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       expectedRevision: 3,
     });
     await returnFromSettings(page);

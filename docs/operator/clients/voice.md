@@ -30,10 +30,14 @@ button and a red hangup handset. End the call to choose another destination.
 
 A GPT call uses OpenAI's Responses backend and can search the web for current
 information. You can start it with no default thread. Under **Settings → Voice
-→ Voice session**, choose **GPT call model**. GPT-6 Luna is the default and
-GPT-6 Sol is also available. The project key must have access to the selected
-model and web search. Your account shares the model setting across Android and
-Electron on this server. Changes apply to new calls.
+→ Voice session**, choose **GPT call model**. GPT-6 Luna is the default. You
+can also choose GPT-6 Sol, GPT-6.1 Terra, or GPT-6.2 Sol. **GPT call reasoning
+effort** offers **Model default**, **Low**, **Medium**, **High**, and **Extra
+high** for every model. GPT-6 Luna, GPT-6 Sol, and GPT-6.1 Terra also offer
+**None**. Switching models resets an unavailable effort to **Model default**.
+The project key must have access to the selected model and web search. Your
+account shares both settings across Android and Electron on this server.
+Changes apply to new GPT calls.
 
 Android starts either call from the visible app, then continues it through
 the foreground voice service when the app moves to the background. Android
@@ -115,11 +119,12 @@ preference and the backend's available delivery modes.
   handoffs as quiet context updates. The agent can list its pending requests
   and send a spoken result for one request or a shared result for several,
   including from a later turn. Turn completion leaves pending requests open.
-  Turn on **Acknowledge handoffs** to ask GPT-Live for a brief “Okay” when
-  Sedes accepts a request for delivery, including Steer and Queue. Handoffs
-  accepted less than a second apart share one acknowledgment. Sedes can skip it
-  if the caller has already started another request. The switch defaults off
-  and applies to new calls on all your devices on this server.
+  Turn on **Acknowledge handoffs** to ask GPT-Live for a brief spoken receipt
+  when Sedes accepts a request for delivery. GPT-Live may say “Got it” or
+  another short phrase. Handoffs accepted less than a second apart share one
+  acknowledgment. Sedes can skip it if the caller has started another
+  request. The switch defaults off and applies to new calls on all your
+  devices on this server.
   If the required tools become unavailable, Sedes ends the call.
 
 Sedes sends up to 500 tokens per spoken result from the default thread. A

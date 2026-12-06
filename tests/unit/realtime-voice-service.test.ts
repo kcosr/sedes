@@ -4,7 +4,10 @@ import { DomainError } from "../../src/server/domain/errors.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../../src/server/domain/realtime-voice-provider.js";
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
-import { defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds, type RealtimeDelegationSpeech, type RealtimeReplyMode } from "../../src/shared/protocol/application-preferences.js";
+import {
+  defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
+  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesReasoningEffort,
+} from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
 const threadId = "default-thread";
@@ -21,6 +24,7 @@ const preferences = (minutes: number = realtimeInactivityMinutes.default, speech
   realtimeInactivityMinutes: minutes, realtimeDelegationSpeech: speech, realtimeReplyMode: replyMode,
   realtimeAnswerCasualQuestions: false, realtimeHandoffAcknowledgment: false,
   realtimeResponsesModel: defaultRealtimeResponsesModel,
+  realtimeResponsesReasoningEffort: null as RealtimeResponsesReasoningEffort | null,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -108,7 +112,7 @@ describe("Realtime voice call authority", () => {
     expect(f.service.status(scope, "phone").call).toBeNull();
   });
 
-  it("reserves a thread-independent GPT call with the principal's model snapshot and shared ownership", async () => {
+  it("reserves a thread-independent GPT call with the principal's model and reasoning snapshot", async () => {
     let saved = { ...preferences(5, "all_since_last_delegation", "agent_tool"),
       realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: true };
     const unavailableReason = vi.fn(() => ({
@@ -122,10 +126,10 @@ describe("Realtime voice call authority", () => {
       agentReplies: { unavailableReason, thread: { admit, readDelivery: vi.fn() } },
     });
     const starting = f.service.start(scope, responsesRequest);
-    saved = { ...saved, realtimeResponsesModel: "gpt-6-sol" };
+    saved = { ...saved, realtimeResponsesModel: "gpt-6-sol", realtimeResponsesReasoningEffort: "high" };
     await expect(starting).resolves.toEqual({ answerSdp: "answer", leaseMilliseconds: 15_000 });
     expect(f.readPreferences).toHaveBeenCalledWith(scope);
-    expect(f.start.mock.calls[0]![0].delegation).toEqual({ type: "responses", model: "gpt-6-luna" });
+    expect(f.start.mock.calls[0]![0].delegation).toEqual({ type: "responses", model: "gpt-6-luna", reasoningEffort: null });
     const otherScope = { ...scope, principalId: "other" };
     expect(f.service.status(otherScope, "phone").call).toBeNull();
     expect(() => f.service.heartbeat(otherScope, "phone", responsesRequest.callId, true)).toThrowError(DomainError);
@@ -151,7 +155,7 @@ describe("Realtime voice call authority", () => {
     await settle();
     const next = { ...responsesRequest, clientId: "tablet", callId: "next" };
     await f.service.start(scope, next);
-    expect(f.start.mock.calls[1]![0].delegation).toEqual({ type: "responses", model: "gpt-6-sol" });
+    expect(f.start.mock.calls[1]![0].delegation).toEqual({ type: "responses", model: "gpt-6-sol", reasoningEffort: "high" });
     await f.service.close();
   });
 
@@ -402,7 +406,7 @@ describe("Realtime agent tool replies", () => {
     provider.onEvent(delegate("test", 500));
     await vi.advanceTimersByTimeAsync(500);
     expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
-      type: "session.commentary.append", delegation_id: "test", content: "Okay.",
+      type: "session.commentary.append", delegation_id: "test", content: "Handoff accepted.",
     }));
     await f.service.close();
   });

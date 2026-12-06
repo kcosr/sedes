@@ -912,6 +912,10 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
     realtime: { ...base.realtime, availability: "available" } });
   await expect(startGptCall).toBeEnabled();
   await expect(startGptCall.locator(".voice-card-wave[data-static]")).toBeVisible();
+  await expect.poll(async () => {
+    const box = await startGptCall.boundingBox();
+    return box && { width: box.width, height: box.height };
+  }).toEqual({ width: slot.width, height: slot.height });
   await expect(startThreadCall).toBeDisabled();
   await expect(startThreadCall.locator(".lucide-phone")).toBeVisible();
   await expect(cardStatus).toHaveText("Choose a default thread for thread calls.");
@@ -972,8 +976,25 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await expect(gptCallModel).toBeEnabled();
   await expect(gptCallModel).toHaveValue("gpt-6-luna");
   const modelSaved = waitForPreferencesSave();
-  await gptCallModel.selectOption("gpt-6-sol");
-  expect(applicationPreferencesSchema.parse(await (await modelSaved).json()).realtimeResponsesModel).toBe("gpt-6-sol");
+  await gptCallModel.selectOption("gpt-6.1-terra");
+  expect(applicationPreferencesSchema.parse(await (await modelSaved).json()).realtimeResponsesModel).toBe("gpt-6.1-terra");
+  const gptCallEffort = voiceSettings.getByRole("combobox", { name: "GPT call reasoning effort", exact: true });
+  await expect(gptCallEffort).toHaveValue("default");
+  const noneSaved = waitForPreferencesSave();
+  await gptCallEffort.selectOption("none");
+  expect(applicationPreferencesSchema.parse(await (await noneSaved).json()).realtimeResponsesReasoningEffort).toBe("none");
+  const newerModelSaved = waitForPreferencesSave();
+  await gptCallModel.selectOption("gpt-6.2-sol");
+  expect(applicationPreferencesSchema.parse(await (await newerModelSaved).json())).toMatchObject({
+    realtimeResponsesModel: "gpt-6.2-sol", realtimeResponsesReasoningEffort: null,
+  });
+  await expect(gptCallEffort).toHaveValue("default");
+  await expect(gptCallEffort.locator('option[value="none"]')).toHaveCount(0);
+  const effortSaved = waitForPreferencesSave();
+  await gptCallEffort.selectOption("high");
+  expect(applicationPreferencesSchema.parse(await (await effortSaved).json())).toMatchObject({
+    realtimeResponsesModel: "gpt-6.2-sol", realtimeResponsesReasoningEffort: "high",
+  });
   const speechScope = voiceSettings.getByRole("combobox", { name: "Speech sent to thread", exact: true });
   await expect(speechScope).toBeEnabled();
   await expect(speechScope).toHaveValue("latest_utterance");
@@ -994,7 +1015,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await replies.selectOption("agent_tool");
   expect(applicationPreferencesSchema.parse(await (await repliesSaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool",
-    realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: false, realtimeResponsesModel: "gpt-6-sol",
+    realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: false, realtimeResponsesModel: "gpt-6.2-sol",
   });
   const acknowledgment = voiceSettings.getByRole("switch", { name: "Acknowledge handoffs", exact: true });
   await expect(acknowledgment).not.toBeChecked();
@@ -1023,7 +1044,8 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await expect(standby).toBeEnabled();
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
-  await expect(gptCallModel).toHaveValue("gpt-6-sol");
+  await expect(gptCallModel).toHaveValue("gpt-6.2-sol");
+  await expect(gptCallEffort).toHaveValue("high");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
   await expect(casualQuestions).toBeChecked();
   await expect(replies).toHaveValue("agent_tool");

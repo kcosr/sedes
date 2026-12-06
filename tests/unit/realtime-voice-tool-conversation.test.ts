@@ -62,7 +62,7 @@ describe("Realtime agent tool replies", () => {
     expect(f.send.mock.calls.map(([event]) => event.type)).toEqual([
       "session.thinking.append", "session.thinking.append", "session.commentary.append",
     ]);
-    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Handoff accepted." }]);
     expect(f.conversation.awaitingReply).toBe(true);
   });
 
@@ -76,14 +76,14 @@ describe("Realtime agent tool replies", () => {
     await vi.advanceTimersByTimeAsync(500);
 
     expect(f.admit).toHaveBeenCalledTimes(3);
-    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Handoff accepted." }]);
 
     await vi.advanceTimersByTimeAsync(1_000);
     f.say("report", "Prepare a report.", 6_500);
     await vi.advanceTimersByTimeAsync(500);
     expect(f.spoken()).toMatchObject([
-      { delegation_id: "build", content: "Okay." },
-      { delegation_id: "report", content: "Okay." },
+      { delegation_id: "build", content: "Handoff accepted." },
+      { delegation_id: "report", content: "Handoff accepted." },
     ]);
     f.conversation.close();
   });
@@ -93,9 +93,9 @@ describe("Realtime agent tool replies", () => {
     const admission = deferred<RealtimeVoiceToolAdmission>();
     f.admit.mockReturnValueOnce(admission.promise);
     f.send.mockImplementation(event => {
-      if (event.type === "session.commentary.append" && event.delegation_id === "build" && event.content === "Okay.") {
+      if (event.type === "session.commentary.append" && event.delegation_id === "build" && event.content === "Handoff accepted.") {
         f.conversation.receive({
-          type: "session.output_transcript.delta", event_id: "ack", delta: "Okay.", start_ms: 2_200, end_ms: 2_430,
+          type: "session.output_transcript.delta", event_id: "ack", delta: "Got it.", start_ms: 2_200, end_ms: 2_430,
         });
       }
     });
@@ -109,7 +109,7 @@ describe("Realtime agent tool replies", () => {
     await vi.advanceTimersByTimeAsync(500);
 
     expect(f.admit.mock.calls.map(([, text]) => text)).toEqual(["Build the project.", "Run the tests."]);
-    expect(f.spoken()).toMatchObject([{ delegation_id: "test", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "test", content: "Handoff accepted." }]);
     f.conversation.close();
   });
 
@@ -125,7 +125,7 @@ describe("Realtime agent tool replies", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(f.admit).toHaveBeenCalledTimes(2);
-    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Handoff accepted." }]);
     f.conversation.close();
   });
 
@@ -148,7 +148,7 @@ describe("Realtime agent tool replies", () => {
     admission.resolve({ status: "admitted", mode: "steer" });
     await vi.advanceTimersByTimeAsync(0);
     expect(f.admit).toHaveBeenCalledOnce();
-    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "build", content: "Handoff accepted." }]);
     f.conversation.close();
   });
 
@@ -166,7 +166,7 @@ describe("Realtime agent tool replies", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(f.spoken()).toMatchObject([
       { delegation_id: "unmatched", content: expect.stringMatching(/repeat/i) },
-      { delegation_id: "build", content: "Okay." },
+      { delegation_id: "build", content: "Handoff accepted." },
     ]);
     f.conversation.close();
   });
@@ -189,7 +189,7 @@ describe("Realtime agent tool replies", () => {
     f.say("test", "Run the tests.", 2_500);
     await vi.advanceTimersByTimeAsync(500);
     expect(f.spoken()).toHaveLength(2);
-    expect(f.spoken()[1]).toMatchObject({ delegation_id: "test", content: "Okay." });
+    expect(f.spoken()[1]).toMatchObject({ delegation_id: "test", content: "Handoff accepted." });
     f.conversation.close();
   });
 
@@ -532,13 +532,13 @@ describe("Realtime agent tool replies", () => {
     await expect(f.conversation.submitResult([first!, second!], "Done"))
       .rejects.toMatchObject({ code: "invalid_transition", retryable: true });
     expect(f.conversation.listPending()).toEqual({ requests: [{ requestId: first, text: "Build." }] });
-    expect(f.spoken()).toMatchObject([{ delegation_id: "first", content: "Okay." }]);
+    expect(f.spoken()).toMatchObject([{ delegation_id: "first", content: "Handoff accepted." }]);
 
     f.delivery.set(second!, "delivered");
     await expect(f.conversation.submitResult([first!, second!], "Done")).resolves.toEqual({ status: "submitted" });
     secondAdmission.resolve({ status: "admitted", mode: "steer" });
     await vi.advanceTimersByTimeAsync(0);
-    expect(f.spoken().map(event => event.content)).toEqual(["Okay.", "Done"]);
+    expect(f.spoken().map(event => event.content)).toEqual(["Handoff accepted.", "Done"]);
     expect(f.conversation.listPending()).toEqual({ requests: [] });
   });
 

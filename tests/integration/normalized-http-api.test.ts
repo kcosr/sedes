@@ -3857,6 +3857,7 @@ describe("normalized HTTP application contract", () => {
       realtimeReplyMode: "automatic",
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
@@ -3867,10 +3868,12 @@ describe("normalized HTTP application contract", () => {
       realtimeAnswerCasualQuestions: true,
       realtimeReplyMode: "agent_tool",
       realtimeHandoffAcknowledgment: true,
-      realtimeResponsesModel: "gpt-6-sol",
+      realtimeResponsesModel: "gpt-6.2-sol",
+      realtimeResponsesReasoningEffort: "xhigh",
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
+    const otherSelected = { ...selected, realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none" };
     try {
       await current
         .withHost(request(current.app).get("/api/application/preferences"))
@@ -3910,6 +3913,12 @@ describe("normalized HTTP application contract", () => {
           .send({ ...selected, realtimeResponsesModel, expectedRevision: 0 })
           .expect(400);
       }
+      for (const realtimeResponsesReasoningEffort of [undefined, "none", "minimal", "max"]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeResponsesReasoningEffort, expectedRevision: 0 })
+          .expect(400);
+      }
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeInactivityMinutes: 0, expectedRevision: 0 })
@@ -3946,9 +3955,9 @@ describe("normalized HTTP application contract", () => {
             .put("/api/application/preferences")
             .set("X-Test-Foreign-Principal", "yes"),
         )
-        .send({ ...selected, expectedRevision: 0 })
+        .send({ ...otherSelected, expectedRevision: 0 })
         .expect(200)
-        .expect({ ...selected, revision: 1 });
+        .expect({ ...otherSelected, revision: 1 });
 
       await current
         .mutate(request(current.app).put("/api/application/preferences"))
@@ -3963,7 +3972,7 @@ describe("normalized HTTP application contract", () => {
             .set("X-Test-Foreign-Principal", "yes"),
         )
         .expect(200)
-        .expect({ ...selected, revision: 1 });
+        .expect({ ...otherSelected, revision: 1 });
 
       await current
         .mutate(request(current.app).put("/api/application/preferences"))

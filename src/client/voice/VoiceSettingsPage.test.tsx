@@ -295,10 +295,12 @@ describe("voice settings page", () => {
   });
   it.each([
     { client: "Android", saved: "latest_utterance", next: "all_since_last_delegation", savedReply: "automatic", nextReply: "agent_tool",
-      savedModel: "gpt-6-luna", nextModel: "gpt-6-sol" },
+      savedModel: "gpt-6-luna", nextModel: "gpt-6.2-sol", selectedEffort: "none", nextEffort: null },
     { client: "Electron", saved: "all_since_last_delegation", next: "latest_utterance", savedReply: "agent_tool", nextReply: "automatic",
-      savedModel: "gpt-6-sol", nextModel: "gpt-6-luna" },
-  ] as const)("reads and saves shared Realtime preferences on $client", async ({ client, saved, next, savedReply, nextReply, savedModel, nextModel }) => {
+      savedModel: "gpt-6-sol", nextModel: "gpt-6.1-terra", selectedEffort: "xhigh", nextEffort: "xhigh" },
+  ] as const)("reads and saves shared Realtime preferences on $client", async ({
+    client, saved, next, savedReply, nextReply, savedModel, nextModel, selectedEffort, nextEffort,
+  }) => {
     platform.electron = client === "Electron";
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime", voiceThreadId: "named" }) });
     const read = vi.fn(async (): Promise<ApplicationPreferences> => ({
@@ -307,6 +309,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
     }));
@@ -331,6 +334,10 @@ describe("voice settings page", () => {
     expect(gptModel).toHaveAccessibleDescription("Applies to new GPT calls on all your devices connected to this server.");
     expect(screen.getByRole("option", { name: "GPT-6 Luna" })).toHaveValue("gpt-6-luna");
     expect(screen.getByRole("option", { name: "GPT-6 Sol" })).toHaveValue("gpt-6-sol");
+    expect(screen.getByRole("option", { name: "GPT-6.1 Terra" })).toHaveValue("gpt-6.1-terra");
+    expect(screen.getByRole("option", { name: "GPT-6.2 Sol" })).toHaveValue("gpt-6.2-sol");
+    const reasoningEffort = screen.getByRole("combobox", { name: "GPT call reasoning effort" });
+    expect(reasoningEffort).toHaveValue("default");
 
     fireEvent.change(select, { target: { value: next } });
     await waitFor(() => expect(select).toBeEnabled());
@@ -341,6 +348,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
     });
@@ -356,6 +364,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
     });
@@ -373,6 +382,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
     });
@@ -388,18 +398,25 @@ describe("voice settings page", () => {
       realtimeReplyMode: savedReply,
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
     });
     fireEvent.change(replies, { target: { value: nextReply } });
     await waitFor(() => expect(replies).toBeEnabled());
     expect(replies).toHaveValue(nextReply);
+    if (nextReply === "agent_tool") {
+      expect(screen.getByRole("switch", { name: "Acknowledge handoffs" })).toHaveAccessibleDescription(
+        "Ask GPT-Live for a brief spoken receipt when Sedes accepts a handoff. Applies to new default thread calls.",
+      );
+    }
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: false,
       realtimeReplyMode: nextReply,
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 11,
     });
@@ -411,17 +428,35 @@ describe("voice settings page", () => {
       realtimeDelegationSpeech: next,
       realtimeReplyMode: nextReply,
       realtimeResponsesModel: savedModel,
+      realtimeResponsesReasoningEffort: null,
       expectedRevision: 12,
+    }));
+    fireEvent.change(reasoningEffort, { target: { value: selectedEffort } });
+    await waitFor(() => expect(reasoningEffort).toBeEnabled());
+    expect(reasoningEffort).toHaveValue(selectedEffort);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeResponsesModel: savedModel, realtimeResponsesReasoningEffort: selectedEffort, expectedRevision: 13,
     }));
     fireEvent.change(gptModel, { target: { value: nextModel } });
     await waitFor(() => expect(gptModel).toBeEnabled());
     expect(gptModel).toHaveValue(nextModel);
+    expect(reasoningEffort).toHaveValue(nextEffort ?? "default");
+    const effortValues = within(reasoningEffort).getAllByRole("option").map(option => (option as HTMLOptionElement).value);
+    expect(effortValues).toEqual(nextModel === "gpt-6.2-sol"
+      ? ["default", "low", "medium", "high", "xhigh"]
+      : ["default", "none", "low", "medium", "high", "xhigh"]);
     expect(update).toHaveBeenLastCalledWith({
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: true, realtimeReplyMode: nextReply, realtimeHandoffAcknowledgment: false,
-      realtimeResponsesModel: nextModel, realtimeInactivityMinutes: 12,
-      realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 13,
+      realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: nextEffort, realtimeInactivityMinutes: 12,
+      realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 14,
     });
+    fireEvent.change(reasoningEffort, { target: { value: "default" } });
+    await waitFor(() => expect(reasoningEffort).toBeEnabled());
+    expect(reasoningEffort).toHaveValue("default");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: null,
+    }));
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
     expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
@@ -437,6 +472,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: "agent_tool",
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: "gpt-6-luna",
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
     };
@@ -457,6 +493,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: "automatic",
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: "gpt-6-sol",
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
     };
@@ -484,6 +521,7 @@ describe("voice settings page", () => {
       realtimeReplyMode: "automatic",
       realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: "gpt-6-sol",
+      realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });

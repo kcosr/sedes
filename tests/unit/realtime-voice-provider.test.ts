@@ -62,8 +62,8 @@ const previousAgentToolPrompt = [
   "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
   "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
-const previousAcknowledgmentPrompt =
-  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
+const acknowledgmentPrompt =
+  "When the application provides “Handoff accepted.” as the spoken handoff cue, acknowledge receipt in one short, natural phrase, then listen. " +
   "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
 
 const automaticDelegation = {
@@ -121,14 +121,14 @@ describe("OpenAI Live server transport", () => {
   });
 
   it.each([
-    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, previousPrompt: previousAutomaticPrompt },
-    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false, previousPrompt: null },
-    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false, previousPrompt: previousAgentToolPrompt },
+    { replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false, expectedPrompt: previousAutomaticPrompt },
+    { replyMode: "automatic", answerCasualQuestions: true, acknowledgeHandoffs: false, expectedPrompt: null },
+    { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: false, expectedPrompt: previousAgentToolPrompt },
     { replyMode: "agent_tool", answerCasualQuestions: false, acknowledgeHandoffs: true,
-      previousPrompt: `${previousAgentToolPrompt} ${previousAcknowledgmentPrompt}` },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false, previousPrompt: null },
-    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true, previousPrompt: null },
-  ] as const)("sets the $replyMode prompt with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ previousPrompt, ...options }) => {
+      expectedPrompt: `${previousAgentToolPrompt} ${acknowledgmentPrompt}` },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: false, expectedPrompt: null },
+    { replyMode: "agent_tool", answerCasualQuestions: true, acknowledgeHandoffs: true, expectedPrompt: null },
+  ] as const)("sets the $replyMode prompt with casual answers $answerCasualQuestions and acknowledgment $acknowledgeHandoffs", async ({ expectedPrompt, ...options }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const start = createOpenAiLiveProvider("server-key").start({
@@ -138,8 +138,8 @@ describe("OpenAI Live server transport", () => {
     const client = await waitForSocket();
     const { session: configured } = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
     const instructions: string = configured.instructions;
-    if (previousPrompt !== null) {
-      expect(instructions).toBe(previousPrompt);
+    if (expectedPrompt !== null) {
+      expect(instructions).toBe(expectedPrompt);
     } else {
       expect(instructions).toContain("Handle greetings and requests to repeat unclear speech in the call.");
       expect(instructions).not.toContain("Delegate every substantive question");
@@ -154,7 +154,7 @@ describe("OpenAI Live server transport", () => {
       } else {
         expect(instructions).toContain("Wait for the application update before saying a request was sent.");
       }
-      expect(instructions.includes("say only “Okay” and then listen")).toBe(options.acknowledgeHandoffs);
+      expect(instructions.includes(acknowledgmentPrompt)).toBe(options.acknowledgeHandoffs);
     }
     expect(configured.delegation).toEqual({ type: "client", acknowledgement_delay_ms: 800 });
     client.open();
@@ -164,12 +164,18 @@ describe("OpenAI Live server transport", () => {
     await expect(finishing).resolves.toBe(true);
   });
 
-  it.each(["gpt-6-luna", "gpt-6-sol"] as const)("uses %s with hosted web search in a GPT call", async model => {
+  it.each([
+    { model: "gpt-6-luna", reasoningEffort: null },
+    { model: "gpt-6-luna", reasoningEffort: "none" },
+    { model: "gpt-6-sol", reasoningEffort: "xhigh" },
+    { model: "gpt-6.1-terra", reasoningEffort: "none" },
+    { model: "gpt-6.2-sol", reasoningEffort: "high" },
+  ] as const)("uses $model with hosted web search and $reasoningEffort effort", async ({ model, reasoningEffort }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => providerResponse());
     vi.stubGlobal("fetch", fetch);
     const onEvent = vi.fn(), onDisconnect = vi.fn();
     const start = createOpenAiLiveProvider("server-key").start({
-      offerSdp: "offer", delegation: { type: "responses", model }, standbySeconds: 60,
+      offerSdp: "offer", delegation: { type: "responses", model, reasoningEffort }, standbySeconds: 60,
       signal: new AbortController().signal, onEvent, onDisconnect,
     });
     const client = await waitForSocket();
@@ -183,6 +189,7 @@ describe("OpenAI Live server transport", () => {
           type: "responses",
           responses: {
             model, tools: [{ type: "web_search" }], tool_choice: "auto",
+            ...(reasoningEffort === null ? {} : { reasoning: { effort: reasoningEffort } }),
             instructions: expect.stringContaining("Use web search to verify current information, including current weather"),
           },
         },
@@ -228,7 +235,7 @@ describe("OpenAI Live server transport", () => {
 
   it.each([
     { delegation: automaticDelegation, error: {}, disconnectReason: undefined },
-    { delegation: { type: "responses", model: "gpt-6-luna" },
+    { delegation: { type: "responses", model: "gpt-6-luna", reasoningEffort: null },
       error: { code: "responses_validation_failed", message: "Provider-only error details" },
       disconnectReason: "responses_validation_failed" },
   ] as const)("signals loss once on a provider session error in $delegation.type standby", async ({ delegation, error, disconnectReason }) => {

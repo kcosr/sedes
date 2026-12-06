@@ -1,3 +1,4 @@
+import { realtimeResponsesSettingsMigration } from "./migrations/198-realtime-responses-settings.js";
 import { realtimeResponsesModelMigration } from "./migrations/197-realtime-responses-model.js";
 import { realtimeAnswerCasualQuestionsMigration } from "./migrations/196-realtime-answer-casual-questions.js";
 import { realtimeHandoffAcknowledgmentMigration } from "./migrations/195-realtime-handoff-acknowledgment.js";
@@ -409,6 +410,7 @@ export const backendNormalizedMigrations = [
   realtimeHandoffAcknowledgmentMigration,
   realtimeAnswerCasualQuestionsMigration,
   realtimeResponsesModelMigration,
+  realtimeResponsesSettingsMigration,
 ] as const;
 
 export type DatabaseMigration = {

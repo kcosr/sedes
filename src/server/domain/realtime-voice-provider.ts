@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
-import type { RealtimeReplyMode, RealtimeResponsesModel } from "../../shared/protocol/application-preferences.js";
+import type { RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort } from "../../shared/protocol/application-preferences.js";
 
 export interface RealtimeVoiceProviderConnection {
   readonly answerSdp: string;
@@ -11,7 +11,7 @@ export interface RealtimeVoiceProviderConnection {
 
 type RealtimeVoiceProviderDelegation =
   | { type: "client"; replyMode: RealtimeReplyMode; answerCasualQuestions: boolean; acknowledgeHandoffs: boolean }
-  | { type: "responses"; model: RealtimeResponsesModel };
+  | { type: "responses"; model: RealtimeResponsesModel; reasoningEffort: RealtimeResponsesReasoningEffort | null };
 
 type RealtimeVoiceDisconnectReason = "responses_validation_failed";
 
@@ -45,7 +45,7 @@ const CASUAL_QUESTION_INSTRUCTIONS = [
 ].join(" ");
 
 const HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS =
-  "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
+  "When the application provides “Handoff accepted.” as the spoken handoff cue, acknowledge receipt in one short, natural phrase, then listen. " +
   "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
 
 const RESPONSES_CALL_INSTRUCTIONS = [
@@ -273,6 +273,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
                 type: "responses",
                 responses: {
                   model: delegation.model,
+                  ...(delegation.reasoningEffort === null ? {} : { reasoning: { effort: delegation.reasoningEffort } }),
                   tools: [{ type: "web_search" }],
                   tool_choice: "auto",
                   instructions: RESPONSES_BACKEND_INSTRUCTIONS,
