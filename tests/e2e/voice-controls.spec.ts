@@ -947,28 +947,33 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await capture(page, testInfo, "voice-realtime-inactivity-narrow.png");
 
   const voiceSettings = await openSettingsPage(page, "voice");
+  const waitForPreferencesSave = () => page.waitForResponse(response =>
+    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
   const speechScope = voiceSettings.getByRole("combobox", { name: "Speech sent to thread", exact: true });
   await expect(speechScope).toBeEnabled();
   await expect(speechScope).toHaveValue("latest_utterance");
-  const settingSaved = page.waitForResponse(response =>
-    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  const settingSaved = waitForPreferencesSave();
   await speechScope.selectOption("all_since_last_delegation");
   expect(applicationPreferencesSchema.parse(await (await settingSaved).json()).realtimeDelegationSpeech)
     .toBe("all_since_last_delegation");
   const replies = voiceSettings.getByRole("combobox", { name: "Spoken replies", exact: true });
   await expect(replies).toBeEnabled();
   await expect(replies).toHaveValue("automatic");
-  const repliesSaved = page.waitForResponse(response =>
-    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  const casualQuestions = voiceSettings.getByRole("switch", { name: "Answer casual questions in the call", exact: true });
+  await expect(casualQuestions).not.toBeChecked();
+  const casualQuestionsEnabled = waitForPreferencesSave();
+  await casualQuestions.click();
+  expect(applicationPreferencesSchema.parse(await (await casualQuestionsEnabled).json()).realtimeAnswerCasualQuestions)
+    .toBe(true);
+  const repliesSaved = waitForPreferencesSave();
   await replies.selectOption("agent_tool");
   expect(applicationPreferencesSchema.parse(await (await repliesSaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool",
-    realtimeHandoffAcknowledgment: false,
+    realtimeAnswerCasualQuestions: true, realtimeHandoffAcknowledgment: false,
   });
   const acknowledgment = voiceSettings.getByRole("switch", { name: "Acknowledge handoffs", exact: true });
   await expect(acknowledgment).not.toBeChecked();
-  const acknowledgmentSaved = page.waitForResponse(response =>
-    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  const acknowledgmentSaved = waitForPreferencesSave();
   await acknowledgment.click();
   expect(applicationPreferencesSchema.parse(await (await acknowledgmentSaved).json()).realtimeHandoffAcknowledgment)
     .toBe(true);
@@ -976,8 +981,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await expect(inactivity).toHaveValue("5");
   await expect(inactivity).toBeEnabled();
   await inactivity.fill("12");
-  const inactivitySaved = page.waitForResponse(response =>
-    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  const inactivitySaved = waitForPreferencesSave();
   await voiceSettings.getByRole("button", { name: "Save Disconnect after inactivity (minutes)", exact: true }).click();
   expect(applicationPreferencesSchema.parse(await (await inactivitySaved).json())).toMatchObject({
     realtimeDelegationSpeech: "all_since_last_delegation", realtimeReplyMode: "agent_tool", realtimeInactivityMinutes: 12,
@@ -995,6 +999,7 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await returnFromSettings(page);
   await openSettingsPage(page, "voice");
   await expect(speechScope).toHaveValue("all_since_last_delegation");
+  await expect(casualQuestions).toBeChecked();
   await expect(replies).toHaveValue("agent_tool");
   await expect(acknowledgment).toBeChecked();
   await expect(inactivity).toHaveValue("12");
@@ -1003,9 +1008,12 @@ test("reply playback stays reachable on touch and Realtime uses the Voice bar", 
   await expect(standbySeconds).toBeDisabled();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-speech-setting-narrow.png");
-  const acknowledgmentDisabled = page.waitForResponse(response =>
-    response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
+  const acknowledgmentDisabled = waitForPreferencesSave();
   await acknowledgment.click();
   expect(applicationPreferencesSchema.parse(await (await acknowledgmentDisabled).json()).realtimeHandoffAcknowledgment)
+    .toBe(false);
+  const casualQuestionsDisabled = waitForPreferencesSave();
+  await casualQuestions.click();
+  expect(applicationPreferencesSchema.parse(await (await casualQuestionsDisabled).json()).realtimeAnswerCasualQuestions)
     .toBe(false);
 });

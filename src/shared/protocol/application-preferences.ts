@@ -16,6 +16,7 @@ const applicationPreferenceFields = {
   showOpenAIComposerSkills: z.boolean(),
   autoRetryModelFailures: z.boolean(),
   realtimeDelegationSpeech: realtimeDelegationSpeechSchema,
+  realtimeAnswerCasualQuestions: z.boolean(),
   realtimeReplyMode: realtimeReplyModeSchema,
   realtimeHandoffAcknowledgment: z.boolean(),
   realtimeInactivityMinutes: z.number().int().min(realtimeInactivityMinutes.minimum).max(realtimeInactivityMinutes.maximum),

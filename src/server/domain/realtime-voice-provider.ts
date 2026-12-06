@@ -13,6 +13,7 @@ export interface RealtimeVoiceProvider {
   start(input: {
     offerSdp: string;
     replyMode: RealtimeReplyMode;
+    answerCasualQuestions: boolean;
     acknowledgeHandoffs: boolean;
     standbySeconds: number | null;
     signal: AbortSignal;
@@ -30,23 +31,36 @@ const PING_MILLISECONDS = 30_000;
 const MAX_SDP_LENGTH = 96 * 1024;
 const MAX_CREATE_RESPONSE_BYTES = 256 * 1024;
 
-const LIVE_INSTRUCTIONS = [
-  "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
-  "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions. The thread agent has the context and can ask for any clarification it needs.",
-  "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
-  "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
-].join(" ");
+const DEFAULT_DELEGATION_INSTRUCTIONS =
+  "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions.";
 
-const AGENT_REPLY_INSTRUCTIONS = [
-  "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
-  "Delegate every substantive question, task, correction, and follow-up to the default thread, including general questions. Delegate new requests even while previous requests are still open.",
-  "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
-  "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
+const CASUAL_QUESTION_INSTRUCTIONS = [
+  "Answer casual conversation and simple self-contained questions directly when they can be answered without thread context, tools, up-to-date information, or actions.",
+  "Delegate to the default thread when the caller explicitly requests a handoff, follows up on or corrects delegated work, or asks for something that requires thread context, tools, up-to-date information, or actions.",
+  "If unsure whether to answer directly, delegate to the default thread.",
 ].join(" ");
 
 const HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS =
   "When the application provides “Okay.” as a spoken handoff acknowledgment, say only “Okay” and then listen. " +
   "If the caller has already started speaking again, skip the acknowledgment and keep listening.";
+
+function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: boolean, acknowledgeHandoffs: boolean): string {
+  const agentToolReplies = replyMode === "agent_tool";
+  const pendingRequestInstruction = answerCasualQuestions
+    ? "Delegate new requests that meet these criteria even while previous requests are still open."
+    : "Delegate new requests even while previous requests are still open.";
+  const instructions = [
+    "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
+    answerCasualQuestions ? CASUAL_QUESTION_INSTRUCTIONS : DEFAULT_DELEGATION_INSTRUCTIONS,
+    agentToolReplies ? pendingRequestInstruction : "The thread agent has the context and can ask for any clarification it needs.",
+    "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
+    agentToolReplies
+      ? "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests."
+      : "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
+  ];
+  if (agentToolReplies && acknowledgeHandoffs) instructions.push(HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS);
+  return instructions.join(" ");
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -219,11 +233,8 @@ async function finishSession(apiKey: string, sessionId: string, existing?: OpenA
 
 export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider {
   return {
-    async start({ offerSdp, replyMode, acknowledgeHandoffs, standbySeconds, signal, onEvent, onDisconnect }) {
+    async start({ offerSdp, replyMode, answerCasualQuestions, acknowledgeHandoffs, standbySeconds, signal, onEvent, onDisconnect }) {
       signal.throwIfAborted();
-      const instructions = replyMode === "automatic" ? LIVE_INSTRUCTIONS : acknowledgeHandoffs
-        ? `${AGENT_REPLY_INSTRUCTIONS} ${HANDOFF_ACKNOWLEDGMENT_INSTRUCTIONS}`
-        : AGENT_REPLY_INSTRUCTIONS;
       // Once the POST is sent, collect a bounded late response even if End races setup.
       // A known provider session can then be closed without giving the device its answer.
       const response = await fetch(LIVE_SESSIONS, {
@@ -233,7 +244,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
         body: JSON.stringify({
           session: {
             model: "gpt-live-1.1",
-            instructions,
+            instructions: liveInstructions(replyMode, answerCasualQuestions, acknowledgeHandoffs),
             audio: { output: { voice: "marin" } },
             wake_policy: { type: "speech" },
             ...(standbySeconds === null ? {} : { idle_timeout_s: standbySeconds }),

@@ -80,6 +80,15 @@ the single word and to keep listening if the caller has started speaking again.
 The acknowledgment confirms admission for delivery. The reply tool still
 supplies the eventual answer.
 
+Client protocol 205 adds **Answer casual questions in the call** to the
+principal-scoped application preferences. Sedes snapshots it at call
+reservation and chooses the delegation instruction when creating the
+GPT-Live session. With the setting off, it uses the existing prompt for the
+selected reply mode. With it on, GPT-Live can handle casual conversation
+directly and uses client delegation for requests that need the default
+thread. In both cases, **Spoken replies** determines how Sedes returns the
+thread's answer, and **Speech sent to thread** controls which speech is sent.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.
