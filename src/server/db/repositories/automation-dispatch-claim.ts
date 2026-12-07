@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import { AutomationDeferredError } from "../../domain/automation-deferred.js";
+import { prepareCached } from "../prepared-statements.js";
 
 /** Rechecked in the same transaction that reserves a new provider effect. */
 export function assertAutomationDispatchClaim(
@@ -15,7 +16,7 @@ export function assertAutomationDispatchClaim(
   },
 ): void {
   if (!database.inTransaction) throw new Error("automation_admission_requires_transaction");
-  const admitted = input.claimToken && database.prepare(`
+  const admitted = input.claimToken && prepareCached(database, `
     SELECT 1 FROM automation_runs AS run
     JOIN application_threads AS source ON source.tenant_id = run.tenant_id
       AND source.owner_principal_id = run.owner_principal_id AND source.id = run.anchor_thread_id

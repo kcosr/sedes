@@ -1618,15 +1618,27 @@ export class InventoryRepository {
         `,
       )
       .all(scope.tenantId, scope.principalId, threadId) as InventoryStashRow[];
+    if (rows.length === 0) return [];
+    if (rows.length === 1) {
+      const row = rows[0]!;
+      return [
+        hydrateStash(
+          row,
+          this.#attachments.descriptorsForOwner(scope, {
+            kind: "stash",
+            threadId,
+            stashId: row.id,
+          }),
+        ),
+      ];
+    }
+    const attachmentsByStash = this.#attachments.descriptorsForThreadStashes(
+      scope,
+      threadId,
+      rows.map(({ id }) => id),
+    );
     return rows.map((row) =>
-      hydrateStash(
-        row,
-        this.#attachments.descriptorsForOwner(scope, {
-          kind: "stash",
-          threadId,
-          stashId: row.id,
-        }),
-      ),
+      hydrateStash(row, attachmentsByStash.get(row.id) ?? []),
     );
   }
 

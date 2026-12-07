@@ -50,7 +50,7 @@ function turnInputs(database: Database.Database, scope: RequestScope, threadId: 
   readonly providerReply?: boolean;
   readonly possibleRoutedOperations?: readonly string[];
 }): InputProvenance[] {
-  return database.prepare(`
+  return prepareCached(database, `
     WITH possible AS (SELECT value AS id FROM json_each(@possible)),
     exact AS (
       SELECT value AS id FROM json_each(@ids)
@@ -174,7 +174,7 @@ function hasCleanCreationHistory(database: Database.Database, scope: RequestScop
   if (!provenance.matchesBinding(scope, threadId) || provenance.get(scope, threadId)?.creationKind !== "first_input")
     return false;
   const args = [scope.tenantId, scope.principalId, threadId] as const;
-  const possible = prepareCached(database, `
+  const possible = database.prepare(`
     SELECT input_origin_json AS origin, initiating_agent_thread_id IS NOT NULL AS agentControlled
     FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
       AND (initiating_agent_thread_id IS NOT NULL OR json_extract(input_origin_json, '$.kind') IN ('thread_notification', 'automatic_retry'))
@@ -204,7 +204,7 @@ export function providerReplyCanRoute(database: Database.Database, scope: Reques
     readonly source: ProviderReplyTurnEvidence; readonly launches: readonly ProviderReplyTurnEvidence[];
   }): boolean {
   const { source, launches, inputPolicy } = observation;
-  if (!source.resolved || !source.settled || !database.prepare(`SELECT 1 FROM conversation_bindings
+  if (!source.resolved || !source.settled || !prepareCached(database, `SELECT 1 FROM conversation_bindings
     WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?`).get(scope.tenantId, scope.principalId, threadId))
     return false;
   if ((!launches.length || launches.some(launch => !launch.resolved)) && !inputPolicy.cleanCreationHistory)

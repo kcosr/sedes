@@ -140,8 +140,7 @@ export class SubmissionCompletionRepository {
         }
         return current;
       }
-      this.database
-        .prepare(
+      prepareCached(this.database, 
           `
             INSERT INTO submission_completion_observations(
               tenant_id, owner_principal_id, application_thread_id,
@@ -243,8 +242,7 @@ export class SubmissionCompletionRepository {
         input.createAttention && current.attentionCreatedAt === null
           ? this.#nextAttentionCreatedAt(scope, applicationThreadId, input.observedAt)
           : input.observedAt;
-      const result = this.database
-        .prepare(
+      const result = prepareCached(this.database, 
           `
             UPDATE submission_completion_observations
             SET last_completion_identity =
@@ -312,8 +310,7 @@ export class SubmissionCompletionRepository {
     purpose?: "archive",
   ): SubmissionCompletionObservationResult | undefined {
     return this.database.transaction(() => {
-      const matches = this.database
-        .prepare(
+      const matches = prepareCached(this.database, 
           `
             SELECT operation_id AS operationId
             FROM submission_completion_observations
@@ -372,8 +369,7 @@ export class SubmissionCompletionRepository {
       if (current.lastCompletionIdentity !== null || purpose === "archive") {
         return observed;
       }
-      const thread = this.database
-        .prepare(
+      const thread = prepareCached(this.database, 
           `
             UPDATE application_threads
             SET revision = revision + 1,
@@ -413,8 +409,7 @@ export class SubmissionCompletionRepository {
           "There is no completion attention to acknowledge.",
         );
       }
-      this.database
-        .prepare(
+      prepareCached(this.database, 
           `
             UPDATE submission_completion_observations
             SET acknowledged_at = coalesce(acknowledged_at, ?)
@@ -503,8 +498,7 @@ export class SubmissionCompletionRepository {
     },
   ): UnresolvedSubmissionThread[] {
     const after = input.after;
-    return this.database
-      .prepare(
+    return prepareCached(this.database, 
         `
           SELECT candidate.threadId, candidate.latestAcceptedAt
           FROM (
@@ -559,8 +553,7 @@ export class SubmissionCompletionRepository {
     applicationThreadId: string,
     operationId: string,
   ): SubmissionCompletionObservationRecord | undefined {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database, 
         `
           SELECT ${columns}
           FROM submission_completion_observations
@@ -587,8 +580,7 @@ export class SubmissionCompletionRepository {
     applicationThreadId: string,
     applicationTurnId: string,
   ): ClassifiedAssistantResult | null {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database, 
         `
           SELECT classified_result_json AS classifiedResultJson
           FROM submission_completion_observations
@@ -631,8 +623,7 @@ export class SubmissionCompletionRepository {
     applicationThreadId: string,
     applicationTurnId: string,
   ): BoundedText | null {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database, 
         `
           SELECT assistant_result_json AS assistantResultJson
           FROM submission_completion_observations
@@ -702,7 +693,7 @@ export class SubmissionCompletionRepository {
   }
 
   hasActiveAcceptedCorrelation(scope: RequestScope, applicationThreadId: string, correlations: readonly string[]): boolean {
-    const statement = this.database.prepare(`SELECT 1 FROM submission_completion_observations
+    const statement = prepareCached(this.database, `SELECT 1 FROM submission_completion_observations
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
         AND backend_correlation = ? AND completion_observed_at IS NULL LIMIT 1`);
     return correlations.some(correlation => statement.get(scope.tenantId, scope.principalId, applicationThreadId, correlation) !== undefined);
@@ -711,7 +702,7 @@ export class SubmissionCompletionRepository {
   /** A scoped accepted root submission precedes every assistant item on its turn.
    * Steers, historical fork copies and pre-upgrade snapshots supply no such proof. */
   rootSubmitParkRevision(scope: RequestScope, threadId: string, correlations: readonly string[]): number | undefined {
-    const row = this.database.prepare(`
+    const row = prepareCached(this.database, `
       SELECT s.root_submit_park_revision AS revision FROM submission_completion_observations AS o
       JOIN delivery_input_snapshots AS s ON s.tenant_id = o.tenant_id AND s.owner_principal_id = o.owner_principal_id
         AND s.application_thread_id = o.application_thread_id AND s.application_operation_id = o.operation_id
@@ -730,8 +721,7 @@ export class SubmissionCompletionRepository {
     // This timestamp is also the durable per-thread attention watermark.
     // Advancing equal or regressed clocks preserves causal acknowledgement:
     // a completion recorded after a visible snapshot must sort after it.
-    const latest = this.database
-      .prepare(
+    const latest = prepareCached(this.database, 
         `
           SELECT max(attention_created_at) AS latest
           FROM submission_completion_observations

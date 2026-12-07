@@ -1,4 +1,5 @@
 import type { ThreadPlaybackOverride, ThreadPlaybackOverrides } from "../../../shared/protocol/thread-playback.js";
+import { prepareCached } from "../prepared-statements.js";
 import { isDeepStrictEqual } from "node:util";
 import { notificationSourceId } from "../../domain/notification-identity.js";
 import type Database from "better-sqlite3";
@@ -54,13 +55,12 @@ const playbackValue = (row: PlaybackRow): ThreadPlaybackOverride =>
 export class NotificationRepository {
   constructor(readonly database: Database.Database) {
     // A previous process's policy must never authorize a new native interaction.
-    database.prepare("UPDATE principal_notification_settings SET dispatch_generation = dispatch_generation + 1").run();
+    prepareCached(database, "UPDATE principal_notification_settings SET dispatch_generation = dispatch_generation + 1").run();
   }
 
   assertScope(scope: RequestScope): void {
     if (
-      !this.database
-        .prepare("SELECT 1 FROM principals WHERE tenant_id = ? AND id = ?")
+      !prepareCached(this.database, "SELECT 1 FROM principals WHERE tenant_id = ? AND id = ?")
         .get(scope.tenantId, scope.principalId)
     ) {
       throw new DomainError(
@@ -76,7 +76,7 @@ export class NotificationRepository {
   }
 
   readThreadPlayback(scope: RequestScope, threadId: string): ThreadPlaybackOverride | undefined {
-    const row = this.database.prepare(`SELECT read_aloud AS readAloud, announce_events AS announce
+    const row = prepareCached(this.database, `SELECT read_aloud AS readAloud, announce_events AS announce
       FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?`)
       .get(scope.tenantId, scope.principalId, threadId) as PlaybackRow | undefined;
     return row && playbackValue(row);
@@ -94,17 +94,17 @@ export class NotificationRepository {
       const owner = [scope.tenantId, scope.principalId] as const;
       let changed: number;
       if (change === null) {
-        changed = this.database.prepare("DELETE FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ?")
+        changed = prepareCached(this.database, "DELETE FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ?")
           .run(...owner).changes;
       } else {
-        if (!this.database.prepare("SELECT 1 FROM application_threads WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?")
+        if (!prepareCached(this.database, "SELECT 1 FROM application_threads WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?")
           .get(...owner, change.threadId)) throw new DomainError("not_found", "The thread was not found.");
         const key = [...owner, change.threadId];
         if (change.override === null) {
-          changed = this.database.prepare("DELETE FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?")
+          changed = prepareCached(this.database, "DELETE FROM thread_playback_overrides WHERE tenant_id = ? AND owner_principal_id = ? AND thread_id = ?")
             .run(...key).changes;
         } else {
-          changed = this.database.prepare(`INSERT INTO thread_playback_overrides
+          changed = prepareCached(this.database, `INSERT INTO thread_playback_overrides
             (tenant_id, owner_principal_id, thread_id, read_aloud, announce_events) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (tenant_id, owner_principal_id, thread_id) DO UPDATE
               SET read_aloud = excluded.read_aloud, announce_events = excluded.announce_events
@@ -112,14 +112,14 @@ export class NotificationRepository {
             .run(...key, change.override.readAloud, Number(change.override.announceEvents)).changes;
         }
       }
-      if (changed) this.database.prepare("UPDATE principals SET thread_playback_revision = thread_playback_revision + 1 WHERE tenant_id = ? AND id = ?")
+      if (changed) prepareCached(this.database, "UPDATE principals SET thread_playback_revision = thread_playback_revision + 1 WHERE tenant_id = ? AND id = ?")
         .run(...owner);
       return this.#playbackSnapshot(scope, changed ? revision + 1 : revision);
     }).immediate();
   }
 
   #playbackRevision(scope: RequestScope): number {
-    const row = this.database.prepare("SELECT thread_playback_revision AS revision FROM principals WHERE tenant_id = ? AND id = ?")
+    const row = prepareCached(this.database, "SELECT thread_playback_revision AS revision FROM principals WHERE tenant_id = ? AND id = ?")
       .get(scope.tenantId, scope.principalId) as { revision: number } | undefined;
     if (!row) throw new DomainError("not_found", "Thread playback settings are unavailable.");
     return row.revision;
@@ -157,7 +157,7 @@ export class NotificationRepository {
         );
       }
       if (input.recipientThreadId && input.recipientThreadId !== current.recipientThreadId) {
-        const recipient = this.database.prepare(
+        const recipient = prepareCached(this.database, 
           "SELECT 1 FROM application_threads WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?",
         ).get(scope.tenantId, scope.principalId, input.recipientThreadId);
         if (!recipient) throw new DomainError("not_found", "The recipient thread was not found.");
@@ -168,8 +168,7 @@ export class NotificationRepository {
         isDeepStrictEqual({ ...config, defaultReplyView: oldConfig.defaultReplyView }, oldConfig);
       const increment = viewOnly ? 0 : 1;
       this.#ensure(scope, now);
-      this.database
-        .prepare(
+      prepareCached(this.database, 
           `UPDATE principal_notification_settings
         SET config_json = ?, revision = revision + 1,
             dispatch_generation = dispatch_generation + ?, event_start_at = CASE WHEN ? THEN max(event_start_at, ?) ELSE event_start_at END
@@ -189,8 +188,7 @@ export class NotificationRepository {
       const current = this.read(scope);
       if (current.silenced === silenced) return current;
       this.#ensure(scope, now);
-      this.database
-        .prepare(
+      prepareCached(this.database, 
           `UPDATE principal_notification_settings
         SET silenced = ?, dispatch_generation = dispatch_generation + 1,
             event_start_at = max(event_start_at, ?)
@@ -220,7 +218,7 @@ export class NotificationRepository {
         return null;
       const hash = notificationSourceId(eventKey);
       const owner = [scope.tenantId, scope.principalId, hash] as const;
-      const claimed = this.database.prepare(`
+      const claimed = prepareCached(this.database, `
         INSERT INTO notification_event_consumption
           (tenant_id, owner_principal_id, event_key, occurred_at, consumed_channels)
         VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant_id, owner_principal_id, event_key) DO NOTHING
@@ -229,7 +227,7 @@ export class NotificationRepository {
         if (channels !== "all") return null;
         // Promotion doesn't add a marker or advance its time. Check the original
         // timestamp as well: a later acceptance cannot cross a configuration floor.
-        const previous = this.database.prepare(`
+        const previous = prepareCached(this.database, `
           UPDATE notification_event_consumption SET consumed_channels = 'all'
           WHERE tenant_id = ? AND owner_principal_id = ? AND event_key = ?
             AND consumed_channels = 'recipient_only' AND occurred_at >= ? AND occurred_at > ?
@@ -243,8 +241,7 @@ export class NotificationRepository {
 
       // Keep a bounded set and advance a timestamp floor before discarding old keys.
       // Very late observations below that floor are intentionally suppressed, never replayed.
-      const cutoff = this.database
-        .prepare(
+      const cutoff = prepareCached(this.database, 
           `SELECT occurred_at AS cutoff
         FROM notification_event_consumption WHERE tenant_id = ? AND owner_principal_id = ?
         ORDER BY occurred_at DESC LIMIT 1 OFFSET ?`,
@@ -252,14 +249,12 @@ export class NotificationRepository {
         .get(scope.tenantId, scope.principalId, MAX_CONSUMPTION_MARKERS) as
         { cutoff: number } | undefined;
       if (cutoff) {
-        this.database
-          .prepare(
+        prepareCached(this.database, 
             `UPDATE principal_notification_settings SET dedup_before = max(dedup_before, ?)
           WHERE tenant_id = ? AND owner_principal_id = ?`,
           )
           .run(cutoff.cutoff, scope.tenantId, scope.principalId);
-        this.database
-          .prepare(
+        prepareCached(this.database, 
             `DELETE FROM notification_event_consumption
           WHERE tenant_id = ? AND owner_principal_id = ? AND occurred_at <= ?`,
           )
@@ -275,8 +270,7 @@ export class NotificationRepository {
   }
 
   #row(scope: RequestScope): Row | undefined {
-    return this.database
-      .prepare(
+    return prepareCached(this.database, 
         `SELECT config_json AS configJson, silenced, revision,
       dispatch_generation AS dispatchGeneration, event_start_at AS eventStartAt,
       dedup_before AS dedupBefore FROM principal_notification_settings
@@ -303,8 +297,7 @@ export class NotificationRepository {
       revision: _revision,
       ...config
     } = DEFAULT_NOTIFICATION_SETTINGS;
-    this.database
-      .prepare(
+    prepareCached(this.database, 
         `INSERT OR IGNORE INTO principal_notification_settings
       (tenant_id, owner_principal_id, config_json, silenced, revision, dispatch_generation, event_start_at)
       VALUES (?, ?, ?, 0, 0, 0, ?)`,

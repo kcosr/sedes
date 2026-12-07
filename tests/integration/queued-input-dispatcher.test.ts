@@ -6562,4 +6562,66 @@ describe("QueuedInputDispatcher", () => {
       fixture.database.close();
     }
   });
+
+  it("uses single-thread findActiveHead rather than scope-wide listActiveHeads during dispatch, scheduling, and observation", async () => {
+    const fixture = createFixture();
+    const [threadA, threadB] = fixture.threadIds;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    gateway.authoritativelySettled = false;
+    const now = { value: 2_000 };
+    const scheduler = new ManualScheduler();
+    const { dispatcher } = createDispatcher(repository, gateway, {
+      now,
+      scheduler,
+    });
+    try {
+      await dispatcher.recover(fixture.scope);
+      const listActiveHeads = vi.spyOn(repository, "listActiveHeads");
+      const findActiveHead = vi.spyOn(repository, "findActiveHead");
+
+      // Enqueue work on a sibling thread as well as the target thread.
+      await dispatcher.enqueue(fixture.scope, threadB, {
+        id: "other-thread-queued",
+        mutationId: "op-other-thread",
+        text: "sibling queued",
+        contextExcerpts: [],
+        attachmentIds: [],
+        taskReferences: [],
+        source: {
+          kind: "direct_input",
+          expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadB),
+          resolvedDeliveryMode: "queue",
+        },
+        now: now.value++,
+      });
+
+      await dispatcher.enqueue(fixture.scope, threadA, {
+        id: "target-queued",
+        mutationId: "op-target-thread",
+        text: "target queued",
+        contextExcerpts: [],
+        attachmentIds: [],
+        taskReferences: [],
+        source: {
+          kind: "direct_input",
+          expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadA),
+          resolvedDeliveryMode: "queue",
+        },
+        now: now.value++,
+      });
+
+      dispatcher.schedulePendingDispatch(fixture.scope, threadA);
+      gateway.authoritativelySettled = true;
+      await dispatcher.onAuthoritativeSettled(fixture.scope, threadA);
+
+      expect(repository.get(fixture.scope, threadA, "target-queued").state).toBe("accepted");
+      expect(repository.get(fixture.scope, threadB, "other-thread-queued").state).toBe("pending");
+      expect(findActiveHead).toHaveBeenCalled();
+      expect(listActiveHeads).not.toHaveBeenCalled();
+    } finally {
+      await dispatcher.close();
+      fixture.database.close();
+    }
+  });
 });

@@ -336,12 +336,6 @@ export class AutomationQueueRunObserver {
     applicationThreadId: string,
     item: QueuedInputRecord,
   ): void {
-    const run = this.#repository.findRunByDispatchMutation(
-      scope,
-      applicationThreadId,
-      item.mutationId,
-    );
-    if (!run || (run.state !== "queued" && run.state !== "running")) return;
     if (
       item.state === "pending" ||
       item.state === "retry_wait" ||
@@ -349,6 +343,12 @@ export class AutomationQueueRunObserver {
     ) {
       return;
     }
+    const run = this.#repository.findRunByDispatchMutation(
+      scope,
+      applicationThreadId,
+      item.mutationId,
+    );
+    if (!run || (run.state !== "queued" && run.state !== "running")) return;
     const now = this.#now();
     if (item.state === "uncertain") {
       this.#publisher.publishRun(

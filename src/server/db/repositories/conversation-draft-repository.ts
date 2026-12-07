@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
+import { prepareCached } from "../prepared-statements.js";
 import type { ContextExcerpt } from "../../../shared/protocol/context-excerpts.js";
 import type { ComposerAttachmentDescriptor } from "../../../shared/protocol/composer-attachments.js";
 import { parseStoredContextExcerpts } from "../context-excerpts-json.js";
@@ -49,15 +50,14 @@ export class ConversationDraftRepository {
     scope: RequestScope,
     threadId: string,
   ): ConversationDraftRecord | undefined {
-    const row = this.database
-      .prepare(
-        `
-          SELECT ${columns}
-          FROM thread_drafts
-          WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-        `,
-      )
-      .get(scope.tenantId, scope.principalId, threadId) as
+    const row = prepareCached(
+      this.database,
+      `
+        SELECT ${columns}
+        FROM thread_drafts
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+      `,
+    ).get(scope.tenantId, scope.principalId, threadId) as
       | (Omit<
           ConversationDraftRecord,
           "contextExcerpts" | "attachments" | "taskReferences"

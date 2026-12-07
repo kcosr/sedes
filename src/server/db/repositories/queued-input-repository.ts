@@ -23,7 +23,10 @@ import {
   deliveryInputOriginSchema,
   hasDeliverableComposerInput,
 } from "../../../shared/protocol/conversation.js";
-import { ComposerAttachmentRepository } from "./composer-attachment-repository.js";
+import {
+  ComposerAttachmentRepository,
+  queueAttachmentOwnerKey,
+} from "./composer-attachment-repository.js";
 import type { ComposerTaskReference } from "../../../shared/protocol/tasks.js";
 import type { MaterializedTaskContext } from "../../domain/materialized-task-contexts.js";
 import {
@@ -2321,7 +2324,7 @@ export class QueuedInputRepository {
         scope.principalId,
         applicationThreadId,
       ) as QueuedInputRow[];
-    return rows.map((row) => this.#hydrate(scope, row));
+    return this.#hydrateMany(scope, rows);
   }
 
   /**
@@ -2334,28 +2337,27 @@ export class QueuedInputRepository {
     scope: RequestScope,
     applicationThreadId: string,
   ): QueuedInputRecord[] {
-    const rows = this.database
-      .prepare(
-        `
-          SELECT ${columns}
-          FROM queued_inputs
-          WHERE tenant_id = ? AND owner_principal_id = ?
-            AND application_thread_id = ?
-            AND (
-              state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
-              OR (state = 'failed' AND failure_acknowledged_at IS NULL)
-            )
-          ORDER BY sequence
-          LIMIT ?
-        `,
-      )
-      .all(
-        scope.tenantId,
-        scope.principalId,
-        applicationThreadId,
-        MAXIMUM_ACTIVE_QUEUED_INPUTS,
-      ) as QueuedInputRow[];
-    return rows.map((row) => this.#hydrate(scope, row));
+    const rows = prepareCached(
+      this.database,
+      `
+        SELECT ${columns}
+        FROM queued_inputs
+        WHERE tenant_id = ? AND owner_principal_id = ?
+          AND application_thread_id = ?
+          AND (
+            state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
+            OR (state = 'failed' AND failure_acknowledged_at IS NULL)
+          )
+        ORDER BY sequence
+        LIMIT ?
+      `,
+    ).all(
+      scope.tenantId,
+      scope.principalId,
+      applicationThreadId,
+      MAXIMUM_ACTIVE_QUEUED_INPUTS,
+    ) as QueuedInputRow[];
+    return this.#hydrateMany(scope, rows);
   }
 
   readProjectionState(
@@ -2457,7 +2459,7 @@ export class QueuedInputRepository {
         `,
       )
       .all(scope.tenantId, scope.principalId) as QueuedInputRow[];
-    return rows.map((row) => this.#hydrate(scope, row));
+    return this.#hydrateMany(scope, rows);
   }
 
   getFailureAttention(
@@ -2519,7 +2521,7 @@ export class QueuedInputRepository {
         `,
       )
       .all(scope.tenantId, scope.principalId) as QueuedInputRow[];
-    return rows.map((row) => this.#hydrate(scope, row));
+    return this.#hydrateMany(scope, rows);
   }
 
   /**
@@ -2569,7 +2571,7 @@ export class QueuedInputRepository {
       )
       .all(scope.tenantId, scope.principalId, applicationThreadId) as
       QueuedInputRow[];
-    return rows.map((row) => this.#hydrate(scope, row));
+    return this.#hydrateMany(scope, rows);
   }
 
   get(
@@ -2904,7 +2906,35 @@ export class QueuedInputRepository {
     }
   }
 
-  #hydrate(scope: RequestScope, row: QueuedInputRow): QueuedInputRecord {
+  #hydrateMany(
+    scope: RequestScope,
+    rows: readonly QueuedInputRow[],
+  ): QueuedInputRecord[] {
+    if (rows.length === 0) return [];
+    if (rows.length === 1) return [this.#hydrate(scope, rows[0]!)];
+    const attachmentsByOwner = this.#attachments.descriptorsForQueueOwners(
+      scope,
+      rows.map((row) => ({
+        threadId: row.applicationThreadId,
+        queuedInputId: row.id,
+      })),
+    );
+    return rows.map((row) =>
+      this.#hydrate(
+        scope,
+        row,
+        attachmentsByOwner.get(
+          queueAttachmentOwnerKey(row.applicationThreadId, row.id),
+        ) ?? [],
+      ),
+    );
+  }
+
+  #hydrate(
+    scope: RequestScope,
+    row: QueuedInputRow,
+    preloadedAttachments?: ComposerAttachmentDescriptor[],
+  ): QueuedInputRecord {
     let inputOrigin: DeliveryInputOrigin | null = null;
     let sourceFailureIdentity: string | undefined;
     let sourceThreadRevision: number | undefined;
@@ -2976,11 +3006,12 @@ export class QueuedInputRepository {
     }
     const hydrated = hydrateQueuedInput(
       row,
-      this.#attachments.descriptorsForOwner(scope, {
-        kind: "queue",
-        threadId: row.applicationThreadId,
-        queuedInputId: row.id,
-      }),
+      preloadedAttachments ??
+        this.#attachments.descriptorsForOwner(scope, {
+          kind: "queue",
+          threadId: row.applicationThreadId,
+          queuedInputId: row.id,
+        }),
       inputOrigin,
     );
     return sourceFailureIdentity === undefined ? hydrated : { ...hydrated, sourceFailureIdentity, sourceThreadRevision, automaticRetryExecutionSource, automaticRetryRoutedPolicy };

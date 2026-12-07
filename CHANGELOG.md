@@ -635,6 +635,12 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Reduced main-thread SQLite and queue dispatch overhead across all backends by
+  caching prepared statements in hot runtime repositories, using single-thread
+  active-head lookups during queue and callback dispatch, batching queued-input
+  and stash attachment hydration, and short-circuiting non-terminal queue
+  transitions in the automation observer.
+
 - Paginated Codex threads return to idle immediately when a live turn finishes
   instead of waiting on an extra history read that could time out and force a
   full reload; older history still loads on demand, and the next Send confirms

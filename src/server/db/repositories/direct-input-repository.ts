@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { prepareCached } from "../prepared-statements.js";
 import type Database from "better-sqlite3";
 import {
   clientOriginSchema,
@@ -66,7 +67,7 @@ export class DirectInputRepository {
   constructor(readonly database: Database.Database) {}
 
   find(scope: RequestScope, mutationId: string): DirectInputRecord | undefined {
-    return this.database.prepare(`SELECT mutation_id AS mutationId,
+    return prepareCached(this.database, `SELECT mutation_id AS mutationId,
       application_thread_id AS threadId, request_fingerprint AS requestFingerprint,
       admitted_mode AS admittedMode, queued_input_id AS queuedInputId,
       creation_attempt_id AS creationAttemptId, created_at AS createdAt
@@ -92,7 +93,7 @@ export class DirectInputRepository {
     if (!this.database.inTransaction) throw new Error("direct_input_receipt_requires_admission_transaction");
     const replay = this.replay(scope, threadId, request);
     if (replay) return replay;
-    this.database.prepare(`INSERT INTO direct_input_receipts (
+    prepareCached(this.database, `INSERT INTO direct_input_receipts (
       tenant_id, owner_principal_id, mutation_id, application_thread_id,
       request_fingerprint, admitted_mode, queued_input_id, creation_attempt_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -115,7 +116,7 @@ export class DirectInputRepository {
     if (record.queuedInputId !== null) {
       // An explicit retry carries the same admitted content forward in a new
       // row; the receipt keeps its immutable queue identity and reports the latest.
-      const queued = this.database.prepare(`WITH RECURSIVE chain(id, depth) AS (
+      const queued = prepareCached(this.database, `WITH RECURSIVE chain(id, depth) AS (
           SELECT id, 0 FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ? AND id = ? AND mutation_id = ?
           UNION ALL
@@ -141,7 +142,7 @@ export class DirectInputRepository {
         diagnostic = queued.diagnostic ?? undefined;
       }
     } else {
-      const attempt = this.database.prepare(`SELECT phase, diagnostic, force_reset_at AS forceResetAt
+      const attempt = prepareCached(this.database, `SELECT phase, diagnostic, force_reset_at AS forceResetAt
         FROM conversation_creation_attempts
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
           AND attempt_id = ? AND mutation_id = ?
@@ -170,7 +171,7 @@ export class DirectInputRepository {
 
   /** Retries resend the same content, so they inherit the original advisory origin. */
   copyOrigin(scope: RequestScope, threadId: string, fromOperationId: string, toOperationId: string): void {
-    const source = this.database.prepare(`SELECT client_id AS clientId FROM input_client_origins
+    const source = prepareCached(this.database, `SELECT client_id AS clientId FROM input_client_origins
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND operation_id = ?
     `).get(scope.tenantId, scope.principalId, threadId, fromOperationId) as { clientId: string | null } | undefined;
     this.recordOrigin(scope, threadId, toOperationId, source?.clientId ? { clientId: source.clientId } : undefined);
@@ -178,14 +179,14 @@ export class DirectInputRepository {
 
   recordOrigin(scope: RequestScope, threadId: string, operationId: string, origin?: ClientOrigin): void {
     const clientId = origin ? clientOriginSchema.parse(origin).clientId : null;
-    const existing = this.database.prepare(`SELECT client_id AS clientId FROM input_client_origins
+    const existing = prepareCached(this.database, `SELECT client_id AS clientId FROM input_client_origins
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND operation_id = ?
     `).get(scope.tenantId, scope.principalId, threadId, operationId) as { clientId: string | null } | undefined;
     if (existing) {
       if (existing.clientId !== clientId) throw new DomainError("conflict", "The input origin differs from its admission.");
       return;
     }
-    this.database.prepare(`INSERT INTO input_client_origins
+    prepareCached(this.database, `INSERT INTO input_client_origins
       (tenant_id, owner_principal_id, application_thread_id, operation_id, client_id) VALUES (?, ?, ?, ?, ?)
     `).run(scope.tenantId, scope.principalId, threadId, operationId, clientId);
   }
@@ -194,19 +195,19 @@ export class DirectInputRepository {
   turnOrigin(scope: RequestScope, threadId: string, turnId: string, firstInput?: {
     readonly operationId?: string;
   }): ClientOrigin | undefined {
-    const read = () => this.database.prepare(`SELECT client_id AS clientId FROM thread_turn_origins
+    const read = () => prepareCached(this.database, `SELECT client_id AS clientId FROM thread_turn_origins
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND application_turn_id = ?
     `).get(scope.tenantId, scope.principalId, threadId, turnId) as { clientId: string | null } | undefined;
     let row = read();
     if (!row && firstInput) {
-      const input = firstInput.operationId === undefined ? undefined : this.database.prepare(`
+      const input = firstInput.operationId === undefined ? undefined : prepareCached(this.database, `
         SELECT client_id AS clientId FROM input_client_origins WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ? AND operation_id = ?
       `).get(scope.tenantId, scope.principalId, threadId, firstInput.operationId) as { clientId: string | null } | undefined;
       // A Sedes operation can materialize while its acceptance callback is pending;
       // origins were already committed with admission, so missing provenance is not guessed.
       if (firstInput.operationId !== undefined && !input) return undefined;
-      this.database.prepare(`INSERT OR IGNORE INTO thread_turn_origins
+      prepareCached(this.database, `INSERT OR IGNORE INTO thread_turn_origins
         (tenant_id, owner_principal_id, application_thread_id, application_turn_id, operation_id, client_id)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(scope.tenantId, scope.principalId, threadId, turnId, firstInput.operationId ?? null, input?.clientId ?? null);

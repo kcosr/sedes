@@ -13,6 +13,14 @@ import type {
 } from "../../composer-attachments/contracts.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
+import { prepareCached } from "../prepared-statements.js";
+
+export function queueAttachmentOwnerKey(
+  threadId: string,
+  queuedInputId: string,
+): string {
+  return JSON.stringify([threadId, queuedInputId]);
+}
 
 export const MAXIMUM_COMPOSER_ATTACHMENTS =
   COMPOSER_ATTACHMENT_LIMITS.maximumAttachments;
@@ -295,14 +303,13 @@ export class ComposerAttachmentRepository
         }
         return existing;
       }
-      this.database
-        .prepare(
-          `INSERT INTO attachment_blobs(
-             tenant_id, owner_principal_id, sha256, byte_length,
-             storage_key, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      prepareCached(
+        this.database,
+        `INSERT INTO attachment_blobs(
+           tenant_id, owner_principal_id, sha256, byte_length,
+           storage_key, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
           scope.tenantId,
           scope.principalId,
           input.sha256,
@@ -318,16 +325,15 @@ export class ComposerAttachmentRepository
     scope: RequestScope,
     sha256: string,
   ): AttachmentBlobRecord | undefined {
-    return this.database
-      .prepare(
-        `SELECT tenant_id AS tenantId,
-           owner_principal_id AS ownerPrincipalId, sha256,
-           byte_length AS byteLength, storage_key AS storageKey,
-           created_at AS createdAt
-         FROM attachment_blobs
-         WHERE tenant_id = ? AND owner_principal_id = ? AND sha256 = ?`,
-      )
-      .get(scope.tenantId, scope.principalId, sha256) as
+    return prepareCached(
+      this.database,
+      `SELECT tenant_id AS tenantId,
+         owner_principal_id AS ownerPrincipalId, sha256,
+         byte_length AS byteLength, storage_key AS storageKey,
+         created_at AS createdAt
+       FROM attachment_blobs
+       WHERE tenant_id = ? AND owner_principal_id = ? AND sha256 = ?`,
+    ).get(scope.tenantId, scope.principalId, sha256) as
       AttachmentBlobRecord | undefined;
   }
 
@@ -355,12 +361,11 @@ export class ComposerAttachmentRepository
   ): ComposerAttachmentRecord {
     return this.database.transaction(() => {
       composerAttachmentIdSchema.parse(input.id);
-      const thread = this.database
-        .prepare(
-          `SELECT 1 FROM application_threads
-           WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?`,
-        )
-        .get(scope.tenantId, scope.principalId, input.originThreadId);
+      const thread = prepareCached(
+        this.database,
+        `SELECT 1 FROM application_threads
+         WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?`,
+      ).get(scope.tenantId, scope.principalId, input.originThreadId);
       if (!thread) {
         throw new DomainError(
           "not_found",
@@ -386,15 +391,14 @@ export class ComposerAttachmentRepository
         }
         return existing;
       }
-      this.database
-        .prepare(
-          `INSERT INTO composer_attachments(
-             tenant_id, owner_principal_id, id, origin_thread_id, blob_sha256,
-             display_name, media_type, kind, image_width, image_height,
-             created_at, unowned_expires_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      prepareCached(
+        this.database,
+        `INSERT INTO composer_attachments(
+           tenant_id, owner_principal_id, id, origin_thread_id, blob_sha256,
+           display_name, media_type, kind, image_width, image_height,
+           created_at, unowned_expires_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
           scope.tenantId,
           scope.principalId,
           input.id,
@@ -416,18 +420,17 @@ export class ComposerAttachmentRepository
     scope: RequestScope,
     attachmentId: string,
   ): ComposerAttachmentRecord | undefined {
-    return this.database
-      .prepare(
-        `SELECT ${attachmentColumns}
-         FROM composer_attachments AS attachment
-         JOIN attachment_blobs AS blob
-           ON blob.tenant_id = attachment.tenant_id
-          AND blob.owner_principal_id = attachment.owner_principal_id
-          AND blob.sha256 = attachment.blob_sha256
-         WHERE attachment.tenant_id = ?
-           AND attachment.owner_principal_id = ? AND attachment.id = ?`,
-      )
-      .get(scope.tenantId, scope.principalId, attachmentId) as
+    return prepareCached(
+      this.database,
+      `SELECT ${attachmentColumns}
+       FROM composer_attachments AS attachment
+       JOIN attachment_blobs AS blob
+         ON blob.tenant_id = attachment.tenant_id
+        AND blob.owner_principal_id = attachment.owner_principal_id
+        AND blob.sha256 = attachment.blob_sha256
+       WHERE attachment.tenant_id = ?
+         AND attachment.owner_principal_id = ? AND attachment.id = ?`,
+    ).get(scope.tenantId, scope.principalId, attachmentId) as
       ComposerAttachmentRecord | undefined;
   }
 
@@ -487,27 +490,26 @@ export class ComposerAttachmentRepository
     // Start from the exact owner's at-most-eight ordered links. Ordinary joins
     // can make SQLite scan every principal attachment for each queued input,
     // even when that input has no attachments.
-    return this.database
-      .prepare(
-        `SELECT ${attachmentColumns}
-         FROM ${sql.table} AS link
-         CROSS JOIN composer_attachments AS attachment
-           ON attachment.tenant_id = link.tenant_id
-          AND attachment.owner_principal_id = link.${sql.principalColumn}
-          AND attachment.id = link.attachment_id
-         CROSS JOIN attachment_blobs AS blob
-           ON blob.tenant_id = attachment.tenant_id
-          AND blob.owner_principal_id = attachment.owner_principal_id
-          AND blob.sha256 = attachment.blob_sha256
-         WHERE link.tenant_id = ? AND link.${sql.principalColumn} = ?
-           AND ${sql.parentPredicate}
-         ORDER BY link.ordinal`,
-      )
-      .all(
-        scope.tenantId,
-        scope.principalId,
-        ...sql.parentValues,
-      ) as ComposerAttachmentRecord[];
+    return prepareCached(
+      this.database,
+      `SELECT ${attachmentColumns}
+       FROM ${sql.table} AS link
+       CROSS JOIN composer_attachments AS attachment
+         ON attachment.tenant_id = link.tenant_id
+        AND attachment.owner_principal_id = link.${sql.principalColumn}
+        AND attachment.id = link.attachment_id
+       CROSS JOIN attachment_blobs AS blob
+         ON blob.tenant_id = attachment.tenant_id
+        AND blob.owner_principal_id = attachment.owner_principal_id
+        AND blob.sha256 = attachment.blob_sha256
+       WHERE link.tenant_id = ? AND link.${sql.principalColumn} = ?
+         AND ${sql.parentPredicate}
+       ORDER BY link.ordinal`,
+    ).all(
+      scope.tenantId,
+      scope.principalId,
+      ...sql.parentValues,
+    ) as ComposerAttachmentRecord[];
   }
 
   descriptorsForOwner(
@@ -519,6 +521,146 @@ export class ComposerAttachmentRepository
     );
   }
 
+  descriptorsForQueueOwners(
+    scope: RequestScope,
+    owners: readonly Readonly<{
+      readonly threadId: string;
+      readonly queuedInputId: string;
+    }>[],
+  ): Map<string, ComposerAttachmentDescriptor[]> {
+    const grouped = new Map<string, ComposerAttachmentDescriptor[]>();
+    if (owners.length === 0) return grouped;
+    const uniqueOwners: Array<readonly [string, string]> = [];
+    const seen = new Set<string>();
+    for (const owner of owners) {
+      const key = queueAttachmentOwnerKey(owner.threadId, owner.queuedInputId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uniqueOwners.push([owner.threadId, owner.queuedInputId]);
+    }
+    const rows = prepareCached(
+      this.database,
+      `SELECT link.application_thread_id AS ownerThreadId,
+         link.queued_input_id AS ownerQueuedInputId,
+         link.ordinal AS ownerOrdinal,
+         ${attachmentColumns}
+       FROM json_each(?) AS owner
+       CROSS JOIN queued_input_composer_attachments AS link
+         ON link.tenant_id = ?
+        AND link.owner_principal_id = ?
+        AND link.application_thread_id = json_extract(owner.value, '$[0]')
+        AND link.queued_input_id = json_extract(owner.value, '$[1]')
+       CROSS JOIN composer_attachments AS attachment
+         ON attachment.tenant_id = link.tenant_id
+        AND attachment.owner_principal_id = link.owner_principal_id
+        AND attachment.id = link.attachment_id
+       CROSS JOIN attachment_blobs AS blob
+         ON blob.tenant_id = attachment.tenant_id
+        AND blob.owner_principal_id = attachment.owner_principal_id
+        AND blob.sha256 = attachment.blob_sha256`,
+    ).all(
+      JSON.stringify(uniqueOwners),
+      scope.tenantId,
+      scope.principalId,
+    ) as Array<
+      ComposerAttachmentRecord & {
+        readonly ownerThreadId: string;
+        readonly ownerQueuedInputId: string;
+        readonly ownerOrdinal: number;
+      }
+    >;
+    const byOwner = new Map<
+      string,
+      Array<{ readonly ordinal: number; readonly descriptor: ComposerAttachmentDescriptor }>
+    >();
+    for (const row of rows) {
+      const key = queueAttachmentOwnerKey(
+        row.ownerThreadId,
+        row.ownerQueuedInputId,
+      );
+      let list = byOwner.get(key);
+      if (!list) {
+        list = [];
+        byOwner.set(key, list);
+      }
+      list.push({
+        ordinal: row.ownerOrdinal,
+        descriptor: this.#descriptor(row),
+      });
+    }
+    for (const [key, list] of byOwner) {
+      list.sort((left, right) => left.ordinal - right.ordinal);
+      grouped.set(
+        key,
+        list.map(({ descriptor }) => descriptor),
+      );
+    }
+    return grouped;
+  }
+
+  descriptorsForThreadStashes(
+    scope: RequestScope,
+    threadId: string,
+    stashIds: readonly string[],
+  ): Map<string, ComposerAttachmentDescriptor[]> {
+    const grouped = new Map<string, ComposerAttachmentDescriptor[]>();
+    if (stashIds.length === 0) return grouped;
+    const uniqueIds = [...new Set(stashIds)];
+    const rows = prepareCached(
+      this.database,
+      `SELECT link.stash_id AS ownerStashId,
+         link.ordinal AS ownerOrdinal,
+         ${attachmentColumns}
+       FROM json_each(?) AS owner
+       CROSS JOIN stash_composer_attachments AS link
+         ON link.tenant_id = ?
+        AND link.principal_id = ?
+        AND link.thread_id = ?
+        AND link.stash_id = owner.value
+       CROSS JOIN composer_attachments AS attachment
+         ON attachment.tenant_id = link.tenant_id
+        AND attachment.owner_principal_id = link.principal_id
+        AND attachment.id = link.attachment_id
+       CROSS JOIN attachment_blobs AS blob
+         ON blob.tenant_id = attachment.tenant_id
+        AND blob.owner_principal_id = attachment.owner_principal_id
+        AND blob.sha256 = attachment.blob_sha256`,
+    ).all(
+      JSON.stringify(uniqueIds),
+      scope.tenantId,
+      scope.principalId,
+      threadId,
+    ) as Array<
+      ComposerAttachmentRecord & {
+        readonly ownerStashId: string;
+        readonly ownerOrdinal: number;
+      }
+    >;
+    const byStash = new Map<
+      string,
+      Array<{ readonly ordinal: number; readonly descriptor: ComposerAttachmentDescriptor }>
+    >();
+    for (const row of rows) {
+      let list = byStash.get(row.ownerStashId);
+      if (!list) {
+        list = [];
+        byStash.set(row.ownerStashId, list);
+      }
+      list.push({
+        ordinal: row.ownerOrdinal,
+        descriptor: this.#descriptor(row),
+      });
+    }
+    for (const [stashId, list] of byStash) {
+      list.sort((left, right) => left.ordinal - right.ordinal);
+      grouped.set(
+        stashId,
+        list.map(({ descriptor }) => descriptor),
+      );
+    }
+    return grouped;
+  }
+
   replaceOwnerLinks(
     scope: RequestScope,
     owner: LinkOwner,
@@ -526,13 +668,12 @@ export class ComposerAttachmentRepository
   ): void {
     this.listByIds(scope, attachmentIds, owner.threadId);
     const sql = ownerSql(owner);
-    this.database
-      .prepare(
-        `DELETE FROM ${sql.table}
-         WHERE tenant_id = ? AND ${sql.principalColumn} = ?
-           AND ${sql.parentPredicate}`,
-      )
-      .run(scope.tenantId, scope.principalId, ...sql.parentValues);
+    prepareCached(
+      this.database,
+      `DELETE FROM ${sql.table}
+       WHERE tenant_id = ? AND ${sql.principalColumn} = ?
+         AND ${sql.parentPredicate}`,
+    ).run(scope.tenantId, scope.principalId, ...sql.parentValues);
     for (const [ordinal, attachmentId] of attachmentIds.entries()) {
       const columns =
         owner.kind === "draft"
@@ -546,12 +687,11 @@ export class ComposerAttachmentRepository
                 : owner.kind === "operation"
                   ? "tenant_id, principal_id, thread_id, mutation_id, ordinal, attachment_id"
                   : "tenant_id, owner_principal_id, application_thread_id, operation_id, ordinal, attachment_id";
-      this.database
-        .prepare(
-          `INSERT INTO ${sql.table}(${columns})
-           VALUES (${[scope.tenantId, scope.principalId, ...sql.parentValues, ordinal, attachmentId].map(() => "?").join(", ")})`,
-        )
-        .run(
+      prepareCached(
+        this.database,
+        `INSERT INTO ${sql.table}(${columns})
+         VALUES (${[scope.tenantId, scope.principalId, ...sql.parentValues, ordinal, attachmentId].map(() => "?").join(", ")})`,
+      ).run(
           scope.tenantId,
           scope.principalId,
           ...sql.parentValues,
@@ -580,14 +720,13 @@ export class ComposerAttachmentRepository
     key: AttachmentMaterializationKey,
   ): AttachmentMaterializationRecord | undefined {
     const identity = materializationIdentity(scope, key);
-    return this.database
-      .prepare(
-        `SELECT ${materializationColumns}
-         FROM attachment_materializations
-         WHERE tenant_id = ? AND owner_principal_id = ?
-           AND materialization_identity = ?`,
-      )
-      .get(scope.tenantId, scope.principalId, identity) as
+    return prepareCached(
+      this.database,
+      `SELECT ${materializationColumns}
+       FROM attachment_materializations
+       WHERE tenant_id = ? AND owner_principal_id = ?
+         AND materialization_identity = ?`,
+    ).get(scope.tenantId, scope.principalId, identity) as
       AttachmentMaterializationRecord | undefined;
   }
 
@@ -627,25 +766,24 @@ export class ComposerAttachmentRepository
       );
     }
     try {
-      this.database
-        .prepare(
-          `INSERT INTO attachment_materializations(
-             tenant_id, owner_principal_id, materialization_identity,
-             execution_environment_id, workspace_id,
-             environment_authority_revision, application_thread_id,
-             attachment_id, blob_sha256, byte_length, agent_path, state,
-             verified_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)
-           ON CONFLICT(
-             tenant_id, owner_principal_id, materialization_identity
-           ) DO UPDATE SET
-             byte_length = excluded.byte_length,
-             agent_path = excluded.agent_path,
-             state = 'ready',
-             verified_at = excluded.verified_at,
-             updated_at = excluded.updated_at`,
-        )
-        .run(
+      prepareCached(
+        this.database,
+        `INSERT INTO attachment_materializations(
+           tenant_id, owner_principal_id, materialization_identity,
+           execution_environment_id, workspace_id,
+           environment_authority_revision, application_thread_id,
+           attachment_id, blob_sha256, byte_length, agent_path, state,
+           verified_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)
+         ON CONFLICT(
+           tenant_id, owner_principal_id, materialization_identity
+         ) DO UPDATE SET
+           byte_length = excluded.byte_length,
+           agent_path = excluded.agent_path,
+           state = 'ready',
+           verified_at = excluded.verified_at,
+           updated_at = excluded.updated_at`,
+      ).run(
           scope.tenantId,
           scope.principalId,
           identity,
@@ -708,13 +846,12 @@ export class ComposerAttachmentRepository
     ] as const;
     return checks.some(([table, principalColumn]) =>
       Boolean(
-        this.database
-          .prepare(
-            `SELECT 1 FROM ${table}
-             WHERE tenant_id = ? AND ${principalColumn} = ?
-               AND attachment_id = ? LIMIT 1`,
-          )
-          .get(scope.tenantId, scope.principalId, attachmentId),
+        prepareCached(
+          this.database,
+          `SELECT 1 FROM ${table}
+           WHERE tenant_id = ? AND ${principalColumn} = ?
+             AND attachment_id = ? LIMIT 1`,
+        ).get(scope.tenantId, scope.principalId, attachmentId),
       ),
     );
   }
@@ -723,24 +860,22 @@ export class ComposerAttachmentRepository
     return this.database.transaction(() => {
       const attachment = this.get(scope, attachmentId);
       if (this.isReferenced(scope, attachmentId)) return false;
-      const removed = this.database
-        .prepare(
-          `DELETE FROM composer_attachments
-           WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?`,
-        )
-        .run(scope.tenantId, scope.principalId, attachmentId);
+      const removed = prepareCached(
+        this.database,
+        `DELETE FROM composer_attachments
+         WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?`,
+      ).run(scope.tenantId, scope.principalId, attachmentId);
       if (removed.changes !== 1) return false;
-      this.database
-        .prepare(
-          `DELETE FROM attachment_blobs
-           WHERE tenant_id = ? AND owner_principal_id = ? AND sha256 = ?
-             AND NOT EXISTS (
-               SELECT 1 FROM composer_attachments
-               WHERE tenant_id = ? AND owner_principal_id = ?
-                 AND blob_sha256 = ?
-             )`,
-        )
-        .run(
+      prepareCached(
+        this.database,
+        `DELETE FROM attachment_blobs
+         WHERE tenant_id = ? AND owner_principal_id = ? AND sha256 = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM composer_attachments
+             WHERE tenant_id = ? AND owner_principal_id = ?
+               AND blob_sha256 = ?
+           )`,
+      ).run(
           scope.tenantId,
           scope.principalId,
           attachment.blobSha256,
@@ -754,13 +889,12 @@ export class ComposerAttachmentRepository
 
   principalBlobBytes(scope: RequestScope): number {
     return (
-      this.database
-        .prepare(
-          `SELECT coalesce(sum(byte_length), 0) AS bytes
-           FROM attachment_blobs
-           WHERE tenant_id = ? AND owner_principal_id = ?`,
-        )
-        .get(scope.tenantId, scope.principalId) as { readonly bytes: number }
+      prepareCached(
+        this.database,
+        `SELECT coalesce(sum(byte_length), 0) AS bytes
+         FROM attachment_blobs
+         WHERE tenant_id = ? AND owner_principal_id = ?`,
+      ).get(scope.tenantId, scope.principalId) as { readonly bytes: number }
     ).bytes;
   }
 
@@ -833,15 +967,14 @@ export class ComposerAttachmentRepository
     digest: string;
     byteSize: number;
   }>[] {
-    const rows = this.database
-      .prepare(
-        `SELECT tenant_id AS tenantId,
-           owner_principal_id AS principalId,
-           sha256 AS digest, byte_length AS byteSize
-         FROM attachment_blobs
-         ORDER BY tenant_id, owner_principal_id, sha256`,
-      )
-      .all() as Array<{
+    const rows = prepareCached(
+      this.database,
+      `SELECT tenant_id AS tenantId,
+         owner_principal_id AS principalId,
+         sha256 AS digest, byte_length AS byteSize
+       FROM attachment_blobs
+       ORDER BY tenant_id, owner_principal_id, sha256`,
+    ).all() as Array<{
       readonly tenantId: string;
       readonly principalId: string;
       readonly digest: string;
@@ -859,15 +992,14 @@ export class ComposerAttachmentRepository
     digest: string;
   }>[] {
     return this.database.transaction(() => {
-      const candidates = this.database
-        .prepare(
-          `SELECT tenant_id AS tenantId,
-             owner_principal_id AS principalId, id
-           FROM composer_attachments
-           WHERE unowned_expires_at <= ?
-           ORDER BY tenant_id, owner_principal_id, id`,
-        )
-        .all(now) as Array<{
+      const candidates = prepareCached(
+        this.database,
+        `SELECT tenant_id AS tenantId,
+           owner_principal_id AS principalId, id
+         FROM composer_attachments
+         WHERE unowned_expires_at <= ?
+         ORDER BY tenant_id, owner_principal_id, id`,
+      ).all(now) as Array<{
         readonly tenantId: string;
         readonly principalId: string;
         readonly id: string;
@@ -878,33 +1010,32 @@ export class ComposerAttachmentRepository
           principalId: candidate.principalId,
         };
         if (!this.isReferenced(candidateScope, candidate.id)) {
-          this.database
-            .prepare(
-              `DELETE FROM composer_attachments
-               WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?`,
-            )
-            .run(candidate.tenantId, candidate.principalId, candidate.id);
+          prepareCached(
+            this.database,
+            `DELETE FROM composer_attachments
+             WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?`,
+          ).run(candidate.tenantId, candidate.principalId, candidate.id);
         }
       }
-      const garbage = this.database
-        .prepare(
-          `SELECT blob.tenant_id AS tenantId,
-             blob.owner_principal_id AS principalId, blob.sha256 AS digest
-           FROM attachment_blobs AS blob
-           WHERE NOT EXISTS (
-             SELECT 1 FROM composer_attachments AS attachment
-             WHERE attachment.tenant_id = blob.tenant_id
-               AND attachment.owner_principal_id = blob.owner_principal_id
-               AND attachment.blob_sha256 = blob.sha256
-           )
-           ORDER BY blob.tenant_id, blob.owner_principal_id, blob.sha256`,
-        )
-        .all() as Array<{
+      const garbage = prepareCached(
+        this.database,
+        `SELECT blob.tenant_id AS tenantId,
+           blob.owner_principal_id AS principalId, blob.sha256 AS digest
+         FROM attachment_blobs AS blob
+         WHERE NOT EXISTS (
+           SELECT 1 FROM composer_attachments AS attachment
+           WHERE attachment.tenant_id = blob.tenant_id
+             AND attachment.owner_principal_id = blob.owner_principal_id
+             AND attachment.blob_sha256 = blob.sha256
+         )
+         ORDER BY blob.tenant_id, blob.owner_principal_id, blob.sha256`,
+      ).all() as Array<{
         readonly tenantId: string;
         readonly principalId: string;
         readonly digest: string;
       }>;
-      const remove = this.database.prepare(
+      const remove = prepareCached(
+        this.database,
         `DELETE FROM attachment_blobs
          WHERE tenant_id = ? AND owner_principal_id = ? AND sha256 = ?`,
       );
@@ -955,14 +1086,13 @@ export class ComposerAttachmentRepository
       );
     }
     return (
-      this.database
-        .prepare(
-          `UPDATE attachment_materializations
-           SET state = ?, updated_at = ?
-           WHERE tenant_id = ? AND owner_principal_id = ?
-             AND materialization_identity = ?`,
-        )
-        .run(state, now, scope.tenantId, scope.principalId, identity)
+      prepareCached(
+        this.database,
+        `UPDATE attachment_materializations
+         SET state = ?, updated_at = ?
+         WHERE tenant_id = ? AND owner_principal_id = ?
+           AND materialization_identity = ?`,
+      ).run(state, now, scope.tenantId, scope.principalId, identity)
         .changes === 1
     );
   }
