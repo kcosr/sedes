@@ -485,10 +485,11 @@ retries after a known failed turn), then synchronously re-validates generation,
 projection, and intake-level activity with zero awaits before writing the RPC so
 a queued or manual Send or Compact cannot accidentally steer or abort an
 already-active turn whose `turn/started` notification is still in transit. An
-accepted paginated `thread/compact/start` also arms a pending-compaction fence
-until compaction lifecycle evidence or reconciliation settles it, because stock
-Codex acknowledges `Op::Compact` while it is still queued and may still report
-`idle` on metadata reads until compaction starts.
+accepted (or outcome-unknown) paginated `thread/compact/start` re-arms that
+idle confirmation check for subsequent mutations; because stock Codex 0.172.0's
+`thread/compact/start` returns an unattributed `{}` acknowledgment before
+`turn/started` arrives, Sedes does not synthesize a client-side pending-compact
+state machine ahead of native turn activity (matching legacy mode).
 
 Older-page cursors reuse the exact provider cursors established on attach
 while any attached turn (or its immediate successor) remains in the retained

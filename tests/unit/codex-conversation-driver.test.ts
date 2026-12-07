@@ -8366,9 +8366,8 @@ describe("CodexConversationHandle", () => {
     });
     expect(harness.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(0);
 
-    // Once Codex confirms idle, compact proceeds and arms a pending-compaction
-    // fence because stock Codex acknowledges Op::Compact while it is still
-    // queued (so even a subsequent thread/read may still report idle).
+    // Once Codex confirms idle, compact proceeds and re-arms the idle
+    // confirmation guard so a subsequent Send or Compact re-checks thread/read.
     harness.enqueue("thread/read", { thread: paginatedThread({ status: { type: "idle" } }) });
     harness.enqueue("thread/compact/start", {});
     await expect(
@@ -8379,8 +8378,9 @@ describe("CodexConversationHandle", () => {
     ).resolves.toEqual({ accepted: true });
     expect(harness.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
 
-    // An immediate Send or second Compact after accepted compact is fenced even
-    // before Codex starts the queued compaction task.
+    // An immediate Send or second Compact after accepted compact consults
+    // thread/read and rejects when Codex reports active.
+    harness.enqueue("thread/read", { thread: paginatedThread({ status: { type: "active", activeFlags: [] } }) });
     await expect(
       handle.submit({
         applicationOperationId: "send-during-compaction-1",
@@ -8398,6 +8398,7 @@ describe("CodexConversationHandle", () => {
       backendCode: "codex_turn_already_active",
     });
     expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+    harness.enqueue("thread/read", { thread: paginatedThread({ status: { type: "active", activeFlags: [] } }) });
     await expect(
       handle.perform({
         applicationOperationId: "compact-after-live-2",
@@ -23856,72 +23857,28 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
     await handle.close();
   };
 
-  it("accepts Send when the compact lifecycle is delivered before the RPC continuation", async () => {
+  it("re-arms idle metadata confirmation after paginated compact succeeds or times out", async () => {
     const h = new RpcHarness();
     const handle = await attachPaginated(h);
     try {
       h.enqueue("thread/compact/start", {});
-      h.after("thread/compact/start", () => {
-        start(h, 1);
-        const item = { type: "contextCompaction", id: "compact-item" };
-        h.notify("item/started", { threadId, turnId: "turn-1", item, startedAtMs: 1700000001000 });
-        h.notify("item/completed", { threadId, turnId: "turn-1", item, completedAtMs: 1700000002000 });
-        h.notify("turn/completed", { threadId, turn: { ...nativeTurn(1), items: [item] } });
+      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
+      h.enqueue("thread/read", { thread: paginatedThread({ status: { type: "active", activeFlags: [] } }) });
+      await expect(handle.submit(submit())).rejects.toMatchObject({
+        category: "invalid_state",
+        backendCode: "codex_turn_already_active",
       });
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      await expectCompleted(handle, 1);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("turn/start", nextStarted);
-      await expect(handle.submit(submit())).resolves.toMatchObject({ accepted: true });
-    } finally { await close(h, handle); }
-  });
+      expect(h.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
 
-  it("keeps an accepted queued compact fenced when an earlier user turn completes late", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
-      start(h, 0);
-      start(h, 1);
-      h.notify("turn/completed", { threadId, turn: nativeTurn(1) });
-      await expectCompleted(handle, 1);
       h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      h.notify("turn/completed", { threadId, turn: nativeTurn(0) });
-      await expectCompleted(handle, 0);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
-    } finally { await close(h, handle); }
-  });
-
-  it("keeps a sent compact fenced after a same-generation RPC timeout", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
       h.enqueue("thread/compact/start", new CodexRpcDeliveryError({ code: "codex_rpc_request_timeout", delivery: "sent_outcome_unknown", generation: 1, method: "thread/compact/start" }));
-      await expect(handle.perform(compact(1))).rejects.toMatchObject({ backendCode: "codex_compact_outcome_unknown" });
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
-    } finally { await close(h, handle); }
-  });
-
-  it("keeps an accepted queued compact fenced across unchanged same-generation authoritative history", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
-      await handle.establishProjection({ signal: new AbortController().signal });
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
+      await expect(handle.perform(compact(2))).rejects.toMatchObject({ backendCode: "codex_compact_outcome_unknown" });
+      h.enqueue("thread/read", { thread: paginatedThread({ status: { type: "active", activeFlags: [] } }) });
+      await expect(handle.submit(submit())).rejects.toMatchObject({
+        category: "invalid_state",
+        backendCode: "codex_turn_already_active",
+      });
+      expect(h.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
     } finally { await close(h, handle); }
   });
 
@@ -24212,50 +24169,6 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
     } finally { await close(h, handle); }
   });
 
-  it.each(["live notification", "same-generation resume"] as const)(
-    "does not settle a queued compact from an unrelated user turn in %s",
-    async source => {
-      const h = new RpcHarness();
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        if (source === "live notification") {
-          start(h, 1);
-          h.notify("turn/completed", { threadId, turn: nativeTurn(1) });
-        } else {
-          h.enqueue("thread/read", { thread: paginatedThread() });
-          h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(1)] }));
-          h.enqueue("thread/items/list", paginatedItems(1));
-          await handle.establishProjection({ signal: new AbortController().signal });
-        }
-        await expectCompleted(handle, 1);
-        h.enqueue("thread/read", { thread: paginatedThread() });
-        h.enqueue("thread/compact/start", {});
-        await handle.perform(compact(2)).catch(() => {});
-        expect(h.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
-      } finally { await close(h, handle); }
-    },
-  );
-
-  it("keeps a paginated compact fenced after a malformed acknowledgment returning submission_unknown", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
-      h.enqueue("thread/compact/start", "malformed-response" as unknown as Record<string, unknown>);
-      await expect(handle.perform(compact(1))).rejects.toMatchObject({
-        category: "submission_unknown",
-        crossedSubmissionBoundary: true,
-      });
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(2))).rejects.toMatchObject({
-        backendCode: "codex_turn_already_active",
-      });
-      expect(h.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
-    } finally { await close(h, handle); }
-  });
-
   it("releases a Send waiting on an image if native activity arrives after submit entry", async () => {
     const h = new RpcHarness();
     const stored = createInMemoryOutputArtifactPublisher();
@@ -24487,79 +24400,6 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
     } finally { release.resolve(); await close(h, handle); }
   });
 
-  function oldCompactionItems() {
-    return {
-      ...paginatedItems(0),
-      data: [{ ...paginatedItems(0).data[0]!, item: { type: "contextCompaction", id: "already-in-history" } }],
-    };
-  }
-
-  it("keeps a compact queued when an existing compaction marker leaves the retained ten-turn window", async () => {
-    const h = new RpcHarness();
-    const handle = await attachIdle(h);
-    try {
-      const initial = Array.from({ length: 10 }, (_, i) => 9 - i);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/resume", paginatedResumeResult({ shells: initial.map(notLoadedTurn) }));
-      h.enqueue("thread/items/list", ...initial.slice(0, -1).map(paginatedItems), oldCompactionItems());
-      await handle.establishProjection({ signal: new AbortController().signal });
-      await expectCompleted(handle, 0);
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-
-      const next = Array.from({ length: 10 }, (_, i) => 10 - i);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/resume", paginatedResumeResult({ shells: next.map(notLoadedTurn), nextCursor: "old-marker" }));
-      h.enqueue("thread/turns/list", { data: [notLoadedTurn(0)], backwardsCursor: "old-marker", nextCursor: null });
-      h.enqueue("thread/items/list", ...next.map(paginatedItems), oldCompactionItems());
-      await handle.establishProjection({ signal: new AbortController().signal });
-      await expectCompleted(handle, 10);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(call => call.method === "thread/compact/start")).toHaveLength(1);
-    } finally { await close(h, handle); }
-  });
-
-  it("keeps a compact queued when an already durable old compaction marker is delivered live", async () => {
-    const h = new RpcHarness();
-    const handle = await attachIdle(h);
-    try {
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(1), notLoadedTurn(0)] }));
-      h.enqueue("thread/items/list", paginatedItems(1), oldCompactionItems());
-      await handle.establishProjection({ signal: new AbortController().signal });
-      await expectCompleted(handle, 0);
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      const item = oldCompactionItems().data[0]!.item;
-      h.notify("item/completed", { threadId, turnId: "turn-0", item, completedAtMs: 1700000001000 });
-      h.notify("turn/completed", { threadId, turn: { ...nativeTurn(0), items: [item] } });
-      await new Promise<void>(resolve => setImmediate(resolve));
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(call => call.method === "thread/compact/start")).toHaveLength(1);
-    } finally { await close(h, handle); }
-  });
-
-  it("releases the compact fence when the full terminal view first supplies the compaction item", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      start(h, 1);
-      h.notify("turn/completed", { threadId, turn: {
-        ...nativeTurn(1), items: [{ type: "contextCompaction", id: "terminal-marker" }],
-      } });
-      await expectCompleted(handle, 1);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("turn/start", nextStarted);
-      await expect(handle.submit(submit())).resolves.toMatchObject({ accepted: true });
-    } finally { await close(h, handle); }
-  });
-
   it("fences a duplicate completion after its matching start already settled and the handle resumed", async () => {
     const h = new RpcHarness();
     const entered = gateSignal();
@@ -24596,63 +24436,6 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
       await vi.waitFor(() => expect(h.calls.filter(call => call.method === "thread/turns/list")).toHaveLength(1));
       expect(writesBeforeRecovery).toBe(0);
     } finally { release.resolve(); await close(h, handle); }
-  });
-
-  it("keeps a queued manual compact fenced while an ordinary user turn finishes automatic compaction", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      start(h, 1);
-      const userItem = nativeTurn(1).items[0]!;
-      const autoItem = { type: "contextCompaction", id: "inline-in-user-turn" };
-      for (const item of [userItem, autoItem]) {
-        h.notify("item/started", { threadId, turnId: "turn-1", item, startedAtMs: 1700000001000 });
-        h.notify("item/completed", { threadId, turnId: "turn-1", item, completedAtMs: 1700000002000 });
-      }
-      h.notify("turn/completed", { threadId, turn: notLoadedTurn(1) });
-      await expectCompleted(handle, 1);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(call => call.method === "thread/compact/start")).toHaveLength(1);
-    } finally { await close(h, handle); }
-  });
-
-  it("fails closed with retryable reconciliation after an unattributed empty stop until compaction or restart confirms settlement", async () => {
-    const h = new RpcHarness();
-    const handle = await attachPaginated(h);
-    try {
-      h.enqueue("thread/compact/start", {});
-      await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-      start(h, 1);
-      h.enqueue("turn/interrupt", {});
-      await handle.interrupt({ applicationOperationId: "stop-in-compact-preparation", deadlineAt: Date.now() + 5_000 });
-      const shell = { ...notLoadedTurn(1), status: "interrupted" as const };
-      h.notify("turn/completed", { threadId, turn: shell });
-      await vi.waitFor(async () => {
-        expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
-      });
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/resume", paginatedResumeResult({ shells: [shell], itemsBackwardsCursor: null }));
-      await handle.establishProjection({ signal: new AbortController().signal });
-      expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
-      await expect(handle.submit(submit())).rejects.toMatchObject({
-        category: "unavailable",
-        retryable: true,
-        backendCode: "codex_history_reconciliation_required",
-      });
-      expect(h.calls.filter(c => c.method === "turn/start")).toHaveLength(0);
-      // Once the daemon actually completes compaction (or restarts with a new continuity), Send resumes.
-      h.lifecycle("reconciling", 1);
-      h.lifecycle("ready", 2);
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/resume", paginatedResumeResult({ shells: [shell], itemsBackwardsCursor: null }));
-      await handle.establishProjection({ signal: new AbortController().signal });
-      h.enqueue("turn/start", nextStarted);
-      await expect(handle.submit(submit())).resolves.toMatchObject({ accepted: true });
-    } finally { await close(h, handle); }
   });
 
   async function historyCursorWithUnknownOldest(h: RpcHarness, handle: CodexConversationHandle) {
@@ -24774,14 +24557,7 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
     } finally { await close(h, handle); }
   }, 30_000);
 
-  describe("compact attribution, early idle intake, and lookahead boundaries", () => {
-    async function expectSingleCompact(h: RpcHarness, handle: CodexConversationHandle) {
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(call => call.method === "thread/compact/start")).toHaveLength(1);
-    }
-
+  describe("early idle intake and lookahead boundaries", () => {
     async function completeNewerTurns(h: RpcHarness, handle: CodexConversationHandle, last: number) {
       for (let i = 25; i <= last; i++) {
         start(h, i);
@@ -24850,139 +24626,7 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
       },
     );
 
-    it.each(["live review", "live shell", "user input in start", "durable review", "abandoned native inProgress"] as const)(
-      "keeps a manual compact queued after an unrelated %s turn",
-      async evidence => {
-        const h = new RpcHarness();
-        const handle = await attachPaginated(h);
-        try {
-          h.enqueue("thread/compact/start", {});
-          await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-          const reviewItem = { type: "enteredReviewMode" as const, id: "entered-review", review: "review staged changes" };
-          const shellItemStarted = {
-            type: "commandExecution" as const,
-            id: "shell-cmd-1",
-            pluginId: null,
-            scriptPath: null,
-            command: "echo hi",
-            cwd: "/workspace",
-            processId: null,
-            source: "userShell" as const,
-            status: "inProgress" as const,
-            commandActions: [],
-            aggregatedOutput: null,
-            exitCode: null,
-            durationMs: null,
-          };
-          const shellItemCompleted = {
-            ...shellItemStarted,
-            status: "failed" as const,
-          };
-          if (evidence === "live review" || evidence === "live shell" || evidence === "user input in start") {
-            if (evidence === "user input in start") {
-              h.notify("turn/started", { threadId, turn: {
-                ...nativeTurn(1), status: "inProgress", completedAt: null, durationMs: null,
-              } });
-            } else {
-              const startedItem = evidence === "live shell" ? shellItemStarted : reviewItem;
-              const completedItem = evidence === "live shell" ? shellItemCompleted : reviewItem;
-              start(h, 1);
-              h.notify("item/started", { threadId, turnId: "turn-1", item: startedItem, startedAtMs: 1700000001000 });
-              h.notify("item/completed", { threadId, turnId: "turn-1", item: completedItem, completedAtMs: 1700000002000 });
-            }
-            h.notify("turn/completed", { threadId, turn: { ...notLoadedTurn(1), status: "interrupted" } });
-          } else {
-            const shell = evidence === "durable review"
-              ? { ...notLoadedTurn(1), status: "interrupted" as const }
-              : { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null, durationMs: null };
-            // A later ordinary completed turn keeps the abandoned shell behind the head.
-            h.enqueue("thread/read", { thread: paginatedThread() });
-            h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(2), shell] }));
-            h.enqueue("thread/items/list", paginatedItems(2), evidence === "durable review"
-              ? { ...paginatedItems(1), data: [{ ...paginatedItems(1).data[0]!, item: reviewItem }] }
-              : { data: [], nextCursor: null, backwardsCursor: null });
-            await handle.establishProjection({ signal: new AbortController().signal });
-          }
-          await vi.waitFor(async () => {
-            const { snapshot } = await handle.readCurrent();
-            expect(snapshot.turnsById[codexBackendTurnId(threadId, "turn-1")]?.status).toBe("interrupted");
-            expect(snapshot.runState).toBe("idle");
-          });
-          await expectSingleCompact(h, handle);
-        } finally { await close(h, handle); }
-      },
-    );
-
-    it("keeps a pending compact through an unchanged same-generation transport reconnect", async () => {
-      const h = new RpcHarness();
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        h.lifecycle("reconciling", 1);
-        h.lifecycle("ready", 1);
-        h.enqueue("thread/read", { thread: paginatedThread() });
-        h.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
-        await handle.establishProjection({ signal: new AbortController().signal });
-        await expectSingleCompact(h, handle);
-      } finally { await close(h, handle); }
-    });
-
-    it("does not retire a queued compact from thread/compacted for an already durable older turn", async () => {
-      const h = new RpcHarness();
-      const handle = await attachIdle(h);
-      try {
-        const resume = async () => {
-          h.enqueue("thread/read", { thread: paginatedThread() });
-          h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(1), notLoadedTurn(0)] }));
-          h.enqueue("thread/items/list", paginatedItems(1), oldCompactionItems());
-          await handle.establishProjection({ signal: new AbortController().signal });
-        };
-        await resume();
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        h.notify("thread/compacted", { threadId, turnId: "turn-0" });
-        await new Promise<void>(resolve => setImmediate(resolve));
-        await resume();
-        await expectSingleCompact(h, handle);
-      } finally { await close(h, handle); }
-    });
-
-    it("surfaces retryable reconciliation instead of nonretryable active after an unattributed empty failed resume", async () => {
-      const h = new RpcHarness();
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        start(h, 1);
-        h.notify("thread/status/changed", { threadId, status: { type: "idle" } });
-        const thread = paginatedThread({ status: { type: "systemError" } });
-        const shell = { ...notLoadedTurn(1), status: "failed" as const };
-        h.enqueue("thread/read", { thread });
-        h.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [shell], itemsBackwardsCursor: null }));
-        await handle.establishProjection({ signal: new AbortController().signal });
-        expect((await handle.readCurrent()).snapshot.runState).toBe("failed");
-        await expect(handle.submit(submit())).rejects.toMatchObject({
-          category: "unavailable",
-          retryable: true,
-          backendCode: "codex_history_reconciliation_required",
-        });
-        expect(h.calls.filter(c => c.method === "turn/start")).toHaveLength(0);
-        // Positive compaction settlement releases the fence cleanly.
-        const compactedTurn = {
-          ...nativeTurn(2),
-          items: [{ type: "contextCompaction" as const, id: "compact-after-failure" }],
-        };
-        h.notify("turn/started", { threadId, turn: { ...compactedTurn, items: [], status: "inProgress", completedAt: null, durationMs: null } });
-        h.notify("turn/completed", { threadId, turn: compactedTurn });
-        await expectCompleted(handle, 2);
-        h.enqueue("thread/read", { thread: paginatedThread() });
-        h.enqueue("turn/start", nextStarted);
-        await expect(handle.submit(submit())).resolves.toMatchObject({ accepted: true });
-      } finally { await close(h, handle); }
-    });
-
-    it("accepts Send after the same failed resume without a pending compact", async () => {
+    it("accepts Send after a failed resume on systemError", async () => {
       const h = new RpcHarness();
       const handle = await attachPaginated(h);
       try {
@@ -25115,7 +24759,7 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
     });
   });
 
-  describe("live intake idle proofs, compaction provenance, and terminal clipping", () => {
+  describe("live intake idle proofs and terminal clipping", () => {
     it.each(["compact", "send"] as const)(
       "requires native idle before %s when both live lifecycle notifications are queued behind an image",
       async action => {
@@ -25177,110 +24821,86 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
       },
     );
 
-
-    async function expectCompactStillQueued(h: RpcHarness, handle: CodexConversationHandle) {
-      h.enqueue("thread/read", { thread: paginatedThread() });
-      h.enqueue("thread/compact/start", {});
-      await handle.perform(compact(2)).catch(() => {});
-      expect(h.calls.filter(call => call.method === "thread/compact/start")).toHaveLength(1);
-    }
-
-    it.each(["old marker", "old interrupted empty turn"] as const)(
-      "keeps a queued compact across an unchanged resume with an eleventh %s",
-      async kind => {
+    it.each(["compact", "send"] as const)(
+      "invalidates the cold idle proof for %s when an entire lifecycle arrives after confirmation with image publication pending",
+      async action => {
         const h = new RpcHarness();
-        const handle = await attachIdle(h);
-        try {
-          const head = Array.from({ length: 10 }, (_, i) => 10 - i);
-          const oldShell = kind === "old marker"
-            ? notLoadedTurn(0)
-            : { ...notLoadedTurn(0), status: "interrupted" as const };
-          const resume = async () => {
-            h.enqueue("thread/read", { thread: paginatedThread() });
-            h.enqueue("thread/resume", paginatedResumeResult({ shells: head.map(notLoadedTurn), nextCursor: "old-lookahead" }));
-            h.enqueue("thread/turns/list", { data: [oldShell], nextCursor: null, backwardsCursor: "old-lookahead" });
-            h.enqueue("thread/items/list", ...head.map(paginatedItems), kind === "old marker"
-              ? oldCompactionItems()
-              : { data: [], nextCursor: null, backwardsCursor: null });
-            return await handle.establishProjection({ signal: new AbortController().signal });
-          };
-          const initial = await resume();
-          expect(initial.snapshot.orderedBackendTurnIds).toEqual([...head].reverse().map(i => codexBackendTurnId(threadId, "turn-" + i)));
-          h.enqueue("thread/compact/start", {});
-          await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-          const next = await resume();
-          expect(next.snapshot.orderedBackendTurnIds).toEqual(initial.snapshot.orderedBackendTurnIds);
-          await expectCompactStillQueued(h, handle);
-        } finally { await close(h, handle); }
-      },
-    );
-
-    it.each(["summary interrupt", "automatic marker"] as const)(
-      "remembers user input seen only during active resume before %s",
-      async kind => {
-        const h = new RpcHarness();
-        const handle = await attachIdle(h);
+        const imageEntered = gateSignal();
+        const releaseImage = gateSignal();
+        const freezeEntered = gateSignal();
+        const releaseFreeze = gateSignal();
+        const stored = createInMemoryOutputArtifactPublisher();
+        const settings = executionSettingsProvider({
+          freezeOperationSnapshot: async () => {
+            freezeEntered.resolve();
+            await releaseFreeze.promise;
+            return { settings: executionSettingsTuple() };
+          },
+        });
+        const artifacts = {
+          ...stored,
+          findImage: () => undefined,
+          publishImage: (async input => {
+            imageEntered.resolve();
+            await releaseImage.promise;
+            return stored.publishImage(input);
+          }) satisfies OutputArtifactPublisher["publishImage"],
+        };
+        const handle = await attachIdle(h, driver(
+          h, connection, new CodexConversationOwnershipRegistry(), catalogModelPolicy, settings,
+          undefined, undefined, unavailableCodexAgentToolCliEnvironmentProvider,
+          new CodexFastModeSessionRegistry(), undefined, undefined, artifacts,
+        ));
         try {
           h.enqueue("thread/read", { thread: paginatedThread() });
           h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(0)] }));
           h.enqueue("thread/items/list", paginatedItems(0));
           await handle.establishProjection({ signal: new AbortController().signal });
-          h.enqueue("thread/compact/start", {});
-          await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-          start(h, 1);
-          const active = { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null, durationMs: null };
-          const thread = paginatedThread({ status: { type: "active", activeFlags: [] } });
-          h.enqueue("thread/read", { thread });
-          h.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] }));
-          h.enqueue("thread/turns/list", { data: [active], nextCursor: "after-active", backwardsCursor: "turns-head" });
-          h.enqueue("thread/items/list", paginatedItems(1), paginatedItems(0));
-          const resumed = await handle.establishProjection({ signal: new AbortController().signal });
-          const turnId = codexBackendTurnId(threadId, "turn-1");
-          expect(resumed.snapshot.turnsById[turnId]?.orderedBackendItemIds).toHaveLength(1);
-          if (kind === "automatic marker") {
-            const item = { type: "contextCompaction", id: "automatic-1" };
-            h.notify("item/started", { threadId, turnId: "turn-1", item, startedAtMs: 1700000001000 });
-            h.notify("item/completed", { threadId, turnId: "turn-1", item, completedAtMs: 1700000002000 });
+          const method = action === "send" ? "turn/start" : "thread/compact/start";
+          h.enqueue(method, action === "send" ? nextStarted : {});
+          let attempt: Promise<unknown> | undefined;
+          let afterInputPreparation: (() => void) | undefined;
+          if (action === "send") {
+            attempt = handle.submit({
+              ...submit(),
+              get selectedSkillId() {
+                if (afterInputPreparation) {
+                  queueMicrotask(afterInputPreparation);
+                  afterInputPreparation = undefined;
+                }
+                return undefined;
+              },
+            }).catch(() => {});
+            await freezeEntered.promise;
           }
-          const status = kind === "automatic marker" ? "completed" : "interrupted";
-          h.notify("turn/completed", { threadId, turn: { ...notLoadedTurn(1), status } });
-          await vi.waitFor(async () => {
-            const { snapshot } = await handle.readCurrent();
-            expect(snapshot.turnsById[turnId]?.status).toBe(status);
-            expect(snapshot.runState).toBe("idle");
+          h.notify("item/completed", {
+            threadId, turnId: "turn-0", item: nativeGeneratedImage(), completedAtMs: 1700000005000,
           });
-          await expectCompactStillQueued(h, handle);
-        } finally { await close(h, handle); }
+          await imageEntered.promise;
+          let bursts = 0;
+          const burst = () => {
+            bursts++;
+            start(h, 1);
+            h.notify("turn/completed", { threadId, turn: nativeTurn(1) });
+          };
+          h.enqueue("thread/read", { thread: paginatedThread({ status: { type: "active", activeFlags: [] } }) });
+          if (action === "compact") {
+            attempt = handle.perform(compact(1)).catch(() => {});
+            burst();
+          } else {
+            afterInputPreparation = burst;
+          }
+          releaseFreeze.resolve();
+          await new Promise<void>(resolve => setImmediate(resolve));
+          const prematureWrites = h.calls.filter(call => call.method === method).length;
+          releaseImage.resolve();
+          await attempt;
+          expect(bursts).toBe(1);
+          expect(prematureWrites).toBe(0);
+          expect(h.calls.filter(call => call.method === method)).toHaveLength(0);
+        } finally { releaseFreeze.resolve(); releaseImage.resolve(); await close(h, handle); }
       },
     );
-
-    it.each(["durable evidence", "live and durable evidence"])(
-      "keeps an accepted compact queued when a standalone shell fails before its first item (%s)", async evidence => {
-      const h = new RpcHarness();
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        start(h, 1);
-        const thread = paginatedThread({ status: { type: "systemError" } });
-        const error = { message: "shell is unavailable in this session", codexErrorInfo: null, additionalDetails: null, misalignment: null };
-        const shell = { ...notLoadedTurn(1), status: "failed" as const, error };
-        if (evidence === "live and durable evidence") {
-          h.notify("thread/status/changed", { threadId, status: { type: "systemError" } });
-          h.notify("error", { threadId, turnId: shell.id, error, willRetry: false });
-          h.notify("turn/completed", { threadId, turn: shell });
-          await new Promise<void>(resolve => setImmediate(resolve));
-        }
-        h.enqueue("thread/read", { thread });
-        h.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [shell], itemsBackwardsCursor: null }));
-        const { snapshot } = await handle.establishProjection({ signal: new AbortController().signal });
-        expect(snapshot.runState).toBe("failed");
-        h.enqueue("thread/read", { thread });
-        h.enqueue("turn/start", nextStarted);
-        await handle.submit(submit()).catch(() => {});
-        expect(h.calls.filter(c => c.method === "turn/start")).toHaveLength(0);
-      } finally { await close(h, handle); }
-    });
 
     it.each(["lazy anchor", "provider cursor"])(
       "returns the final known-visible turn without acquiring item history past it (%s)", async mode => {
@@ -25320,7 +24940,7 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
       } finally { await close(h, handle); }
     });
 
-    it("keeps the pending manual compact when a resumed active turn has only an early automatic marker", async () => {
+    it("hydrates the remainder of a provider-cursor page when the known-oldest turn unexpectedly hydrates as hidden", async () => {
       const h = new RpcHarness();
       const handle = await attachIdle(h);
       try {
@@ -25328,27 +24948,32 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
         h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(0)] }));
         h.enqueue("thread/items/list", paginatedItems(0));
         await handle.establishProjection({ signal: new AbortController().signal });
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        start(h, 1);
-        const active = { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null, durationMs: null };
-        const thread = paginatedThread({ status: { type: "active", activeFlags: [] } });
-        h.enqueue("thread/read", { thread });
-        h.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] }));
-        h.enqueue("thread/turns/list", { data: [active], nextCursor: "after-active", backwardsCursor: "turns-head" });
-        const auto = { type: "contextCompaction" as const, id: "pre-sampling-marker" };
-        h.enqueue("thread/items/list", {
-          ...paginatedItems(1), data: [{ ...paginatedItems(1).data[0]!, item: auto }],
-        }, paginatedItems(0));
-        const { snapshot } = await handle.establishProjection({ signal: new AbortController().signal });
-        expect(snapshot.runState).toBe("running");
-        // Stock Codex can run pre-sampling compaction before recording this user message.
-        const userItem = nativeTurn(1).items[0]!;
-        h.notify("item/started", { threadId, turnId: active.id, item: userItem, startedAtMs: 1700000002000 });
-        h.notify("item/completed", { threadId, turnId: active.id, item: userItem, completedAtMs: 1700000002000 });
-        h.notify("turn/completed", { threadId, turn: notLoadedTurn(1) });
-        await expectCompleted(handle, 1);
-        await expectCompactStillQueued(h, handle);
+        for (let i = 1; i <= 11; i++) {
+          start(h, i);
+          h.notify("turn/completed", { threadId, turn: nativeTurn(i) });
+        }
+        await expectCompleted(handle, 11);
+        const head = await handle.history({ limit: 10 });
+        expect(head.previousCursor).toBeDefined();
+        const shells = {
+          data: [...Array.from({ length: 12 }, (_, i) => notLoadedTurn(11 - i)), notLoadedTurn(99)],
+          nextCursor: null,
+          backwardsCursor: "history-head",
+        };
+        h.enqueue("thread/turns/list", shells, shells);
+        h.enqueue("thread/items/list", paginatedItems(1));
+        const anchor = await handle.history({ limit: 1, cursor: head.previousCursor! });
+        expect(anchor.orderedBackendTurnIds).toEqual([codexBackendTurnId(threadId, "turn-1")]);
+        expect(anchor.previousCursor).toBeDefined();
+        // turn-0 unexpectedly hydrates as hidden; turn-99 after it must still be returned.
+        const hiddenZero = {
+          ...hiddenBoundaryItems(0),
+          data: hiddenBoundaryItems(0).data.map(entry => ({ ...entry, turnId: "turn-0" })),
+        };
+        h.enqueue("thread/items/list", hiddenZero, paginatedItems(99));
+        const continued = await handle.history({ limit: 10, cursor: anchor.previousCursor! });
+        expect(continued.orderedBackendTurnIds).toEqual([codexBackendTurnId(threadId, "turn-99")]);
+        expect(continued.previousCursor).toBeUndefined();
       } finally { await close(h, handle); }
     });
 
@@ -25363,24 +24988,6 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
         h.notify("turn/completed", { threadId, turn: nativeTurn(1) });
         await attempt;
         expect(h.calls.filter(c => c.method === "thread/compact/start")).toHaveLength(0);
-      } finally { await close(h, handle); }
-    });
-
-    it("keeps a queued compact across a stock-normalized abandoned turn shell on idle resume", async () => {
-      const h = new RpcHarness();
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        // Codex 0.172.0 normalizes an abandoned inProgress shell to interrupted on idle reads,
-        // preserving its missing completion time. The later ordinary turn is already complete.
-        const abandoned = { ...notLoadedTurn(1), status: "interrupted" as const, completedAt: null, durationMs: null };
-        h.enqueue("thread/read", { thread: paginatedThread() });
-        h.enqueue("thread/resume", paginatedResumeResult({ shells: [notLoadedTurn(2), abandoned] }));
-        h.enqueue("thread/items/list", paginatedItems(2), { data: [], nextCursor: null, backwardsCursor: null });
-        const { snapshot } = await handle.establishProjection({ signal: new AbortController().signal });
-        expect(snapshot.runState).toBe("idle");
-        await expectCompactStillQueued(h, handle);
       } finally { await close(h, handle); }
     });
 
@@ -25421,52 +25028,36 @@ describe("Codex paginated live settlement admission and lazy cursor boundaries",
       } finally { await close(h, handle); }
     });
 
-    it("keeps a pending compact fenced after an empty interrupted agent-mail turn without items", async () => {
-      const h = new RpcHarness();
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        start(h, 1);
-        h.notify("turn/completed", { threadId, turn: { ...notLoadedTurn(1), status: "interrupted" } });
-        await vi.waitFor(async () => {
-          expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
-        });
-        await expect(handle.perform(compact(2))).rejects.toMatchObject({
-          category: "unavailable",
-          retryable: true,
-          backendCode: "codex_history_reconciliation_required",
-        });
-        expect(h.calls.filter(c => c.method === "thread/compact/start")).toHaveLength(1);
-      } finally { await close(h, handle); }
-    });
-
-    it("preserves a pending compact across a remote carrier reconnect when runtime continuity survives", async () => {
-      const h = new RpcHarness();
-      let continuity = '["remote-runtime-1",1,"controller-1"]';
-      vi.spyOn(h.facade, "dispatchContinuity").mockImplementation(() => continuity);
-      const handle = await attachPaginated(h);
-      try {
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(1))).resolves.toEqual({ accepted: true });
-        // Carrier reconnect bumps local generation 1 -> 2 while native runtime survives.
-        h.lifecycle("reconciling", 1);
-        h.lifecycle("ready", 2);
-        h.enqueue("thread/read", { thread: paginatedThread() });
-        h.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
-        await handle.establishProjection({ signal: new AbortController().signal });
-        await expectCompactStillQueued(h, handle);
-        // Once the remote runtime itself restarts (new provider generation), continuity changes and clears the fence.
-        continuity = '["remote-runtime-1",2,"controller-1"]';
-        h.lifecycle("reconciling", 2);
-        h.lifecycle("ready", 3);
-        h.enqueue("thread/read", { thread: paginatedThread() });
-        h.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
-        await handle.establishProjection({ signal: new AbortController().signal });
-        h.enqueue("thread/compact/start", {});
-        await expect(handle.perform(compact(3))).resolves.toEqual({ accepted: true });
-      } finally { await close(h, handle); }
-    });
+    it.each(["valid", "stalled", "invalid cursor"] as const)(
+      "returns a proven in-page continuation when an older RPC is %s",
+      async older => {
+        const h = new RpcHarness();
+        const handle = await attachIdle(h);
+        try {
+          const cursor = await historyCursorWithUnknownOldest(h, handle);
+          h.enqueue("thread/turns/list",
+            { data: Array.from({ length: 11 }, (_, i) => notLoadedTurn(24 - i)), backwardsCursor: "head", nextCursor: "hidden-slot" },
+            { data: [hiddenBoundaryTurn(40)], backwardsCursor: "hidden-slot", nextCursor: "many-visible" },
+            { data: [13, 12, 11].map(notLoadedTurn), backwardsCursor: "many-visible", nextCursor: "older-10" },
+            older === "stalled" ? () => new Promise(() => {}) :
+              { data: older === "valid" ? [notLoadedTurn(10)] : [], backwardsCursor: older === "valid" ? "older-10" : null, nextCursor: null },
+          );
+          h.enqueue("thread/items/list", paginatedItems(14), hiddenBoundaryItems(40), ...[13, 12, 11, 10].map(paginatedItems));
+          vi.useFakeTimers();
+          const pending = handle.history({ limit: 2, cursor });
+          let returned = false;
+          void pending.then(() => { returned = true; }, () => {});
+          await vi.advanceTimersByTimeAsync(0);
+          const returnedWithoutLookahead = returned;
+          await vi.advanceTimersByTimeAsync(1_001);
+          const page = await pending;
+          expect(page.orderedBackendTurnIds).toEqual([13, 14].map(i => codexBackendTurnId(threadId, "turn-" + i)));
+          expect(page.previousCursor).toBeDefined();
+          expect(returnedWithoutLookahead).toBe(true);
+          expect(h.calls.filter(call => call.method === "thread/turns/list" && (call.params as { cursor?: string }).cursor === "older-10")).toHaveLength(0);
+        } finally { vi.useRealTimers(); await close(h, handle); }
+      },
+    );
 
     it("rejects an empty terminal continuation in detached paginated history", async () => {
       const h = new RpcHarness();

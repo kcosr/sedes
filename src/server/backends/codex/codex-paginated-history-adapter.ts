@@ -1198,7 +1198,7 @@ export class CodexPaginatedHistoryAdapter {
       !hasUninspectedRemainder &&
       nextProviderCursor !== null &&
       this.#terminalOldestVisibleTurnDigest === undefined &&
-      visibleCount >= visibleLimit
+      visibleCount === visibleLimit
     ) {
       const probed = await this.#probeNextPageLookahead(
         nextProviderCursor,
@@ -1422,17 +1422,41 @@ export class CodexPaginatedHistoryAdapter {
               ({ id }) =>
                 turnIdDigest(id) === this.#terminalOldestVisibleTurnDigest,
             );
-      const shells =
+      let shells =
         knownOldestIndex >= 0
           ? rawShells.slice(0, knownOldestIndex + 1)
           : rawShells;
-      const hydrated = await this.#hydrateTurnShells(shells, signal, undefined, itemTimestamps);
-      const visible = this.#visibleTurns(hydrated);
+      let hydrated = await this.#hydrateTurnShells(
+        shells,
+        signal,
+        undefined,
+        itemTimestamps,
+      );
+      let visible = this.#visibleTurns(hydrated);
       const reachedKnownOldestVisibleTurn =
         this.#terminalOldestVisibleTurnDigest !== undefined &&
         visible.some(
           ({ id }) => turnIdDigest(id) === this.#terminalOldestVisibleTurnDigest,
         );
+      if (
+        knownOldestIndex >= 0 &&
+        !reachedKnownOldestVisibleTurn &&
+        knownOldestIndex + 1 < rawShells.length
+      ) {
+        // The shell matching the known oldest visible turn unexpectedly
+        // hydrated as hidden; hydrate the remaining shells on this page rather
+        // than skipping past them.
+        const remainderShells = rawShells.slice(knownOldestIndex + 1);
+        const remainderHydrated = await this.#hydrateTurnShells(
+          remainderShells,
+          signal,
+          undefined,
+          itemTimestamps,
+        );
+        shells = rawShells;
+        hydrated = hydrated.concat(remainderHydrated);
+        visible = this.#visibleTurns(hydrated);
+      }
       const effectiveNextCursor = reachedKnownOldestVisibleTurn
         ? null
         : response.nextCursor;
@@ -1477,7 +1501,7 @@ export class CodexPaginatedHistoryAdapter {
       );
       if (updatedVisibleCount >= visibleLimit || effectiveNextCursor === null) {
         if (
-          updatedVisibleCount >= visibleLimit &&
+          updatedVisibleCount === visibleLimit &&
           effectiveNextCursor !== null &&
           validation?.deadlineAt !== undefined &&
           this.#terminalOldestVisibleTurnDigest === undefined &&
