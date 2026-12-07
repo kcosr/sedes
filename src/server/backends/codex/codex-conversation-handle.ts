@@ -531,13 +531,18 @@ export class CodexConversationHandle implements ConversationHandle {
         readonly generation: number;
         observedTurnId: string | undefined;
         settled: boolean;
-        readonly headEvidenceBefore: string;
+        readonly compactionEvidenceBefore: string;
       }
     | undefined;
-  #intakeInvalidatedGeneration: number | undefined;
-  #unobservedCompletionGeneration: number | undefined;
+  #intakeInvalidated:
+    | { readonly generation: number; readonly sequence: number }
+    | undefined;
+  readonly #pendingUnobservedCompletions = new Set<string>();
+  #lastObservedStartedTurn:
+    | { readonly generation: number; readonly turnId: string }
+    | undefined;
   #inflightHeadRecoveryCount = 0;
-  #pendingAdmissionReadAbort: AbortController | undefined;
+  readonly #pendingAdmissionAborts = new Set<AbortController>();
   #lastObservedThreadStatus:
     | {
         readonly generation: number;
@@ -1519,13 +1524,17 @@ export class CodexConversationHandle implements ConversationHandle {
     // Fail fast on synchronous intake evidence before waiting on queued
     // notification work (e.g. a held generated-image publication) so an
     // already-busy, invalidated, or recovering thread rejects immediately.
-    if (
-      this.#establishedGeneration !== 0 &&
-      !this.#submitOperations.has(input.applicationOperationId)
-    ) {
+    const hasReplayReceipt = this.#submitOperations.has(
+      input.applicationOperationId,
+    );
+    if (this.#establishedGeneration !== 0 && !hasReplayReceipt) {
       this.#assertSynchronousIntakeNotBlocking(true);
     }
-    await this.#notificationWork;
+    if (!hasReplayReceipt && this.#pendingNotificationWork > 0) {
+      await this.#awaitNotificationWorkAbortable(true);
+    } else {
+      await this.#notificationWork;
+    }
     if (!hasDeliverableComposerInput(input)) {
       throw codexError(
         "rejected",
@@ -2300,14 +2309,21 @@ export class CodexConversationHandle implements ConversationHandle {
       if (notification.nativeThreadId === this.binding.backendConversationId) {
         if (this.#pendingControlStart) this.#pendingControlStart.blocked = true;
         if (!this.#establishing) {
-          this.#intakeInvalidatedGeneration = notification.generation;
+          this.#intakeInvalidated = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+          };
         }
-        this.#pendingAdmissionReadAbort?.abort();
+        this.#abortPendingAdmissions();
         this.#controlObservationRevision++; this.#controlTurn = undefined; this.#speedSession.invalidate();
       }
       return;
     }
     if (notificationThreadId(notification.params) !== this.binding.backendConversationId) return;
+    // Informational advisories (e.g. thread/readState/changed,
+    // turn/moderationMetadata) are validated and discarded synchronously by
+    // #consumeConversationAdvisory without invalidating canonical history.
+    if (isCodexConversationAdvisoryNotification(notification.method)) return;
     if (
       !this.#establishing &&
       (!isCodexC2NotificationMethod(notification.method) ||
@@ -2317,27 +2333,36 @@ export class CodexConversationHandle implements ConversationHandle {
       // Non-C2 thread notifications (such as thread/reverted or thread/closed)
       // and failure-fenced transcript events invalidate the projection even
       // while queued behind an asynchronous image publication.
-      this.#intakeInvalidatedGeneration = notification.generation;
-      this.#pendingAdmissionReadAbort?.abort();
+      this.#intakeInvalidated = {
+        generation: notification.generation,
+        sequence: notification.sequence,
+      };
+      this.#abortPendingAdmissions();
       return;
     }
     if (notification.method === "thread/compacted") {
       if (!this.#establishing) {
-        this.#intakeInvalidatedGeneration = notification.generation;
+        this.#intakeInvalidated = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+        };
       }
       if (this.#pendingCompaction?.generation === notification.generation) {
         this.#pendingCompaction.settled = true;
         this.#pendingCompaction = undefined;
       }
-      this.#pendingAdmissionReadAbort?.abort();
+      this.#abortPendingAdmissions();
       return;
     }
     if (notification.method === "model/rerouted") {
       if (this.#pendingControlStart) this.#pendingControlStart.blocked = true;
       if (!this.#establishing) {
-        this.#intakeInvalidatedGeneration = notification.generation;
+        this.#intakeInvalidated = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+        };
       }
-      this.#pendingAdmissionReadAbort?.abort();
+      this.#abortPendingAdmissions();
       try { this.#speedSession.rerouted(codexC2NotificationSchemas["model/rerouted"].parse(notification.params).turnId); }
       catch { this.#speedSession.invalidate(); }
       return;
@@ -2375,13 +2400,19 @@ export class CodexConversationHandle implements ConversationHandle {
       try {
         const failure = codexC2NotificationSchemas.error.parse(notification.params);
         if (!failure.willRetry) {
-          this.#intakeInvalidatedGeneration = notification.generation;
-          this.#pendingAdmissionReadAbort?.abort();
+          this.#intakeInvalidated = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+          };
+          this.#abortPendingAdmissions();
           if (failure.turnId) this.#goalRecovery.completed({ generation: notification.generation, turnId: failure.turnId, outcome: "failed" });
         }
       } catch {
-        this.#intakeInvalidatedGeneration = notification.generation;
-        this.#pendingAdmissionReadAbort?.abort();
+        this.#intakeInvalidated = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+        };
+        this.#abortPendingAdmissions();
         this.#goalRecovery.cancelRecovery();
       }
     }
@@ -2400,15 +2431,11 @@ export class CodexConversationHandle implements ConversationHandle {
               (pending.observedTurnId !== undefined && pending.observedTurnId !== parsed.turn.id)) pending.blocked = true;
           pending.observedTurnId = parsed.turn.id;
         }
-        if (
-          this.#pendingCompaction &&
-          !this.#pendingCompaction.settled &&
-          this.#pendingCompaction.generation === notification.generation &&
-          this.#pendingCompaction.observedTurnId === undefined
-        ) {
-          this.#pendingCompaction.observedTurnId = parsed.turn.id;
-        }
         if (this.#subagentSpawningTurn?.turnId !== parsed.turn.id) this.#subagentSpawningTurn = undefined;
+        this.#lastObservedStartedTurn = {
+          generation: notification.generation,
+          turnId: parsed.turn.id,
+        };
         this.#lastPositiveActivity = { generation: notification.generation, sequence: notification.sequence };
         this.#lastObservedThreadStatus = {
           generation: notification.generation,
@@ -2416,7 +2443,7 @@ export class CodexConversationHandle implements ConversationHandle {
           type: "active",
         };
         this.#controlTurn = { generation: notification.generation, turnId: parsed.turn.id };
-        this.#pendingAdmissionReadAbort?.abort();
+        this.#abortPendingAdmissions();
         this.#speedSession.observedStart(parsed.turn.id);
       } else if (notification.method === "turn/completed") {
         const parsed = codexC2NotificationSchemas["turn/completed"].parse(notification.params);
@@ -2429,6 +2456,11 @@ export class CodexConversationHandle implements ConversationHandle {
             outcome: parsed.turn.status === "interrupted" ? "interrupted" : parsed.turn.status === "failed" ? "failed" : "completed" });
         }
         if (this.#subagentSpawningTurn?.turnId === parsed.turn.id) this.#subagentSpawningTurn = undefined;
+        const matchedIntakeStart =
+          (this.#controlTurn?.generation === notification.generation &&
+            this.#controlTurn.turnId === parsed.turn.id) ||
+          (this.#lastObservedStartedTurn?.generation === notification.generation &&
+            this.#lastObservedStartedTurn.turnId === parsed.turn.id);
         if (this.#controlTurn?.turnId === parsed.turn.id) this.#controlTurn = undefined;
         if (parsed.turn.status !== "inProgress") {
           this.#lastObservedTurnCompletedSequence = {
@@ -2452,7 +2484,8 @@ export class CodexConversationHandle implements ConversationHandle {
           if (
             !this.#establishing &&
             !this.#replayingPaginatedEstablishmentNotification &&
-            this.#nativeThread?.historyMode === "paginated"
+            this.#nativeThread?.historyMode === "paginated" &&
+            !matchedIntakeStart
           ) {
             const currentTurn = this.#nativeThread.turns.find(
               ({ id }) => id === parsed.turn.id,
@@ -2466,10 +2499,12 @@ export class CodexConversationHandle implements ConversationHandle {
               this.#nativeThread.status.type === "active";
             if (!completesEarlierTurn && !isContiguousActiveHead) {
               // Unobserved or non-active-head paginated completion will run
-              // refreshCurrentHead; fence mutations synchronously until
-              // durable-head recovery finishes.
-              this.#unobservedCompletionGeneration = notification.generation;
-              this.#pendingAdmissionReadAbort?.abort();
+              // refreshCurrentHead; fence mutations synchronously by
+              // (generation, sequence) until the reducer retires it.
+              this.#pendingUnobservedCompletions.add(
+                `${notification.generation}:${notification.sequence}`,
+              );
+              this.#abortPendingAdmissions();
             }
           }
         }
@@ -2485,7 +2520,7 @@ export class CodexConversationHandle implements ConversationHandle {
           this.#lastPositiveActivity = { generation: notification.generation, sequence: notification.sequence };
         }
         if (parsed.status.type !== "idle") {
-          this.#pendingAdmissionReadAbort?.abort();
+          this.#abortPendingAdmissions();
         }
         if (parsed.status.type !== "active" && this.#pendingControlStart) this.#pendingControlStart.blocked = true;
         if (parsed.status.type === "idle") { this.#controlTurn = { generation: notification.generation, turnId: null }; this.#speedSession.observedIdle(); }
@@ -2565,7 +2600,7 @@ export class CodexConversationHandle implements ConversationHandle {
                 readonly generation: number;
                 observedTurnId: string | undefined;
                 settled: boolean;
-                readonly headEvidenceBefore: string;
+                readonly compactionEvidenceBefore: string;
               }
             | undefined;
           try {
@@ -2599,13 +2634,13 @@ export class CodexConversationHandle implements ConversationHandle {
               // Arm the pending-compaction fence BEFORE dispatch so compaction
               // lifecycle notifications delivered before the RPC continuation
               // settle this exact fence rather than being erased by a late
-              // receipt, and sent_outcome_unknown preserves the fence.
+              // receipt, and unknown/malformed delivery preserves the fence.
               pendingCompaction = {
                 generation: this.#establishedGeneration,
                 observedTurnId: undefined,
                 settled: false,
-                headEvidenceBefore:
-                  paginatedCompactionHeadDigest(confirmedThread),
+                compactionEvidenceBefore:
+                  paginatedCompactionEvidenceDigest(confirmedThread),
               };
               this.#pendingCompaction = pendingCompaction;
             }
@@ -2634,10 +2669,15 @@ export class CodexConversationHandle implements ConversationHandle {
             );
             return { accepted: true };
           } catch (error) {
+            const mapped = compactDispatched
+              ? mapCodexMutationError(error, "compact", true)
+              : mapCodexReadError(error);
             const unknownDelivery =
               compactDispatched &&
-              error instanceof CodexRpcDeliveryError &&
-              error.delivery === "sent_outcome_unknown";
+              (mapped.crossedSubmissionBoundary ||
+                mapped.category === "submission_unknown" ||
+                (error instanceof CodexRpcDeliveryError &&
+                  error.delivery === "sent_outcome_unknown"));
             if (
               pendingCompaction &&
               !unknownDelivery &&
@@ -2653,9 +2693,7 @@ export class CodexConversationHandle implements ConversationHandle {
                 (receipt) => receipt === "accepted",
               );
             }
-            throw compactDispatched
-              ? mapCodexMutationError(error, "compact", true)
-              : mapCodexReadError(error);
+            throw mapped;
           }
         }
         case "set_model":
@@ -3597,6 +3635,7 @@ export class CodexConversationHandle implements ConversationHandle {
               projectionThread,
               new Map(),
               { adapter, page },
+              inspected.inboundSequence,
             );
             return {
               ...installed,
@@ -3656,6 +3695,10 @@ export class CodexConversationHandle implements ConversationHandle {
             projection,
             inspected.result.thread,
             inspected.generation,
+            inspected.result.thread,
+            inferLiveProjectionItems(inspected.result.thread),
+            undefined,
+            inspected.inboundSequence,
           );
           return {
             ...installed,
@@ -3867,6 +3910,7 @@ export class CodexConversationHandle implements ConversationHandle {
             projectionThread,
             inferLiveProjectionItems(projectionThread),
             paginatedInstallation,
+            resumed.inboundSequence,
           );
           this.#armPaginatedEstablishmentCatchUp(
             historyMode,
@@ -3913,6 +3957,7 @@ export class CodexConversationHandle implements ConversationHandle {
           projectionThread,
           inferLiveProjectionItems(projectionThread),
           paginatedInstallation,
+          resumed.inboundSequence,
         );
         this.#armPaginatedEstablishmentCatchUp(
           historyMode,
@@ -3949,6 +3994,7 @@ export class CodexConversationHandle implements ConversationHandle {
       readonly adapter: CodexPaginatedHistoryAdapter;
       readonly page: CodexPaginatedNativePage;
     },
+    coveredInboundSequence?: number,
   ): Pick<CodexStableResumeProjection, "snapshot" | "history"> {
     return this.#projectionWorkQueue.execute(() => {
       if (
@@ -4015,15 +4061,13 @@ export class CodexConversationHandle implements ConversationHandle {
         );
         this.#paginatedHistoryAdapter = paginatedInstallation.adapter;
         this.#paginatedIdleGuardToken = undefined;
-        this.#intakeInvalidatedGeneration = undefined;
-        this.#unobservedCompletionGeneration = undefined;
-        this.#lastObservedThreadStatus = undefined;
+        this.#clearCoveredIntakeEvidence(generation, coveredInboundSequence);
         if (
           this.#pendingCompaction &&
           (this.#pendingCompaction.settled ||
             this.#pendingCompaction.generation !== generation ||
-            paginatedCompactionHeadDigest(retainedSettled) !==
-              this.#pendingCompaction.headEvidenceBefore)
+            paginatedCompactionEvidenceDigest(retainedSettled) !==
+              this.#pendingCompaction.compactionEvidenceBefore)
         ) {
           this.#pendingCompaction = undefined;
         }
@@ -4032,9 +4076,7 @@ export class CodexConversationHandle implements ConversationHandle {
         this.#paginatedHistoryPreviousCursor = undefined;
         this.#paginatedIdleGuardToken = undefined;
         this.#pendingCompaction = undefined;
-        this.#intakeInvalidatedGeneration = undefined;
-        this.#unobservedCompletionGeneration = undefined;
-        this.#lastObservedThreadStatus = undefined;
+        this.#clearCoveredIntakeEvidence(generation, coveredInboundSequence);
       } else if (!this.#paginatedHistoryAdapter) {
         throw codexError(
           "invalid_state",
@@ -4206,11 +4248,84 @@ export class CodexConversationHandle implements ConversationHandle {
     return this.#nativeThread;
   }
 
+  #abortPendingAdmissions(): void {
+    for (const controller of this.#pendingAdmissionAborts) {
+      controller.abort();
+    }
+  }
+
+  #clearCoveredIntakeEvidence(
+    generation: number,
+    coveredInboundSequence: number | undefined,
+  ): void {
+    if (
+      this.#intakeInvalidated &&
+      (this.#intakeInvalidated.generation !== generation ||
+        (coveredInboundSequence !== undefined &&
+          this.#intakeInvalidated.sequence <= coveredInboundSequence))
+    ) {
+      this.#intakeInvalidated = undefined;
+    }
+    if (
+      this.#lastObservedThreadStatus &&
+      (this.#lastObservedThreadStatus.generation !== generation ||
+        (coveredInboundSequence !== undefined &&
+          this.#lastObservedThreadStatus.sequence <= coveredInboundSequence))
+    ) {
+      this.#lastObservedThreadStatus = undefined;
+    }
+    for (const key of this.#pendingUnobservedCompletions) {
+      const [keyGenStr, keySeqStr] = key.split(":");
+      const keyGen = Number(keyGenStr);
+      const keySeq = Number(keySeqStr);
+      if (
+        keyGen !== generation ||
+        (coveredInboundSequence !== undefined && keySeq <= coveredInboundSequence)
+      ) {
+        this.#pendingUnobservedCompletions.delete(key);
+      }
+    }
+  }
+
+  async #awaitNotificationWorkAbortable(requireIdle: boolean): Promise<void> {
+    const abortController = new AbortController();
+    this.#pendingAdmissionAborts.add(abortController);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (abortController.signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const onAbort = () =>
+          reject(new DOMException("Aborted", "AbortError"));
+        abortController.signal.addEventListener("abort", onAbort, {
+          once: true,
+        });
+        this.#notificationWork.then(
+          () => {
+            abortController.signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          () => {
+            abortController.signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+        );
+      });
+    } catch {
+      if (abortController.signal.aborted) {
+        this.#assertSynchronousIntakeNotBlocking(requireIdle);
+      }
+    } finally {
+      this.#pendingAdmissionAborts.delete(abortController);
+    }
+  }
+
   #assertSynchronousIntakeNotBlocking(requireIdle: boolean): void {
     const generation = this.#establishedGeneration;
     if (
       this.#projectionInvalidated ||
-      this.#intakeInvalidatedGeneration === generation
+      this.#intakeInvalidated?.generation === generation
     ) {
       throw codexError(
         "unavailable",
@@ -4221,7 +4336,7 @@ export class CodexConversationHandle implements ConversationHandle {
     }
     if (
       this.#inflightHeadRecoveryCount > 0 ||
-      this.#unobservedCompletionGeneration === generation
+      this.#pendingUnobservedCompletions.size > 0
     ) {
       throw codexError(
         "unavailable",
@@ -4385,7 +4500,7 @@ export class CodexConversationHandle implements ConversationHandle {
       this.#lastObservedTurnCompletedSequence;
     const expectedObservedThreadStatus = this.#lastObservedThreadStatus;
     const admissionReadAbort = new AbortController();
-    this.#pendingAdmissionReadAbort = admissionReadAbort;
+    this.#pendingAdmissionAborts.add(admissionReadAbort);
     const readPromise = this.#client.requestWithReceipt(
       codexThreadReadMethod,
       { threadId: thread.id, includeTurns: false },
@@ -4440,9 +4555,7 @@ export class CodexConversationHandle implements ConversationHandle {
       }
       throw mapped;
     } finally {
-      if (this.#pendingAdmissionReadAbort === admissionReadAbort) {
-        this.#pendingAdmissionReadAbort = undefined;
-      }
+      this.#pendingAdmissionAborts.delete(admissionReadAbort);
     }
     const refreshedThread = this.#assertMutableProjection();
     if (inspected.generation !== this.#establishedGeneration) {
@@ -5202,10 +5315,10 @@ export class CodexConversationHandle implements ConversationHandle {
     this.#paginatedHistoryAdapter = undefined;
     this.#paginatedHistoryPreviousCursor = undefined;
     this.#paginatedIdleGuardToken = undefined;
-    this.#intakeInvalidatedGeneration = undefined;
-    this.#unobservedCompletionGeneration = undefined;
+    this.#intakeInvalidated = undefined;
+    this.#pendingUnobservedCompletions.clear();
     this.#lastObservedThreadStatus = undefined;
-    this.#pendingAdmissionReadAbort?.abort();
+    this.#abortPendingAdmissions();
     if (
       this.#pendingCompaction &&
       (this.#pendingCompaction.settled ||
@@ -5399,6 +5512,9 @@ export class CodexConversationHandle implements ConversationHandle {
     try {
       await this.#applyNotificationNow(notification);
     } finally {
+      this.#pendingUnobservedCompletions.delete(
+        `${notification.generation}:${notification.sequence}`,
+      );
       this.#inflightNotificationProjection -= 1;
       // Generated-image publication can await with a planned snapshot. Insert
       // viewed children only after that install, never into its older baseline.
@@ -5949,6 +6065,7 @@ export class CodexConversationHandle implements ConversationHandle {
           liveUpdated,
           streamingNativeItems,
           paginatedInstallation,
+          paginatedInstallation ? sequence : undefined,
         );
         if (
           observedPaginatedLiveCompletion &&
@@ -6300,7 +6417,7 @@ export class CodexConversationHandle implements ConversationHandle {
     this.#speedSession.lifecycle();
     if (lifecycle.state !== "ready" || lifecycle.generation !== this.#controlGeneration) {
       this.#controlLifetime.abort();
-      this.#pendingAdmissionReadAbort?.abort();
+      this.#abortPendingAdmissions();
       if (this.#pendingCompaction && (lifecycle.state !== "ready" || lifecycle.generation !== this.#pendingCompaction.generation)) {
         this.#pendingCompaction = undefined;
       }
@@ -7849,17 +7966,15 @@ function sameSubmissionSource(
   );
 }
 
-function paginatedCompactionHeadDigest(thread: CodexThread): string {
+function paginatedCompactionEvidenceDigest(thread: CodexThread): string {
   return createHash("sha256")
     .update(
       JSON.stringify(
-        thread.turns.map((turn) => ({
-          id: turn.id,
-          status: turn.status,
-          compactionItems: turn.items
+        thread.turns.flatMap((turn) =>
+          turn.items
             .filter((item) => item.type === "contextCompaction")
-            .map((item) => item.id),
-        })),
+            .map((item) => [turn.id, item.id]),
+        ),
       ),
       "utf8",
     )

@@ -1069,8 +1069,9 @@ export class CodexPaginatedHistoryAdapter {
       );
     // When on the final provider page (nextCursor === null) with uninspected
     // tail shells and the oldest visible turn wasn't already known at attach,
-    // probe the in-page remainder one shell at a time until we either prove an
-    // older visible turn exists or exhaust hidden-only tail shells.
+    // probe the in-page remainder one shell at a time (at most 1 item page per
+    // shell, failing open on errors) until we either prove an older visible
+    // turn exists or exhaust hidden-only tail shells.
     if (
       hasUninspectedRemainder &&
       this.#terminalOldestVisibleTurnDigest === undefined &&
@@ -1081,13 +1082,8 @@ export class CodexPaginatedHistoryAdapter {
       while (probeOffset < response.data.length && seenTurnIds.remaining() > 0) {
         signal.throwIfAborted();
         const candidate = response.data[probeOffset]!;
-        const hydrated = await this.#hydrateTurnShells(
-          [candidate],
-          signal,
-          undefined,
-          itemTimestamps,
-        );
-        if (this.#visibleTurns(hydrated).length > 0) {
+        const visibility = await this.#probeTurnVisibility(candidate, signal);
+        if (visibility !== "hidden") {
           break;
         }
         seenTurnIds.addOrThrow(candidate.id);
@@ -1097,13 +1093,91 @@ export class CodexPaginatedHistoryAdapter {
       offset = probeOffset;
       hasUninspectedRemainder = offset < response.data.length;
     }
-    const nextProviderCursor = reachedKnownOldestVisibleTurn
+    let nextProviderCursor = reachedKnownOldestVisibleTurn
       ? null
       : hasUninspectedRemainder
         ? pageCursor
         : response.nextCursor;
-    const nextSkip =
+    let nextSkip =
       !reachedKnownOldestVisibleTurn && hasUninspectedRemainder ? offset : 0;
+    const visibleCount = codexNativeHistoryVisibleTurnCount(
+      page.thread,
+      this.#correlationScope,
+    );
+    // When a full requested page landed cleanly on the end of a provider page
+    // and the oldest visible turn wasn't already known at attach, run a
+    // bounded one-page non-fatal lookahead so a hidden-only final provider page
+    // does not advertise an empty continuation.
+    if (
+      !reachedKnownOldestVisibleTurn &&
+      !hasUninspectedRemainder &&
+      nextProviderCursor !== null &&
+      this.#terminalOldestVisibleTurnDigest === undefined &&
+      visibleCount >= visibleLimit &&
+      seenTurnIds.remaining() > 0 &&
+      seenCursors.remaining() > 0
+    ) {
+      const lookaheadCursor = nextProviderCursor;
+      try {
+        const lookahead = await this.#requestTurns(
+          lookaheadCursor,
+          Math.min(CODEX_C1_MAX_TURNS_PAGE_ITEMS, seenTurnIds.remaining()),
+          signal,
+        );
+        seenCursors.addOrThrow(lookaheadCursor);
+        if (
+          lookahead.backwardsCursor &&
+          lookahead.backwardsCursor !== lookaheadCursor
+        ) {
+          seenCursors.addOrThrow(lookahead.backwardsCursor);
+        }
+        if (
+          lookahead.nextCursor !== null &&
+          (lookahead.nextCursor === lookaheadCursor ||
+            seenCursors.has(lookahead.nextCursor))
+        ) {
+          throw protocolError(
+            "Codex repeated a paginated turn cursor.",
+            "codex_paginated_turn_cursor_no_progress",
+          );
+        }
+        for (const shell of lookahead.data) {
+          seenTurnIds.addOrThrow(shell.id);
+        }
+        let allHidden = true;
+        let firstNonHiddenIndex = 0;
+        for (let index = 0; index < lookahead.data.length; index += 1) {
+          signal.throwIfAborted();
+          const visibility = await this.#probeTurnVisibility(
+            lookahead.data[index]!,
+            signal,
+          );
+          if (visibility !== "hidden") {
+            allHidden = false;
+            firstNonHiddenIndex = index;
+            break;
+          }
+        }
+        if (allHidden) {
+          nextProviderCursor = lookahead.nextCursor;
+          nextSkip = 0;
+        } else {
+          nextProviderCursor = lookaheadCursor;
+          nextSkip = firstNonHiddenIndex;
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        if (
+          error instanceof BackendError &&
+          (error.backendCode === "codex_paginated_turn_cursor_no_progress" ||
+            error.backendCode === "codex_paginated_turn_duplicate")
+        ) {
+          throw error;
+        }
+        // Fail open for optional lookahead: keep the already-validated page and
+        // its continuation cursor.
+      }
+    }
     if (visibleShellIds.length > 0 || nextProviderCursor === null) {
       page = {
         ...page,
@@ -1121,10 +1195,6 @@ export class CodexPaginatedHistoryAdapter {
         },
       };
     }
-    const visibleCount = codexNativeHistoryVisibleTurnCount(
-      page.thread,
-      this.#correlationScope,
-    );
     if (
       visibleCount >= visibleLimit ||
       nextProviderCursor === null ||
@@ -1133,6 +1203,7 @@ export class CodexPaginatedHistoryAdapter {
     ) {
       return page;
     }
+    const handoffProgress: { advancedCursor?: string } = {};
     const older = await this.#loadFromState(
       {
         mode: "paginated",
@@ -1145,7 +1216,12 @@ export class CodexPaginatedHistoryAdapter {
       },
       visibleLimit - visibleCount,
       signal,
-      { seenCursors, seenTurnIds },
+      {
+        seenCursors,
+        seenTurnIds,
+        hasPriorVisibleTurns: visibleCount > 0,
+        handoffProgress,
+      },
     );
     const currentSegments =
       older.thread.turns.length === 0 &&
@@ -1155,7 +1231,19 @@ export class CodexPaginatedHistoryAdapter {
               ? { ...segment, nextProviderCursor: null, nextSkip: undefined }
               : segment,
           )
-        : page.source.segments;
+        : older.thread.turns.length === 0 &&
+            older.source.segments.length === 0 &&
+            handoffProgress.advancedCursor
+          ? page.source.segments.map((segment, index, segments) =>
+              index === segments.length - 1
+                ? {
+                    ...segment,
+                    nextProviderCursor: handoffProgress.advancedCursor!,
+                    nextSkip: undefined,
+                  }
+                : segment,
+            )
+          : page.source.segments;
     return {
       thread: {
         ...page.thread,
@@ -1175,6 +1263,8 @@ export class CodexPaginatedHistoryAdapter {
     validation?: {
       readonly seenCursors?: BoundedExactCursorSet;
       readonly seenTurnIds?: BoundedExactTurnIdentitySet;
+      readonly hasPriorVisibleTurns?: boolean;
+      readonly handoffProgress?: { advancedCursor?: string };
     },
   ): Promise<CodexPaginatedNativePage> {
     let providerCursor: string | null = state.providerCursor;
@@ -1207,7 +1297,15 @@ export class CodexPaginatedHistoryAdapter {
       );
       const remaining = seenTurnIds.remaining();
       if (remaining <= skip || seenCursors.remaining() === 0) {
-        if (visibleCount > 0) {
+        if (visibleCount > 0 || validation?.hasPriorVisibleTurns) {
+          if (
+            visibleCount === 0 &&
+            validation?.handoffProgress &&
+            skip === 0 &&
+            providerCursor !== null
+          ) {
+            validation.handoffProgress.advancedCursor = providerCursor;
+          }
           return page;
         }
         throw reconciliationError(
@@ -1470,6 +1568,46 @@ export class CodexPaginatedHistoryAdapter {
       }
     }
     return hydrated;
+  }
+
+  async #probeTurnVisibility(
+    shell: CodexTurn,
+    signal: AbortSignal,
+  ): Promise<"visible" | "hidden" | "unknown"> {
+    try {
+      const response = await this.#client.requestWithReceipt(
+        codexThreadItemsListMethod,
+        {
+          threadId: this.#thread.id,
+          turnId: shell.id,
+          limit: CODEX_C1_MAX_THREAD_ITEMS_PAGE_ITEMS,
+          sortDirection: "asc",
+        },
+        { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal },
+      );
+      this.#assertGeneration(response.generation);
+      const items: CodexThreadItem[] = [];
+      const itemIds = new Set<string>();
+      for (const entry of response.result.data) {
+        if (entry.turnId !== shell.id || itemIds.has(entry.item.id)) {
+          return "unknown";
+        }
+        itemIds.add(entry.item.id);
+        items.push(entry.item);
+      }
+      const hydratedTurn: CodexTurn = {
+        ...shell,
+        items,
+        itemsView: "full",
+      };
+      if (this.#visibleTurns([hydratedTurn]).length > 0) {
+        return "visible";
+      }
+      return response.result.nextCursor === null ? "hidden" : "unknown";
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return "unknown";
+    }
   }
 
   async #hydrateUntilFirstVisibleTurn(
