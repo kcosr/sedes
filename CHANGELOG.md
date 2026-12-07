@@ -635,10 +635,10 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
-- Paginated Codex threads settle observed live turn completions directly from
-  the live notification stream instead of running a post-turn history read that
-  could time out and force a full thread reload. Older-page cursors past newly
-  evicted live turns now resolve lazily when older history is requested.
+- Paginated Codex threads return to idle immediately when a live turn finishes
+  instead of waiting on an extra history read that could time out and force a
+  full reload; older history still loads on demand, and the next Send confirms
+  the thread is idle before starting a turn.
 
 - Sidecars use plain framing when the compressor produces an incomplete or
   structurally invalid zstd frame. Delivery diagnostics report the checksum

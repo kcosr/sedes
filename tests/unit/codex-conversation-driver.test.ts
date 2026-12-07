@@ -77,7 +77,6 @@ import {
   CodexThreadExecutionSettingsRepository,
   type CodexExecutionSettingsTuple,
 } from "../../src/server/backends/codex/codex-thread-execution-settings-repository.js";
-import { CodexPaginatedHistoryAdapter } from "../../src/server/backends/codex/codex-paginated-history-adapter.js";
 import { CodexHistoryReader } from "../../src/server/backends/codex/codex-history-reader.js";
 import { ProviderFeatureMutationRepository } from "../../src/server/db/repositories/provider-feature-mutation-repository.js";
 import { CodexManagedTuiController } from "../../src/server/backends/codex/codex-managed-tui-controller.js";
@@ -7792,6 +7791,8 @@ describe("CodexConversationHandle", () => {
   it.each([
     ["completed", "idle"],
     ["interrupted", "idle"],
+    // Isolated terminal failed notification (a preceding non-retryable `error`
+    // notification from stock Codex still triggers authoritative recovery).
     ["failed", "failed"],
   ] as const)(
     "settles an observed paginated %s turn directly from live notifications without history RPCs",
@@ -8140,6 +8141,8 @@ describe("CodexConversationHandle", () => {
     ["missing_anchor", "codex_history_reconciliation_required"],
     ["missing_backwards_cursor", "codex_paginated_head_cursor_invalid"],
     ["repeated_cursor", "codex_paginated_turn_cursor_no_progress"],
+    ["handoff_cursor_loop", "codex_paginated_turn_cursor_no_progress"],
+    ["handoff_skipped_newer_turn", "codex_paginated_turn_duplicate"],
   ] as const)(
     "fails closed when lazy cursor resolution encounters %s",
     async (failureKind, expectedCode) => {
@@ -8172,7 +8175,7 @@ describe("CodexConversationHandle", () => {
           backwardsCursor: null,
           nextCursor: null,
         });
-      } else {
+      } else if (failureKind === "repeated_cursor") {
         harness.enqueue(
           "thread/turns/list",
           {
@@ -8186,10 +8189,288 @@ describe("CodexConversationHandle", () => {
             nextCursor: "loop-cursor",
           },
         );
+      } else if (failureKind === "handoff_cursor_loop") {
+        // Page 1 matches turn-1 (1 visible turn), caller wants limit=2 so it
+        // hands off to #loadFromState with nextCursor="page-2", which loops back
+        // to page 1's backwardsCursor.
+        harness.enqueue(
+          "thread/turns/list",
+          {
+            data: [notLoadedTurn(11), notLoadedTurn(1)],
+            backwardsCursor: "head-11",
+            nextCursor: "page-2",
+          },
+          {
+            data: [hiddenBoundaryTurn(99)],
+            backwardsCursor: "page-2",
+            nextCursor: "head-11",
+          },
+        );
+        harness.enqueue("thread/items/list", paginatedItems(1), hiddenBoundaryItems(99));
+      } else {
+        // Page 2 uses a fresh cursor but returns turn-11 (already skipped as newer
+        // than the anchor on page 1).
+        harness.enqueue(
+          "thread/turns/list",
+          {
+            data: [notLoadedTurn(11), notLoadedTurn(1)],
+            backwardsCursor: "head-11",
+            nextCursor: "page-2",
+          },
+          {
+            data: [notLoadedTurn(11)],
+            backwardsCursor: "page-2",
+            nextCursor: null,
+          },
+        );
+        harness.enqueue("thread/items/list", paginatedItems(1));
       }
       await expect(
-        handle.history({ limit: 1, cursor: newest.previousCursor }),
+        handle.history({
+          limit: failureKind.startsWith("handoff_") ? 2 : 1,
+          cursor: newest.previousCursor,
+        }),
       ).rejects.toMatchObject({ backendCode: expectedCode });
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await handle.close();
+    },
+  );
+
+  it("confirms provider idle before turn/start after a live paginated completion so an in-transit successor is not steered", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    harness.enqueue("thread/read", { thread: paginatedThread() });
+    harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+    await handle.establishProjection({ signal: new AbortController().signal });
+    harness.notify("turn/started", { threadId: "thread-1", turn: {
+      ...nativeTurn(0), status: "inProgress", completedAt: null, durationMs: null,
+    } });
+    harness.notify("turn/completed", { threadId: "thread-1", turn: notLoadedTurn(0) });
+    await vi.waitFor(async () => {
+      expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
+    });
+    expect(harness.calls.filter(({ method }) => method === "thread/read")).toHaveLength(1);
+
+    // Codex has already started turn B while its turn/started notification is still in transit.
+    harness.enqueue("thread/read", {
+      thread: paginatedThread({ status: { type: "active", activeFlags: [] } }),
+    });
+    await expect(
+      handle.submit({
+        applicationOperationId: "queued-send-1",
+        mutationId: "queued-send-1",
+        source: { kind: "user" },
+        reconciliationToken: "tok-1",
+        taskContexts: [],
+        contextExcerpts: [],
+        attachments: [],
+        text: "follow-up",
+      }),
+    ).rejects.toMatchObject({
+      category: "invalid_state",
+      crossedSubmissionBoundary: false,
+      backendCode: "codex_turn_already_active",
+    });
+    expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+
+    // Once Codex confirms idle on the retry, turn/start proceeds cleanly.
+    harness.enqueue("thread/read", { thread: paginatedThread({ status: { type: "idle" } }) });
+    harness.enqueue("turn/start", {
+      turn: { ...nativeTurn(1), items: [], itemsView: "notLoaded", status: "inProgress", completedAt: null },
+    });
+    const accepted = await handle.submit({
+      applicationOperationId: "queued-send-1",
+      mutationId: "queued-send-1",
+      source: { kind: "user" },
+      reconciliationToken: "tok-1",
+      taskContexts: [],
+      contextExcerpts: [],
+      attachments: [],
+      text: "follow-up",
+    });
+    expect(accepted.backendTurnId).toBe(codexBackendTurnId("thread-1", "turn-1"));
+    expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("keeps a cursorless paginated history read's continuation cursor across a concurrent live rollover", async () => {
+    const harness = new RpcHarness();
+    const stored = createInMemoryOutputArtifactPublisher();
+    let releasePublication!: () => void;
+    let publicationCalls = 0;
+    const publicationGate = new Promise<void>(resolve => { releasePublication = resolve; });
+    const artifacts = {
+      findImage: () => undefined,
+      publishImage: vi.fn(async (input: Parameters<OutputArtifactPublisher["publishImage"]>[0]) => {
+        publicationCalls += 1;
+        // Gate the cursorless history() publication after live turns have settled.
+        if (publicationCalls === 2) await publicationGate;
+        return stored.publishImage(input);
+      }),
+    };
+    const handle = await attachIdle(harness, driverWithOutputArtifacts(harness, artifacts));
+    harness.enqueue("thread/read", { thread: paginatedThread() });
+    harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+    await handle.establishProjection({ signal: new AbortController().signal });
+    for (let index = 0; index <= 10; index++) {
+      const base = nativeTurn(index);
+      const completed = index === 10
+        ? { ...base, items: [...base.items, nativeGeneratedImage()] }
+        : base;
+      harness.notify("turn/started", { threadId: "thread-1", turn: {
+        ...base, status: "inProgress", completedAt: null, durationMs: null,
+      } });
+      harness.notify("turn/completed", { threadId: "thread-1", turn: completed });
+      await vi.waitFor(async () => {
+        const current = (await handle.readCurrent()).snapshot;
+        expect(current.runState).toBe("idle");
+        expect(current.turnsById[codexBackendTurnId("thread-1", base.id)]?.status).toBe("completed");
+      });
+    }
+    // Start a cursorless history read of [turn-1..turn-10] (whose predecessor is turn-0).
+    const cursorlessRead = handle.history({ limit: 10 });
+    await vi.waitFor(() => expect(publicationCalls).toBe(2));
+    // While cursorless history() awaits image publication, turn-11 starts and
+    // evicts turn-1 from the retained window (pruning turn-1's predecessor entry).
+    harness.notify("turn/started", { threadId: "thread-1", turn: {
+      ...nativeTurn(11), status: "inProgress", completedAt: null, durationMs: null,
+    } });
+    await vi.waitFor(async () => {
+      const current = (await handle.readCurrent()).snapshot;
+      expect(current.orderedBackendTurnIds[0]).toBe(codexBackendTurnId("thread-1", "turn-2"));
+    });
+    releasePublication();
+    const newest = await cursorlessRead;
+    expect(newest.orderedBackendTurnIds[0]).toBe(codexBackendTurnId("thread-1", "turn-1"));
+    expect(newest.previousCursor).toBeDefined();
+
+    harness.enqueue("thread/turns/list", {
+      data: Array.from({ length: 12 }, (_, offset) => notLoadedTurn(11 - offset)),
+      backwardsCursor: "head-11",
+      nextCursor: null,
+    });
+    harness.enqueue("thread/items/list", paginatedItems(0));
+    const older = await handle.history({ limit: 1, cursor: newest.previousCursor });
+    expect(older.orderedBackendTurnIds).toEqual([codexBackendTurnId("thread-1", "turn-0")]);
+    expect(older.previousCursor).toBeUndefined();
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("handles a 512-character native turn ID evicted into a lazy cursor without exceeding the cursor limit", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    harness.enqueue("thread/read", { thread: paginatedThread() });
+    harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+    const established = await handle.establishProjection({ signal: new AbortController().signal });
+    const events: BackendConversationEvent[] = [];
+    established.subscribeFromNext(({ event }) => events.push(event));
+    const longId = `turn-long-${"a".repeat(502)}`;
+    expect(longId).toHaveLength(512);
+    const turnFor = (index: number) => {
+      const base = nativeTurn(index);
+      return index === 0 ? { ...base, id: longId } : base;
+    };
+    const shellFor = (index: number) => {
+      const base = notLoadedTurn(index);
+      return index === 0 ? { ...base, id: longId } : base;
+    };
+    for (let index = 0; index <= 10; index++) {
+      const turn = turnFor(index);
+      harness.notify("turn/started", { threadId: "thread-1", turn: {
+        ...turn, status: "inProgress", completedAt: null, durationMs: null,
+      } });
+      harness.notify("turn/completed", { threadId: "thread-1", turn: shellFor(index) });
+      await vi.waitFor(async () => {
+        const current = (await handle.readCurrent()).snapshot;
+        expect(current.runState).toBe("idle");
+        expect(current.turnsById[codexBackendTurnId("thread-1", turn.id)]?.status).toBe("completed");
+      });
+    }
+    expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
+    const newest = await handle.history({ limit: 10 });
+    expect(newest.orderedBackendTurnIds[0]).toBe(codexBackendTurnId("thread-1", "turn-1"));
+    expect(newest.previousCursor).toBeDefined();
+    expect(newest.previousCursor!.length).toBeLessThanOrEqual(512);
+
+    harness.enqueue("thread/turns/list", {
+      data: Array.from({ length: 11 }, (_, offset) => shellFor(10 - offset)),
+      backwardsCursor: "head-10",
+      nextCursor: null,
+    });
+    harness.enqueue("thread/items/list", {
+      ...paginatedItems(0),
+      data: paginatedItems(0).data.map(entry => ({ ...entry, turnId: longId })),
+    });
+    const older = await handle.history({ limit: 1, cursor: newest.previousCursor });
+    expect(older.orderedBackendTurnIds).toEqual([codexBackendTurnId("thread-1", longId)]);
+    expect(older.previousCursor).toBeUndefined();
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it.each(["successor_turn", "active_status"] as const)(
+    "keeps runState running when newer %s arrives during paginated terminal generated-image publication",
+    async newerActivity => {
+      const harness = new RpcHarness();
+      const stored = createInMemoryOutputArtifactPublisher();
+      let releasePublication!: () => void;
+      const publicationGate = new Promise<void>(resolve => { releasePublication = resolve; });
+      const artifacts = {
+        findImage: stored.findImage,
+        publishImage: vi.fn(async (input: Parameters<OutputArtifactPublisher["publishImage"]>[0]) => {
+          await publicationGate;
+          return stored.publishImage(input);
+        }),
+      };
+      const handle = await attachIdle(harness, driverWithOutputArtifacts(harness, artifacts));
+      harness.enqueue("thread/read", { thread: paginatedThread() });
+      harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+      const established = await handle.establishProjection({ signal: new AbortController().signal });
+      const events: BackendConversationEvent[] = [];
+      established.subscribeFromNext(({ event }) => events.push(event));
+
+      harness.notify("turn/started", { threadId: "thread-1", turn: {
+        ...nativeTurn(1), status: "inProgress", completedAt: null, durationMs: null,
+      } });
+      await vi.waitFor(async () => expect((await handle.readCurrent()).snapshot.runState).toBe("running"));
+
+      const completedWithImage = { ...nativeTurn(1), items: [...nativeTurn(1).items, nativeGeneratedImage()] };
+      harness.notify("turn/completed", { threadId: "thread-1", turn: completedWithImage });
+      await vi.waitFor(() => expect(artifacts.publishImage).toHaveBeenCalledOnce());
+
+      if (newerActivity === "successor_turn") {
+        harness.notify("turn/started", { threadId: "thread-1", turn: {
+          ...nativeTurn(2), status: "inProgress", completedAt: null, durationMs: null,
+        } });
+      } else {
+        harness.notify("thread/status/changed", {
+          threadId: "thread-1", status: { type: "active", activeFlags: [] },
+        });
+      }
+      releasePublication();
+
+      await vi.waitFor(async () => {
+        const current = (await handle.readCurrent()).snapshot;
+        expect(current.turnsById[codexBackendTurnId("thread-1", "turn-1")]?.status).toBe("completed");
+        if (newerActivity === "successor_turn") {
+          expect(current.turnsById[codexBackendTurnId("thread-1", "turn-2")]?.status).toBe("in_progress");
+        }
+      });
+      expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
+      expect(events.some(event => event.type === "run_state_changed" && event.state === "idle")).toBe(false);
+      expect((await handle.readCurrent()).snapshot.runState).toBe("running");
+      expect(harness.calls.filter(({ method }) => method === "thread/turns/list")).toHaveLength(0);
+
+      if (newerActivity === "successor_turn") {
+        harness.notify("turn/completed", { threadId: "thread-1", turn: notLoadedTurn(2) });
+      } else {
+        harness.notify("thread/status/changed", { threadId: "thread-1", status: { type: "idle" } });
+      }
+      await vi.waitFor(async () => expect((await handle.readCurrent()).snapshot.runState).toBe("idle"));
+      expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
+      expect(harness.calls.filter(({ method }) => method === "thread/turns/list")).toHaveLength(0);
       harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
       await handle.close();
     },
@@ -13762,7 +14043,8 @@ describe("CodexConversationHandle", () => {
       const readsBeforeCompletion = harness.calls.length;
       harness.notify("turn/completed", { threadId: "thread-1", turn: completed });
       await vi.waitFor(() => expect(artifacts.publishImage).toHaveBeenCalledOnce());
-      // The proof of the paging boundary follows the turn and its artifacts.
+      // Live-settled paginated completion issues no history RPCs across the turn
+      // or its artifact publication, so the call count must stay unchanged.
       expect(harness.calls).toHaveLength(readsBeforeCompletion);
       harness.lifecycle("reconciling");
       harness.lifecycle("ready", generation === "same" ? 1 : 2);

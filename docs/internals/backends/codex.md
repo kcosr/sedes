@@ -473,21 +473,30 @@ terminal can use the observed items once each streaming item has completed.
 Sedes publishes the turn result and transitions directly to the resulting run
 state without issuing a post-turn `thread/turns/list` or `thread/items/list`
 history read, while preserving newer raw activity that has already arrived on
-the same notification rail. An opening voice sentence keeps playing cleanly,
-and the terminal voice notification still waits for recognition-target
-settlement when required.
+the same notification rail (including across asynchronous generated-image
+publication). An opening voice sentence keeps playing cleanly, and the terminal
+voice notification still waits for recognition-target settlement when required.
+Before a subsequent `turn/start` on a paginated thread whose idle transition
+came only from live notifications, Sedes runs one metadata-only
+`thread/read(includeTurns: false)` admission check so a queued or manual Send
+cannot accidentally steer an already-active successor turn whose `turn/started`
+notification is still in transit.
 
 Older-page cursors reuse the exact provider cursors established on attach
 while any attached turn (or its immediate successor) remains in the retained
 window. Once live completions evict a live-only turn past that boundary, Sedes
-issues an authenticated turn-anchored cursor (`paginated_from_turn`) and
-resolves it lazily only when a caller actually requests older history,
-walking descending `notLoaded` turn shells without hydrating intervening turns.
-If the anchor is missing from durable history, the history read fails closed
-with reconciliation required. A summary that leaves a streaming item
-unresolved, a full terminal view that drops an observed item, an unobserved
-`turn/completed`, or a lost provider connection still requires authoritative
-recovery.
+issues an authenticated fixed-size turn-digest cursor (`paginated_from_turn`)
+and resolves it lazily only when a caller actually requests older history,
+walking descending `notLoaded` turn shells without hydrating intervening turns
+while carrying cursor-cycle and seen-turn validation across the seek and page
+hydration phases. If the anchor is missing from durable history, or a provider
+page loops back across skipped turns, the history read fails closed. Cursorless
+paginated `history()` reads capture their boundary snapshot before awaiting
+durable artifact projection so concurrent live rollovers cannot silently drop
+the continuation cursor. A summary that leaves a streaming item unresolved, a
+full terminal view that drops an observed item, an unobserved `turn/completed`,
+a non-retryable `error` notification, or a lost provider connection still
+requires authoritative recovery.
 
 Older-page reads keep the exact paginated adapter and daemon generation that
 issued their cursor. Ordinary live-tail projection installs do not invalidate
