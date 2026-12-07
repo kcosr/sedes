@@ -16,6 +16,7 @@ import {
   type CodexThread,
   type CodexThreadItem,
   type CodexThreadResumeResponse,
+  type CodexThreadTurnsListResponse,
   type CodexTurn,
   type CodexItemLifecycleTimestamps,
 } from "./codex-c1-protocol.js";
@@ -43,12 +44,24 @@ type ProviderCursorState = {
   readonly skip: number;
 };
 
+type LazyTurnCursorState = {
+  readonly mode: "paginated_from_turn";
+  readonly threadId: string;
+  readonly generation: number;
+  readonly sortDirection: "desc";
+  readonly itemsView: "notLoaded";
+  readonly startNativeTurnId: string;
+};
+
+type PaginatedCursorState = ProviderCursorState | LazyTurnCursorState;
+
 type PageSegment = {
   readonly providerCursor: string;
   readonly initialSkip: number;
   readonly nativeTurnIds: readonly string[];
   readonly visibleNativeTurnIds: readonly string[];
   readonly nextProviderCursor: string | null;
+  readonly nextSkip?: number;
 };
 
 export type CodexPaginatedHistoryPageSource = {
@@ -84,8 +97,8 @@ export class CodexPaginatedHistoryAdapter {
   readonly #correlationScope: CodexSubmissionCorrelationScope;
   readonly #cursorKey = randomBytes(32);
   readonly #currentCursorAfterVisibleTurn = new Map<string, string>();
+  readonly #predecessorByVisibleTurnId = new Map<string, string>();
   #currentCursorBeforeSource: string | undefined;
-  #currentNativeHeadId: string | undefined;
   #currentSourceVisibleTurnIds: readonly string[] = [];
 
   constructor(input: {
@@ -255,7 +268,9 @@ export class CodexPaginatedHistoryAdapter {
     return await this.#withAcquisitionDeadline(
       callerSignal,
       async (bounded) =>
-        await this.#loadFromState(state, visibleLimit, bounded),
+        state.mode === "paginated"
+          ? await this.#loadFromState(state, visibleLimit, bounded)
+          : await this.#loadFromLazyTurn(state, visibleLimit, bounded),
     );
   }
 
@@ -269,65 +284,6 @@ export class CodexPaginatedHistoryAdapter {
       async (bounded) =>
         await this.#readDetachedHeadWithinDeadline(visibleLimit, bounded, itemTimestamps),
     );
-  }
-
-  /**
-   * The terminal notification supplies this turn's items. Only the native head
-   * and its predecessor are needed to extend an established paging boundary.
-   * A different predecessor can contain turns we never observed.
-   */
-  async readCompletedHeadBoundary(
-    turn: CodexTurn,
-    signal: AbortSignal,
-  ): Promise<string | undefined> {
-    return await this.#withAcquisitionDeadline(signal, async (bounded) => {
-      const page = await this.#requestTurns(undefined, 2, bounded);
-      const [head, predecessor] = page.data;
-      if (head?.id !== turn.id) return undefined;
-      // The history row may still describe this turn before its observed
-      // completion. Only a different terminal outcome contradicts that result.
-      if (head.status === "inProgress") return undefined;
-      if (head.status !== turn.status) {
-        throw reconciliationError("Codex returned conflicting completion status for the current turn.", "codex_paginated_terminal_outcome_conflict");
-      }
-      // A durable timestamp can refine the live terminal. Reconcile a
-      // changed scalar through the normal atomic history replacement.
-      if ((head.startedAt !== null && head.startedAt !== turn.startedAt) ||
-          (head.completedAt !== null && head.completedAt !== turn.completedAt) ||
-          (head.durationMs !== null && head.durationMs !== turn.durationMs) ||
-          head.rootTurnId !== turn.rootTurnId) return undefined;
-      if (!page.backwardsCursor) {
-        throw reconciliationError("Codex paginated head did not expose a stable cursor.", "codex_paginated_head_cursor_invalid");
-      }
-      if (this.#currentNativeHeadId !== head.id &&
-          (predecessor?.id !== this.#currentNativeHeadId || (!predecessor && page.nextCursor !== null))) {
-        return undefined;
-      }
-      return this.#issueCursor({
-        mode: "paginated", threadId: this.#thread.id, generation: this.#generation,
-        sortDirection: "desc", itemsView: "notLoaded", providerCursor: page.backwardsCursor, skip: 0,
-      });
-    }, CURRENT_HEAD_REFRESH_TIMEOUT_MILLISECONDS);
-  }
-
-  installCompletedHeadBoundary(
-    nativeTurnId: string,
-    beforeHead: string,
-    retainedTurnIds: ReadonlySet<string>,
-  ): void {
-    // The last verified source starts exactly where paging after this new
-    // head should resume. Keep issued cursors usable across later appends.
-    if (nativeTurnId !== this.#currentNativeHeadId && this.#currentSourceVisibleTurnIds.length > 0 && this.#currentCursorBeforeSource) {
-      this.#currentCursorAfterVisibleTurn.set(nativeTurnId, this.#currentCursorBeforeSource);
-    }
-    this.#currentNativeHeadId = nativeTurnId;
-    this.#currentCursorBeforeSource = beforeHead;
-    this.#currentSourceVisibleTurnIds = [nativeTurnId, ...this.#currentSourceVisibleTurnIds.filter(
-      (id) => id !== nativeTurnId && retainedTurnIds.has(id),
-    )];
-    for (const id of this.#currentCursorAfterVisibleTurn.keys()) {
-      if (!retainedTurnIds.has(id)) this.#currentCursorAfterVisibleTurn.delete(id);
-    }
   }
 
   async refreshCurrentHead(
@@ -805,8 +761,8 @@ export class CodexPaginatedHistoryAdapter {
       ),
     );
     const selectedSourceIds = sourceIds.slice(0, selectedNativeCount);
-    this.#currentNativeHeadId = page.source.segments[0]?.nativeTurnIds[0];
     this.#currentCursorAfterVisibleTurn.clear();
+    this.#predecessorByVisibleTurnId.clear();
     this.#currentCursorBeforeSource = this.#cursorAfterNewestNativeTurns(
       page.source,
       0,
@@ -824,9 +780,28 @@ export class CodexPaginatedHistoryAdapter {
     }
   }
 
+  noteLiveVisibleTurns(
+    orderedVisibleNativeTurnIds: readonly string[],
+    retainedNativeTurnIds: ReadonlySet<string>,
+  ): void {
+    for (let index = 1; index < orderedVisibleNativeTurnIds.length; index += 1) {
+      const previous = orderedVisibleNativeTurnIds[index - 1]!;
+      const current = orderedVisibleNativeTurnIds[index]!;
+      if (previous !== current) {
+        this.#predecessorByVisibleTurnId.set(current, previous);
+      }
+    }
+    for (const id of this.#predecessorByVisibleTurnId.keys()) {
+      if (!retainedNativeTurnIds.has(id)) {
+        this.#predecessorByVisibleTurnId.delete(id);
+      }
+    }
+  }
+
   cursorAfterCurrentTurns(
-    nativeTurnIds: ReadonlySet<string>,
+    orderedRetainedNativeTurnIds: readonly string[],
   ): string | undefined {
+    const nativeTurnIds = new Set(orderedRetainedNativeTurnIds);
     let lastRetainedSourceTurnId: string | undefined;
     let foundGap = false;
     for (const nativeTurnId of this.#currentSourceVisibleTurnIds) {
@@ -855,7 +830,227 @@ export class CodexPaginatedHistoryAdapter {
         "codex_paginated_current_window_invalid",
       );
     }
-    return this.#currentCursorBeforeSource;
+    const oldestRetainedTurnId = orderedRetainedNativeTurnIds[0];
+    if (!oldestRetainedTurnId) {
+      return this.#currentCursorBeforeSource;
+    }
+    const predecessorTurnId =
+      this.#predecessorByVisibleTurnId.get(oldestRetainedTurnId);
+    if (!predecessorTurnId) {
+      return this.#currentCursorBeforeSource;
+    }
+    const sourceIndex =
+      this.#currentSourceVisibleTurnIds.indexOf(predecessorTurnId);
+    if (sourceIndex === 0) {
+      return this.#currentCursorBeforeSource;
+    }
+    if (sourceIndex > 0) {
+      return this.#currentCursorAfterVisibleTurn.get(
+        this.#currentSourceVisibleTurnIds[sourceIndex - 1]!,
+      );
+    }
+    return this.#issueCursor({
+      mode: "paginated_from_turn",
+      threadId: this.#thread.id,
+      generation: this.#generation,
+      sortDirection: "desc",
+      itemsView: "notLoaded",
+      startNativeTurnId: predecessorTurnId,
+    });
+  }
+
+  async #loadFromLazyTurn(
+    state: LazyTurnCursorState,
+    visibleLimit: number,
+    signal: AbortSignal,
+  ): Promise<CodexPaginatedNativePage> {
+    let cursor: string | undefined;
+    const seenCursors = new RecentCursorCycleDetector();
+    for (;;) {
+      signal.throwIfAborted();
+      const response = await this.#requestTurns(
+        cursor,
+        CODEX_C1_MAX_TURNS_PAGE_ITEMS,
+        signal,
+      );
+      const pageCursor = cursor ?? response.backwardsCursor;
+      const matchIndex = response.data.findIndex(
+        ({ id }) => id === state.startNativeTurnId,
+      );
+      if (matchIndex >= 0) {
+        if (!pageCursor) {
+          throw reconciliationError(
+            "Codex paginated head did not expose a stable cursor.",
+            "codex_paginated_head_cursor_invalid",
+          );
+        }
+        return await this.#loadFromMatchedResponse(
+          pageCursor,
+          response,
+          matchIndex,
+          visibleLimit,
+          seenCursors,
+          signal,
+        );
+      }
+      if (response.nextCursor === null) {
+        throw reconciliationError(
+          "The Codex paginated history cursor no longer identifies a boundary.",
+          "codex_history_reconciliation_required",
+        );
+      }
+      if (
+        response.data.length === 0 ||
+        response.nextCursor === cursor ||
+        seenCursors.has(response.nextCursor)
+      ) {
+        throw protocolError(
+          "Codex repeated a paginated turn cursor.",
+          "codex_paginated_turn_cursor_no_progress",
+        );
+      }
+      seenCursors.add(response.nextCursor);
+      cursor = response.nextCursor;
+    }
+  }
+
+  async #loadFromMatchedResponse(
+    pageCursor: string,
+    response: CodexThreadTurnsListResponse,
+    matchIndex: number,
+    visibleLimit: number,
+    seenCursors: RecentCursorCycleDetector,
+    signal: AbortSignal,
+  ): Promise<CodexPaginatedNativePage> {
+    const itemTimestamps = new Map<string, CodexItemLifecycleTimestamps>();
+    let page: CodexPaginatedNativePage = {
+      thread: { ...this.#thread, status: { type: "idle" }, turns: [] },
+      itemTimestamps,
+      source: { syntheticNativeTurnIds: [], segments: [] },
+    };
+    const duplicateIds = new Set<string>();
+    const consumedShells: CodexTurn[] = [];
+    const visibleShellIds: string[] = [];
+    let offset = matchIndex;
+    while (offset < response.data.length) {
+      signal.throwIfAborted();
+      const visibleCount = codexNativeHistoryVisibleTurnCount(
+        page.thread,
+        this.#correlationScope,
+      );
+      const needed = visibleLimit - visibleCount;
+      if (needed <= 0) break;
+      const batch = response.data.slice(offset, offset + needed);
+      const hydrated = await this.#hydrateTurnShells(
+        batch,
+        signal,
+        undefined,
+        itemTimestamps,
+      );
+      const visible = this.#visibleTurns(hydrated);
+      for (const turn of visible) {
+        if (duplicateIds.has(turn.id)) {
+          throw protocolError(
+            "Codex repeated a turn across paginated history pages.",
+            "codex_paginated_turn_duplicate",
+          );
+        }
+        duplicateIds.add(turn.id);
+      }
+      consumedShells.push(...batch);
+      visibleShellIds.push(...visible.map(({ id }) => id));
+      page = {
+        ...page,
+        thread: {
+          ...page.thread,
+          turns: [...visible].reverse().concat(page.thread.turns),
+        },
+      };
+      offset += batch.length;
+    }
+    const hasUninspectedRemainder = offset < response.data.length;
+    if (
+      !hasUninspectedRemainder &&
+      response.nextCursor !== null &&
+      (response.nextCursor === pageCursor ||
+        seenCursors.has(response.nextCursor))
+    ) {
+      throw protocolError(
+        "Codex repeated a paginated turn cursor.",
+        "codex_paginated_turn_cursor_no_progress",
+      );
+    }
+    const nextProviderCursor = hasUninspectedRemainder
+      ? pageCursor
+      : response.nextCursor;
+    const nextSkip = hasUninspectedRemainder ? offset : 0;
+    if (visibleShellIds.length > 0 || nextProviderCursor === null) {
+      page = {
+        ...page,
+        source: {
+          syntheticNativeTurnIds: [],
+          segments: [
+            {
+              providerCursor: pageCursor,
+              initialSkip: matchIndex,
+              nativeTurnIds: consumedShells.map(({ id }) => id),
+              visibleNativeTurnIds: visibleShellIds,
+              nextProviderCursor,
+              ...(nextSkip > 0 ? { nextSkip } : {}),
+            },
+          ],
+        },
+      };
+    }
+    const visibleCount = codexNativeHistoryVisibleTurnCount(
+      page.thread,
+      this.#correlationScope,
+    );
+    if (visibleCount >= visibleLimit || nextProviderCursor === null) {
+      return page;
+    }
+    const older = await this.#loadFromState(
+      {
+        mode: "paginated",
+        threadId: this.#thread.id,
+        generation: this.#generation,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+        providerCursor: nextProviderCursor,
+        skip: nextSkip,
+      },
+      visibleLimit - visibleCount,
+      signal,
+    );
+    for (const turn of older.thread.turns) {
+      if (duplicateIds.has(turn.id)) {
+        throw protocolError(
+          "Codex repeated a turn across paginated history pages.",
+          "codex_paginated_turn_duplicate",
+        );
+      }
+      duplicateIds.add(turn.id);
+    }
+    const currentSegments =
+      older.thread.turns.length === 0 &&
+      older.source.segments.at(-1)?.nextProviderCursor === null
+        ? page.source.segments.map((segment, index, segments) =>
+            index === segments.length - 1
+              ? { ...segment, nextProviderCursor: null, nextSkip: undefined }
+              : segment,
+          )
+        : page.source.segments;
+    return {
+      thread: {
+        ...page.thread,
+        turns: older.thread.turns.concat(page.thread.turns),
+      },
+      itemTimestamps: new Map([...older.itemTimestamps, ...page.itemTimestamps]),
+      source: {
+        syntheticNativeTurnIds: [],
+        segments: currentSegments.concat(older.source.segments),
+      },
+    };
   }
 
   async #loadFromState(
@@ -1161,7 +1356,10 @@ export class CodexPaginatedHistoryAdapter {
     selectedCount: number,
   ): string | undefined {
     let remaining = selectedCount;
-    if (remaining <= source.syntheticNativeTurnIds.length) {
+    if (
+      source.syntheticNativeTurnIds.length > 0 &&
+      remaining <= source.syntheticNativeTurnIds.length
+    ) {
       const firstSegment = source.segments[0];
       return firstSegment
         ? this.#issueCursor({
@@ -1188,7 +1386,7 @@ export class CodexPaginatedHistoryAdapter {
               sortDirection: "desc",
               itemsView: "notLoaded",
               providerCursor: segment.nextProviderCursor,
-              skip: 0,
+              skip: segment.nextSkip ?? 0,
             });
       }
       for (let index = 0; index < segment.nativeTurnIds.length; index += 1) {
@@ -1229,7 +1427,7 @@ export class CodexPaginatedHistoryAdapter {
                   sortDirection: "desc",
                   itemsView: "notLoaded",
                   providerCursor: segment.nextProviderCursor,
-                  skip: 0,
+                  skip: segment.nextSkip ?? 0,
                 });
         }
       }
@@ -1243,7 +1441,7 @@ export class CodexPaginatedHistoryAdapter {
     return undefined;
   }
 
-  #issueCursor(state: ProviderCursorState): string {
+  #issueCursor(state: PaginatedCursorState): string {
     const initializationVector = randomBytes(12);
     const cipher = createCipheriv(
       "aes-256-gcm",
@@ -1269,8 +1467,8 @@ export class CodexPaginatedHistoryAdapter {
     return cursor;
   }
 
-  #parseCursor(cursor: string): ProviderCursorState {
-    let state: ProviderCursorState | undefined;
+  #parseCursor(cursor: string): PaginatedCursorState {
+    let state: PaginatedCursorState | undefined;
     try {
       if (!cursor.startsWith(CURSOR_PREFIX))
         throw new Error("cursor_prefix_invalid");
@@ -1296,8 +1494,9 @@ export class CodexPaginatedHistoryAdapter {
         throw new Error("cursor_state_invalid");
       }
       const keys = Object.keys(parsed).sort();
-      if (
-        JSON.stringify(keys) !==
+      const serializedKeys = JSON.stringify(keys);
+      const isProviderCursor =
+        serializedKeys ===
         JSON.stringify([
           "generation",
           "itemsView",
@@ -1306,24 +1505,42 @@ export class CodexPaginatedHistoryAdapter {
           "skip",
           "sortDirection",
           "threadId",
-        ])
-      ) {
+        ]);
+      const isLazyTurnCursor =
+        serializedKeys ===
+        JSON.stringify([
+          "generation",
+          "itemsView",
+          "mode",
+          "sortDirection",
+          "startNativeTurnId",
+          "threadId",
+        ]);
+      if (!isProviderCursor && !isLazyTurnCursor) {
         throw new Error("cursor_state_invalid");
       }
-      state = parsed as ProviderCursorState;
+      state = parsed as PaginatedCursorState;
     } catch {
       state = undefined;
     }
-    if (
-      !state ||
-      state.mode !== "paginated" ||
-      state.threadId !== this.#thread.id ||
-      state.generation !== this.#generation ||
-      state.sortDirection !== "desc" ||
-      state.itemsView !== "notLoaded" ||
-      !Number.isSafeInteger(state.skip) ||
-      state.skip < 0
-    ) {
+    const validCommon =
+      state !== undefined &&
+      state.threadId === this.#thread.id &&
+      state.generation === this.#generation &&
+      state.sortDirection === "desc" &&
+      state.itemsView === "notLoaded";
+    const validSpecific =
+      state?.mode === "paginated"
+        ? typeof state.providerCursor === "string" &&
+          state.providerCursor.length > 0 &&
+          Number.isSafeInteger(state.skip) &&
+          state.skip >= 0
+        : state?.mode === "paginated_from_turn"
+          ? typeof state.startNativeTurnId === "string" &&
+            state.startNativeTurnId.length > 0 &&
+            state.startNativeTurnId.length <= 512
+          : false;
+    if (!validCommon || !validSpecific || !state) {
       throw new BackendError({
         category: "rejected",
         retryable: false,

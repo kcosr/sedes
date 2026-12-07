@@ -466,22 +466,28 @@ then switches to direct live delivery. Active output therefore does not require
 or wait for a quiet interval. Older pages use `thread/turns/list` plus exact
 per-turn hydration as request-local work and release each page after projection.
 
-When Sedes has followed the active turn through a successful `turn/completed`,
-the terminal notification supplies the final items. A summary-only terminal
-can use the observed items once each streaming item has completed. Sedes
-publishes the turn result at that point. An opening sentence can keep playing
-while Sedes checks the thread's global run state. The terminal voice
-notification still waits for recognition-target settlement when required.
+When Sedes has followed an active visible turn through `turn/completed`
+(`completed`, `interrupted`, or `failed`), the contiguous live notification
+stream already supplies the terminal status and final items. A summary-only
+terminal can use the observed items once each streaming item has completed.
+Sedes publishes the turn result and transitions directly to the resulting run
+state without issuing a post-turn `thread/turns/list` or `thread/items/list`
+history read, while preserving newer raw activity that has already arrived on
+the same notification rail. An opening voice sentence keeps playing cleanly,
+and the terminal voice notification still waits for recognition-target
+settlement when required.
 
-For a visible turn with a known history boundary, a single
-`thread/turns/list` request reads the newest two turn shells. The head
-confirms the completed turn, and its predecessor connects it to the existing
-paging cursor. Sedes reuses the older items. If the head has moved, the
-boundary cannot be verified, or the check times out, Sedes reestablishes
-the projection before advertising a new idle state. A summary that leaves a
-streaming item unresolved, a full terminal view that drops an observed item,
-or a lost provider connection still requires authoritative recovery.
-A failed or interrupted head turn still uses the full refresh.
+Older-page cursors reuse the exact provider cursors established on attach
+while any attached turn (or its immediate successor) remains in the retained
+window. Once live completions evict a live-only turn past that boundary, Sedes
+issues an authenticated turn-anchored cursor (`paginated_from_turn`) and
+resolves it lazily only when a caller actually requests older history,
+walking descending `notLoaded` turn shells without hydrating intervening turns.
+If the anchor is missing from durable history, the history read fails closed
+with reconciliation required. A summary that leaves a streaming item
+unresolved, a full terminal view that drops an observed item, an unobserved
+`turn/completed`, or a lost provider connection still requires authoritative
+recovery.
 
 Older-page reads keep the exact paginated adapter and daemon generation that
 issued their cursor. Ordinary live-tail projection installs do not invalidate

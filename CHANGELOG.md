@@ -635,6 +635,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Paginated Codex threads settle observed live turn completions directly from
+  the live notification stream instead of running a post-turn history read that
+  could time out and force a full thread reload. Older-page cursors past newly
+  evicted live turns now resolve lazily when older history is requested.
+
 - Sidecars use plain framing when the compressor produces an incomplete or
   structurally invalid zstd frame. Delivery diagnostics report the checksum
   boundary, retain more sender frames, and identify streamed Antigravity commands.
