@@ -477,12 +477,14 @@ the same notification rail (including across asynchronous generated-image
 publication). An opening voice sentence keeps playing cleanly, and the terminal
 voice notification still waits for recognition-target settlement when required.
 Before a subsequent `turn/start` or `thread/compact/start` on a paginated thread
-whose idle transition came only from live notifications, Sedes runs one
-metadata-only `thread/read(includeTurns: false)` admission check right before
-dispatch (draining queued notifications and re-checking projection authority
-before sending) so a queued or manual Send or Compact cannot accidentally steer
-or abort an already-active successor turn whose `turn/started` notification is
-still in transit.
+whose idle transition came only from live notifications (or immediately after a
+successful paginated `thread/compact/start`, while the snapshot still reads idle
+until compaction events arrive), Sedes runs one metadata-only
+`thread/read(includeTurns: false)` admission check right before dispatch
+(draining queued and in-flight fast-path notifications and re-checking
+projection authority and active state before sending) so a queued or manual Send
+or Compact cannot accidentally steer or abort an already-active turn whose
+`turn/started` notification is still in transit.
 
 Older-page cursors reuse the exact provider cursors established on attach
 while any attached turn (or its immediate successor) remains in the retained
@@ -490,8 +492,9 @@ window. Once live completions evict a live-only turn past that boundary, Sedes
 issues an authenticated fixed-size turn-digest cursor (`paginated_from_turn`)
 and resolves it lazily only when a caller actually requests older history,
 walking descending `notLoaded` turn shells without hydrating intervening turns
-while carrying cursor-cycle and seen-turn validation across the seek and page
-hydration phases. If the anchor is missing from durable history, or a provider
+while carrying exact, bounded cursor-cycle and seen-turn validation across the
+seek and page hydration phases. If the anchor is missing from durable history, a
+scan exceeds its bounded safety ceiling before finding the anchor, or a provider
 page loops back across skipped turns, the history read fails closed. Cursorless
 paginated `history()` reads capture their boundary snapshot before awaiting
 durable artifact projection so concurrent live rollovers cannot silently drop
