@@ -194,10 +194,9 @@ describe("native voice production pipeline with loopback providers", () => {
 
       if (held) {
         // As on the Pixel, markup ends early publication while the opening is audible.
-        // Hold the provider's completion-time history read and keep the physical sink playing.
+        // Keep the physical sink playing across live completion settlement.
         answer.append(" **remaining sentence** arrives after completion.");
         await waitForSpeech(() => frameNames().includes("voice_early_reply:yield"));
-        codex.holdNextTurnListUntil(held.until);
       } else {
         expect(Buffer.concat(pcm)).toEqual(speech.pcm);
         answer.append(ending.slice(3));
@@ -205,8 +204,7 @@ describe("native voice production pipeline with loopback providers", () => {
       answer.complete();
       const completionIndex = codex.requests.length;
       codex.completeTurn();
-      await waitForSpeech(() => frameNames().includes("notification") && codex.requests.slice(completionIndex)
-        .some(request => request.method === "thread/turns/list"));
+      await waitForSpeech(() => frameNames().includes("notification"));
       expect(frameNames()).not.toContain("voice_early_reply:cancel");
       if (held) {
         expect(await desktop.getState()).toMatchObject({ active: { id: active!.id }, queue: { count: 0 }, phase: "speaking" });
@@ -216,11 +214,9 @@ describe("native voice production pipeline with loopback providers", () => {
       expect((await speech.observations()).speech).toEqual([{ text: opening }, { text: ending }]);
       expect(Buffer.concat(pcm)).toEqual(Buffer.concat([speech.pcm, speech.pcm]));
       expect((await desktop.getState()).errors).toEqual([]);
-      if (timing === "after-drain") {
-        const historyReads = codex.requests.slice(completionIndex).filter(request =>
-          request.method === "thread/turns/list" || request.method === "thread/items/list");
-        expect(historyReads.map(request => request.method)).toEqual(["thread/turns/list"]);
-      }
+      const historyReads = codex.requests.slice(completionIndex).filter(request =>
+        request.method === "thread/turns/list" || request.method === "thread/items/list");
+      expect(historyReads).toEqual([]);
     });
   });
 

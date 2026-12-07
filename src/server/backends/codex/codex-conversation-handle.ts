@@ -524,6 +524,34 @@ export class CodexConversationHandle implements ConversationHandle {
   #itemTimestamps: CodexHistoryItemTimestamps = new Map();
   #paginatedHistoryAdapter: CodexPaginatedHistoryAdapter | undefined;
   #paginatedHistoryPreviousCursor: string | undefined;
+  #paginatedIdleGuardToken: number | undefined;
+  #nextPaginatedIdleGuardToken = 0;
+  #intakeInvalidated:
+    | { readonly generation: number; readonly sequence: number }
+    | undefined;
+  readonly #pendingUnobservedCompletions = new Set<string>();
+  #lastObservedStartedTurn:
+    | {
+        readonly generation: number;
+        readonly sequence: number;
+        readonly turnId: string;
+      }
+    | undefined;
+  #inflightHeadRecoveryCount = 0;
+  readonly #pendingAdmissionAborts = new Set<AbortController>();
+  #lastObservedThreadStatus:
+    | {
+        readonly generation: number;
+        readonly sequence: number;
+        readonly type: CodexThread["status"]["type"];
+      }
+    | undefined;
+  #lastObservedTurnCompletedSequence:
+    | {
+        readonly generation: number;
+        readonly sequence: number;
+      }
+    | undefined;
   #nativeTurnById = new Map<string, CodexThread["turns"][number]>();
   #streamingNativeItems = new Map<string, Set<string>>();
   #historyNonce = randomUUID();
@@ -999,43 +1027,46 @@ export class CodexConversationHandle implements ConversationHandle {
           "codex_history_not_established",
         );
       }
+      const expectedGeneration = this.#establishedGeneration;
+      const assertPageCurrent = () => {
+        this.#assertOpen();
+        const lifecycle = this.#client.lifecycleSnapshot();
+        if (
+          this.#projectionInvalidated ||
+          this.#paginatedHistoryAdapter !== adapter ||
+          this.#establishedGeneration !== expectedGeneration ||
+          lifecycle.state !== "ready" ||
+          lifecycle.generation !== expectedGeneration
+        ) {
+          throw codexError(
+            "unavailable",
+            "Codex history changed while the page was loading.",
+            "codex_history_reconciliation_required",
+            true,
+          );
+        }
+      };
       if (input.cursor === undefined) {
+        const resolvePreviousCursor = adapter.captureCurrentCursorResolver();
         const projection = await this.#projectNativeHistorySliceDurably(
           nativeThread,
           nativeThread.turns.length,
-          input.limit, new Map(), { signal: input.signal },
+          input.limit, new Map(), {
+            signal: input.signal,
+            beforeCapture: assertPageCurrent,
+          },
         );
-        const retainedNativeTurnIds = new Set(
-          nativeThread.turns
-            .slice(projection.startNativeTurnIndex)
-            .map(({ id }) => id),
-        );
+        assertPageCurrent();
+        const retainedNativeTurnIds = nativeThread.turns
+          .slice(projection.startNativeTurnIndex)
+          .map(({ id }) => id);
         return historyPage(
           projection.snapshot,
           projection.snapshot.orderedBackendTurnIds,
-          adapter.cursorAfterCurrentTurns(retainedNativeTurnIds),
+          resolvePreviousCursor(retainedNativeTurnIds),
         );
       }
       try {
-        const expectedGeneration = this.#establishedGeneration;
-        const assertPageCurrent = () => {
-          this.#assertOpen();
-          const lifecycle = this.#client.lifecycleSnapshot();
-          if (
-            this.#projectionInvalidated ||
-            this.#paginatedHistoryAdapter !== adapter ||
-            this.#establishedGeneration !== expectedGeneration ||
-            lifecycle.state !== "ready" ||
-            lifecycle.generation !== expectedGeneration
-          ) {
-            throw codexError(
-              "unavailable",
-              "Codex history changed while the page was loading.",
-              "codex_history_reconciliation_required",
-              true,
-            );
-          }
-        };
         const page = await adapter.page(
           input.cursor,
           input.limit,
@@ -1486,7 +1517,20 @@ export class CodexConversationHandle implements ConversationHandle {
 
   async submit(input: SubmitTurnInput): Promise<SubmitTurnResult> {
     this.#assertOpen();
-    await this.#notificationWork;
+    // Fail fast on synchronous intake evidence before waiting on queued
+    // notification work (e.g. a held generated-image publication) so an
+    // already-busy, invalidated, or recovering thread rejects immediately.
+    const hasReplayReceipt = this.#submitOperations.has(
+      input.applicationOperationId,
+    );
+    if (this.#establishedGeneration !== 0 && !hasReplayReceipt) {
+      this.#assertSynchronousIntakeNotBlocking(true);
+    }
+    if (!hasReplayReceipt && this.#pendingNotificationWork > 0) {
+      await this.#awaitNotificationWorkAbortable(true);
+    } else {
+      await this.#notificationWork;
+    }
     if (!hasDeliverableComposerInput(input)) {
       throw codexError(
         "rejected",
@@ -1541,6 +1585,7 @@ export class CodexConversationHandle implements ConversationHandle {
         applicationOperationId: input.applicationOperationId,
         reconciliationToken: input.reconciliationToken,
       });
+      let turnStartDispatched = false;
       try {
         const executionSnapshot =
           await this.#executionSettings.freezeOperationSnapshot(this.#scope(), {
@@ -1583,6 +1628,19 @@ export class CodexConversationHandle implements ConversationHandle {
               throw mapCodexReadError(error);
             })
           : undefined;
+        const idleProof =
+          await this.#confirmPaginatedIdleBeforeMutation(true);
+        const confirmedThread = this.#assertSynchronousMutationAdmission({
+          requireIdle: true,
+          expectedGeneration: idleProof.expectedGeneration,
+          expectedHeadTurnId: idleProof.expectedHeadTurnId,
+          expectedLastPositiveActivity: idleProof.expectedLastPositiveActivity,
+          expectedTurnCompletedSequence:
+            idleProof.expectedTurnCompletedSequence,
+          expectedObservedThreadStatus: idleProof.expectedObservedThreadStatus,
+          expectedGuardToken: idleProof.confirmedGuardToken,
+          checkExpectedState: idleProof.checkExpectedState,
+        });
         const settingsObservationSequenceBeforeRequest =
           this.#lastSettingsObservationGeneration ===
           this.#establishedGeneration
@@ -1596,10 +1654,11 @@ export class CodexConversationHandle implements ConversationHandle {
           observedTurnId: undefined as string | undefined,
         };
         this.#pendingControlStart = controlStart;
+        turnStartDispatched = true;
         const response = await this.#client.requestWithReceipt(
           codexTurnStartMethod,
           {
-            threadId: thread.id,
+            threadId: confirmedThread.id,
             clientUserMessageId,
             input: [
               ...(selectedSkill
@@ -1666,6 +1725,12 @@ export class CodexConversationHandle implements ConversationHandle {
           { timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS, runtimeCorrelation: { kind: "start", applicationOperationId: input.applicationOperationId, applicationThreadId: this.binding.applicationThreadId } },
         );
         submissionBoundaryCrossed = true;
+        if (
+          idleProof.confirmedGuardToken !== undefined &&
+          this.#paginatedIdleGuardToken === idleProof.confirmedGuardToken
+        ) {
+          this.#paginatedIdleGuardToken = undefined;
+        }
         this.#pendingUsageTuple = undefined;
         this.#assertMutationReceipt(response.generation);
         if (
@@ -1683,7 +1748,7 @@ export class CodexConversationHandle implements ConversationHandle {
           const capabilitiesRevisionBeforeConfirmation =
             this.#capabilities().revision;
           this.#model = {
-            provider: thread.modelProvider,
+            provider: confirmedThread.modelProvider,
             id: executionSettings.model,
             reasoningEffort: executionSettings.reasoningEffort,
           };
@@ -1790,6 +1855,7 @@ export class CodexConversationHandle implements ConversationHandle {
       } catch (error) {
         this.#pendingUsageTuple = undefined;
         if (
+          turnStartDispatched &&
           !submissionBoundaryCrossed &&
           error instanceof CodexRpcDeliveryError &&
           error.delivery === "sent_outcome_unknown"
@@ -1798,7 +1864,8 @@ export class CodexConversationHandle implements ConversationHandle {
         }
         if (
           submissionBoundaryCrossed ||
-          (error instanceof CodexRpcDeliveryError &&
+          (turnStartDispatched &&
+            error instanceof CodexRpcDeliveryError &&
             error.delivery === "sent_outcome_unknown")
         ) {
           rememberBoundedReceipt(this.#submitOperations, input.applicationOperationId, {
@@ -1811,7 +1878,11 @@ export class CodexConversationHandle implements ConversationHandle {
             state: "outcome_unknown",
           }, settledCodexSubmission);
         }
-        const mapped = mapCodexMutationError(error, "submit");
+        const mapped = mapCodexMutationError(
+          error,
+          "submit",
+          turnStartDispatched,
+        );
         if (!submissionBoundaryCrossed || mapped.crossedSubmissionBoundary) {
           throw mapped;
         }
@@ -2233,13 +2304,62 @@ export class CodexConversationHandle implements ConversationHandle {
       if (notification.method === "mcpServer/startupStatus/updated") return;
       if (notification.nativeThreadId === this.binding.backendConversationId) {
         if (this.#pendingControlStart) this.#pendingControlStart.blocked = true;
+        if (!this.#establishing) {
+          this.#intakeInvalidated = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+          };
+        }
+        this.#abortPendingAdmissions();
         this.#controlObservationRevision++; this.#controlTurn = undefined; this.#speedSession.invalidate();
       }
       return;
     }
     if (notificationThreadId(notification.params) !== this.binding.backendConversationId) return;
+    // Informational advisories (e.g. thread/readState/changed,
+    // turn/moderationMetadata) and MCP startup progress are handled outside
+    // the C2 transcript reducer without invalidating canonical history.
+    if (
+      isCodexConversationAdvisoryNotification(notification.method) ||
+      notification.method === "mcpServer/startupStatus/updated"
+    ) {
+      return;
+    }
+    if (
+      !this.#establishing &&
+      (!isCodexC2NotificationMethod(notification.method) ||
+        (this.#failureFencedGeneration === notification.generation &&
+          isFailureFencedTranscriptNotification(notification.method)))
+    ) {
+      // Non-C2 thread notifications (such as thread/reverted or thread/closed)
+      // and failure-fenced transcript events invalidate the projection even
+      // while queued behind an asynchronous image publication.
+      this.#intakeInvalidated = {
+        generation: notification.generation,
+        sequence: notification.sequence,
+      };
+      this.#abortPendingAdmissions();
+      return;
+    }
+    if (notification.method === "thread/compacted") {
+      if (!this.#establishing) {
+        this.#intakeInvalidated = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+        };
+      }
+      this.#abortPendingAdmissions();
+      return;
+    }
     if (notification.method === "model/rerouted") {
       if (this.#pendingControlStart) this.#pendingControlStart.blocked = true;
+      if (!this.#establishing) {
+        this.#intakeInvalidated = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+        };
+      }
+      this.#abortPendingAdmissions();
       try { this.#speedSession.rerouted(codexC2NotificationSchemas["model/rerouted"].parse(notification.params).turnId); }
       catch { this.#speedSession.invalidate(); }
       return;
@@ -2259,8 +2379,22 @@ export class CodexConversationHandle implements ConversationHandle {
     if (notification.method === "error" && !this.#establishing && !this.#replayingPaginatedEstablishmentNotification) {
       try {
         const failure = codexC2NotificationSchemas.error.parse(notification.params);
-        if (!failure.willRetry && failure.turnId) this.#goalRecovery.completed({ generation: notification.generation, turnId: failure.turnId, outcome: "failed" });
-      } catch { this.#goalRecovery.cancelRecovery(); }
+        if (!failure.willRetry) {
+          this.#intakeInvalidated = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+          };
+          this.#abortPendingAdmissions();
+          if (failure.turnId) this.#goalRecovery.completed({ generation: notification.generation, turnId: failure.turnId, outcome: "failed" });
+        }
+      } catch {
+        this.#intakeInvalidated = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+        };
+        this.#abortPendingAdmissions();
+        this.#goalRecovery.cancelRecovery();
+      }
     }
     if (!["turn/started", "turn/completed", "thread/status/changed"].includes(notification.method)) return;
     this.#controlObservationRevision++;
@@ -2278,8 +2412,21 @@ export class CodexConversationHandle implements ConversationHandle {
           pending.observedTurnId = parsed.turn.id;
         }
         if (this.#subagentSpawningTurn?.turnId !== parsed.turn.id) this.#subagentSpawningTurn = undefined;
+        if (parsed.turn.status === "inProgress") {
+          this.#lastObservedStartedTurn = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+            turnId: parsed.turn.id,
+          };
+        }
         this.#lastPositiveActivity = { generation: notification.generation, sequence: notification.sequence };
+        this.#lastObservedThreadStatus = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+          type: "active",
+        };
         this.#controlTurn = { generation: notification.generation, turnId: parsed.turn.id };
+        this.#abortPendingAdmissions();
         this.#speedSession.observedStart(parsed.turn.id);
       } else if (notification.method === "turn/completed") {
         const parsed = codexC2NotificationSchemas["turn/completed"].parse(notification.params);
@@ -2292,12 +2439,67 @@ export class CodexConversationHandle implements ConversationHandle {
             outcome: parsed.turn.status === "interrupted" ? "interrupted" : parsed.turn.status === "failed" ? "failed" : "completed" });
         }
         if (this.#subagentSpawningTurn?.turnId === parsed.turn.id) this.#subagentSpawningTurn = undefined;
+        const matchedControlStart =
+          this.#controlTurn?.generation === notification.generation &&
+          this.#controlTurn.turnId === parsed.turn.id;
+        const matchedObservedStart =
+          this.#lastObservedStartedTurn?.generation === notification.generation &&
+          this.#lastObservedStartedTurn.turnId === parsed.turn.id;
+        const matchedIntakeStart = matchedControlStart || matchedObservedStart;
         if (this.#controlTurn?.turnId === parsed.turn.id) this.#controlTurn = undefined;
+        if (matchedObservedStart) this.#lastObservedStartedTurn = undefined;
+        if (parsed.turn.status !== "inProgress") {
+          this.#lastObservedTurnCompletedSequence = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+          };
+          const currentTurn = this.#nativeThread?.turns.find(
+            ({ id }) => id === parsed.turn.id,
+          );
+          const head = this.#nativeThread?.turns.at(-1);
+          const completesEarlierTurn =
+            currentTurn !== undefined && currentTurn !== head;
+          if (!completesEarlierTurn) {
+            this.#lastObservedThreadStatus = {
+              generation: notification.generation,
+              sequence: notification.sequence,
+              type: parsed.turn.status === "failed" ? "systemError" : "idle",
+            };
+          }
+          if (
+            !this.#establishing &&
+            !this.#replayingPaginatedEstablishmentNotification &&
+            this.#nativeThread?.historyMode === "paginated" &&
+            !matchedIntakeStart
+          ) {
+            const isContiguousActiveHead =
+              currentTurn === head &&
+              currentTurn?.status === "inProgress" &&
+              this.#nativeThread.status.type === "active";
+            if (!completesEarlierTurn && !isContiguousActiveHead) {
+              // Unobserved or non-active-head paginated completion will run
+              // refreshCurrentHead; fence mutations synchronously by
+              // (generation, sequence) until the reducer retires it.
+              this.#pendingUnobservedCompletions.add(
+                `${notification.generation}:${notification.sequence}`,
+              );
+              this.#abortPendingAdmissions();
+            }
+          }
+        }
         this.#speedSession.completed(parsed.turn.id);
       } else if (notification.method === "thread/status/changed") {
         const parsed = codexC2NotificationSchemas["thread/status/changed"].parse(notification.params);
+        this.#lastObservedThreadStatus = {
+          generation: notification.generation,
+          sequence: notification.sequence,
+          type: parsed.status.type,
+        };
         if (parsed.status.type === "active") {
           this.#lastPositiveActivity = { generation: notification.generation, sequence: notification.sequence };
+        }
+        if (parsed.status.type !== "idle") {
+          this.#abortPendingAdmissions();
         }
         if (parsed.status.type !== "active" && this.#pendingControlStart) this.#pendingControlStart.blocked = true;
         if (parsed.status.type === "idle") { this.#controlTurn = { generation: notification.generation, turnId: null }; this.#speedSession.observedIdle(); }
@@ -2371,6 +2573,8 @@ export class CodexConversationHandle implements ConversationHandle {
           if (previous === "outcome_unknown") {
             throw mutationOutcomeUnknown("compact");
           }
+          let compactDispatched = false;
+          let dispatchedPaginated = false;
           try {
             if (!this.#model?.reasoningEffort) {
               throw codexError(
@@ -2383,11 +2587,32 @@ export class CodexConversationHandle implements ConversationHandle {
               this.#model.id,
               this.#model.reasoningEffort,
             );
+            const idleProof =
+              await this.#confirmPaginatedIdleBeforeMutation(false);
+            const confirmedThread = this.#assertSynchronousMutationAdmission({
+              requireIdle: false,
+              expectedGeneration: idleProof.expectedGeneration,
+              expectedHeadTurnId: idleProof.expectedHeadTurnId,
+              expectedLastPositiveActivity:
+                idleProof.expectedLastPositiveActivity,
+              expectedTurnCompletedSequence:
+                idleProof.expectedTurnCompletedSequence,
+              expectedObservedThreadStatus:
+                idleProof.expectedObservedThreadStatus,
+              expectedGuardToken: idleProof.confirmedGuardToken,
+              checkExpectedState: idleProof.checkExpectedState,
+            });
+            dispatchedPaginated = confirmedThread.historyMode === "paginated";
+            compactDispatched = true;
             const response = await this.#client.requestWithReceipt(
               codexThreadCompactStartMethod,
-              { threadId: thread.id },
+              { threadId: confirmedThread.id },
               { timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS },
             );
+            if (dispatchedPaginated) {
+              this.#paginatedIdleGuardToken =
+                ++this.#nextPaginatedIdleGuardToken;
+            }
             this.#assertMutationReceipt(response.generation);
             rememberBoundedReceipt(
               this.#compactOperations,
@@ -2397,10 +2622,20 @@ export class CodexConversationHandle implements ConversationHandle {
             );
             return { accepted: true };
           } catch (error) {
-            if (
-              error instanceof CodexRpcDeliveryError &&
-              error.delivery === "sent_outcome_unknown"
-            ) {
+            const mapped = compactDispatched
+              ? mapCodexMutationError(error, "compact", true)
+              : mapCodexReadError(error);
+            const unknownDelivery =
+              compactDispatched &&
+              (mapped.crossedSubmissionBoundary ||
+                mapped.category === "submission_unknown" ||
+                (error instanceof CodexRpcDeliveryError &&
+                  error.delivery === "sent_outcome_unknown"));
+            if (unknownDelivery) {
+              if (dispatchedPaginated) {
+                this.#paginatedIdleGuardToken =
+                  ++this.#nextPaginatedIdleGuardToken;
+              }
               rememberBoundedReceipt(
                 this.#compactOperations,
                 input.applicationOperationId,
@@ -2408,7 +2643,7 @@ export class CodexConversationHandle implements ConversationHandle {
                 (receipt) => receipt === "accepted",
               );
             }
-            throw mapCodexMutationError(error, "compact");
+            throw mapped;
           }
         }
         case "set_model":
@@ -3328,7 +3563,7 @@ export class CodexConversationHandle implements ConversationHandle {
             const page: CodexPaginatedNativePage = {
               thread: projectionThread,
               itemTimestamps: new Map(),
-              source: { syntheticNativeTurnIds: [], segments: [] },
+              source: { segments: [] },
             };
             const projection =
               await this.#projectThreadHistoryDurably(projectionThread);
@@ -3350,6 +3585,7 @@ export class CodexConversationHandle implements ConversationHandle {
               projectionThread,
               new Map(),
               { adapter, page },
+              inspected.inboundSequence,
             );
             return {
               ...installed,
@@ -3409,6 +3645,10 @@ export class CodexConversationHandle implements ConversationHandle {
             projection,
             inspected.result.thread,
             inspected.generation,
+            inspected.result.thread,
+            inferLiveProjectionItems(inspected.result.thread),
+            undefined,
+            inspected.inboundSequence,
           );
           return {
             ...installed,
@@ -3620,6 +3860,7 @@ export class CodexConversationHandle implements ConversationHandle {
             projectionThread,
             inferLiveProjectionItems(projectionThread),
             paginatedInstallation,
+            resumed.inboundSequence,
           );
           this.#armPaginatedEstablishmentCatchUp(
             historyMode,
@@ -3666,6 +3907,7 @@ export class CodexConversationHandle implements ConversationHandle {
           projectionThread,
           inferLiveProjectionItems(projectionThread),
           paginatedInstallation,
+          resumed.inboundSequence,
         );
         this.#armPaginatedEstablishmentCatchUp(
           historyMode,
@@ -3702,6 +3944,7 @@ export class CodexConversationHandle implements ConversationHandle {
       readonly adapter: CodexPaginatedHistoryAdapter;
       readonly page: CodexPaginatedNativePage;
     },
+    coveredInboundSequence?: number,
   ): Pick<CodexStableResumeProjection, "snapshot" | "history"> {
     return this.#projectionWorkQueue.execute(() => {
       if (
@@ -3744,6 +3987,15 @@ export class CodexConversationHandle implements ConversationHandle {
           "codex_history_mode_invalid",
         );
       }
+      const retainedSettled =
+        normalizedSettled.historyMode === "paginated"
+          ? {
+              ...normalizedSettled,
+              turns: normalizedSettled.turns.filter(({ id }) =>
+                projection.backendTurnIdByNativeId.has(id),
+              ),
+            }
+          : normalizedSettled;
       if (paginatedInstallation) {
         if (normalizedSettled.historyMode !== "paginated") {
           throw codexError(
@@ -3758,9 +4010,13 @@ export class CodexConversationHandle implements ConversationHandle {
           new Set(projection.backendTurnIdByNativeId.keys()),
         );
         this.#paginatedHistoryAdapter = paginatedInstallation.adapter;
+        this.#paginatedIdleGuardToken = undefined;
+        this.#clearCoveredIntakeEvidence(generation, coveredInboundSequence);
       } else if (normalizedSettled.historyMode === "legacy") {
         this.#paginatedHistoryAdapter = undefined;
         this.#paginatedHistoryPreviousCursor = undefined;
+        this.#paginatedIdleGuardToken = undefined;
+        this.#clearCoveredIntakeEvidence(generation, coveredInboundSequence);
       } else if (!this.#paginatedHistoryAdapter) {
         throw codexError(
           "invalid_state",
@@ -3768,15 +4024,10 @@ export class CodexConversationHandle implements ConversationHandle {
           "codex_history_not_established",
         );
       }
-      const retainedSettled =
-        normalizedSettled.historyMode === "paginated"
-          ? {
-              ...normalizedSettled,
-              turns: normalizedSettled.turns.filter(({ id }) =>
-                projection.backendTurnIdByNativeId.has(id),
-              ),
-            }
-          : normalizedSettled;
+      const previousPaginatedVisibleTurnIds =
+        !paginatedInstallation && normalizedSettled.historyMode === "paginated"
+          ? (this.#nativeThread?.turns.map(({ id }) => id) ?? [])
+          : undefined;
       this.#projectionInstallEpoch += 1;
       this.#snapshotWindow = snapshot;
       this.#itemTimestamps = projection.itemTimestamps;
@@ -3834,9 +4085,21 @@ export class CodexConversationHandle implements ConversationHandle {
         this.#historyNonce = randomUUID();
       }
       if (retainedSettled.historyMode === "paginated") {
+        const retainedVisibleTurnIds = retainedSettled.turns.map(({ id }) => id);
+        if (previousPaginatedVisibleTurnIds) {
+          const previousSet = new Set(previousPaginatedVisibleTurnIds);
+          const visibleOrder = [
+            ...previousPaginatedVisibleTurnIds,
+            ...retainedVisibleTurnIds.filter((id) => !previousSet.has(id)),
+          ];
+          this.#paginatedHistoryAdapter!.noteLiveVisibleTurns(
+            visibleOrder,
+            new Set(retainedVisibleTurnIds),
+          );
+        }
         this.#paginatedHistoryPreviousCursor =
           this.#paginatedHistoryAdapter!.cursorAfterCurrentTurns(
-            new Set(retainedSettled.turns.map(({ id }) => id)),
+            retainedVisibleTurnIds,
           );
       }
       this.#establishedGeneration = generation;
@@ -3923,6 +4186,386 @@ export class CodexConversationHandle implements ConversationHandle {
       );
     }
     return this.#nativeThread;
+  }
+
+  #abortPendingAdmissions(): void {
+    for (const controller of this.#pendingAdmissionAborts) {
+      controller.abort();
+    }
+  }
+
+  #clearCoveredIntakeEvidence(
+    generation: number,
+    coveredInboundSequence: number | undefined,
+  ): void {
+    if (
+      this.#intakeInvalidated &&
+      (this.#intakeInvalidated.generation !== generation ||
+        (coveredInboundSequence !== undefined &&
+          this.#intakeInvalidated.sequence <= coveredInboundSequence))
+    ) {
+      this.#intakeInvalidated = undefined;
+    }
+    if (
+      this.#lastObservedThreadStatus &&
+      (this.#lastObservedThreadStatus.generation !== generation ||
+        (coveredInboundSequence !== undefined &&
+          this.#lastObservedThreadStatus.sequence <= coveredInboundSequence))
+    ) {
+      this.#lastObservedThreadStatus = undefined;
+    }
+    if (
+      this.#lastObservedStartedTurn &&
+      (this.#lastObservedStartedTurn.generation !== generation ||
+        (coveredInboundSequence !== undefined &&
+          this.#lastObservedStartedTurn.sequence <= coveredInboundSequence))
+    ) {
+      this.#lastObservedStartedTurn = undefined;
+    }
+    for (const key of this.#pendingUnobservedCompletions) {
+      const [keyGenStr, keySeqStr] = key.split(":");
+      const keyGen = Number(keyGenStr);
+      const keySeq = Number(keySeqStr);
+      if (
+        keyGen !== generation ||
+        (coveredInboundSequence !== undefined && keySeq <= coveredInboundSequence)
+      ) {
+        this.#pendingUnobservedCompletions.delete(key);
+      }
+    }
+  }
+
+  async #awaitNotificationWorkAbortable(requireIdle: boolean): Promise<void> {
+    const abortController = new AbortController();
+    this.#pendingAdmissionAborts.add(abortController);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (abortController.signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const onAbort = () =>
+          reject(new DOMException("Aborted", "AbortError"));
+        abortController.signal.addEventListener("abort", onAbort, {
+          once: true,
+        });
+        this.#notificationWork.then(
+          () => {
+            abortController.signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          () => {
+            abortController.signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+        );
+      });
+    } catch {
+      if (abortController.signal.aborted) {
+        this.#assertSynchronousIntakeNotBlocking(requireIdle);
+      }
+    } finally {
+      this.#pendingAdmissionAborts.delete(abortController);
+    }
+  }
+
+  #assertSynchronousIntakeNotBlocking(requireIdle: boolean): void {
+    const generation = this.#establishedGeneration;
+    if (
+      this.#projectionInvalidated ||
+      this.#intakeInvalidated?.generation === generation
+    ) {
+      throw codexError(
+        "unavailable",
+        "Codex must be reconciled before this mutation can start.",
+        "codex_mutation_reconciliation_required",
+        true,
+      );
+    }
+    if (
+      this.#inflightHeadRecoveryCount > 0 ||
+      this.#pendingUnobservedCompletions.size > 0
+    ) {
+      throw codexError(
+        "unavailable",
+        "Codex must finish recovering durable history before this mutation can start.",
+        "codex_history_reconciliation_required",
+        true,
+      );
+    }
+    const thread = this.#nativeThread;
+    const mustBeIdle = requireIdle || thread?.historyMode === "paginated";
+    if (!mustBeIdle) return;
+    if (
+      this.#lastObservedStartedTurn?.generation === generation ||
+      (this.#controlTurn?.generation === generation &&
+        Boolean(this.#controlTurn.turnId)) ||
+      (this.#lastObservedThreadStatus?.generation === generation &&
+        this.#lastObservedThreadStatus.type === "active")
+    ) {
+      throw codexError(
+        "invalid_state",
+        "A Codex turn is already active.",
+        "codex_turn_already_active",
+      );
+    }
+    if (
+      thread?.historyMode === "paginated" &&
+      this.#lastObservedThreadStatus?.generation === generation
+    ) {
+      const knownFailedThread =
+        thread.status.type === "systemError" ||
+        thread.turns.at(-1)?.status === "failed";
+      if (
+        this.#lastObservedThreadStatus.type === "notLoaded" ||
+        (this.#lastObservedThreadStatus.type === "systemError" &&
+          !knownFailedThread)
+      ) {
+        throw codexError(
+          "unavailable",
+          "Codex thread metadata requires reconciliation before this mutation can start.",
+          "codex_history_reconciliation_required",
+          true,
+        );
+      }
+    }
+  }
+
+  #assertSynchronousMutationAdmission(options: {
+    readonly requireIdle: boolean;
+    readonly expectedGeneration?: number;
+    readonly expectedHeadTurnId?: string;
+    readonly expectedLastPositiveActivity?: {
+      readonly generation: number;
+      readonly sequence: number;
+    };
+    readonly expectedTurnCompletedSequence?: {
+      readonly generation: number;
+      readonly sequence: number;
+    };
+    readonly expectedObservedThreadStatus?: {
+      readonly generation: number;
+      readonly sequence: number;
+      readonly type: CodexThread["status"]["type"];
+    };
+    readonly expectedGuardToken?: number;
+    readonly checkExpectedState?: boolean;
+  }): CodexThread {
+    const thread = this.#assertMutableProjection();
+    this.#assertSynchronousIntakeNotBlocking(options.requireIdle);
+    if (
+      options.expectedGeneration !== undefined &&
+      options.expectedGeneration !== this.#establishedGeneration
+    ) {
+      throw codexError(
+        "unavailable",
+        "Codex must be reconciled before this mutation can start.",
+        "codex_history_reconciliation_required",
+        true,
+      );
+    }
+    const mustBeIdle = options.requireIdle || thread.historyMode === "paginated";
+    if (mustBeIdle && thread.status.type === "active") {
+      throw codexError(
+        "invalid_state",
+        "A Codex turn is already active.",
+        "codex_turn_already_active",
+      );
+    }
+    if (options.checkExpectedState) {
+      const observedStatusChangedToNonIdle =
+        this.#lastObservedThreadStatus !==
+          options.expectedObservedThreadStatus &&
+        this.#lastObservedThreadStatus?.generation ===
+          this.#establishedGeneration &&
+        this.#lastObservedThreadStatus.type !== "idle";
+      if (
+        observedStatusChangedToNonIdle ||
+        thread.turns.at(-1)?.id !== options.expectedHeadTurnId ||
+        this.#lastPositiveActivity !== options.expectedLastPositiveActivity ||
+        this.#lastObservedTurnCompletedSequence !==
+          options.expectedTurnCompletedSequence ||
+        this.#paginatedIdleGuardToken !== options.expectedGuardToken
+      ) {
+        throw codexError(
+          "unavailable",
+          "Codex thread state changed while confirming idle before mutation.",
+          "codex_history_reconciliation_required",
+          true,
+        );
+      }
+    }
+    return thread;
+  }
+
+  async #confirmPaginatedIdleBeforeMutation(
+    requireIdle: boolean,
+  ): Promise<{
+    readonly expectedGeneration: number;
+    readonly confirmedGuardToken: number | undefined;
+    readonly expectedHeadTurnId: string | undefined;
+    readonly expectedLastPositiveActivity:
+      | { readonly generation: number; readonly sequence: number }
+      | undefined;
+    readonly expectedTurnCompletedSequence:
+      | { readonly generation: number; readonly sequence: number }
+      | undefined;
+    readonly expectedObservedThreadStatus:
+      | {
+          readonly generation: number;
+          readonly sequence: number;
+          readonly type: CodexThread["status"]["type"];
+        }
+      | undefined;
+    readonly checkExpectedState: boolean;
+  }> {
+    const thread = this.#assertSynchronousMutationAdmission({ requireIdle });
+    const generation = this.#establishedGeneration;
+    const needsIdleConfirmation =
+      this.#paginatedIdleGuardToken !== undefined ||
+      this.#lastPositiveActivity?.generation === generation ||
+      this.#lastObservedTurnCompletedSequence?.generation === generation;
+    if (thread.historyMode !== "paginated") {
+      return {
+        expectedGeneration: generation,
+        confirmedGuardToken: undefined,
+        expectedHeadTurnId: undefined,
+        expectedLastPositiveActivity: undefined,
+        expectedTurnCompletedSequence: undefined,
+        expectedObservedThreadStatus: undefined,
+        checkExpectedState: false,
+      };
+    }
+    const confirmedGuardToken = this.#paginatedIdleGuardToken;
+    const expectedHeadTurnId = thread.turns.at(-1)?.id;
+    const expectedLastPositiveActivity = this.#lastPositiveActivity;
+    const expectedTurnCompletedSequence =
+      this.#lastObservedTurnCompletedSequence;
+    const expectedObservedThreadStatus = this.#lastObservedThreadStatus;
+    if (!needsIdleConfirmation) {
+      return {
+        expectedGeneration: generation,
+        confirmedGuardToken,
+        expectedHeadTurnId,
+        expectedLastPositiveActivity,
+        expectedTurnCompletedSequence,
+        expectedObservedThreadStatus,
+        checkExpectedState: true,
+      };
+    }
+    // Live turn/completed settles the UI without blocking on a history RPC, so
+    // confirm the provider is actually idle immediately before dispatching a
+    // turn-starting or compaction mutation (which in Codex would steer or
+    // abort an already-active successor turn whose turn/started notification
+    // is still in transit).
+    const admissionReadAbort = new AbortController();
+    this.#pendingAdmissionAborts.add(admissionReadAbort);
+    const readPromise = this.#client.requestWithReceipt(
+      codexThreadReadMethod,
+      { threadId: thread.id, includeTurns: false },
+      {
+        timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS,
+        signal: admissionReadAbort.signal,
+      },
+    );
+    readPromise.catch(() => {});
+    let inspected: Awaited<typeof readPromise>;
+    try {
+      inspected = await new Promise((resolve, reject) => {
+        if (admissionReadAbort.signal.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const onAbort = () =>
+          reject(new DOMException("Aborted", "AbortError"));
+        admissionReadAbort.signal.addEventListener("abort", onAbort, {
+          once: true,
+        });
+        readPromise.then(
+          (value) => {
+            admissionReadAbort.signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          },
+          (error) => {
+            admissionReadAbort.signal.removeEventListener("abort", onAbort);
+            reject(error);
+          },
+        );
+      });
+    } catch (error) {
+      if (admissionReadAbort.signal.aborted) {
+        this.#assertSynchronousMutationAdmission({ requireIdle });
+        throw codexError(
+          "unavailable",
+          "Codex thread state changed while confirming idle before mutation.",
+          "codex_history_reconciliation_required",
+          true,
+        );
+      }
+      const mapped = mapCodexReadError(error);
+      if (mapped.category === "unavailable" && !mapped.retryable) {
+        throw codexError(
+          "unavailable",
+          mapped.safeMessage,
+          mapped.backendCode ?? "codex_thread_read_unavailable",
+          true,
+          error,
+        );
+      }
+      throw mapped;
+    } finally {
+      this.#pendingAdmissionAborts.delete(admissionReadAbort);
+    }
+    const refreshedThread = this.#assertMutableProjection();
+    if (inspected.generation !== this.#establishedGeneration) {
+      throw codexError(
+        "unavailable",
+        "Codex must be reconciled before this mutation can start.",
+        "codex_history_reconciliation_required",
+        true,
+      );
+    }
+    const inspectedThread = inspected.result.thread;
+    this.#validateThread(inspectedThread);
+    if (
+      assertCodexHistoryMode(inspectedThread) !== refreshedThread.historyMode
+    ) {
+      throw codexError(
+        "incompatible_protocol",
+        "Codex changed history mode before the mutation started.",
+        "codex_history_mode_changed",
+      );
+    }
+    if (inspectedThread.status.type === "active") {
+      throw codexError(
+        "invalid_state",
+        "A Codex turn is already active.",
+        "codex_turn_already_active",
+      );
+    }
+    const knownFailedThread =
+      refreshedThread.status.type === "systemError" ||
+      refreshedThread.turns.at(-1)?.status === "failed";
+    if (
+      inspectedThread.status.type === "notLoaded" ||
+      (inspectedThread.status.type === "systemError" && !knownFailedThread)
+    ) {
+      throw codexError(
+        "unavailable",
+        "Codex thread metadata requires reconciliation before this mutation can start.",
+        "codex_history_reconciliation_required",
+        true,
+      );
+    }
+    return {
+      expectedGeneration: inspected.generation,
+      confirmedGuardToken,
+      expectedHeadTurnId,
+      expectedLastPositiveActivity,
+      expectedTurnCompletedSequence,
+      expectedObservedThreadStatus,
+      checkExpectedState: true,
+    };
   }
 
   #assertMutationReceipt(generation: number): void {
@@ -4630,6 +5273,11 @@ export class CodexConversationHandle implements ConversationHandle {
   #clearPaginatedHistoryAuthority(): void {
     this.#paginatedHistoryAdapter = undefined;
     this.#paginatedHistoryPreviousCursor = undefined;
+    this.#paginatedIdleGuardToken = undefined;
+    this.#intakeInvalidated = undefined;
+    this.#pendingUnobservedCompletions.clear();
+    this.#lastObservedThreadStatus = undefined;
+    this.#abortPendingAdmissions();
   }
 
   #invalidateProjection(
@@ -4815,6 +5463,9 @@ export class CodexConversationHandle implements ConversationHandle {
     try {
       await this.#applyNotificationNow(notification);
     } finally {
+      this.#pendingUnobservedCompletions.delete(
+        `${notification.generation}:${notification.sequence}`,
+      );
       this.#inflightNotificationProjection -= 1;
       // Generated-image publication can await with a planned snapshot. Insert
       // viewed children only after that install, never into its older baseline.
@@ -5113,58 +5764,6 @@ export class CodexConversationHandle implements ConversationHandle {
     }
   };
 
-  async #confirmPaginatedCompletion(
-    adapter: CodexPaginatedHistoryAdapter,
-    turn: CodexTurn,
-    generation: number,
-    sequence: number,
-  ): Promise<boolean> {
-    const snapshot = this.#snapshotWindow;
-    const thread = this.#nativeThread;
-    const epoch = this.#projectionInstallEpoch;
-    if (!snapshot || !thread) return false;
-    const current = () => {
-      const lifecycle = this.#client.lifecycleSnapshot();
-      return !this.#closing && !this.#closed && !this.#projectionInvalidated &&
-        this.#projectionInstallEpoch === epoch && this.#snapshotWindow === snapshot &&
-        this.#nativeThread === thread && this.#paginatedHistoryAdapter === adapter &&
-        lifecycle.state === "ready" && lifecycle.generation === generation;
-    };
-    try {
-      const beforeHead = await adapter.readCompletedHeadBoundary(turn, new AbortController().signal);
-      if (!current()) return true;
-      if (!beforeHead) {
-        // The exact turn already settled, but the thread head has not been confirmed.
-        this.#invalidateProjection("history_changed");
-        return true;
-      }
-      const retainedTurnIds = new Set(thread.turns.map(({ id }) => id));
-      adapter.installCompletedHeadBoundary(turn.id, beforeHead, retainedTurnIds);
-      this.#paginatedHistoryPreviousCursor = adapter.cursorAfterCurrentTurns(retainedTurnIds);
-    } catch (error) {
-      if (!current()) return true;
-      // A lost owner or contradictory outcome still revokes the projection.
-      // A rejected read or unusable cursor provides no new turn evidence.
-      if (invalidatesCodexCompletionAuthority(error, generation)) throw error;
-      // Discard even a partially installed paging boundary before exposing
-      // diagnostics or letting another caller request history.
-      this.#invalidateProjection("history_changed");
-      this.#reportError(error);
-      return true;
-    }
-    // Raw activity can arrive while the projection rail awaits this read.
-    // It can precede a known turn id, or the successor may already have finished.
-    if (this.#hasNewerActivity(generation, sequence) ||
-        (this.#controlTurn?.generation === generation && this.#controlTurn.turnId &&
-          this.#controlTurn.turnId !== turn.id)) return true;
-    this.#nativeThread = { ...thread, status: { type: "idle" } };
-    this.#snapshotWindow = { ...snapshot, runState: "idle" };
-    // Only the ASCII run-state value changed. Keep the existing byte ledger.
-    this.#projectionSerializedBytes += "idle".length - snapshot.runState.length;
-    this.#emit({ type: "run_state_changed", state: "idle" });
-    return true;
-  }
-
   async #applyStableNotification(
     generation: number,
     sequence: number,
@@ -5208,6 +5807,9 @@ export class CodexConversationHandle implements ConversationHandle {
             liveUpdated,
             this.#streamingNativeItems,
           );
+          this.#paginatedIdleGuardToken = undefined;
+        } else if (updated.historyMode === "paginated") {
+          this.#paginatedIdleGuardToken = ++this.#nextPaginatedIdleGuardToken;
         }
         this.#emit({
           type: "run_state_changed",
@@ -5264,9 +5866,14 @@ export class CodexConversationHandle implements ConversationHandle {
               readonly page: CodexPaginatedNativePage;
             }
           | undefined;
-        let completionAdapter: CodexPaginatedHistoryAdapter | undefined;
         let updated = notificationUpdated;
         const expectedInstallEpoch = this.#projectionInstallEpoch;
+        const hasNewerRawActivity = () =>
+          this.#hasNewerActivity(generation, sequence) ||
+          (this.#controlTurn?.generation === generation &&
+            Boolean(this.#controlTurn.turnId) &&
+            this.#controlTurn.turnId !== notificationTurn.id);
+        let observedPaginatedLiveCompletion = false;
         if (
           method === "turn/completed" &&
           !completesEarlierTurn &&
@@ -5274,18 +5881,34 @@ export class CodexConversationHandle implements ConversationHandle {
         ) {
           const adapter = this.#paginatedHistoryAdapter;
           if (!adapter) return false;
-          if (currentTurn === head && currentTurn?.status === "inProgress" &&
-              notificationTurn.status === "completed" && thread.status.type === "active" &&
-              codexNativeHistoryVisibleTurnCount({ ...thread, turns: [notificationTurn] }, this.#correlationScope) === 1) {
-            // The contiguous lifecycle proves this turn's result before
-            // history can prove the thread's next head or global idle.
-            updated = { ...notificationUpdated, status: thread.status };
-            completionAdapter = adapter;
+          if (
+            currentTurn === head &&
+            currentTurn?.status === "inProgress" &&
+            notificationTurn.status !== "inProgress" &&
+            thread.status.type === "active" &&
+            codexNativeHistoryVisibleTurnCount(
+              { ...thread, turns: [notificationTurn] },
+              this.#correlationScope,
+            ) === 1
+          ) {
+            // The contiguous live notification stream already supplies this
+            // turn's terminal items and status. Older-page cursors resolve
+            // lazily on history() instead of blocking turn settlement on RPCs.
+            observedPaginatedLiveCompletion = true;
+            if (hasNewerRawActivity()) {
+              updated = { ...notificationUpdated, status: thread.status };
+            }
           } else {
-            const page = await adapter.refreshCurrentHead(
-              SNAPSHOT_TURN_LIMIT,
-              new AbortController().signal,
-            );
+            this.#inflightHeadRecoveryCount += 1;
+            let page: CodexPaginatedNativePage;
+            try {
+              page = await adapter.refreshCurrentHead(
+                SNAPSHOT_TURN_LIMIT,
+                new AbortController().signal,
+              );
+            } finally {
+              this.#inflightHeadRecoveryCount -= 1;
+            }
             if (page.thread.status.type === "active") {
               // The provider head advanced beyond this completion before its
               // turn/started lifecycle reached Sedes. Installing that turn
@@ -5346,6 +5969,25 @@ export class CodexConversationHandle implements ConversationHandle {
           ) {
             return false;
           }
+          if (
+            observedPaginatedLiveCompletion &&
+            updated.status.type !== "active" &&
+            hasNewerRawActivity()
+          ) {
+            const nextBytes =
+              projection.serializedSnapshotBytes +
+              "running".length -
+              projection.snapshot.runState.length;
+            if (nextBytes > MAXIMUM_BACKEND_SNAPSHOT_OR_PAGE_BYTES) {
+              return false;
+            }
+            updated = { ...updated, status: thread.status };
+            projection = {
+              ...projection,
+              snapshot: { ...projection.snapshot, runState: "running" },
+              serializedSnapshotBytes: nextBytes,
+            };
+          }
         }
         const backendTurnId = projection.backendTurnIdByNativeId.get(
           notificationTurn.id,
@@ -5374,7 +6016,16 @@ export class CodexConversationHandle implements ConversationHandle {
           liveUpdated,
           streamingNativeItems,
           paginatedInstallation,
+          paginatedInstallation ? sequence : undefined,
         );
+        if (
+          observedPaginatedLiveCompletion &&
+          updated.status.type !== "active"
+        ) {
+          this.#paginatedIdleGuardToken = ++this.#nextPaginatedIdleGuardToken;
+        } else if (updated.status.type === "active") {
+          this.#paginatedIdleGuardToken = undefined;
+        }
         this.#streamingNativeItems = streamingNativeItems;
         const turnChanged =
           !previousTurn ||
@@ -5406,9 +6057,6 @@ export class CodexConversationHandle implements ConversationHandle {
               }
             : {}),
         });
-        if (completionAdapter) {
-          return await this.#confirmPaginatedCompletion(completionAdapter, notificationTurn, generation, sequence);
-        }
         return true;
       }
       case "item/started":
@@ -5720,6 +6368,7 @@ export class CodexConversationHandle implements ConversationHandle {
     this.#speedSession.lifecycle();
     if (lifecycle.state !== "ready" || lifecycle.generation !== this.#controlGeneration) {
       this.#controlLifetime.abort();
+      this.#abortPendingAdmissions();
       this.#goalRecovery.invalidate();
       this.#goalRecoveryGeneration = 0;
       this.#goalRecoveryPolicies.clear();
@@ -6877,17 +7526,6 @@ export function normalizeCodexTurnStatuses(thread: CodexThread): CodexThread {
       stale.has(index) ? { ...turn, status: "interrupted" as const } : turn,
     ),
   };
-}
-
-function invalidatesCodexCompletionAuthority(error: unknown, generation: number): boolean {
-  if (error instanceof BackendError) {
-    return error.backendCode === "codex_history_reconciliation_required" ||
-      error.backendCode === "codex_paginated_terminal_outcome_conflict";
-  }
-  if (error instanceof CodexRpcRemoteError) return error.generation !== generation;
-  if (!(error instanceof CodexRpcDeliveryError)) return false;
-  const requestLocal = ["codex_rpc_request_aborted", "codex_rpc_request_timeout", "codex_rpc_pending_capacity_exceeded"];
-  return error.generation !== generation || !requestLocal.includes(error.message);
 }
 
 function activeNativeTurnId(thread: CodexThread): string | undefined {
