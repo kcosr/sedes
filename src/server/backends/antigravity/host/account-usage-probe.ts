@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { constants, createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream";
+import { promisify } from "node:util";
 import type { ExecutionEnvironmentChannelProvider, EnvironmentOwnedProcessChannel } from "../../../execution/environment-channel.js";
 import { withAbort } from "../../../runtime/with-abort.js";
 import { MAXIMUM_ACCOUNT_USAGE_AGE_MS, type BackendAccountUsageReport } from "../../../../shared/protocol/account-usage.js";
@@ -9,7 +12,12 @@ import { projectAntigravityQuota } from "../account-usage-projection.js";
 import type { AntigravityQuotaHandle, AntigravityQuotaObservation, AntigravityRuntimeConfiguration } from "../port.js";
 
 type Sample = { observationId: string; usage: BackendAccountUsageReport; context: string; measuredAt: number };
+type ProbeCleanup = { cwd: string; channel?: EnvironmentOwnedProcessChannel };
 export type QuotaProcessContext = { executablePath: string; appDataDirectory: string; environment: Readonly<Record<string, string>>; fingerprint: string };
+
+const APP_DATA_DIRECTORY = "antigravity-cli";
+const OAUTH_TOKEN_FILE = "antigravity-oauth-token";
+const copyStream = promisify(pipeline);
 
 /** Match the admitted CLI and its native account directory across thread and backend environments. */
 export async function antigravityQuotaContext(executablePath: string, environment: Readonly<Record<string, string>>,
@@ -20,7 +28,7 @@ export async function antigravityQuotaContext(executablePath: string, environmen
   try {
     const profile = await realpath(configuration.geminiDirectory ?? path.join(environment.HOME!, ".gemini"));
     if (!configuration.geminiDirectory && profile !== await realpath(path.join(homedir(), ".gemini"))) return undefined;
-    const appDataDirectory = await realpath(path.join(profile, "antigravity-cli"));
+    const appDataDirectory = await realpath(path.join(profile, APP_DATA_DIRECTORY));
     const [binary, directory] = await Promise.all([stat(executablePath, { bigint: true }), stat(appDataDirectory, { bigint: true })]);
     const fingerprint = createHash("sha256").update(JSON.stringify([executablePath, binary.dev, binary.ino, binary.size, binary.ctimeNs,
       profile, appDataDirectory, directory.dev, directory.ino],
@@ -29,11 +37,20 @@ export async function antigravityQuotaContext(executablePath: string, environmen
   } catch { return undefined; }
 }
 
-// CLI startup can prune existing native history even when a command consumes zero turns.
-// Add releases only after qualifying the isolated read against backdated conversations.
-const qualifiedQuotaVersions = new Set(["1.5.15", "1.5.16", "1.5.17", "1.5.18", "1.5.19", "1.5.20", "1.5.21", "1.5.22"]);
-export function supportsAntigravityQuota(version: string | undefined): boolean {
-  return version !== undefined && qualifiedQuotaVersions.has(version);
+async function seedOAuthToken(sourceDirectory: string, appData: string, signal: AbortSignal): Promise<boolean> {
+  let source;
+  try {
+    source = await open(path.join(sourceDirectory, OAUTH_TOKEN_FILE), constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    if (!(await source.stat()).isFile()) return false;
+    await copyStream(source.createReadStream({ autoClose: false }),
+      createWriteStream(path.join(appData, OAUTH_TOKEN_FILE), { flags: "wx", mode: 0o600 }), { signal });
+    return true;
+  } finally { await source.close(); }
 }
 
 async function readPipe(stream: AsyncIterable<Uint8Array>, keep: boolean): Promise<Buffer> {
@@ -52,10 +69,10 @@ export class AntigravityQuotaProbe {
   #pending?: { controller: AbortController; read: Promise<Sample | null> };
   #cached?: Sample;
   #disabled = false;
-  #unclosed?: { channel: EnvironmentOwnedProcessChannel; cwd: string };
+  #incompleteCleanup?: ProbeCleanup;
   constructor(readonly channels: ExecutionEnvironmentChannelProvider, readonly configuration: AntigravityRuntimeConfiguration) {}
 
-  get cleanupUnproven(): boolean { return this.#unclosed !== undefined; }
+  get cleanupUnproven(): boolean { return this.#incompleteCleanup !== undefined; }
 
   async observe(context: QuotaProcessContext, observationId: string | undefined, signal: AbortSignal,
     eligible: () => readonly AntigravityQuotaHandle[], assertAdmission: () => void): Promise<AntigravityQuotaObservation | null> {
@@ -85,18 +102,27 @@ export class AntigravityQuotaProbe {
 
   async #run(context: QuotaProcessContext, signal: AbortSignal, assertAdmission: () => void): Promise<BackendAccountUsageReport | null> {
     const cwd = await mkdtemp(path.join(await realpath(tmpdir()), "sedes-agy-quota-"));
-    let channel: EnvironmentOwnedProcessChannel | undefined;
+    const cleanup: ProbeCleanup = { cwd };
     try {
+      signal.throwIfAborted();
+      assertAdmission();
+      const geminiDirectory = path.join(cwd, ".gemini");
+      const appData = path.join(geminiDirectory, APP_DATA_DIRECTORY);
+      await mkdir(appData, { recursive: true, mode: 0o700 });
+      if (!(await seedOAuthToken(context.appDataDirectory, appData, signal))) return null;
       const prepared = await this.channels.prepareOwnedProcess(this.configuration, { executablePath: context.executablePath, workingDirectory: cwd });
       signal.throwIfAborted();
-      channel = await this.channels.openOwnedProcess(this.configuration, {
-        prepared, environment: context.environment, assertLaunchAdmission: assertAdmission,
-        // Print mode joins app_data_dir to gemini_dir. Preserve the native login/data directory
-        // while isolating customization discovery so a quota poll cannot start the profile's MCP servers.
-        arguments: ["--gemini_dir", cwd, "--app_data_dir", path.relative(cwd, context.appDataDirectory),
+      const channel = await this.channels.openOwnedProcess(this.configuration, {
+        prepared, assertLaunchAdmission: assertAdmission,
+        environment: { ...context.environment, HOME: cwd, TMPDIR: cwd,
+          XDG_CONFIG_HOME: path.join(cwd, ".config"), XDG_CACHE_HOME: path.join(cwd, ".cache"),
+          XDG_DATA_HOME: path.join(cwd, ".local", "share"), XDG_STATE_HOME: path.join(cwd, ".local", "state") },
+        // Print startup can prune history. The flags and the default home both point into the temporary profile.
+        arguments: ["--gemini_dir", geminiDirectory, "--app_data_dir", APP_DATA_DIRECTORY,
           "--settings", '{"disableSlashCommands":false}', "--output-format", "json", "-p", "/usage"],
         cleanup: { gracefulCloseMilliseconds: 250, terminateMilliseconds: 500, killMilliseconds: 500 },
       }, signal);
+      cleanup.channel = channel;
       // An empty closed pipe is required for true noninteractive dispatch and authentication failure.
       channel.closeStdin();
       const [stdout, , closure] = await withAbort(Promise.all([readPipe(channel.stdout, true), readPipe(channel.stderr, false), channel.closed]), signal);
@@ -104,11 +130,18 @@ export class AntigravityQuotaProbe {
       try { return projectAntigravityQuota(JSON.parse(stdout.toString("utf8")), Date.now()); }
       catch { this.#disabled = true; return null; }
     } finally {
-      if (channel) {
-        try { await channel.close("antigravity_quota_complete"); }
-        catch (error) { this.#unclosed = { channel, cwd }; throw error; }
-      }
-      await rm(cwd, { recursive: true, force: true });
+      try { await this.#clean(cleanup, "antigravity_quota_complete"); }
+      catch (error) { this.#incompleteCleanup = cleanup; throw error; }
+    }
+  }
+
+  async #clean(cleanup: ProbeCleanup, reason: string): Promise<void> {
+    try {
+      await cleanup.channel?.close(reason);
+      cleanup.channel = undefined;
+    } finally {
+      // Even an unconfirmed process close must attempt to remove the credential copy.
+      await rm(cleanup.cwd, { recursive: true, force: true });
     }
   }
 
@@ -119,10 +152,9 @@ export class AntigravityQuotaProbe {
   async stop(): Promise<void> {
     this.cancel();
     await this.#pending?.read.catch(() => undefined);
-    if (this.#unclosed) {
-      await this.#unclosed.channel.close("antigravity_quota_stop");
-      await rm(this.#unclosed.cwd, { recursive: true, force: true });
-      this.#unclosed = undefined;
+    if (this.#incompleteCleanup) {
+      await this.#clean(this.#incompleteCleanup, "antigravity_quota_stop");
+      this.#incompleteCleanup = undefined;
     }
     this.#cached = undefined;
   }

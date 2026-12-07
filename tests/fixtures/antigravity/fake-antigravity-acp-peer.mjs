@@ -5,11 +5,17 @@ import { randomUUID } from "node:crypto";
 if (process.argv.includes("/usage")) {
   const args = process.argv.slice(2);
   const settings = args.indexOf("--settings");
-  const { readdir, stat } = await import("node:fs/promises");
-  const { resolve, isAbsolute } = await import("node:path");
+  const { readFile, readdir, stat, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const cwd = process.cwd();
   const root = args[args.indexOf("--gemini_dir") + 1], data = args[args.indexOf("--app_data_dir") + 1];
-  if (root !== process.cwd() || (await readdir(root)).length || isAbsolute(data) ||
-      !(await stat(resolve(root, data))).isDirectory()) process.exit(2);
+  if (root !== join(cwd, ".gemini") || data !== "antigravity-cli" || (await readdir(cwd)).join() !== ".gemini" ||
+      (await readdir(root)).join() !== data || process.env.HOME !== cwd || process.env.TMPDIR !== cwd) process.exit(2);
+  const appData = join(root, data);
+  const token = join(appData, "antigravity-oauth-token");
+  if ((await readdir(appData)).join() !== "antigravity-oauth-token" || (await stat(token)).mode % 0o1000 !== 0o600 ||
+      await readFile(token, "utf8") !== "fixture token") process.exit(2);
+  await writeFile(token, "refreshed fixture token");
   if (settings < 0 || JSON.parse(args[settings + 1]).disableSlashCommands !== false ||
       args[args.indexOf("--output-format") + 1] !== "json" || args[args.indexOf("-p") + 1] !== "/usage") process.exit(2);
   for await (const chunk of process.stdin) if (chunk.length) process.exit(2);

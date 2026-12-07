@@ -9,7 +9,7 @@ import { mergeResolvedEnvironment, resolveEnvironmentVariables } from "../../../
 import { type OwnedNdjsonStdioTransport, OwnedNdjsonStdioTransportFactory } from "../../../provider-protocol/transport/owned-ndjson-stdio-transport.js";
 import { AcpDeliveryError, AcpRemoteError } from "../../../provider-protocol/bindings/acp-v1/index.js";
 import { AntigravityAcpConnection } from "../acp-connection.js";
-import { AntigravityQuotaProbe, antigravityQuotaContext, supportsAntigravityQuota } from "./account-usage-probe.js";
+import { AntigravityQuotaProbe, antigravityQuotaContext } from "./account-usage-probe.js";
 import { antigravityNativeActivity } from "./native-activity.js";
 import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome } from "../native-execution.js";
 import { antigravityCommandSchema, antigravityAgentToolsSchema, antigravityHistoryReadSchema } from "../sidecar/wire.js";
@@ -205,7 +205,7 @@ export class AntigravityHost implements AntigravityPort {
     const eligibleSessions = () => input.handles.flatMap(handle => {
       const session = this.#sessions.get(handle.handleId);
       return session?.quotaContext && session.generation === handle.generation && session.attached && !session.closed &&
-        !session.loadPermissionChanged && !session.loadFailed && supportsAntigravityQuota(session.setup.initialize.agentInfo?.version) &&
+        !session.loadPermissionChanged && !session.loadFailed &&
         session.setup.initialize.authMethods?.some(method => method.id === "oauth-personal") ? [session] : [];
     });
     if (!eligibleSessions().length) return null;

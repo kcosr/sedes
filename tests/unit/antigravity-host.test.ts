@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chmod, copyFile, mkdir, mkdtemp, realpath, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,9 @@ async function fixture(cancellationDrainTimeoutMs = 1000, profileHome = false) {
   const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-antigravity-host-test-"))); roots.push(cwd);
   if (profileHome) {
     vi.stubEnv("HOME", cwd);
-    await mkdir(path.join(cwd, ".gemini", "antigravity-cli"), { recursive: true });
+    const profile = path.join(cwd, ".gemini", "antigravity-cli");
+    await mkdir(profile, { recursive: true });
+    await writeFile(path.join(profile, "antigravity-oauth-token"), "fixture token", { mode: 0o600 });
   }
   const executablePath = path.join(cwd, "agy");
   await copyFile(fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)), executablePath); await chmod(executablePath, 0o755);
@@ -51,7 +53,14 @@ async function drain(host: AntigravityHost, handleId: string): Promise<Antigravi
 describe("Antigravity execution host", () => {
   it.runIf(process.platform === "linux")("reads only quota for exact attached generations and reuses it on membership checks", async () => {
     const f = await fixture(1000, true);
-    const { handleId, generation } = await f.host.attach({ sessionId: "quota-thread", cwd: f.cwd });
+    const profile = path.join(f.cwd, ".gemini", "antigravity-cli");
+    const history = path.join(profile, "conversations", "retained.db");
+    const token = path.join(profile, "antigravity-oauth-token");
+    await mkdir(path.dirname(history));
+    await writeFile(history, "retained history");
+    const { handleId, generation, setup } = await f.host.attach({ sessionId: "quota-thread", cwd: f.cwd,
+      executionEnvironment: { AGY_FIXTURE_VERSION: { kind: "literal", value: "1.5.25" } } });
+    expect(setup.initialize.agentInfo?.version).toBe("1.5.25");
     const signal = AbortSignal.timeout(5_000);
     const open = vi.spyOn(f.channels, "openOwnedProcess");
     const input = { handles: [{ handleId, generation }] };
@@ -62,11 +71,41 @@ describe("Antigravity execution host", () => {
     expect(result).toMatchObject({ handles: input.handles, usage: { windows: expect.arrayContaining([
       expect.objectContaining({ remainingPercent: 74 }), expect.objectContaining({ remainingPercent: 100, resetsAt: null }),
     ]) } });
+    expect(await readFile(token, "utf8")).toBe("fixture token");
+    expect(await readFile(history, "utf8")).toBe("retained history");
+    await expect(stat(open.mock.calls[0]![1].prepared.workingDirectory.canonicalPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(f.host.snapshot().revision).toBe(revision);
     expect(await f.host.readAccountUsage({ ...input, observationId: result!.observationId }, signal)).toMatchObject({ usage: result!.usage });
     await f.host.release({ handleId });
     expect(await f.host.readAccountUsage(input, signal)).toBeNull();
     expect(open).toHaveBeenCalledOnce();
+  });
+  it.runIf(process.platform === "linux")("skips quota dispatch without the profile's OAuth token", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "signed-out-quota", cwd: f.cwd });
+    await rm(path.join(f.cwd, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+    const prepare = vi.spyOn(f.channels, "prepareOwnedProcess");
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    expect(await f.host.readAccountUsage({ handles: [{ handleId, generation }] }, AbortSignal.timeout(5000))).toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+  it.runIf(process.platform === "linux")("removes the quota profile while retaining unconfirmed process cleanup for Stop", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "quota-cleanup", cwd: f.cwd });
+    const openProcess = f.channels.openOwnedProcess.bind(f.channels);
+    const open = vi.spyOn(f.channels, "openOwnedProcess").mockImplementationOnce(async (...args) => {
+      const channel = await openProcess(...args);
+      vi.spyOn(channel, "close").mockRejectedValueOnce(new Error("fixture cleanup unconfirmed"));
+      return channel;
+    });
+    const input = { handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
+    await expect(f.host.readAccountUsage(input, signal)).rejects.toThrow("fixture cleanup unconfirmed");
+    await expect(stat(open.mock.calls[0]![1].prepared.workingDirectory.canonicalPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.host.snapshot().blockers).toContain("cleanup_unproven");
+    expect(await f.host.readAccountUsage(input, signal)).toBeNull();
+    expect(open).toHaveBeenCalledOnce();
+    await f.host.close();
   });
   it.runIf(process.platform === "linux")("refreshes on the source timer when the second read reaches the host sooner", async () => {
     const f = await fixture(1000, true);
@@ -108,21 +147,22 @@ describe("Antigravity execution host", () => {
     const identity = { sessionId: "interrupted", cwd: f.cwd };
     const { handleId, generation } = await f.host.attach(identity);
     const prepare = f.channels.prepareOwnedProcess.bind(f.channels);
-    let markStarted!: () => void, resume!: () => void;
-    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    let markStarted!: (workingDirectory: string) => void, resume!: () => void;
+    const started = new Promise<string>(resolve => { markStarted = resolve; });
     const paused = new Promise<void>(resolve => { resume = resolve; });
-    vi.spyOn(f.channels, "prepareOwnedProcess").mockImplementationOnce(async (...args) => {
-      markStarted();
+    vi.spyOn(f.channels, "prepareOwnedProcess").mockImplementationOnce(async (scope, input) => {
+      markStarted(input.workingDirectory);
       await paused;
-      return prepare(...args);
+      return prepare(scope, input);
     });
     const input = { handles: [{ handleId, generation }] };
     const signal = AbortSignal.timeout(5000);
     const interrupted = expect(f.host.readAccountUsage(input, signal)).rejects.toThrow();
-    await started;
+    const quotaDirectory = await started;
     f.host.detach();
     resume();
     await interrupted;
+    await expect(stat(quotaDirectory)).rejects.toMatchObject({ code: "ENOENT" });
     await f.host.attachExisting(identity);
     expect(await f.host.readAccountUsage(input, signal)).toMatchObject({ handles: input.handles });
   });

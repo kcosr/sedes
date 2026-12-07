@@ -396,10 +396,10 @@ tests, and explicitly authorized disposable live conversations. Live tests must
 never adopt an existing user session or expose cached authentication material.
 
 Run the authenticated, opt-in stock-runtime suite only with explicit live
-authorization. It selects an absolute executable and model, creates temporary
-workspaces and fresh native sessions, references existing native authentication
-without copying credentials, and deletes only its verified new session records
-after proving owned process cleanup:
+authorization. It selects an absolute executable and model and uses the native
+authentication profile to create fresh sessions in temporary workspaces. After
+proving owned process cleanup, it deletes only the new session records it
+verified.
 
 ```sh
 env -u NODE_ENV SEDES_RUN_LIVE_ANTIGRAVITY=1 \
@@ -411,16 +411,21 @@ env -u NODE_ENV SEDES_RUN_LIVE_ANTIGRAVITY=1 \
 
 Set `SEDES_LIVE_ANTIGRAVITY_PROFILE_QUOTA=1` to also require a subscription
 quota observation for the selected profile and verify that a membership check
-reuses it. See [account quota](../../operator/backends/antigravity.md#account-quota)
-for eligibility and the optional sidecar capability.
+reuses it. The quota probe copies the OAuth credential into a private temporary
+profile on the execution host and removes that copy during cleanup.
+See [account quota](../../operator/backends/antigravity.md#account-quota) for
+eligibility and the optional sidecar capability.
 
-Before extending the supported CLI versions or execution platforms for quota,
-run the isolated print command against a disposable profile with more than
-500 backdated native conversations. Verify their hashes and timestamps survive,
-configured MCP servers and plugins stay idle, and a signed-out process exits
-when its stdin pipe is closed. Confirm the signed-in response identifies the
-built-in usage command and reports zero turns. Version 1.5.14 can prune
-conversations during startup even when it dispatches a built-in command.
+Qualify quota changes with the production probe, a stock executable, and a
+private disposable source profile containing more than 500 backdated native
+conversations. Seed the source profile with a same-host OAuth credential copy
+and remove it when qualification ends. Verify the source conversations' hashes
+and timestamps stay unchanged and its MCP servers and plugins stay idle.
+Confirm that the CLI reports the built-in usage command with zero turns, that
+its temporary profile is removed, and that a source profile without a
+credential skips dispatch.
+Stock 1.5.14 can prune conversations during print startup even when it runs a
+built-in command, so the probe uses a separate conversation store.
 
 Set `SEDES_LIVE_ANTIGRAVITY_GEMINI_DIRECTORY` only when the authorized execution
 account uses a different absolute native profile directory. The separate
