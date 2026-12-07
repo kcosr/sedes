@@ -34,6 +34,7 @@ const CURRENT_HEAD_REFRESH_TIMEOUT_MILLISECONDS = 1_000;
 const CURSOR_PREFIX = "codex-paginated-history:v1:";
 const MAXIMUM_NORMALIZED_CURSOR_CHARACTERS = 512;
 const OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS = 1_000;
+const OPTIONAL_LOOKAHEAD_SAFETY_MARGIN_MILLISECONDS = 500;
 const RECENT_PROVIDER_CURSOR_WINDOW = 8;
 
 type ProviderCursorState = {
@@ -274,10 +275,15 @@ export class CodexPaginatedHistoryAdapter {
     callerSignal.throwIfAborted();
     return await this.#withAcquisitionDeadline(
       callerSignal,
-      async (bounded) =>
+      async (bounded, deadlineAt) =>
         state.mode === "paginated"
           ? await this.#loadFromState(state, visibleLimit, bounded)
-          : await this.#loadFromLazyTurn(state, visibleLimit, bounded),
+          : await this.#loadFromLazyTurn(
+              state,
+              visibleLimit,
+              bounded,
+              deadlineAt,
+            ),
     );
   }
 
@@ -704,7 +710,7 @@ export class CodexPaginatedHistoryAdapter {
         ...thread,
         turns: [...visible].reverse().concat(thread.turns),
       };
-      if (pageCursor !== null && (visible.length > 0 || response.nextCursor === null)) {
+      if (pageCursor !== null && visible.length > 0) {
         segments.push({
           providerCursor: pageCursor,
           initialSkip: 0,
@@ -712,6 +718,23 @@ export class CodexPaginatedHistoryAdapter {
           visibleNativeTurnIds: visible.map(({ id }) => id),
           nextProviderCursor: response.nextCursor,
         });
+      } else if (response.nextCursor === null) {
+        if (segments.length > 0) {
+          const last = segments[segments.length - 1]!;
+          segments[segments.length - 1] = {
+            ...last,
+            nextProviderCursor: null,
+            nextSkip: undefined,
+          };
+        } else if (pageCursor !== null) {
+          segments.push({
+            providerCursor: pageCursor,
+            initialSkip: 0,
+            nativeTurnIds: response.data.map(({ id }) => id),
+            visibleNativeTurnIds: visible.map(({ id }) => id),
+            nextProviderCursor: null,
+          });
+        }
       }
       if (
         codexNativeHistoryVisibleTurnCount(thread, this.#correlationScope) >=
@@ -916,6 +939,7 @@ export class CodexPaginatedHistoryAdapter {
     state: LazyTurnCursorState,
     visibleLimit: number,
     signal: AbortSignal,
+    deadlineAt: number,
   ): Promise<CodexPaginatedNativePage> {
     let cursor: string | undefined;
     const seenCursors = new BoundedExactCursorSet();
@@ -960,6 +984,7 @@ export class CodexPaginatedHistoryAdapter {
           seenCursors,
           seenTurnIds,
           signal,
+          deadlineAt,
         );
       }
       for (const shell of response.data) {
@@ -1000,6 +1025,7 @@ export class CodexPaginatedHistoryAdapter {
     seenCursors: BoundedExactCursorSet,
     seenTurnIds: BoundedExactTurnIdentitySet,
     signal: AbortSignal,
+    deadlineAt: number,
   ): Promise<CodexPaginatedNativePage> {
     if (
       response.nextCursor !== null &&
@@ -1075,16 +1101,21 @@ export class CodexPaginatedHistoryAdapter {
     // independent deadline (failing closed on protocol contradictions, failing
     // open on timeouts or transient read errors so the completed page is never
     // discarded).
+    const inPageLookaheadBudgetMs = Math.min(
+      OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+      deadlineAt - Date.now() - OPTIONAL_LOOKAHEAD_SAFETY_MARGIN_MILLISECONDS,
+    );
     if (
       hasUninspectedRemainder &&
       this.#terminalOldestVisibleTurnDigest === undefined &&
       response.nextCursor === null &&
-      visibleShellIds.length > 0
+      visibleShellIds.length > 0 &&
+      inPageLookaheadBudgetMs > 0
     ) {
       const lookaheadAbort = new AbortController();
       const lookaheadTimer = setTimeout(
         () => lookaheadAbort.abort(),
-        OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+        inPageLookaheadBudgetMs,
       );
       const lookaheadSignal = AbortSignal.any([signal, lookaheadAbort.signal]);
       try {
@@ -1100,6 +1131,7 @@ export class CodexPaginatedHistoryAdapter {
             candidate,
             lookaheadSignal,
             signal,
+            inPageLookaheadBudgetMs,
           );
           if (visibility !== "hidden") {
             break;
@@ -1129,6 +1161,10 @@ export class CodexPaginatedHistoryAdapter {
     // and the oldest visible turn wasn't already known at attach, run a
     // bounded one-page lookahead under a short independent deadline so a
     // hidden-only final provider page does not advertise an empty continuation.
+    const nextPageLookaheadBudgetMs = Math.min(
+      OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+      deadlineAt - Date.now() - OPTIONAL_LOOKAHEAD_SAFETY_MARGIN_MILLISECONDS,
+    );
     if (
       !reachedKnownOldestVisibleTurn &&
       !hasUninspectedRemainder &&
@@ -1136,13 +1172,14 @@ export class CodexPaginatedHistoryAdapter {
       this.#terminalOldestVisibleTurnDigest === undefined &&
       visibleCount >= visibleLimit &&
       seenTurnIds.remaining() > 0 &&
-      seenCursors.remaining() > 0
+      seenCursors.remaining() > 0 &&
+      nextPageLookaheadBudgetMs > 0
     ) {
       const lookaheadCursor = nextProviderCursor;
       const lookaheadAbort = new AbortController();
       const lookaheadTimer = setTimeout(
         () => lookaheadAbort.abort(),
-        OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+        nextPageLookaheadBudgetMs,
       );
       const lookaheadSignal = AbortSignal.any([signal, lookaheadAbort.signal]);
       try {
@@ -1177,6 +1214,12 @@ export class CodexPaginatedHistoryAdapter {
             "codex_paginated_turn_cursor_no_progress",
           );
         }
+        if (lookahead.data.length === 0) {
+          throw protocolError(
+            "The Codex paginated history cursor no longer identifies a boundary.",
+            "codex_paginated_turn_cursor_invalid",
+          );
+        }
         for (const shell of lookahead.data) {
           seenTurnIds.addOrThrow(shell.id);
         }
@@ -1188,6 +1231,7 @@ export class CodexPaginatedHistoryAdapter {
             lookahead.data[index]!,
             lookaheadSignal,
             signal,
+            nextPageLookaheadBudgetMs,
           );
           if (visibility !== "hidden") {
             allHidden = false;
@@ -1437,16 +1481,28 @@ export class CodexPaginatedHistoryAdapter {
           segments:
             visible.length === 0 && effectiveNextCursor !== null
               ? page.source.segments
-              : [
-                  ...page.source.segments,
-                  {
-                    providerCursor: requestedCursor,
-                    initialSkip: requestedSkip,
-                    nativeTurnIds: shells.map(({ id }) => id),
-                    visibleNativeTurnIds: visible.map(({ id }) => id),
-                    nextProviderCursor: effectiveNextCursor,
-                  },
-                ],
+              : visible.length === 0 &&
+                  effectiveNextCursor === null &&
+                  page.source.segments.length > 0
+                ? page.source.segments.map((segment, index, segments) =>
+                    index === segments.length - 1
+                      ? {
+                          ...segment,
+                          nextProviderCursor: null,
+                          nextSkip: undefined,
+                        }
+                      : segment,
+                  )
+                : [
+                    ...page.source.segments,
+                    {
+                      providerCursor: requestedCursor,
+                      initialSkip: requestedSkip,
+                      nativeTurnIds: shells.map(({ id }) => id),
+                      visibleNativeTurnIds: visible.map(({ id }) => id),
+                      nextProviderCursor: effectiveNextCursor,
+                    },
+                  ],
         },
       };
       if (
@@ -1621,6 +1677,7 @@ export class CodexPaginatedHistoryAdapter {
     shell: CodexTurn,
     lookaheadSignal: AbortSignal,
     callerSignal: AbortSignal,
+    timeoutMilliseconds: number,
   ): Promise<"visible" | "hidden" | "unknown"> {
     try {
       const response = await raceWithAbortSignal(
@@ -1633,7 +1690,7 @@ export class CodexPaginatedHistoryAdapter {
             sortDirection: "asc",
           },
           {
-            timeoutMilliseconds: OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+            timeoutMilliseconds,
             signal: lookaheadSignal,
           },
         ),
@@ -1651,6 +1708,15 @@ export class CodexPaginatedHistoryAdapter {
         }
         itemIds.add(entry.item.id);
         items.push(entry.item);
+      }
+      if (
+        response.result.data.length === 0 &&
+        response.result.nextCursor !== null
+      ) {
+        throw protocolError(
+          "Codex returned a paginated item page that made no progress.",
+          "codex_paginated_item_cursor_no_progress",
+        );
       }
       const hydratedTurn: CodexTurn = {
         ...shell,
@@ -1896,9 +1962,10 @@ export class CodexPaginatedHistoryAdapter {
 
   async #withAcquisitionDeadline<Result>(
     callerSignal: AbortSignal,
-    operation: (signal: AbortSignal) => Promise<Result>,
+    operation: (signal: AbortSignal, deadlineAt: number) => Promise<Result>,
     timeoutMilliseconds = CODEX_HISTORY_TIMEOUT_MILLISECONDS,
   ): Promise<Result> {
+    const deadlineAt = Date.now() + timeoutMilliseconds;
     const deadlineController = new AbortController();
     const deadline = setTimeout(
       () =>
@@ -1915,7 +1982,7 @@ export class CodexPaginatedHistoryAdapter {
     signal.addEventListener("abort", abort, { once: true });
     try {
       signal.throwIfAborted();
-      return await Promise.race([operation(signal), aborted]);
+      return await Promise.race([operation(signal, deadlineAt), aborted]);
     } catch (error) {
       if (deadlineSignal.aborted && !callerSignal.aborted) {
         throw reconciliationError(

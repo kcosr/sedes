@@ -531,8 +531,8 @@ export class CodexConversationHandle implements ConversationHandle {
         readonly generation: number;
         readonly existingCompactionMarkers: ReadonlySet<string>;
         readonly existingTurnIds: ReadonlySet<string>;
-        readonly startedNonUserTurnIds: Set<string>;
-        readonly userTurnIds: Set<string>;
+        readonly startedCandidateTurnIds: Set<string>;
+        readonly disqualifiedTurnIds: Set<string>;
         observedCompactionTurnId: string | undefined;
         settled: boolean;
       }
@@ -2359,9 +2359,25 @@ export class CodexConversationHandle implements ConversationHandle {
           sequence: notification.sequence,
         };
       }
-      if (this.#pendingCompaction?.generation === notification.generation) {
-        this.#pendingCompaction.settled = true;
-        this.#pendingCompaction = undefined;
+      if (
+        this.#pendingCompaction &&
+        !this.#pendingCompaction.settled &&
+        this.#pendingCompaction.generation === notification.generation
+      ) {
+        try {
+          const parsed = codexC2NotificationSchemas["thread/compacted"].parse(
+            notification.params,
+          );
+          if (
+            !this.#pendingCompaction.existingTurnIds.has(parsed.turnId) &&
+            !this.#pendingCompaction.disqualifiedTurnIds.has(parsed.turnId)
+          ) {
+            this.#pendingCompaction.settled = true;
+            this.#pendingCompaction = undefined;
+          }
+        } catch {
+          // Malformed thread/compacted must not clear a pending compact fence.
+        }
       }
       this.#abortPendingAdmissions();
       return;
@@ -2392,21 +2408,18 @@ export class CodexConversationHandle implements ConversationHandle {
         isRecord(params.item) &&
         typeof params.turnId === "string"
       ) {
-        if (params.item.type === "userMessage") {
-          this.#pendingCompaction.userTurnIds.add(params.turnId);
-          this.#pendingCompaction.startedNonUserTurnIds.delete(params.turnId);
+        if (params.item.type !== "contextCompaction") {
+          this.#pendingCompaction.disqualifiedTurnIds.add(params.turnId);
+          this.#pendingCompaction.startedCandidateTurnIds.delete(params.turnId);
           if (this.#pendingCompaction.observedCompactionTurnId === params.turnId) {
             this.#pendingCompaction.observedCompactionTurnId = undefined;
           }
-        } else if (
-          params.item.type === "contextCompaction" &&
-          typeof params.item.id === "string"
-        ) {
+        } else if (typeof params.item.id === "string") {
           const markerKey = `${params.turnId}:${params.item.id}`;
           if (
             !this.#pendingCompaction.existingCompactionMarkers.has(markerKey) &&
             !this.#pendingCompaction.existingTurnIds.has(params.turnId) &&
-            !this.#pendingCompaction.userTurnIds.has(params.turnId)
+            !this.#pendingCompaction.disqualifiedTurnIds.has(params.turnId)
           ) {
             this.#pendingCompaction.observedCompactionTurnId = params.turnId;
           }
@@ -2465,16 +2478,44 @@ export class CodexConversationHandle implements ConversationHandle {
           this.#pendingCompaction &&
           !this.#pendingCompaction.settled &&
           this.#pendingCompaction.generation === notification.generation &&
-          !this.#pendingCompaction.existingTurnIds.has(parsed.turn.id) &&
-          !this.#pendingCompaction.userTurnIds.has(parsed.turn.id)
+          !this.#pendingCompaction.existingTurnIds.has(parsed.turn.id)
         ) {
-          this.#pendingCompaction.startedNonUserTurnIds.add(parsed.turn.id);
+          const hasNonCompactionItem = parsed.turn.items.some(
+            (item) => item.type !== "contextCompaction",
+          );
+          if (hasNonCompactionItem) {
+            this.#pendingCompaction.disqualifiedTurnIds.add(parsed.turn.id);
+            this.#pendingCompaction.startedCandidateTurnIds.delete(parsed.turn.id);
+            if (
+              this.#pendingCompaction.observedCompactionTurnId ===
+              parsed.turn.id
+            ) {
+              this.#pendingCompaction.observedCompactionTurnId = undefined;
+            }
+          } else if (
+            !this.#pendingCompaction.disqualifiedTurnIds.has(parsed.turn.id)
+          ) {
+            this.#pendingCompaction.startedCandidateTurnIds.add(parsed.turn.id);
+            if (
+              parsed.turn.items.some(
+                (item) =>
+                  item.type === "contextCompaction" &&
+                  !this.#pendingCompaction!.existingCompactionMarkers.has(
+                    `${parsed.turn.id}:${item.id}`,
+                  ),
+              )
+            ) {
+              this.#pendingCompaction.observedCompactionTurnId = parsed.turn.id;
+            }
+          }
         }
-        this.#lastObservedStartedTurn = {
-          generation: notification.generation,
-          sequence: notification.sequence,
-          turnId: parsed.turn.id,
-        };
+        if (parsed.turn.status === "inProgress") {
+          this.#lastObservedStartedTurn = {
+            generation: notification.generation,
+            sequence: notification.sequence,
+            turnId: parsed.turn.id,
+          };
+        }
         this.#lastPositiveActivity = { generation: notification.generation, sequence: notification.sequence };
         this.#lastObservedThreadStatus = {
           generation: notification.generation,
@@ -2527,12 +2568,14 @@ export class CodexConversationHandle implements ConversationHandle {
             !this.#pendingCompaction.settled &&
             this.#pendingCompaction.generation === notification.generation
           ) {
-            const hasUserMessage = parsed.turn.items.some(
-              (item) => item.type === "userMessage",
+            const hasNonCompactionItem = parsed.turn.items.some(
+              (item) => item.type !== "contextCompaction",
             );
-            if (hasUserMessage) {
-              this.#pendingCompaction.userTurnIds.add(parsed.turn.id);
-              this.#pendingCompaction.startedNonUserTurnIds.delete(parsed.turn.id);
+            if (hasNonCompactionItem) {
+              this.#pendingCompaction.disqualifiedTurnIds.add(parsed.turn.id);
+              this.#pendingCompaction.startedCandidateTurnIds.delete(
+                parsed.turn.id,
+              );
               if (
                 this.#pendingCompaction.observedCompactionTurnId ===
                 parsed.turn.id
@@ -2542,7 +2585,9 @@ export class CodexConversationHandle implements ConversationHandle {
             }
             const terminalHasNewCompactionMarker =
               !this.#pendingCompaction.existingTurnIds.has(parsed.turn.id) &&
-              !this.#pendingCompaction.userTurnIds.has(parsed.turn.id) &&
+              !this.#pendingCompaction.disqualifiedTurnIds.has(
+                parsed.turn.id,
+              ) &&
               parsed.turn.items.some(
                 (item) =>
                   item.type === "contextCompaction" &&
@@ -2550,16 +2595,18 @@ export class CodexConversationHandle implements ConversationHandle {
                     `${parsed.turn.id}:${item.id}`,
                   ),
               );
-            const interruptedNewNonUserTurn =
+            const interruptedEmptyCandidateTurn =
               (parsed.turn.status === "interrupted" ||
                 parsed.turn.status === "failed") &&
-              this.#pendingCompaction.startedNonUserTurnIds.has(parsed.turn.id) &&
-              !this.#pendingCompaction.userTurnIds.has(parsed.turn.id);
+              this.#pendingCompaction.startedCandidateTurnIds.has(
+                parsed.turn.id,
+              ) &&
+              !this.#pendingCompaction.disqualifiedTurnIds.has(parsed.turn.id);
             if (
               this.#pendingCompaction.observedCompactionTurnId ===
                 parsed.turn.id ||
               terminalHasNewCompactionMarker ||
-              interruptedNewNonUserTurn
+              interruptedEmptyCandidateTurn
             ) {
               this.#pendingCompaction.settled = true;
               this.#pendingCompaction = undefined;
@@ -2678,8 +2725,8 @@ export class CodexConversationHandle implements ConversationHandle {
                 readonly generation: number;
                 readonly existingCompactionMarkers: ReadonlySet<string>;
                 readonly existingTurnIds: ReadonlySet<string>;
-                readonly startedNonUserTurnIds: Set<string>;
-                readonly userTurnIds: Set<string>;
+                readonly startedCandidateTurnIds: Set<string>;
+                readonly disqualifiedTurnIds: Set<string>;
                 observedCompactionTurnId: string | undefined;
                 settled: boolean;
               }
@@ -2723,8 +2770,8 @@ export class CodexConversationHandle implements ConversationHandle {
                 existingTurnIds: new Set(
                   confirmedThread.turns.map((turn) => turn.id),
                 ),
-                startedNonUserTurnIds: new Set(),
-                userTurnIds: new Set(),
+                startedCandidateTurnIds: new Set(),
+                disqualifiedTurnIds: new Set(),
                 observedCompactionTurnId: undefined,
                 settled: false,
               };
@@ -4153,7 +4200,7 @@ export class CodexConversationHandle implements ConversationHandle {
           (this.#pendingCompaction.settled ||
             this.#pendingCompaction.generation !== generation ||
             hasPositiveCompactionSettlement(
-              retainedSettled,
+              settledNativeThread,
               this.#pendingCompaction,
             ))
         ) {
@@ -4448,6 +4495,7 @@ export class CodexConversationHandle implements ConversationHandle {
       (this.#pendingCompaction &&
         !this.#pendingCompaction.settled &&
         this.#pendingCompaction.generation === generation) ||
+      this.#lastObservedStartedTurn?.generation === generation ||
       (this.#controlTurn?.generation === generation &&
         Boolean(this.#controlTurn.turnId)) ||
       (this.#lastObservedThreadStatus?.generation === generation &&
@@ -6514,7 +6562,11 @@ export class CodexConversationHandle implements ConversationHandle {
     if (lifecycle.state !== "ready" || lifecycle.generation !== this.#controlGeneration) {
       this.#controlLifetime.abort();
       this.#abortPendingAdmissions();
-      if (this.#pendingCompaction && (lifecycle.state !== "ready" || lifecycle.generation !== this.#pendingCompaction.generation)) {
+      if (
+        this.#pendingCompaction &&
+        (lifecycle.state === "closed" ||
+          lifecycle.generation !== this.#pendingCompaction.generation)
+      ) {
         this.#pendingCompaction = undefined;
       }
       this.#goalRecovery.invalidate();
@@ -8079,15 +8131,17 @@ function hasPositiveCompactionSettlement(
   pending: {
     readonly existingCompactionMarkers: ReadonlySet<string>;
     readonly existingTurnIds: ReadonlySet<string>;
-    readonly userTurnIds: ReadonlySet<string>;
+    readonly disqualifiedTurnIds: ReadonlySet<string>;
   },
 ): boolean {
   for (const turn of thread.turns) {
-    if (pending.existingTurnIds.has(turn.id)) continue;
     if (
-      pending.userTurnIds.has(turn.id) ||
-      turn.items.some((item) => item.type === "userMessage")
+      pending.existingTurnIds.has(turn.id) ||
+      pending.disqualifiedTurnIds.has(turn.id)
     ) {
+      continue;
+    }
+    if (turn.items.some((item) => item.type !== "contextCompaction")) {
       continue;
     }
     if (
@@ -8100,7 +8154,9 @@ function hasPositiveCompactionSettlement(
       return true;
     }
     if (
-      thread.status.type === "idle" &&
+      turn.items.length === 0 &&
+      (thread.status.type === "idle" ||
+        thread.status.type === "systemError") &&
       (turn.status === "interrupted" || turn.status === "failed")
     ) {
       return true;
