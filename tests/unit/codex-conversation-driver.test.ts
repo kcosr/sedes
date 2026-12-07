@@ -1082,6 +1082,84 @@ async function startSubagentParentTurn(harness: RpcHarness, handle: Conversation
     taskContexts: [], contextExcerpts: [], attachments: [], text: "continue" });
 }
 
+describe("Codex paginated lazy handoff hydration bounds", () => {
+  it.each(["available", "stalled"] as const)(
+    "serves 25 visible turns when a later item in the same provider page is %s", async older => {
+      const h = new RpcHarness();
+      const handle = await attachIdle(h);
+      const threadId = "thread-1";
+      let nativeHead = 112;
+      let measuringPage = false;
+      let release!: () => void;
+      const heldItem = new Promise<void>(resolve => { release = resolve; });
+      const newer = Array.from({ length: 100 }, (_, i) => notLoadedTurn(190 - i));
+      const olderVisible = Array.from({ length: 91 }, (_, i) => notLoadedTurn(90 - i));
+      const shells = [...newer, hiddenBoundaryTurn(40), ...olderVisible];
+      const headIndex = (turn: number) => shells.findIndex(shell => shell.id === "turn-" + turn);
+      const turns = ({ cursor, limit }: { cursor?: string; limit: number }) => {
+        const [kind, encoded] = cursor?.split("/") ?? [];
+        const startAt = cursor === "turns-head" ? headIndex(112) :
+          encoded === undefined ? headIndex(nativeHead) : Number(encoded) + (kind === "after" ? 1 : 0);
+        const data = shells.slice(startAt, startAt + limit);
+        const endAt = startAt + data.length;
+        return { data, backwardsCursor: data.length ? "at/" + startAt : null,
+          nextCursor: endAt < shells.length ? "after/" + (endAt - 1) : null };
+      };
+      const itemReads: string[] = [];
+      const items = async ({ turnId }: { turnId: string }) => {
+        if (measuringPage) itemReads.push(turnId);
+        if (measuringPage && turnId === "turn-88" && older === "stalled") await heldItem;
+        return turnId === "hidden-boundary-40" ? hiddenBoundaryItems(40) : paginatedItems(Number(turnId.slice(5)));
+      };
+      try {
+        const initial = turns({ limit: 10 });
+        h.enqueue("thread/read", { thread: paginatedThread() });
+        h.enqueue("thread/resume", paginatedResumeResult({ shells: initial.data, nextCursor: initial.nextCursor }));
+        h.enqueue("thread/turns/list", ...Array.from({ length: 120 }, () => turns));
+        h.enqueue("thread/items/list", ...Array.from({ length: 180 }, () => items));
+        await handle.establishProjection({ signal: new AbortController().signal });
+        const completeThrough = async (last: number) => {
+          while (nativeHead < last) {
+            const turn = nativeTurn(++nativeHead);
+            h.notify("turn/started", { threadId, turn: { ...turn, items: [], status: "inProgress", completedAt: null, durationMs: null } });
+            h.notify("turn/completed", { threadId, turn });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
+          }
+        };
+        await completeThrough(124);
+        const head = await handle.history({ limit: 10 });
+        expect(head.previousCursor).toBeDefined();
+        await completeThrough(190);
+
+        // The saved cursor starts at turn 114. A page from the new head ends at turn 91.
+        // The following shell is a hidden fork boundary. Turn 90 fills the request and
+        // turn 89 establishes its continuation. Turn 88 is outside this request.
+        measuringPage = true;
+        vi.useFakeTimers();
+        const pending = handle.history({ limit: 25, cursor: head.previousCursor });
+        void pending.catch(() => {});
+        await vi.advanceTimersByTimeAsync(60_001);
+        const page = await pending;
+        const expected = Array.from({ length: 25 }, (_, i) => codexBackendTurnId(threadId, "turn-" + (90 + i)));
+        expect(page.orderedBackendTurnIds).toEqual(expected);
+        expect(page.previousCursor).toBeDefined();
+        const firstPageReadCount = itemReads.length;
+        release();
+        const next = await handle.history({ limit: 5, cursor: page.previousCursor });
+        expect(next.orderedBackendTurnIds).toEqual(Array.from({ length: 5 }, (_, i) => codexBackendTurnId(threadId, "turn-" + (85 + i))));
+        // Twenty-five returned turns, the hidden boundary and at most one visible lookahead.
+        expect(firstPageReadCount).toBeLessThanOrEqual(27);
+      } finally {
+        release();
+        vi.useRealTimers();
+        h.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+        await handle.close();
+      }
+    },
+  );
+});
+
 describe("Codex Speed turn-start ownership", () => {
   const activeTurn = () => ({ ...nativeTurn(1), items: [], itemsView: "notLoaded" as const,
     status: "inProgress" as const, completedAt: null, durationMs: null });

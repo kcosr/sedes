@@ -1415,51 +1415,108 @@ export class CodexPaginatedHistoryAdapter {
         continue;
       }
       const rawShells = response.data.slice(skip);
-      const knownOldestIndex =
-        this.#terminalOldestVisibleTurnDigest === undefined
-          ? -1
-          : rawShells.findIndex(
-              ({ id }) =>
-                turnIdDigest(id) === this.#terminalOldestVisibleTurnDigest,
-            );
-      let shells =
-        knownOldestIndex >= 0
-          ? rawShells.slice(0, knownOldestIndex + 1)
-          : rawShells;
-      let hydrated = await this.#hydrateTurnShells(
-        shells,
-        signal,
-        undefined,
-        itemTimestamps,
-      );
-      let visible = this.#visibleTurns(hydrated);
-      const reachedKnownOldestVisibleTurn =
-        this.#terminalOldestVisibleTurnDigest !== undefined &&
-        visible.some(
-          ({ id }) => turnIdDigest(id) === this.#terminalOldestVisibleTurnDigest,
-        );
-      if (
-        knownOldestIndex >= 0 &&
-        !reachedKnownOldestVisibleTurn &&
-        knownOldestIndex + 1 < rawShells.length
-      ) {
-        // The shell matching the known oldest visible turn unexpectedly
-        // hydrated as hidden; hydrate the remaining shells on this page rather
-        // than skipping past them.
-        const remainderShells = rawShells.slice(knownOldestIndex + 1);
-        const remainderHydrated = await this.#hydrateTurnShells(
-          remainderShells,
+      const consumedShells: CodexTurn[] = [];
+      const visible: CodexTurn[] = [];
+      let localOffset = 0;
+      let reachedKnownOldestVisibleTurn = false;
+      while (localOffset < rawShells.length) {
+        signal.throwIfAborted();
+        const needed = visibleLimit - (visibleCount + visible.length);
+        if (needed <= 0) break;
+        let batchEnd = Math.min(rawShells.length, localOffset + needed);
+        if (this.#terminalOldestVisibleTurnDigest !== undefined) {
+          for (let index = localOffset; index < batchEnd; index += 1) {
+            if (
+              turnIdDigest(rawShells[index]!.id) ===
+              this.#terminalOldestVisibleTurnDigest
+            ) {
+              batchEnd = index + 1;
+              break;
+            }
+          }
+        }
+        const batch = rawShells.slice(localOffset, batchEnd);
+        const hydratedBatch = await this.#hydrateTurnShells(
+          batch,
           signal,
           undefined,
           itemTimestamps,
         );
-        shells = rawShells;
-        hydrated = hydrated.concat(remainderHydrated);
-        visible = this.#visibleTurns(hydrated);
+        const visibleBatch = this.#visibleTurns(hydratedBatch);
+        consumedShells.push(...batch);
+        visible.push(...visibleBatch);
+        localOffset += batch.length;
+        if (
+          this.#terminalOldestVisibleTurnDigest !== undefined &&
+          visibleBatch.some(
+            ({ id }) => turnIdDigest(id) === this.#terminalOldestVisibleTurnDigest,
+          )
+        ) {
+          reachedKnownOldestVisibleTurn = true;
+          break;
+        }
+      }
+      let hasUninspectedRemainder =
+        !reachedKnownOldestVisibleTurn && localOffset < rawShells.length;
+      if (
+        hasUninspectedRemainder &&
+        this.#terminalOldestVisibleTurnDigest === undefined &&
+        response.nextCursor === null &&
+        validation?.deadlineAt !== undefined &&
+        visible.length > 0
+      ) {
+        const inPageLookaheadBudgetMs = Math.min(
+          OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+          validation.deadlineAt -
+            performance.now() -
+            OPTIONAL_LOOKAHEAD_SAFETY_MARGIN_MILLISECONDS,
+        );
+        if (inPageLookaheadBudgetMs > 0) {
+          const lookaheadAbort = new AbortController();
+          const lookaheadTimer = setTimeout(
+            () => lookaheadAbort.abort(),
+            inPageLookaheadBudgetMs,
+          );
+          const lookaheadSignal = AbortSignal.any([
+            signal,
+            lookaheadAbort.signal,
+          ]);
+          try {
+            let probeOffset = localOffset;
+            while (
+              probeOffset < rawShells.length &&
+              !lookaheadSignal.aborted
+            ) {
+              signal.throwIfAborted();
+              const candidate = rawShells[probeOffset]!;
+              const visibility = await this.#probeTurnVisibility(
+                candidate,
+                lookaheadSignal,
+                signal,
+                inPageLookaheadBudgetMs,
+              );
+              if (visibility !== "hidden") {
+                break;
+              }
+              consumedShells.push(candidate);
+              probeOffset += 1;
+            }
+            localOffset = probeOffset;
+            hasUninspectedRemainder = localOffset < rawShells.length;
+          } finally {
+            clearTimeout(lookaheadTimer);
+          }
+        }
       }
       const effectiveNextCursor = reachedKnownOldestVisibleTurn
         ? null
-        : response.nextCursor;
+        : hasUninspectedRemainder
+          ? requestedCursor
+          : response.nextCursor;
+      const effectiveNextSkip =
+        !reachedKnownOldestVisibleTurn && hasUninspectedRemainder
+          ? requestedSkip + localOffset
+          : 0;
       hiddenPlateau = visible.length === 0;
       page = {
         itemTimestamps,
@@ -1488,9 +1545,12 @@ export class CodexPaginatedHistoryAdapter {
                     {
                       providerCursor: requestedCursor,
                       initialSkip: requestedSkip,
-                      nativeTurnIds: shells.map(({ id }) => id),
+                      nativeTurnIds: consumedShells.map(({ id }) => id),
                       visibleNativeTurnIds: visible.map(({ id }) => id),
                       nextProviderCursor: effectiveNextCursor,
+                      ...(effectiveNextSkip > 0
+                        ? { nextSkip: effectiveNextSkip }
+                        : {}),
                     },
                   ],
         },
@@ -1502,6 +1562,7 @@ export class CodexPaginatedHistoryAdapter {
       if (updatedVisibleCount >= visibleLimit || effectiveNextCursor === null) {
         if (
           updatedVisibleCount === visibleLimit &&
+          !hasUninspectedRemainder &&
           effectiveNextCursor !== null &&
           validation?.deadlineAt !== undefined &&
           this.#terminalOldestVisibleTurnDigest === undefined &&
