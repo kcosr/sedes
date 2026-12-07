@@ -394,7 +394,7 @@ of its normalized history prefix permits replay after later appends. Rewriting
 the captured facts invalidates that proof. An exact signed terminal turn and
 its durable result settle a lost prompt callback. Definitively rejected controls
 use the saved scoped application rejection, including its translated command.
-The private `antigravity_runtime` sidecar capability is version 9.
+The private `antigravity_runtime` sidecar capability is version 10.
 
 ## Cross-backend audit
 

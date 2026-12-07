@@ -57,7 +57,7 @@ async function openPermissions() {
 }
 
 describe("antigravity.permissions@1 client", () => {
-  it("requests the advertised opt-in and keeps the current policy until authoritative state arrives", async () => {
+  it("requests permission skipping and shows the current policy until authoritative state arrives", async () => {
     const { perform } = fixture();
     const menu = await openPermissions();
     expect(menu.getByText(/reopens this thread’s Antigravity session/)).toBeVisible();
@@ -69,7 +69,7 @@ describe("antigravity.permissions@1 client", () => {
     expect(reopened.getByRole("menuitemradio", { name: "Use native permission policy" })).toBeChecked();
   });
 
-  it("returns to the native policy when a disconnected backend withdraws the opt-in", async () => {
+  it("requests native permission policy from a disconnected thread when recovery is available", async () => {
     const { perform } = fixture({ storedValue: true, actions: [nativePolicy], runState: "disconnected" });
     const menu = await openPermissions();
     const previous = menu.getByRole("menuitemradio", { name: "Skip tool permission prompts" });
