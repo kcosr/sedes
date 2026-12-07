@@ -111,7 +111,6 @@ export class AntigravityHost implements AntigravityPort {
     readonly channels: ExecutionEnvironmentChannelProvider;
     readonly environment: Readonly<Record<string, string | undefined>>;
     readonly history: AntigravityNativeHistoryReader;
-    readonly permissionSkipAllowed?: () => boolean;
     readonly reserveNativeOwner?: () => void;
     readonly releaseNativeOwner?: () => void;
     readonly removeProbe?: (identity: AntigravityIdentity) => Promise<void>;
@@ -127,8 +126,6 @@ export class AntigravityHost implements AntigravityPort {
   }
   #admit(authority: AntigravityHostAuthority, signal?: AbortSignal, skipToolPermissions = false) {
     authority.assertAdmission(skipToolPermissions); signal?.throwIfAborted();
-    if (skipToolPermissions && (this.input.configuration.allowSkipToolPermissions !== true || this.input.permissionSkipAllowed?.() === false))
-      throw new AntigravityError("antigravity_skip_tool_permissions_disabled");
     if (this.#closed || this.#frozen) throw new AntigravityError("antigravity_runtime_closed");
     if (this.#launchCleanupUnproven || this.#historyCleanupUnproven || this.#orphanedTransports.size || [...this.#sessions.values()].some(session => session.cleanupUnproven))
       throw new AntigravityError("antigravity_cleanup_unproven", "not_sent");

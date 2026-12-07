@@ -21,7 +21,7 @@ export const runtimeLaunchDigest = {
   },
   antigravity(config: ModuleConfiguration<"antigravity">, startup: EnvironmentVariableOverrides = {}) {
     return configurationFingerprint(["antigravity", config.executablePath ?? null, config.geminiDirectory ?? null,
-      config.initializationTimeoutMs, config.allowSkipToolPermissions === true, startup]);
+      config.initializationTimeoutMs, startup]);
   },
   opencode(config: ModuleConfiguration<"opencode">, startup: EnvironmentVariableOverrides = {}) {
     return configurationFingerprint(["opencode", config.nativeStorePath ?? null, config.configDirectory ?? null, config.connection, startup]);

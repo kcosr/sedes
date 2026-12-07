@@ -12,7 +12,6 @@ const identifier = (maximum: number) => z.string().min(1).max(maximum)
 export const antigravityModuleConfigurationSchema = z.strictObject({
   executablePath: absolutePosixPath.optional(),
   geminiDirectory: absolutePosixPath.optional(),
-  allowSkipToolPermissions: z.boolean().optional(),
   initializationTimeoutMs: z.number().int().min(1_000).max(120_000).default(30_000),
 });
 

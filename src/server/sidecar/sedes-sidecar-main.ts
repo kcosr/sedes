@@ -99,7 +99,7 @@ const compiledSidecarCapabilities = Object.freeze([
   Object.freeze({ capabilityId: "opencode_runtime", majorVersion: 7 }),
   Object.freeze({ capabilityId: "pi_native_runtime", majorVersion: 4 }),
   Object.freeze({ capabilityId: "antigravity_account_usage", majorVersion: 1 }),
-  Object.freeze({ capabilityId: "antigravity_runtime", majorVersion: 9 }),
+  Object.freeze({ capabilityId: "antigravity_runtime", majorVersion: 10 }),
   Object.freeze({ capabilityId: "claude_persistent_runtime", majorVersion: 8 }),
   Object.freeze({ capabilityId: "codex_managed_tui", majorVersion: 3 }),
 ]);

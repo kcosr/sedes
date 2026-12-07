@@ -899,6 +899,9 @@ call work. The server snapshots it alongside the Responses model at call
 reservation. The preference API rejects unsupported model and effort pairs.
 Default-thread calls use the existing per-thread agent settings.
 
+Client protocol 208 removes the Antigravity backend permission opt-in from
+execution configuration. Threads select the permission policy between turns.
+
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client
 shows **Steering** until exact evidence resolves the input. A fresh composer

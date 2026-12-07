@@ -20,8 +20,7 @@ import {
 
 export class AntigravityThreadPresentation implements ThreadBackendPresentationProvider {
   constructor(readonly settings: AntigravityThreadRepository, readonly modelPolicy: CompiledBackendModelPolicy,
-    readonly modes: AntigravityModeCatalog = new AntigravityModeCatalog(),
-    readonly permissionSkipAllowed: () => boolean = () => false) {}
+    readonly modes: AntigravityModeCatalog = new AntigravityModeCatalog()) {}
 
   async read(input: Parameters<ThreadBackendPresentationProvider["read"]>[0]): Promise<ThreadApplicationPresentation> {
     const target = this.settings.assertConnection(input.scope, input.applicationThreadId, input.connection);
@@ -67,10 +66,9 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
         editable && effortOptions.some(option => option.available), effortOptions, "Choose an Antigravity model with available effort levels."));
       selections.push(settingValue("thinking_level", desired.thinkingLevel, effective?.thinkingLevel ?? null, unbound, effective !== undefined));
     }
-    const skipAllowed = this.permissionSkipAllowed();
     const revision = createHash("sha256").update(JSON.stringify({
       backend: input.backend.configurationRevision, connection: input.connection.configurationRevision,
-      backing: target.backingState, desired, selections, descriptors, modes: this.modes.modes, policy: this.modelPolicy.policy, skipAllowed,
+      backing: target.backingState, desired, selections, descriptors, modes: this.modes.modes, policy: this.modelPolicy.policy,
     })).digest("base64url");
     const modelLabel = effectiveModel?.label ?? effective?.model?.id ?? desiredModel?.label ?? desired.modelId;
     const quotaModelId = desired.modelId ?? effective?.model?.id;
@@ -81,26 +79,26 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
       ...(!editable ? { unavailableReason: boundDisplayText("Wait for the Antigravity thread to finish attaching.") } : {}),
     };
     const modeRevision = desired.revision + this.modes.revision;
-    const providerFeatureCapabilities = [compiledProviderFeatureRegistry.capability(ANTIGRAVITY_MODE_FEATURE_REF, "antigravity", {
-      ...featureAvailability, revision: modeRevision,
-      allowedOperationIds: [ANTIGRAVITY_KEEP_MODE_ACTION, ...this.modes.modes.map(mode => ANTIGRAVITY_MODE_ACTIONS[mode])],
-    })];
-    const providerFeatureStates = [compiledProviderFeatureRegistry.stateEnvelope({
-      ref: ANTIGRAVITY_MODE_FEATURE_REF, backendKind: "antigravity",
-      revision: modeRevision, providerState: { desiredMode: desired.modeId, application: "next_turn" },
-    })];
-    if (skipAllowed || desired.skipToolPermissions) {
-      providerFeatureCapabilities.push(compiledProviderFeatureRegistry.capability(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, "antigravity", {
+    const providerFeatureCapabilities = [
+      compiledProviderFeatureRegistry.capability(ANTIGRAVITY_MODE_FEATURE_REF, "antigravity", {
+        ...featureAvailability, revision: modeRevision,
+        allowedOperationIds: [ANTIGRAVITY_KEEP_MODE_ACTION, ...this.modes.modes.map(mode => ANTIGRAVITY_MODE_ACTIONS[mode])],
+      }),
+      compiledProviderFeatureRegistry.capability(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, "antigravity", {
         ...featureAvailability, revision: desired.revision,
-        allowedOperationIds: skipAllowed
-          ? [ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS]
-          : [ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS],
-      }));
-      providerFeatureStates.push(compiledProviderFeatureRegistry.stateEnvelope({
+        allowedOperationIds: [ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS],
+      }),
+    ];
+    const providerFeatureStates = [
+      compiledProviderFeatureRegistry.stateEnvelope({
+        ref: ANTIGRAVITY_MODE_FEATURE_REF, backendKind: "antigravity",
+        revision: modeRevision, providerState: { desiredMode: desired.modeId, application: "next_turn" },
+      }),
+      compiledProviderFeatureRegistry.stateEnvelope({
         ref: ANTIGRAVITY_PERMISSIONS_FEATURE_REF, backendKind: "antigravity",
         revision: desired.revision, providerState: { skipToolPermissions: desired.skipToolPermissions },
-      }));
-    }
+      }),
+    ];
     return {
       revision: `antigravity_${revision}`,
       backend: { label: boundDisplayText(input.backend.label), brand: BACKEND_BRANDS.antigravity,
@@ -110,8 +108,7 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
       settings: { revision: desired.revision, values: selections },
       settingDescriptors: descriptors,
       nextTurnSettingIds: ["model", "thinking_level"],
-      automationAllowed: (skipAllowed || !desired.skipToolPermissions) &&
-        (input.catalog === undefined || antigravityCatalogAllowsSelection(models, desired)) &&
+      automationAllowed: (input.catalog === undefined || antigravityCatalogAllowsSelection(models, desired)) &&
         antigravityModelIsAllowed(this.modelPolicy, desired),
       automationForkDraftOnly: true,
       providerFeatureCapabilities,

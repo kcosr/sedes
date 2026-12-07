@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **207**, native voice bridge **24** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **208**, native voice bridge **24** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -58,7 +58,7 @@ User-facing changes are collected here before release. See the
 - Upgrade the server and browser/packaged clients together for client protocol
   **188**. Upgrade Claude and Codex sidecars with the server for
   `claude_persistent_runtime@8` and `codex_runtime@2` to check an unopened
-  thread’s activity. Upgrade Antigravity sidecars to `antigravity_runtime@9`
+  thread’s activity. Upgrade Antigravity sidecars to `antigravity_runtime@10`
   for [thread permission settings](docs/operator/backends/antigravity.md#tool-permissions).
   Rebuild Android and Electron clients for native voice snapshot **17**
   and the early reply subscription for progress updates and final answers. See
@@ -133,8 +133,8 @@ User-facing changes are collected here before release. See the
 ### Added
 
 - Antigravity threads can switch between native tool permissions and skipping
-  tool permission prompts after the backend opts in. Changing the setting
-  reopens the same conversation after work settles. See
+  tool permission prompts from Thread actions. Changing the setting reopens
+  the same conversation after work settles. See
   [Antigravity tool permissions](docs/operator/backends/antigravity.md#tool-permissions).
   ([#225](https://github.com/kcosr/sedes/pull/225))
 

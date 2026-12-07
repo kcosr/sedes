@@ -91,6 +91,6 @@ export class AntigravityHostRegistry {
   }
 }
 function identity(configuration: AntigravityRuntimeConfiguration) {
-  return configurationFingerprint({ ...configuration, allowSkipToolPermissions: configuration.allowSkipToolPermissions === true,
+  return configurationFingerprint({ ...configuration,
     startupEnvironmentVariables: configuration.startupEnvironmentVariables ?? {} });
 }

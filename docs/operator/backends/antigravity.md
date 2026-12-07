@@ -80,11 +80,6 @@ start a thread with that selection.
 
 ### Tool permissions
 
-On an isolated execution host, enable **Allow threads to skip tool permission
-prompts** in the Antigravity backend's settings. The backend setting
-`allowSkipToolPermissions` defaults to off. Apply any requested backend restart
-before using the thread control.
-
 On a settled thread, open **Thread actions > Antigravity permissions** and choose
 **Skip tool permission prompts**. Sedes closes that thread's ACP process and
 reopens the same native conversation with `--dangerously-skip-permissions` on
@@ -96,9 +91,7 @@ Wait for running turns, background work, approvals, and unresolved deliveries
 to settle before switching. Enabling the override also requires queued work to settle.
 When restoring native permissions, inputs that are still queued can run under
 the restored policy. Sedes checks the new process's launch setting before
-sending. Withdrawing the backend opt-in blocks new Sedes inputs under the
-override. Reopen an affected thread to observe retained output or stop work,
-then choose **Use native permission policy**.
+sending.
 
 Antigravity still applies provider-enforced exceptions. Plan review and questions
 can still pause a turn. See [Google's ACP flags](https://antigravity.google/docs/ide/extensions/acp/#flags).
@@ -142,7 +135,7 @@ lists the thread as blocking the upgrade, review the impact and confirm
 **Upgrade and restart** to install the fix.
 
 Remote instances require an execution sidecar advertising
-`antigravity_runtime` capability 9. Upgrade main and the sidecar together before
+`antigravity_runtime` capability 10. Upgrade main and the sidecar together before
 enabling this backend. There is no local fallback when a remote host is offline.
 Reconnect restores exact retained session authority; it does not replay an
 uncertain submission or silently create another session.

@@ -78,7 +78,6 @@ export class AntigravityHandle implements ConversationHandle {
   #serviceRetired = false;
   #contextUsage?: UsageSnapshot["context"];
   #configurationSequence: number;
-  #permissionSkipAllowed: boolean;
   constructor(readonly driver: AntigravityDriver, readonly attached: AttachConversationInput,
     readonly detail: AntigravityBinding, readonly attachment: AntigravityAttachment) {
     this.binding = attached.binding; this.#setup = attachment.setup; this.#after = attachment.retainedAfterSequence;
@@ -86,7 +85,6 @@ export class AntigravityHandle implements ConversationHandle {
     this.#disconnected = attachment.closed === true;
     this.#permissionSequence = attachment.throughSequence;
     this.#configurationSequence = attachment.throughSequence;
-    this.#permissionSkipAllowed = driver.permissionSkipAllowed;
     this.#accounting = new AntigravityUsage(driver.input.usage, this.binding, detail.nativeNamespaceKey);
     this.#control.signal.addEventListener("abort", () => this.#cancelDeferredHistoryRefresh(), { once: true });
   }
@@ -370,13 +368,6 @@ export class AntigravityHandle implements ConversationHandle {
           await this.#refresh(true, this.#recovering || observed.closed);
           this.#recovering = false;
           this.#setOwnerUnavailable(observed.closed, replayGap);
-          if (this.attachment.skipToolPermissions) {
-            const allowed = this.driver.permissionSkipAllowed;
-            if (allowed !== this.#permissionSkipAllowed) {
-              this.#permissionSkipAllowed = allowed;
-              this.#emit({ type: "capabilities_changed", capabilities: this.#capabilities() });
-            }
-          }
           this.#syncQuota();
         });
         if (observed.closed) { this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return; }
@@ -494,9 +485,7 @@ export class AntigravityHandle implements ConversationHandle {
   async history(input: HistoryPageInput) { this.#assert(); return antigravityHistoryPage(this.#projection.snapshot, input); }
   async locateTurn(input: LocateTurnInput) { this.#assert(); return locateAntigravityTurn(this.#projection.snapshot, input); }
   #capabilities() {
-    const capabilities = antigravityCapabilities(this.#setup, this.driver.connection.id);
-    if (!this.attachment.skipToolPermissions || this.driver.permissionSkipAllowed) return capabilities;
-    return { ...capabilities, revision: `${capabilities.revision}:permissions_disabled`, actions: [], deliveryModes: [], steerTarget: null };
+    return antigravityCapabilities(this.#setup, this.driver.connection.id);
   }
   async backendCapabilities() { this.#assert(); return this.#capabilities(); }
   async usage() { this.#assert(); return this.#projection.usage; }

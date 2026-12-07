@@ -12,11 +12,11 @@ describe("sidecar runtime launch coverage", () => {
       await recordUncoveredRuntimeOperation(recorder, { ...operation, majorVersion: operation.majorVersion + 1 });
     }
     await recordUncoveredRuntimeOperation(recorder, {
-      capabilityId: "antigravity_runtime", majorVersion: 9, operation: "runtime.future",
+      capabilityId: "antigravity_runtime", majorVersion: 10, operation: "runtime.future",
     });
     expect(recorder.markUnsupported.mock.calls).toEqual([
       ...antigravityRuntimeOperations.map(operation => [`antigravity_runtime:${operation.majorVersion + 1}:${operation.operation}`]),
-      ["antigravity_runtime:9:runtime.future"],
+      ["antigravity_runtime:10:runtime.future"],
     ]);
   });
 

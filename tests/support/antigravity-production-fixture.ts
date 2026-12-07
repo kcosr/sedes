@@ -54,7 +54,6 @@ export class AntigravityProductionFixture {
     readonly topology?: AntigravityProductionTopology;
     readonly executablePath?: string;
     readonly geminiDirectory?: string;
-    readonly allowSkipToolPermissions?: boolean;
     readonly defaults?: { modelId?: string; thinkingLevel?: string; modeId?: string };
   } = {}) {
     const parent = options.parentDirectory ?? tmpdir();
@@ -113,7 +112,6 @@ export class AntigravityProductionFixture {
             moduleConfiguration: {
               executablePath: options.executablePath ?? fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)),
               ...((options.geminiDirectory || !options.executablePath) ? { geminiDirectory: options.geminiDirectory ?? path.join(fixture.directory, "gemini") } : {}),
-              allowSkipToolPermissions: options.allowSkipToolPermissions,
             } }],
           targets: [{ id: fixture.targetTemplateId, kind: "antigravity_acp", backendInstanceId: fixture.backendId,
             executionEnvironmentId: fixture.environmentId, label: "Antigravity", enabled: true,
@@ -191,7 +189,7 @@ export class AntigravityProductionFixture {
     })).threadId;
   }
   async thread(threadId: string) { return normalizedThreadSnapshotSchema.parse(await this.json(`/api/threads/${threadId}?activityDetail=full`)); }
-  /** Keep an admitted input in its retry window while the test changes connection policy. */
+  /** Keep an admitted input in its retry window while the test changes thread permissions. */
   seedRetryWaitingInput(threadId: string, text: string) {
     const database = new Database(path.join(this.directory, "main", "overlay.sqlite"));
     try {

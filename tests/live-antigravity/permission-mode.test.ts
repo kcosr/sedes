@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { command, configureQualifiedModel, localFixture, observer, quiescent, untilNative, waitOutcome } from "./qualification.js";
 
 it("switches one stock Antigravity session from native permissions to skipping and back", async () => {
-  const fixture = await localFixture({ allowSkipToolPermissions: true });
+  const fixture = await localFixture();
   const { host, identity } = fixture;
   try {
     const phases = [

@@ -29,7 +29,6 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
     readonly backendInstanceId: string,
     readonly modelPolicy: CompiledBackendModelPolicy,
     readonly modes: AntigravityModeCatalog = new AntigravityModeCatalog(),
-    readonly permissionSkipAllowed: () => boolean = () => false,
   ) {}
 
   async afterInterruptAccepted(): Promise<boolean> { return false; }
@@ -106,12 +105,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
     compiledProviderFeatureRegistry.validateAction({ ref: operation.feature, backendKind: "antigravity",
       actionId: operation.actionId, arguments: operation.arguments });
     const skipToolPermissions = antigravitySkipToolPermissionsForAction(operation.feature, operation.actionId);
-    if (skipToolPermissions !== undefined) {
-      if (skipToolPermissions && !this.permissionSkipAllowed()) {
-        throw new DomainError("invalid_transition", "This Antigravity backend does not allow skipping tool permissions.");
-      }
-      return { skipToolPermissions };
-    }
+    if (skipToolPermissions !== undefined) return { skipToolPermissions };
     if (operation.feature.featureId !== ANTIGRAVITY_MODE_FEATURE_REF.featureId) throw unsupportedAction();
     const modeId = antigravityModeForAction(operation.actionId);
     if (modeId === undefined || (modeId !== null && !this.modes.allows(modeId))) throw unsupportedAction();

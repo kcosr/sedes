@@ -8,7 +8,6 @@ import type { AntigravityNativeHistory } from "./native-schema.js";
 export interface AntigravityRuntimeConfiguration extends EnvironmentChannelScope {
   readonly executablePath?: string;
   readonly geminiDirectory?: string;
-  readonly allowSkipToolPermissions?: boolean;
   readonly initializationTimeoutMs: number;
   readonly startupEnvironmentVariables?: EnvironmentVariableOverrides;
 }

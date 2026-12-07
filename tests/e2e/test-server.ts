@@ -6420,7 +6420,6 @@ async function main(): Promise<void> {
       antigravityProduction ??= AntigravityProductionFixture.create({
         parentDirectory: config.stateDirectory,
         quotaModels: true,
-        allowSkipToolPermissions: true,
       });
       const fixture = await antigravityProduction;
       response.json({ origin: fixture.url, workspaceId: fixture.workspaceId, targetId: fixture.targetId });

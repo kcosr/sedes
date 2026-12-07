@@ -113,7 +113,6 @@ export const backendEditors: Record<BackendKind, BackendEditorRegistration> = {
     createBackend: executionBackendDefaults.antigravity.createBackend,
     createTarget: executionBackendDefaults.antigravity.createTarget,
     renderConnection: props => props.value.kind === "antigravity" ? <AntigravityConnectionEditor {...props} value={props.value} /> : unsupportedEditor(),
-    renderPolicy: props => props.value.kind === "antigravity" ? <AntigravityPolicyEditor {...props} value={props.value} /> : unsupportedEditor(),
     renderTarget: props => props.value.kind === "antigravity_acp" ? <AntigravityTargetEditor {...props} value={props.value} /> : unsupportedEditor(),
     summarizeTarget: value => {
       if (value.kind !== "antigravity_acp") return "";
@@ -126,9 +125,6 @@ export const backendEditors: Record<BackendKind, BackendEditorRegistration> = {
       { label: "Executable", value: value.moduleConfiguration.executablePath ? <PathText value={value.moduleConfiguration.executablePath} /> : "agy from the execution host’s PATH" },
       { label: "Native profile", value: value.moduleConfiguration.geminiDirectory ? <PathText value={value.moduleConfiguration.geminiDirectory} /> : "The account’s native Antigravity profile" },
       { label: "Start timeout", value: `${value.moduleConfiguration.initializationTimeoutMs / 1000} s` },
-    ] : [],
-    describePolicy: value => value.kind === "antigravity" ? [
-      { label: "Skip tool permission prompts", value: value.moduleConfiguration.allowSkipToolPermissions ? "Available per thread" : "Unavailable" },
     ] : [],
   },
   codex_app_server: {
@@ -438,13 +434,6 @@ function AntigravityConnectionEditor({ value, onChange, errors, disabled }: Edit
         onChange={timeout => update({ ...configuration, initializationTimeoutMs: Number(timeout) })} />
     </AdvancedGroup>
   </>;
-}
-
-function AntigravityPolicyEditor({ value, onChange, errors, disabled }: EditorProps<BackendOf<"antigravity">> & { readonly onChange: (value: BackendDefinition) => void }): React.JSX.Element {
-  return <SwitchField label="Allow threads to skip tool permission prompts" checked={value.moduleConfiguration.allowSkipToolPermissions === true}
-    disabled={disabled} error={errors.under("moduleConfiguration.allowSkipToolPermissions")}
-    description="Applies at backend startup. Users can then opt in from individual thread actions."
-    onCheckedChange={allowSkipToolPermissions => onChange({ ...value, moduleConfiguration: { ...value.moduleConfiguration, allowSkipToolPermissions } })} />;
 }
 
 function AntigravityTargetEditor({ value, onChange, errors, disabled }: EditorProps<TargetOf<"antigravity_acp">> & { readonly onChange: (value: TargetDefinition) => void }): React.JSX.Element {

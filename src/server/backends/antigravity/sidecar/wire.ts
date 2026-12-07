@@ -29,7 +29,7 @@ function acp<T>(decode: (value: unknown) => unknown | undefined) {
 }
 export const antigravityConfigurationSchema = z.strictObject({
   tenantId: id, principalId: id, backendInstanceId: id, executionEnvironmentId: id,
-  executablePath: hostPath.optional(), geminiDirectory: hostPath.optional(), allowSkipToolPermissions: z.boolean().optional(),
+  executablePath: hostPath.optional(), geminiDirectory: hostPath.optional(),
   initializationTimeoutMs: z.number().int().min(1000).max(120_000), startupEnvironmentVariables: environmentVariableOverridesSchema.optional(),
 });
 export const antigravityIdentitySchema = z.strictObject({ sessionId: id, cwd: hostPath });
@@ -95,7 +95,7 @@ export const antigravityQuotaOperation = {
 } as const;
 export const antigravityQuotaCapability = { ...quotaCapability, operations: [antigravityQuotaOperation.operation] } as const;
 
-const capability = { capabilityId: "antigravity_runtime", majorVersion: 9 } as const;
+const capability = { capabilityId: "antigravity_runtime", majorVersion: 10 } as const;
 export const antigravityExecuteOperation = { ...capability, operation: "runtime.execute", requestSchema: sidecarRuntimeBodySchema,
   responseSchema: sidecarRuntimeBodySchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
 } satisfies SidecarOperationDefinition<z.infer<typeof sidecarRuntimeBodySchema>, z.infer<typeof sidecarRuntimeBodySchema>>;

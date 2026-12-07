@@ -304,9 +304,9 @@ test("Antigravity production connection streams, stops, requests permission and 
   expect(afterPermissionChanges.slice(0, beforePermissionChanges.length)).toEqual(beforePermissionChanges);
 });
 
-test("Antigravity restores native permissions after backend opt-in withdrawal with queued input", async () => {
+test("Antigravity restores native permissions after a backend restart with queued input", async () => {
   const { AntigravityProductionFixture } = await import("../support/antigravity-production-fixture.js");
-  const fixture = await AntigravityProductionFixture.create({ allowSkipToolPermissions: true });
+  const fixture = await AntigravityProductionFixture.create();
   try {
     const threadId = await fixture.createThread();
     const operations = `/api/threads/${threadId}/operations`;
@@ -333,17 +333,8 @@ test("Antigravity restores native permissions after backend opt-in withdrawal wi
     const skipped = await fixture.thread(threadId);
     expect(skipped.orderedTurnIds).toHaveLength(1);
     expect(skipped.interactions).toEqual([]);
-    expect(skipped.providerFeatures.find(({ ref }) => ref.featureId === featureId)?.state)
-      .toMatchObject({ kind: "object", entries: [{ key: { text: "skipToolPermissions" }, value: true }] });
-
     const config = configurationSnapshotSchema.parse(await fixture.json("/api/configuration"));
-    const backend = config.configuration.backends.find(({ id }) => id === fixture.backendId);
-    if (backend?.kind !== "antigravity") throw new Error("Antigravity fixture backend is missing.");
-    backend.moduleConfiguration.allowSkipToolPermissions = false;
-    const saved = configurationSnapshotSchema.parse(await fixture.json("/api/configuration", "PUT", {
-      mutationId: randomUUID(), expectedRevision: config.revision, configuration: config.configuration,
-    }));
-    const restart = { resourceKind: "backend", resourceId: fixture.backendId, action: "restart", expectedRevision: saved.revision };
+    const restart = { resourceKind: "backend", resourceId: fixture.backendId, action: "restart", expectedRevision: config.revision };
     const impact = configurationLifecycleImpactSchema.parse(await fixture.json("/api/configuration/lifecycle/impact", "POST", restart));
     const restarted = configurationLifecycleResultSchema.parse(await fixture.json("/api/configuration/lifecycle", "POST", {
       ...restart, mutationId: randomUUID(), expectedIncarnation: impact.incarnation, impactToken: impact.token,
@@ -354,9 +345,12 @@ test("Antigravity restores native permissions after backend opt-in withdrawal wi
     const queued = fixture.seedRetryWaitingInput(threadId, "permission");
     const recovery = await fixture.thread(threadId);
     expect(recovery).toMatchObject({
-      runState: "disconnected",
+      runState: "idle",
+      orderedTurnIds: skipped.orderedTurnIds,
       queue: [{ id: queued.id, deliveryOperationId: queued.mutationId, preview: { text: "permission" }, state: "retry_wait" }],
     });
+    expect(recovery.providerFeatures.find(({ ref }) => ref.featureId === featureId)?.state)
+      .toMatchObject({ kind: "object", entries: [{ key: { text: "skipToolPermissions" }, value: true }] });
     const restoreNative = "disable_skip_tool_permissions";
     expect(recovery.capabilities.providerFeatures.find(({ ref }) => ref.featureId === featureId)?.operations.map(({ actionId }) => actionId))
       .toEqual([restoreNative]);

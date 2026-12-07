@@ -665,7 +665,7 @@ describe("Antigravity persistence", () => {
     } finally { database.close(); }
   });
 
-  it("persists explicit skip permission changes for the exact thread and still allows restoring native policy after revocation", async () => {
+  it("persists permission changes for one thread and lets it return to native policy", async () => {
     const { database, scope } = savedAgentDatabase();
     try {
       const connection = antigravityConnection({ database, scope });
@@ -684,11 +684,9 @@ describe("Antigravity persistence", () => {
       expect(settings.get(scope, thread.id)).toMatchObject({ ...initial, skipToolPermissions: false, revision: 0 });
 
       const policy = compileBackendModelPolicy({ type: "catalog" }, "model_effort");
-      let skipAllowed = false;
-      const permissionSkipAllowed = () => skipAllowed;
-      const action = new AntigravityActionPersistence(settings, scope, "ag", policy, undefined, permissionSkipAllowed);
-      const presentation = new AntigravityThreadPresentation(settings, policy, undefined, permissionSkipAllowed);
-      const automation = new AntigravityAutomationPolicy(settings, policy, scope, "ag", permissionSkipAllowed);
+      const action = new AntigravityActionPersistence(settings, scope, "ag", policy);
+      const presentation = new AntigravityThreadPresentation(settings, policy);
+      const automation = new AntigravityAutomationPolicy(settings, policy, scope, "ag");
       const backend = new BackendConfigurationRepository(database).getBackend(scope, "ag");
       const readPresentation = () => presentation.read({
         scope, applicationThreadId: thread.id, backend: { ...backend, enabled: backend.enabled === 1 }, connection,
@@ -703,8 +701,8 @@ describe("Antigravity persistence", () => {
         },
       });
       const enable = mutation(ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS);
-      await expect(operations()).resolves.toBeUndefined();
-      await expect(action.performProviderFeature(scope, thread.id, enable)).rejects.toThrow(/does not allow/i);
+      const permissionActions = [ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS];
+      await expect(operations()).resolves.toEqual(permissionActions);
       expect(action.providerFeatureRuntime(enable.operation, "bound")).toBe("retired");
       expect(action.providerFeatureRuntime(enable.operation, "unbound")).toBeUndefined();
       expect(action.providerFeatureRuntime({ ...enable.operation, feature: ANTIGRAVITY_MODE_FEATURE_REF, actionId: "keep_native_mode" }, "bound")).toBeUndefined();
@@ -712,8 +710,6 @@ describe("Antigravity persistence", () => {
       expect(action.providerFeatureConcurrency(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS))
         .toEqual({ kind: "quiet_thread", allowDisconnected: true, allowUndispatchedQueue: true });
 
-      skipAllowed = true;
-      await expect(operations()).resolves.toEqual([ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS]);
       await expect(action.performProviderFeature({ ...scope, principalId: randomUUID() }, thread.id, enable)).rejects.toMatchObject({ code: "conflict" });
       const accepted = await action.performProviderFeature(scope, thread.id, enable);
       expect(settings.get(scope, thread.id)).toMatchObject({ ...initial, skipToolPermissions: true, revision: 1 });
@@ -732,15 +728,12 @@ describe("Antigravity persistence", () => {
       settings.initialize(scope, other.id, connection, initial, 235);
       expect(settings.get(scope, other.id)).toMatchObject({ ...initial, skipToolPermissions: false, revision: 0 });
 
-      skipAllowed = false;
-      await expect(operations()).resolves.toEqual([ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS]);
       await expect(action.performProviderFeature(scope, thread.id, enable)).resolves.toEqual(accepted);
       await expect(action.performProviderFeature(scope, other.id, enable)).rejects.toMatchObject({ code: "conflict" });
-      expect(() => automation.assertCanAutomate(scope, thread.id)).toThrow(/native Antigravity permissions/i);
-      expect((await readPresentation()).automationAllowed).toBe(false);
+      expect((await readPresentation()).automationAllowed).toBe(true);
       await action.performProviderFeature(scope, thread.id, mutation(ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS));
       expect(settings.get(scope, thread.id)).toMatchObject({ skipToolPermissions: false, modeId: null, revision: 3 });
-      await expect(operations()).resolves.toBeUndefined();
+      await expect(operations()).resolves.toEqual(permissionActions);
     } finally { database.close(); }
   });
 

@@ -44,9 +44,9 @@ The feature deliberately reports desired state only, with no inferred effective
 permission classification. Other backends do not advertise this feature.
 
 The `antigravity.permissions@1` feature saves the thread's permission launch
-override using the same scoped settings revision. Backend configuration and the
-execution-host grant must allow the override. Creation and attachment pass the
-thread choice to the host. Each ACP session reports its launch choice, and a
+override using the same scoped settings revision. New threads start with native
+permissions. Creation and attachment pass the thread choice to the authorized
+execution host. Each ACP session reports its launch choice, and a
 retained process with a different choice cannot accept new input. Fresh flagged
 attachments require readable, settled native history before loading a session.
 Catalog and connection probes use native permissions.
