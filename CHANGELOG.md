@@ -639,6 +639,7 @@ User-facing changes are collected here before release. See the
   instead of waiting on an extra history read that could time out and force a
   full reload; older history still loads on demand, and the next Send confirms
   the thread is idle before starting a turn.
+  ([#227](https://github.com/kcosr/sedes/pull/227))
 
 - Sidecars use plain framing when the compressor produces an incomplete or
   structurally invalid zstd frame. Delivery diagnostics report the checksum
