@@ -477,14 +477,18 @@ the same notification rail (including across asynchronous generated-image
 publication). An opening voice sentence keeps playing cleanly, and the terminal
 voice notification still waits for recognition-target settlement when required.
 Before a subsequent `turn/start` or `thread/compact/start` on a paginated thread
-whose idle transition came only from live notifications (or immediately after a
-successful paginated `thread/compact/start`, while the snapshot still reads idle
-until compaction events arrive), Sedes runs one metadata-only
-`thread/read(includeTurns: false)` admission check right before dispatch
-(draining queued and in-flight fast-path notifications and re-checking
-projection authority and active state before sending) so a queued or manual Send
-or Compact cannot accidentally steer or abort an already-active turn whose
-`turn/started` notification is still in transit.
+whose idle transition came only from live notifications, Sedes runs one
+metadata-only `thread/read(includeTurns: false)` admission check immediately
+before dispatch, rejecting `active` as `codex_turn_already_active` and requiring
+reconciliation on `notLoaded` or unexpected `systemError` (while preserving
+retries after a known failed turn), then synchronously re-validates generation,
+projection, and intake-level activity with zero awaits before writing the RPC so
+a queued or manual Send or Compact cannot accidentally steer or abort an
+already-active turn whose `turn/started` notification is still in transit. An
+accepted paginated `thread/compact/start` also arms a pending-compaction fence
+until compaction lifecycle evidence or reconciliation settles it, because stock
+Codex acknowledges `Op::Compact` while it is still queued and may still report
+`idle` on metadata reads until compaction starts.
 
 Older-page cursors reuse the exact provider cursors established on attach
 while any attached turn (or its immediate successor) remains in the retained
