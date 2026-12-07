@@ -640,6 +640,7 @@ User-facing changes are collected here before release. See the
   active-head lookups during queue and callback dispatch, batching queued-input
   and stash attachment hydration, and short-circuiting non-terminal queue
   transitions in the automation observer.
+  ([#229](https://github.com/kcosr/sedes/pull/229))
 
 - Paginated Codex threads return to idle immediately when a live turn finishes
   instead of waiting on an extra history read that could time out and force a
