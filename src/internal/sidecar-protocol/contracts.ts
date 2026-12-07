@@ -17,6 +17,8 @@ export interface SidecarFrameSendOptions {
   readonly signal?: AbortSignal;
   /** Uses capacity reserved solely for a stream's terminal settlement frame. */
   readonly settlement?: boolean;
+  /** Code-owned operation label, with no request or stream contents. */
+  readonly diagnosticMethod?: string;
   /** Local observation only; never encoded or allowed to affect delivery. */
   readonly onWriteDiagnostic?: (record: SidecarFrameWriteDiagnostic) => void;
 }

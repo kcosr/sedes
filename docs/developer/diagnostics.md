@@ -156,8 +156,18 @@ the first event admission, body encoding, or send failure before detaching the
 shared carrier. They include bounded machine error codes, event byte size,
 queued event count/bytes, and controller epoch; they never include event bodies.
 Main's `sidecar_byte_stream_closed` preserves SSH exit code, signal, and a
-redacted `diagnosticCode`. These markers require the corresponding
-main/sidecar build and the existing delivery diagnostics opt-in.
+redacted `diagnosticCode`. A `sidecar_zstd_frame` receive record reports the
+validation stage and encoded and decoded lengths. On carrier closure, each
+sender logs at most its last eight attempted compressed writes with the local
+operation or event label when available. Correlate opposite roles using
+execution environment, carrier generation, compressed-frame ordinal, and
+time (controller epoch and main attachment ID further scope each endpoint).
+Ordinals count only compressed frames, starting at one for each direction
+of a carrier. A rejected compressed frame cannot supply its own operation
+label. A streamed body exposes its sidecar capability and frame kind.
+These markers require the corresponding main and sidecar builds and the
+existing delivery diagnostics opt-ins. No frame bytes, session nonces, or
+provider payloads are recorded.
 
 Current sites are `thread-mutation-gateway.ts`,
 `queued-input-dispatcher.ts`, `thread-runtime-coordinator.ts`,

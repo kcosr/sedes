@@ -437,6 +437,43 @@ describe("length-prefixed sidecar frame transport", () => {
     await transport.close("test_complete");
   });
 
+  it("correlates a rejected compressed frame with the sender's bounded metadata tail", async () => {
+    const outgoing = new TestByteStream();
+    const incoming = new TestByteStream();
+    const sent = vi.fn();
+    const received = vi.fn();
+    const assurance = { kind: "test", carrierGeneration: 7 };
+    const sender = new LengthPrefixedSidecarFrameTransport({ assurance, stream: outgoing, onCompressionDiagnostic: sent });
+    const receiver = new LengthPrefixedSidecarFrameTransport({ assurance, stream: incoming, onCompressionDiagnostic: received });
+    sender.commitCompression("zstd");
+    receiver.commitCompression("zstd");
+
+    const payload = Buffer.from("private payload ".repeat(512));
+    for (let index = 1; index <= 10; index++) {
+      await sender.send(Buffer.from("control"), { lane: "control" });
+      await sender.send(Buffer.from(payload), { lane: "operation", diagnosticMethod: "runtime_bodies/stream_data" });
+    }
+    expect(sent).not.toHaveBeenCalled();
+
+    const iterator = receiver.frames[Symbol.asyncIterator]();
+    for (const frame of outgoing.writes.slice(0, -1)) {
+      incoming.push(frame);
+      await expect(iterator.next()).resolves.toMatchObject({ done: false });
+    }
+    const rejected = Buffer.from(outgoing.writes.at(-1)!);
+    rejected[20]! &= ~4; // The independent zstd frame must advertise a checksum.
+    incoming.push(rejected);
+    await expect(iterator.next()).rejects.toThrow("sidecar_stream_zstd_frame_invalid");
+    await sender.close("test_complete");
+
+    const sizes = { compressedFrame: 10, frameBytes: rejected.length - 16, decodedBytes: payload.length };
+    expect(received.mock.calls[0]?.[0]).toEqual({ direction: "receive", stage: "descriptor", ...sizes });
+    expect(received).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls.map(([record]) => record.compressedFrame)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(sent.mock.calls.at(-1)?.[0]).toEqual({ direction: "send", method: "runtime_bodies/stream_data", ...sizes });
+    expect(JSON.stringify([...sent.mock.calls, ...received.mock.calls])).not.toContain("private payload");
+  });
+
   it("drains fragmented and coalesced compressed records before publishing clean EOF", async () => {
     const stream = new TestByteStream();
     const transport = createTransport(stream);

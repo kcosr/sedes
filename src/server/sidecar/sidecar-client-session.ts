@@ -212,6 +212,11 @@ export class SidecarClientSession implements SidecarRuntimeSession {
         carrierGeneration: input.carrierGeneration,
       },
       stream: input.stream,
+      ...(deliveryDiagnosticsEnabled() ? {
+        onCompressionDiagnostic: (record, error) => attachmentDiagnostic("sidecar_zstd_frame", {
+          ...diagnosticContext, ...record, role: "sedes",
+        }, error),
+      } : {}),
     });
     const policy: { confirmed?: InstalledExecutionPolicy } = {};
     const guard = (
