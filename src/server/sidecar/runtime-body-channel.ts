@@ -103,7 +103,7 @@ export class SidecarRuntimeBodyChannel {
     });
   }
 
-  async encode(value: unknown): Promise<SidecarRuntimeBody> {
+  async encode(value: unknown, diagnosticMethod?: string): Promise<SidecarRuntimeBody> {
     if (this.#closed) throw new Error("sidecar_runtime_body_channel_closed");
     const serialized = JSON.stringify(value);
     if (serialized === undefined) throw new Error("sidecar_runtime_body_json_invalid");
@@ -114,7 +114,7 @@ export class SidecarRuntimeBodyChannel {
     const id = randomUUID();
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     await this.#peer.call(sidecarRuntimeBodyOffer, { id, size: bytes.byteLength, sha256 }, { deadlineMilliseconds: 30_000 });
-    const stream = this.#peer.openOutgoingStream({ capabilityId: SIDECAR_RUNTIME_BODY_CAPABILITY, majorVersion: 1, streamId: id, initialCreditBytes: CREDIT_BYTES });
+    const stream = this.#peer.openOutgoingStream({ capabilityId: SIDECAR_RUNTIME_BODY_CAPABILITY, majorVersion: 1, streamId: id, initialCreditBytes: CREDIT_BYTES, diagnosticMethod });
     try {
       for (let offset = 0; offset < bytes.byteLength; offset += 64 * 1024) await stream.send("stdout", bytes.subarray(offset, offset + 64 * 1024));
     } catch (error) {

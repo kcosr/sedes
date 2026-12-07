@@ -449,29 +449,57 @@ describe("length-prefixed sidecar frame transport", () => {
     receiver.commitCompression("zstd");
 
     const payload = Buffer.from("private payload ".repeat(512));
-    for (let index = 1; index <= 10; index++) {
+    for (let index = 1; index <= 140; index++) {
       await sender.send(Buffer.from("control"), { lane: "control" });
       await sender.send(Buffer.from(payload), { lane: "operation", diagnosticMethod: "runtime_bodies/stream_data" });
     }
     expect(sent).not.toHaveBeenCalled();
 
     const iterator = receiver.frames[Symbol.asyncIterator]();
-    for (const frame of outgoing.writes.slice(0, -1)) {
+    const rejectedOrdinal = 123;
+    const rejectedIndex = rejectedOrdinal * 2 - 1;
+    for (const frame of outgoing.writes.slice(0, rejectedIndex)) {
       incoming.push(frame);
       await expect(iterator.next()).resolves.toMatchObject({ done: false });
     }
-    const rejected = Buffer.from(outgoing.writes.at(-1)!);
-    rejected[20]! &= ~4; // The independent zstd frame must advertise a checksum.
+    const original = outgoing.writes[rejectedIndex]!;
+    const rejected = Buffer.from(original.subarray(0, -1));
+    rejected.writeUInt32BE(rejected.length - 16, 8);
     incoming.push(rejected);
     await expect(iterator.next()).rejects.toThrow("sidecar_stream_zstd_frame_invalid");
     await sender.close("test_complete");
 
-    const sizes = { compressedFrame: 10, frameBytes: rejected.length - 16, decodedBytes: payload.length };
-    expect(received.mock.calls[0]?.[0]).toEqual({ direction: "receive", stage: "descriptor", ...sizes });
+    const sizes = { compressedFrame: rejectedOrdinal, frameBytes: rejected.length - 16, decodedBytes: payload.length };
+    expect(received.mock.calls[0]?.[0]).toEqual({ direction: "receive", stage: "checksum_boundary", checksumTrailerBytes: 3, ...sizes });
     expect(received).toHaveBeenCalledTimes(1);
-    expect(sent.mock.calls.map(([record]) => record.compressedFrame)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(sent.mock.calls.at(-1)?.[0]).toEqual({ direction: "send", method: "runtime_bodies/stream_data", ...sizes });
+    expect(sent.mock.calls.map(([record]) => record.compressedFrame)).toEqual(Array.from({ length: 128 }, (_, index) => index + 13));
+    expect(sent.mock.calls.find(([record]) => record.compressedFrame === rejectedOrdinal)?.[0])
+      .toEqual({ direction: "send", method: "runtime_bodies/stream_data", ...sizes, frameBytes: original.length - 16 });
     expect(JSON.stringify([...sent.mock.calls, ...received.mock.calls])).not.toContain("private payload");
+  });
+
+  it("uses a plain record when the encoder returns an incomplete checksum", async () => {
+    const stream = new TestByteStream();
+    const diagnose = vi.fn();
+    const transport = new LengthPrefixedSidecarFrameTransport({ assurance: { kind: "test", carrierGeneration: 1 }, stream, onCompressionDiagnostic: diagnose });
+    transport.commitCompression("zstd");
+    const payload = Buffer.alloc(8192, 97);
+    const incomplete = encodeCompressedStreamFrame(payload).subarray(16, -1);
+    const compress = vi.spyOn(compression, "tryCompressSidecarFrame").mockResolvedValueOnce(incomplete);
+    try {
+      await transport.send(payload, { lane: "operation", diagnosticMethod: "antigravity_runtime/history" });
+      expect(stream.writes[0]?.[4]).toBe(0);
+      stream.push(stream.writes[0]!);
+      const received = await transport.frames[Symbol.asyncIterator]().next();
+      expect(Buffer.from(received.value!.bytes)).toEqual(payload);
+      expect(diagnose).toHaveBeenCalledExactlyOnceWith({
+        direction: "send", outcome: "encoder_rejected", stage: "checksum_boundary", checksumTrailerBytes: 3,
+        frameBytes: incomplete.length, decodedBytes: payload.length, method: "antigravity_runtime/history",
+      }, expect.any(Error));
+    } finally {
+      compress.mockRestore();
+      await transport.close("test_complete");
+    }
   });
 
   it("drains fragmented and coalesced compressed records before publishing clean EOF", async () => {

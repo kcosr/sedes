@@ -622,8 +622,9 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
-- Delivery diagnostics identify where sidecar zstd frame validation failed
-  and correlate rejected frames with bounded sender operation metadata.
+- Sidecars use plain framing when the compressor produces an incomplete or
+  structurally invalid zstd frame. Delivery diagnostics report the checksum
+  boundary, retain more sender frames, and identify streamed Antigravity commands.
   See [delivery diagnostics](docs/developer/diagnostics.md).
   ([#222](https://github.com/kcosr/sedes/pull/222))
 

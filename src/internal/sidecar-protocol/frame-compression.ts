@@ -9,14 +9,14 @@ export type SidecarZstdValidationStage =
   | "content_size_header" | "content_size" | "block_header" | "block_type"
   | "block_size" | "block_payload" | "checksum_boundary" | "decoded_length";
 
-class SidecarZstdFrameError extends Error {
-  constructor(readonly stage: SidecarZstdValidationStage, code = "sidecar_stream_zstd_frame_invalid") {
+export class SidecarZstdFrameError extends Error {
+  constructor(
+    readonly stage: SidecarZstdValidationStage,
+    code = "sidecar_stream_zstd_frame_invalid",
+    readonly checksumTrailerBytes?: number,
+  ) {
     super(code);
   }
-}
-
-export function sidecarZstdFailureStage(error: unknown): SidecarZstdValidationStage | "native_decode" {
-  return error instanceof SidecarZstdFrameError ? error.stage : "native_decode";
 }
 
 export const SIDECAR_COMPRESSION_MINIMUM_BYTES = 1024;
@@ -77,7 +77,7 @@ export async function decompressSidecarFrame(
  * Validate one complete checksummed RFC 8878 frame before invoking the codec;
  * the native decoder remains responsible for compressed content and checksum.
  */
-function validateZstdFrame(bytes: Uint8Array, decodedLength: number): void {
+export function validateZstdFrame(bytes: Uint8Array, decodedLength: number): void {
   const frame = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (frame.byteLength < 6) throw new SidecarZstdFrameError("header");
   if (frame.readUInt32LE(0) !== 0xfd2fb528) throw new SidecarZstdFrameError("magic");
@@ -117,5 +117,8 @@ function validateZstdFrame(bytes: Uint8Array, decodedLength: number): void {
     if (offset > frame.byteLength) throw new SidecarZstdFrameError("block_payload");
     if ((header & 1) !== 0) break;
   }
-  if (offset + 4 !== frame.byteLength) throw new SidecarZstdFrameError("checksum_boundary");
+  const checksumTrailerBytes = frame.byteLength - offset;
+  if (checksumTrailerBytes !== 4) {
+    throw new SidecarZstdFrameError("checksum_boundary", "sidecar_stream_zstd_frame_invalid", checksumTrailerBytes);
+  }
 }

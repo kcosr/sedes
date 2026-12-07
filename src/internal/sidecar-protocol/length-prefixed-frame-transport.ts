@@ -14,8 +14,9 @@ import { BoundedAsyncQueue } from "./bounded-async-queue.js";
 import {
   decompressSidecarFrame,
   SIDECAR_COMPRESSION_MINIMUM_BYTES,
-  sidecarZstdFailureStage,
+  SidecarZstdFrameError,
   tryCompressSidecarFrame,
+  validateZstdFrame,
   type SidecarFrameCompression,
 } from "./frame-compression.js";
 import {
@@ -25,11 +26,14 @@ import {
 
 const MAGIC = Buffer.from("HSC2");
 const HEADER_BYTES = 16;
-const RECENT_COMPRESSED_WRITES = 8;
+const RECENT_COMPRESSED_WRITES = 128;
+const MAX_ENCODER_REJECTION_DIAGNOSTICS = 8;
 
 type CompressionDiagnostic = {
   readonly direction: "send" | "receive";
-  readonly compressedFrame: number;
+  readonly compressedFrame?: number;
+  readonly checksumTrailerBytes?: number;
+  readonly outcome?: "encoder_rejected";
   readonly frameBytes: number;
   readonly decodedBytes: number;
   readonly method?: string;
@@ -98,6 +102,7 @@ export class LengthPrefixedSidecarFrameTransport implements SidecarFrameTranspor
   #receivedCompressedFrames = 0;
   #sentCompressedFrames = 0;
   readonly #recentCompressedWrites: CompressionDiagnostic[] = [];
+  #encoderRejections = 0;
 
 
   constructor(input: {
@@ -323,7 +328,9 @@ export class LengthPrefixedSidecarFrameTransport implements SidecarFrameTranspor
       if (!this.#decodeAbort.signal.aborted) {
         this.#reportCompression({
           direction: "receive", compressedFrame, frameBytes: frame.bytes.byteLength, decodedBytes: frame.decodedLength,
-          stage: this.#compression === "zstd" ? sidecarZstdFailureStage(error) : "negotiation",
+          stage: error instanceof SidecarZstdFrameError ? error.stage : this.#compression === "zstd" ? "native_decode" : "negotiation",
+          ...(error instanceof SidecarZstdFrameError && error.checksumTrailerBytes !== undefined
+            ? { checksumTrailerBytes: error.checksumTrailerBytes } : {}),
         }, error);
       }
       throw error;
@@ -486,8 +493,9 @@ export class LengthPrefixedSidecarFrameTransport implements SidecarFrameTranspor
           try {
             const compressed = await tryCompressSidecarFrame(entry.payload!);
             if (entry.settled || !this.#acceptingWrites) continue;
-            const useCompressed = compressed !== undefined && compressed.byteLength < entry.payloadBytes;
-            entry.framed = frameBytes(useCompressed ? compressed : entry.payload!, useCompressed ? 1 : 0, entry.payloadBytes);
+            const valid = compressed && compressed.byteLength < entry.payloadBytes
+              ? this.#validateCompressedWrite(entry, compressed) : undefined;
+            entry.framed = frameBytes(valid ?? entry.payload!, valid ? 1 : 0, entry.payloadBytes);
             entry.payload = undefined;
             entry.state = "prepared";
             // A control write queued during encoding gets the next carrier write.
@@ -544,6 +552,23 @@ export class LengthPrefixedSidecarFrameTransport implements SidecarFrameTranspor
       }
     } finally {
       this.#pumping = false;
+    }
+  }
+
+  #validateCompressedWrite(entry: WriteEntry, compressed: Uint8Array): Uint8Array | undefined {
+    try {
+      validateZstdFrame(compressed, entry.payloadBytes);
+      return compressed;
+    } catch (error) {
+      if (!(error instanceof SidecarZstdFrameError)) throw error;
+      if (this.#onCompressionDiagnostic && this.#encoderRejections++ < MAX_ENCODER_REJECTION_DIAGNOSTICS) {
+        this.#reportCompression({
+          direction: "send", outcome: "encoder_rejected", frameBytes: compressed.byteLength,
+          decodedBytes: entry.payloadBytes, method: entry.diagnosticMethod, stage: error.stage,
+          ...(error.checksumTrailerBytes !== undefined ? { checksumTrailerBytes: error.checksumTrailerBytes } : {}),
+        }, error);
+      }
+      return undefined;
     }
   }
 

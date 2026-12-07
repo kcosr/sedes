@@ -583,6 +583,7 @@ export class SidecarProtocolPeer {
     readonly capabilityId: string;
     readonly majorVersion: number;
     readonly initialCreditBytes: number;
+    readonly diagnosticMethod?: string;
   }): SidecarOutboundStream {
     validateStreamId(input.streamId);
     validateStreamCredit(input.initialCreditBytes);
@@ -639,7 +640,7 @@ export class SidecarProtocolPeer {
               bytes: copy,
             }),
             { lane: input.capabilityId === "interactive_terminal" ? "interactive" : "operation",
-              diagnosticMethod: `${input.capabilityId}/stream_data` },
+              diagnosticMethod: input.diagnosticMethod ?? `${input.capabilityId}/stream_data` },
           );
           state.sequence += copy.byteLength;
           this.#markOutboundActivity();

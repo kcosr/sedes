@@ -273,7 +273,7 @@ describe("Antigravity persistent sidecar", () => {
     f.readHistory.mockClear();
     await expect(port.readHistory({ ...identity, knownRevision: "a".repeat(64) })).resolves.toBeNull();
     expect(f.readHistory).toHaveBeenCalledOnce();
-    expect(encoded).toHaveBeenLastCalledWith({ status: "ok", runtimeVersion: null, value: null });
+    expect(encoded).toHaveBeenLastCalledWith({ status: "ok", runtimeVersion: null, value: null }, "antigravity_runtime/history");
     const childId = "ec2e00ac-87cb-48ab-9240-26e19de7e980";
     const updated: AntigravityHistory = { ...identity, native: { executions: [], executorReceiptsOmitted: true, revision: "b".repeat(64),
       steps: [
