@@ -1540,51 +1540,12 @@ export class CodexConversationHandle implements ConversationHandle {
           "codex_turn_already_active",
         );
       }
-      if (
-        thread.historyMode === "paginated" &&
-        this.#paginatedIdleUnconfirmed
-      ) {
-        // Live turn/completed settles the UI without blocking on a history RPC,
-        // so confirm the provider is actually idle before turn/start (which in
-        // Codex would steer an already-active successor turn whose turn/started
-        // notification is still in transit).
-        const inspected = await this.#client
-          .requestWithReceipt(
-            codexThreadReadMethod,
-            { threadId: thread.id, includeTurns: false },
-            { timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS },
-          )
-          .catch((error: unknown) => {
-            throw mapCodexReadError(error);
-          });
-        const refreshed = this.#assertMutableProjection();
-        if (inspected.generation !== this.#establishedGeneration) {
-          throw codexError(
-            "unavailable",
-            "Codex must be reconciled before a submission can start.",
-            "codex_history_reconciliation_required",
-            true,
-          );
-        }
-        const inspectedThread = inspected.result.thread;
-        this.#validateThread(inspectedThread);
-        if (
-          inspectedThread.status.type === "active" ||
-          refreshed.status.type === "active"
-        ) {
-          throw codexError(
-            "invalid_state",
-            "A Codex turn is already active.",
-            "codex_turn_already_active",
-          );
-        }
-        this.#paginatedIdleUnconfirmed = false;
-      }
       const clientUserMessageId = codexClientUserMessageId({
         ...this.#correlationScope,
         applicationOperationId: input.applicationOperationId,
         reconciliationToken: input.reconciliationToken,
       });
+      let turnStartDispatched = false;
       try {
         const executionSnapshot =
           await this.#executionSettings.freezeOperationSnapshot(this.#scope(), {
@@ -1627,21 +1588,13 @@ export class CodexConversationHandle implements ConversationHandle {
               throw mapCodexReadError(error);
             })
           : undefined;
+        const confirmedThread =
+          await this.#confirmPaginatedIdleBeforeMutation(true);
         const settingsObservationSequenceBeforeRequest =
           this.#lastSettingsObservationGeneration ===
           this.#establishedGeneration
             ? this.#lastSettingsObservationInboundSequence
             : 0;
-        if (
-          this.#controlTurn?.generation === this.#establishedGeneration &&
-          Boolean(this.#controlTurn.turnId)
-        ) {
-          throw codexError(
-            "invalid_state",
-            "A Codex turn is already active.",
-            "codex_turn_already_active",
-          );
-        }
         this.#pendingUsageTuple = { model: executionSettings.model, reasoningEffort: executionSettings.reasoningEffort ?? null };
         const controlStart = {
           generation: this.#controlGeneration,
@@ -1650,10 +1603,11 @@ export class CodexConversationHandle implements ConversationHandle {
           observedTurnId: undefined as string | undefined,
         };
         this.#pendingControlStart = controlStart;
+        turnStartDispatched = true;
         const response = await this.#client.requestWithReceipt(
           codexTurnStartMethod,
           {
-            threadId: thread.id,
+            threadId: confirmedThread.id,
             clientUserMessageId,
             input: [
               ...(selectedSkill
@@ -1720,6 +1674,7 @@ export class CodexConversationHandle implements ConversationHandle {
           { timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS, runtimeCorrelation: { kind: "start", applicationOperationId: input.applicationOperationId, applicationThreadId: this.binding.applicationThreadId } },
         );
         submissionBoundaryCrossed = true;
+        this.#paginatedIdleUnconfirmed = false;
         this.#pendingUsageTuple = undefined;
         this.#assertMutationReceipt(response.generation);
         if (
@@ -1737,7 +1692,7 @@ export class CodexConversationHandle implements ConversationHandle {
           const capabilitiesRevisionBeforeConfirmation =
             this.#capabilities().revision;
           this.#model = {
-            provider: thread.modelProvider,
+            provider: confirmedThread.modelProvider,
             id: executionSettings.model,
             reasoningEffort: executionSettings.reasoningEffort,
           };
@@ -1844,6 +1799,7 @@ export class CodexConversationHandle implements ConversationHandle {
       } catch (error) {
         this.#pendingUsageTuple = undefined;
         if (
+          turnStartDispatched &&
           !submissionBoundaryCrossed &&
           error instanceof CodexRpcDeliveryError &&
           error.delivery === "sent_outcome_unknown"
@@ -1852,7 +1808,8 @@ export class CodexConversationHandle implements ConversationHandle {
         }
         if (
           submissionBoundaryCrossed ||
-          (error instanceof CodexRpcDeliveryError &&
+          (turnStartDispatched &&
+            error instanceof CodexRpcDeliveryError &&
             error.delivery === "sent_outcome_unknown")
         ) {
           rememberBoundedReceipt(this.#submitOperations, input.applicationOperationId, {
@@ -1865,7 +1822,11 @@ export class CodexConversationHandle implements ConversationHandle {
             state: "outcome_unknown",
           }, settledCodexSubmission);
         }
-        const mapped = mapCodexMutationError(error, "submit");
+        const mapped = mapCodexMutationError(
+          error,
+          "submit",
+          turnStartDispatched,
+        );
         if (!submissionBoundaryCrossed || mapped.crossedSubmissionBoundary) {
           throw mapped;
         }
@@ -2425,6 +2386,7 @@ export class CodexConversationHandle implements ConversationHandle {
           if (previous === "outcome_unknown") {
             throw mutationOutcomeUnknown("compact");
           }
+          let compactDispatched = false;
           try {
             if (!this.#model?.reasoningEffort) {
               throw codexError(
@@ -2437,11 +2399,15 @@ export class CodexConversationHandle implements ConversationHandle {
               this.#model.id,
               this.#model.reasoningEffort,
             );
+            const confirmedThread =
+              await this.#confirmPaginatedIdleBeforeMutation(false);
+            compactDispatched = true;
             const response = await this.#client.requestWithReceipt(
               codexThreadCompactStartMethod,
-              { threadId: thread.id },
+              { threadId: confirmedThread.id },
               { timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS },
             );
+            this.#paginatedIdleUnconfirmed = false;
             this.#assertMutationReceipt(response.generation);
             rememberBoundedReceipt(
               this.#compactOperations,
@@ -2452,6 +2418,7 @@ export class CodexConversationHandle implements ConversationHandle {
             return { accepted: true };
           } catch (error) {
             if (
+              compactDispatched &&
               error instanceof CodexRpcDeliveryError &&
               error.delivery === "sent_outcome_unknown"
             ) {
@@ -2462,7 +2429,9 @@ export class CodexConversationHandle implements ConversationHandle {
                 (receipt) => receipt === "accepted",
               );
             }
-            throw mapCodexMutationError(error, "compact");
+            throw compactDispatched
+              ? mapCodexMutationError(error, "compact", true)
+              : mapCodexReadError(error);
           }
         }
         case "set_model":
@@ -3995,6 +3964,114 @@ export class CodexConversationHandle implements ConversationHandle {
       );
     }
     return this.#nativeThread;
+  }
+
+  async #confirmPaginatedIdleBeforeMutation(
+    requireIdle: boolean,
+  ): Promise<CodexThread> {
+    await this.#notificationWork;
+    let thread = this.#assertMutableProjection();
+    if (this.#projectionInvalidated) {
+      throw codexError(
+        "unavailable",
+        "Codex must be reconciled before this mutation can start.",
+        "codex_mutation_reconciliation_required",
+        true,
+      );
+    }
+    if (
+      requireIdle &&
+      (thread.status.type === "active" ||
+        (this.#controlTurn?.generation === this.#establishedGeneration &&
+          Boolean(this.#controlTurn.turnId)))
+    ) {
+      throw codexError(
+        "invalid_state",
+        "A Codex turn is already active.",
+        "codex_turn_already_active",
+      );
+    }
+    if (
+      thread.historyMode === "paginated" &&
+      this.#paginatedIdleUnconfirmed
+    ) {
+      // Live turn/completed settles the UI without blocking on a history RPC,
+      // so confirm the provider is actually idle immediately before dispatching
+      // a turn-starting or compaction mutation (which in Codex would steer or
+      // abort an already-active successor turn whose turn/started notification
+      // is still in transit).
+      const headTurnIdBeforeRead = thread.turns.at(-1)?.id;
+      const inspected = await this.#client
+        .requestWithReceipt(
+          codexThreadReadMethod,
+          { threadId: thread.id, includeTurns: false },
+          { timeoutMilliseconds: REQUEST_TIMEOUT_MILLISECONDS },
+        )
+        .catch((error: unknown) => {
+          const mapped = mapCodexReadError(error);
+          if (mapped.category === "unavailable" && !mapped.retryable) {
+            throw codexError(
+              "unavailable",
+              mapped.safeMessage,
+              mapped.backendCode ?? "codex_thread_read_unavailable",
+              true,
+              error,
+            );
+          }
+          throw mapped;
+        });
+      // Drain queued notification handling before re-checking projection
+      // authority so any invalidating or turn/started notification received
+      // while thread/read was in flight takes effect before dispatch.
+      await this.#notificationWork;
+      thread = this.#assertMutableProjection();
+      if (this.#projectionInvalidated) {
+        throw codexError(
+          "unavailable",
+          "Codex must be reconciled before this mutation can start.",
+          "codex_mutation_reconciliation_required",
+          true,
+        );
+      }
+      if (inspected.generation !== this.#establishedGeneration) {
+        throw codexError(
+          "unavailable",
+          "Codex must be reconciled before this mutation can start.",
+          "codex_history_reconciliation_required",
+          true,
+        );
+      }
+      const inspectedThread = inspected.result.thread;
+      this.#validateThread(inspectedThread);
+      if (assertCodexHistoryMode(inspectedThread) !== thread.historyMode) {
+        throw codexError(
+          "incompatible_protocol",
+          "Codex changed history mode before the mutation started.",
+          "codex_history_mode_changed",
+        );
+      }
+      if (
+        inspectedThread.status.type === "active" ||
+        thread.status.type === "active" ||
+        (this.#controlTurn?.generation === this.#establishedGeneration &&
+          Boolean(this.#controlTurn.turnId))
+      ) {
+        throw codexError(
+          "invalid_state",
+          "A Codex turn is already active.",
+          "codex_turn_already_active",
+        );
+      }
+      if (thread.turns.at(-1)?.id !== headTurnIdBeforeRead) {
+        throw codexError(
+          "unavailable",
+          "Codex thread state changed while confirming idle before mutation.",
+          "codex_history_reconciliation_required",
+          true,
+        );
+      }
+    }
+    return thread;
   }
 
   #assertMutationReceipt(generation: number): void {

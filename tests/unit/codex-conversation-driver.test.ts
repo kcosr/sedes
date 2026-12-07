@@ -8142,6 +8142,7 @@ describe("CodexConversationHandle", () => {
     ["missing_backwards_cursor", "codex_paginated_head_cursor_invalid"],
     ["repeated_cursor", "codex_paginated_turn_cursor_no_progress"],
     ["handoff_cursor_loop", "codex_paginated_turn_cursor_no_progress"],
+    ["handoff_full_page_cursor_loop", "codex_paginated_turn_cursor_no_progress"],
     ["handoff_skipped_newer_turn", "codex_paginated_turn_duplicate"],
   ] as const)(
     "fails closed when lazy cursor resolution encounters %s",
@@ -8207,6 +8208,28 @@ describe("CodexConversationHandle", () => {
           },
         );
         harness.enqueue("thread/items/list", paginatedItems(1), hiddenBoundaryItems(99));
+      } else if (failureKind === "handoff_full_page_cursor_loop") {
+        // Page 1 -> page-2 -> page-3 where page-3 fills visibleLimit=2 but its
+        // nextCursor loops back to page-2; must fail before issuing a cyclic cursor.
+        harness.enqueue(
+          "thread/turns/list",
+          {
+            data: [notLoadedTurn(11)],
+            backwardsCursor: "head-11",
+            nextCursor: "page-2",
+          },
+          {
+            data: [notLoadedTurn(1)],
+            backwardsCursor: "page-2",
+            nextCursor: "page-3",
+          },
+          {
+            data: [notLoadedTurn(0)],
+            backwardsCursor: "page-3",
+            nextCursor: "page-2",
+          },
+        );
+        harness.enqueue("thread/items/list", paginatedItems(1));
       } else {
         // Page 2 uses a fresh cursor but returns turn-11 (already skipped as newer
         // than the anchor on page 1).
@@ -8290,6 +8313,254 @@ describe("CodexConversationHandle", () => {
     });
     expect(accepted.backendTurnId).toBe(codexBackendTurnId("thread-1", "turn-1"));
     expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("confirms provider idle before thread/compact/start after a live paginated completion", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    harness.enqueue("thread/read", { thread: paginatedThread() });
+    harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+    await handle.establishProjection({ signal: new AbortController().signal });
+    harness.notify("turn/started", { threadId: "thread-1", turn: {
+      ...nativeTurn(0), status: "inProgress", completedAt: null, durationMs: null,
+    } });
+    harness.notify("turn/completed", { threadId: "thread-1", turn: notLoadedTurn(0) });
+    await vi.waitFor(async () => {
+      expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
+    });
+
+    // An in-transit successor turn is already active on the daemon; compact must
+    // refuse rather than aborting that turn.
+    harness.enqueue("thread/read", {
+      thread: paginatedThread({ status: { type: "active", activeFlags: [] } }),
+    });
+    await expect(
+      handle.perform({
+        applicationOperationId: "compact-after-live-1",
+        action: "compact",
+      }),
+    ).rejects.toMatchObject({
+      category: "invalid_state",
+      crossedSubmissionBoundary: false,
+      backendCode: "codex_turn_already_active",
+    });
+    expect(harness.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(0);
+
+    // Once Codex confirms idle, compact proceeds and clears the unconfirmed flag.
+    harness.enqueue("thread/read", { thread: paginatedThread({ status: { type: "idle" } }) });
+    harness.enqueue("thread/compact/start", {});
+    await expect(
+      handle.perform({
+        applicationOperationId: "compact-after-live-1",
+        action: "compact",
+      }),
+    ).resolves.toEqual({ accepted: true });
+    expect(harness.calls.filter(({ method }) => method === "thread/compact/start")).toHaveLength(1);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("blocks turn/start when an invalidating notification arrives during idle confirmation and preserves the check across prep failures", async () => {
+    const harness = new RpcHarness();
+    const settings = executionSettingsProvider();
+    const handle = await attachIdle(
+      harness,
+      driver(harness, connection, new CodexConversationOwnershipRegistry(), catalogModelPolicy, settings),
+    );
+    try {
+      harness.enqueue("thread/read", { thread: paginatedThread() });
+      harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+      await handle.establishProjection({ signal: new AbortController().signal });
+      harness.notify("turn/started", { threadId: "thread-1", turn: {
+        ...nativeTurn(0), status: "inProgress", completedAt: null, durationMs: null,
+      } });
+      harness.notify("turn/completed", { threadId: "thread-1", turn: notLoadedTurn(0) });
+      await vi.waitFor(async () => {
+        expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
+      });
+
+      // A preparation failure before turn/start must not clear the unconfirmed
+      // idle flag or waste a thread/read call.
+      const freezeSpy = vi
+        .spyOn(settings, "freezeOperationSnapshot")
+        .mockRejectedValueOnce(new BackendError({
+          category: "unavailable",
+          retryable: true,
+          crossedSubmissionBoundary: false,
+          safeMessage: "settings unavailable",
+          backendCode: "test_prep_failure",
+        }));
+      await expect(
+        handle.submit({
+          applicationOperationId: "prep-fail-1",
+          mutationId: "prep-fail-1",
+          source: { kind: "user" },
+          reconciliationToken: "tok-prep-1",
+          taskContexts: [],
+          contextExcerpts: [],
+          attachments: [],
+          text: "first attempt",
+        }),
+      ).rejects.toMatchObject({ backendCode: "test_prep_failure" });
+      freezeSpy.mockRestore();
+      expect(harness.calls.filter(({ method }) => method === "thread/read")).toHaveLength(1);
+      expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+
+      // On the next attempt, thread/read STILL runs. Hold thread/read while an
+      // invalidating notification (terminal error) arrives, then resolve idle:
+      // submit must drain notifications and reject without dispatching turn/start.
+      let resolveRead!: (value: unknown) => void;
+      harness.enqueue("thread/read", () => new Promise(resolve => { resolveRead = resolve; }));
+      const pendingSubmit = handle.submit({
+        applicationOperationId: "race-invalidation-1",
+        mutationId: "race-invalidation-1",
+        source: { kind: "user" },
+        reconciliationToken: "tok-race-1",
+        taskContexts: [],
+        contextExcerpts: [],
+        attachments: [],
+        text: "second attempt",
+      });
+      await vi.waitFor(() => {
+        expect(harness.calls.filter(({ method }) => method === "thread/read")).toHaveLength(2);
+      });
+      harness.notify("error", {
+        threadId: "thread-1",
+        turnId: "turn-0",
+        willRetry: false,
+        error: {
+          message: "Provider authority invalidated",
+          codexErrorInfo: null,
+          additionalDetails: null,
+        },
+      });
+      resolveRead({ thread: paginatedThread({ status: { type: "idle" } }) });
+      await expect(pendingSubmit).rejects.toMatchObject({
+        category: "unavailable",
+        retryable: true,
+        crossedSubmissionBoundary: false,
+        backendCode: "codex_mutation_reconciliation_required",
+      });
+      expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+    } finally {
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await handle.close();
+    }
+  });
+
+  it("maps transient thread/read -32603 failures during idle confirmation to retryable unavailable without poisoning submission receipts", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    harness.enqueue("thread/read", { thread: paginatedThread() });
+    harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+    await handle.establishProjection({ signal: new AbortController().signal });
+    harness.notify("turn/started", { threadId: "thread-1", turn: {
+      ...nativeTurn(0), status: "inProgress", completedAt: null, durationMs: null,
+    } });
+    harness.notify("turn/completed", { threadId: "thread-1", turn: notLoadedTurn(0) });
+    await vi.waitFor(async () => {
+      expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
+    });
+
+    harness.enqueue("thread/read", () => {
+      throw new CodexRpcRemoteError({
+        code: -32603,
+        message: "transient internal error",
+        generation: harness.generation,
+        method: "thread/read",
+      });
+    });
+    const submitInput = {
+      applicationOperationId: "queued-send-transient-read",
+      mutationId: "queued-send-transient-read",
+      source: { kind: "user" as const },
+      reconciliationToken: "tok-transient-read",
+      taskContexts: [],
+      contextExcerpts: [],
+      attachments: [],
+      text: "retry after transient read failure",
+    };
+    await expect(handle.submit(submitInput)).rejects.toMatchObject({
+      category: "unavailable",
+      retryable: true,
+      crossedSubmissionBoundary: false,
+      backendCode: "codex_remote_-32603",
+    });
+    expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(0);
+
+    // Same operationId retries cleanly once thread/read succeeds.
+    harness.enqueue("thread/read", { thread: paginatedThread({ status: { type: "idle" } }) });
+    harness.enqueue("turn/start", {
+      turn: { ...nativeTurn(1), items: [], itemsView: "notLoaded", status: "inProgress", completedAt: null },
+    });
+    const accepted = await handle.submit(submitInput);
+    expect(accepted.backendTurnId).toBe(codexBackendTurnId("thread-1", "turn-1"));
+    expect(harness.calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
+  it("scans more than 4096 distinct turns in a bounded lazy seek while still rejecting head-pinned duplicates", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    harness.enqueue("thread/read", { thread: paginatedThread() });
+    harness.enqueue("thread/resume", paginatedResumeResult({ shells: [] }));
+    await handle.establishProjection({ signal: new AbortController().signal });
+    for (let index = 0; index <= 10; index++) {
+      const turn = nativeTurn(index);
+      harness.notify("turn/started", { threadId: "thread-1", turn: {
+        ...turn, status: "inProgress", completedAt: null, durationMs: null,
+      } });
+      harness.notify("turn/completed", { threadId: "thread-1", turn: notLoadedTurn(index) });
+      await vi.waitFor(async () => {
+        expect((await handle.readCurrent()).snapshot.runState).toBe("idle");
+      });
+    }
+    const newest = await handle.history({ limit: 10 });
+    expect(newest.previousCursor).toBeDefined();
+
+    // 45 pages x 100 distinct newer turns (= 4,500 turns > 4,096 prefix+recent
+    // window) followed by the anchor turn-0: succeeds without false duplicates.
+    const totalSkipPages = 45;
+    for (let pageIndex = 0; pageIndex < totalSkipPages; pageIndex++) {
+      harness.enqueue("thread/turns/list", {
+        data: Array.from({ length: 100 }, (_, offset) =>
+          notLoadedTurn(10_000 - (pageIndex * 100 + offset)),
+        ),
+        backwardsCursor: `skip-page-${pageIndex}`,
+        nextCursor: `skip-page-${pageIndex + 1}`,
+      });
+    }
+    harness.enqueue("thread/turns/list", {
+      data: [notLoadedTurn(0)],
+      backwardsCursor: `skip-page-${totalSkipPages}`,
+      nextCursor: null,
+    });
+    harness.enqueue("thread/items/list", paginatedItems(0));
+    const older = await handle.history({ limit: 1, cursor: newest.previousCursor });
+    expect(older.orderedBackendTurnIds).toEqual([codexBackendTurnId("thread-1", "turn-0")]);
+
+    // Repeating a head-pinned turn ID (turn-10000 from page 0) even after
+    // scanning past 4,096 distinct turns is still rejected as a duplicate.
+    for (let pageIndex = 0; pageIndex < totalSkipPages; pageIndex++) {
+      harness.enqueue("thread/turns/list", {
+        data: Array.from({ length: 100 }, (_, offset) =>
+          notLoadedTurn(10_000 - (pageIndex * 100 + offset)),
+        ),
+        backwardsCursor: `dup-page-${pageIndex}`,
+        nextCursor: `dup-page-${pageIndex + 1}`,
+      });
+    }
+    harness.enqueue("thread/turns/list", {
+      data: [notLoadedTurn(10_000), notLoadedTurn(0)],
+      backwardsCursor: `dup-page-${totalSkipPages}`,
+      nextCursor: null,
+    });
+    await expect(
+      handle.history({ limit: 1, cursor: newest.previousCursor }),
+    ).rejects.toMatchObject({ backendCode: "codex_paginated_turn_duplicate" });
     harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
     await handle.close();
   });

@@ -476,11 +476,13 @@ history read, while preserving newer raw activity that has already arrived on
 the same notification rail (including across asynchronous generated-image
 publication). An opening voice sentence keeps playing cleanly, and the terminal
 voice notification still waits for recognition-target settlement when required.
-Before a subsequent `turn/start` on a paginated thread whose idle transition
-came only from live notifications, Sedes runs one metadata-only
-`thread/read(includeTurns: false)` admission check so a queued or manual Send
-cannot accidentally steer an already-active successor turn whose `turn/started`
-notification is still in transit.
+Before a subsequent `turn/start` or `thread/compact/start` on a paginated thread
+whose idle transition came only from live notifications, Sedes runs one
+metadata-only `thread/read(includeTurns: false)` admission check right before
+dispatch (draining queued notifications and re-checking projection authority
+before sending) so a queued or manual Send or Compact cannot accidentally steer
+or abort an already-active successor turn whose `turn/started` notification is
+still in transit.
 
 Older-page cursors reuse the exact provider cursors established on attach
 while any attached turn (or its immediate successor) remains in the retained
