@@ -174,7 +174,7 @@ export class ThreadCompletionCallbackRepository {
         return { callback: replay, replayed: true };
       }
       for (const threadId of [input.callerThreadId, input.targetThreadId]) {
-        const thread = prepareCached(this.database, 
+        const thread = prepareCached(this.database,
             `
               SELECT 1 FROM application_threads
               WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
@@ -188,7 +188,7 @@ export class ThreadCompletionCallbackRepository {
           );
         }
       }
-      const outstanding = prepareCached(this.database, 
+      const outstanding = prepareCached(this.database,
           `
             SELECT count(*) AS count
             FROM thread_completion_callbacks
@@ -214,7 +214,7 @@ export class ThreadCompletionCallbackRepository {
           "The callback identifier is invalid.",
         );
       }
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `
             INSERT INTO thread_completion_callbacks(
               tenant_id, owner_principal_id, id, caller_thread_id,
@@ -238,7 +238,7 @@ export class ThreadCompletionCallbackRepository {
   listReadyForMaterialization(
     scope: RequestScope,
   ): ReadyThreadCompletionCallback[] {
-    const rows = prepareCached(this.database, 
+    const rows = prepareCached(this.database,
         `
           SELECT ${columns},
             completion.application_turn_id AS applicationTurnId,
@@ -383,7 +383,7 @@ export class ThreadCompletionCallbackRepository {
           "The callback queue materialization is missing or mismatched.",
         );
       }
-      const completion = prepareCached(this.database, 
+      const completion = prepareCached(this.database,
           `
             SELECT last_completion_identity AS completionIdentity
             FROM submission_completion_observations
@@ -431,7 +431,7 @@ export class ThreadCompletionCallbackRepository {
   ): number {
     assertTimestamp(input.cancelledAt, "The callback cancellation timestamp");
     this.#assertCancellationInput(input.reason, input.cancellationMutationId);
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `
           UPDATE thread_completion_callbacks
           SET state = 'cancelled', cancelled_at = ?, cancellation_reason = ?,
@@ -483,7 +483,7 @@ export class ThreadCompletionCallbackRepository {
           "Only a registered completion callback can be cancelled.",
         );
       }
-      const changed = prepareCached(this.database, 
+      const changed = prepareCached(this.database,
           `
             UPDATE thread_completion_callbacks
             SET state = 'cancelled', cancelled_at = ?, cancellation_reason = ?,
@@ -512,7 +512,7 @@ export class ThreadCompletionCallbackRepository {
 
   countRegisteredForThread(scope: RequestScope, threadId: string): number {
     return (
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `
             SELECT count(*) AS count FROM thread_completion_callbacks
             WHERE tenant_id = ? AND owner_principal_id = ?
@@ -531,7 +531,7 @@ export class ThreadCompletionCallbackRepository {
     targetThreadId: string,
     targetOperationId: string,
   ): ThreadCompletionCallbackRecord | undefined {
-    const row = prepareCached(this.database, 
+    const row = prepareCached(this.database,
         `
           SELECT ${columns}
           FROM thread_completion_callbacks AS callback
@@ -553,7 +553,7 @@ export class ThreadCompletionCallbackRepository {
     scope: RequestScope,
     id: string,
   ): ThreadCompletionCallbackRecord | undefined {
-    const row = prepareCached(this.database, 
+    const row = prepareCached(this.database,
         `
           SELECT ${columns}
           FROM thread_completion_callbacks AS callback
@@ -580,7 +580,7 @@ export class ThreadCompletionCallbackRepository {
     scope: RequestScope,
     callbackId: string,
   ): { readonly id: string; readonly applicationThreadId: string } | undefined {
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `
           SELECT id, application_thread_id AS applicationThreadId
           FROM queued_inputs

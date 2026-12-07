@@ -3545,8 +3545,11 @@ export class InventoryRepository {
   #assertArchiveRecoverySettled(scope: RequestScope, threadIds: readonly string[]): void {
     for (let offset = 0; offset < threadIds.length; offset += 500) {
       const page = threadIds.slice(offset, offset + 500);
-      const row = prepareCached(this.database, `SELECT 1 FROM thread_archive_obligations
-        WHERE tenant_id = ? AND principal_id = ? AND thread_id IN (${page.map(() => "?").join(", ")}) LIMIT 1`)
+      const row = this.database
+        .prepare(
+          `SELECT 1 FROM thread_archive_obligations
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id IN (${page.map(() => "?").join(", ")}) LIMIT 1`,
+        )
         .get(scope.tenantId, scope.principalId, ...page);
       if (row) throw new DomainError("invalid_transition", "Sedes still needs to verify agent work or output before archiving. Try archiving again.", true);
     }

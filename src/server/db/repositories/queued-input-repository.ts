@@ -255,6 +255,7 @@ const qualifiedColumns = `
   q.requested_steer_target_json AS requestedSteerTargetJson,
   q.steer_fallback_at AS steerFallbackAt,
   q.resolved_delivery_mode AS resolvedDeliveryMode,
+  q.immediate_submit_only AS immediateSubmitOnly,
   q.resolved_steer_target_json AS resolvedSteerTargetJson,
   q.requested_thread_revision AS requestedThreadRevision,
   q.has_thread_reference_body AS hasThreadReferenceBody,

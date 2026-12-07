@@ -151,8 +151,12 @@ describe("per-connection prepared statements", () => {
     // Warm the per-connection cache once.
     runHotReads();
 
+    // Every statement executed by these hot-path reads should reuse the
+    // per-connection cache. If a new SQL string appears here, either convert it
+    // to prepareCached or explicitly allow-list it when it is iterated,
+    // mode-mutated, or has a variable placeholder count.
     const prepare = vi.spyOn(database, "prepare");
     runHotReads();
-    expect(prepare).not.toHaveBeenCalled();
+    expect(prepare.mock.calls.map(([sql]) => sql)).toEqual([]);
   });
 });

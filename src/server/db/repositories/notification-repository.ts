@@ -157,7 +157,7 @@ export class NotificationRepository {
         );
       }
       if (input.recipientThreadId && input.recipientThreadId !== current.recipientThreadId) {
-        const recipient = prepareCached(this.database, 
+        const recipient = prepareCached(this.database,
           "SELECT 1 FROM application_threads WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?",
         ).get(scope.tenantId, scope.principalId, input.recipientThreadId);
         if (!recipient) throw new DomainError("not_found", "The recipient thread was not found.");
@@ -168,7 +168,7 @@ export class NotificationRepository {
         isDeepStrictEqual({ ...config, defaultReplyView: oldConfig.defaultReplyView }, oldConfig);
       const increment = viewOnly ? 0 : 1;
       this.#ensure(scope, now);
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `UPDATE principal_notification_settings
         SET config_json = ?, revision = revision + 1,
             dispatch_generation = dispatch_generation + ?, event_start_at = CASE WHEN ? THEN max(event_start_at, ?) ELSE event_start_at END
@@ -188,7 +188,7 @@ export class NotificationRepository {
       const current = this.read(scope);
       if (current.silenced === silenced) return current;
       this.#ensure(scope, now);
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `UPDATE principal_notification_settings
         SET silenced = ?, dispatch_generation = dispatch_generation + 1,
             event_start_at = max(event_start_at, ?)
@@ -241,7 +241,7 @@ export class NotificationRepository {
 
       // Keep a bounded set and advance a timestamp floor before discarding old keys.
       // Very late observations below that floor are intentionally suppressed, never replayed.
-      const cutoff = prepareCached(this.database, 
+      const cutoff = prepareCached(this.database,
           `SELECT occurred_at AS cutoff
         FROM notification_event_consumption WHERE tenant_id = ? AND owner_principal_id = ?
         ORDER BY occurred_at DESC LIMIT 1 OFFSET ?`,
@@ -249,12 +249,12 @@ export class NotificationRepository {
         .get(scope.tenantId, scope.principalId, MAX_CONSUMPTION_MARKERS) as
         { cutoff: number } | undefined;
       if (cutoff) {
-        prepareCached(this.database, 
+        prepareCached(this.database,
             `UPDATE principal_notification_settings SET dedup_before = max(dedup_before, ?)
           WHERE tenant_id = ? AND owner_principal_id = ?`,
           )
           .run(cutoff.cutoff, scope.tenantId, scope.principalId);
-        prepareCached(this.database, 
+        prepareCached(this.database,
             `DELETE FROM notification_event_consumption
           WHERE tenant_id = ? AND owner_principal_id = ? AND occurred_at <= ?`,
           )
@@ -270,7 +270,7 @@ export class NotificationRepository {
   }
 
   #row(scope: RequestScope): Row | undefined {
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `SELECT config_json AS configJson, silenced, revision,
       dispatch_generation AS dispatchGeneration, event_start_at AS eventStartAt,
       dedup_before AS dedupBefore FROM principal_notification_settings
@@ -297,7 +297,7 @@ export class NotificationRepository {
       revision: _revision,
       ...config
     } = DEFAULT_NOTIFICATION_SETTINGS;
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `INSERT OR IGNORE INTO principal_notification_settings
       (tenant_id, owner_principal_id, config_json, silenced, revision, dispatch_generation, event_start_at)
       VALUES (?, ?, ?, 0, 0, 0, ?)`,

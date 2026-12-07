@@ -546,15 +546,18 @@ export class ComposerAttachmentRepository
          ${attachmentColumns}
        FROM json_each(?) AS owner
        CROSS JOIN queued_input_composer_attachments AS link
+         INDEXED BY sqlite_autoindex_queued_input_composer_attachments_1
          ON link.tenant_id = ?
         AND link.owner_principal_id = ?
         AND link.application_thread_id = json_extract(owner.value, '$[0]')
         AND link.queued_input_id = json_extract(owner.value, '$[1]')
        CROSS JOIN composer_attachments AS attachment
+         INDEXED BY sqlite_autoindex_composer_attachments_1
          ON attachment.tenant_id = link.tenant_id
         AND attachment.owner_principal_id = link.owner_principal_id
         AND attachment.id = link.attachment_id
        CROSS JOIN attachment_blobs AS blob
+         INDEXED BY sqlite_autoindex_attachment_blobs_1
          ON blob.tenant_id = attachment.tenant_id
         AND blob.owner_principal_id = attachment.owner_principal_id
         AND blob.sha256 = attachment.blob_sha256`,
@@ -569,33 +572,9 @@ export class ComposerAttachmentRepository
         readonly ownerOrdinal: number;
       }
     >;
-    const byOwner = new Map<
-      string,
-      Array<{ readonly ordinal: number; readonly descriptor: ComposerAttachmentDescriptor }>
-    >();
-    for (const row of rows) {
-      const key = queueAttachmentOwnerKey(
-        row.ownerThreadId,
-        row.ownerQueuedInputId,
-      );
-      let list = byOwner.get(key);
-      if (!list) {
-        list = [];
-        byOwner.set(key, list);
-      }
-      list.push({
-        ordinal: row.ownerOrdinal,
-        descriptor: this.#descriptor(row),
-      });
-    }
-    for (const [key, list] of byOwner) {
-      list.sort((left, right) => left.ordinal - right.ordinal);
-      grouped.set(
-        key,
-        list.map(({ descriptor }) => descriptor),
-      );
-    }
-    return grouped;
+    return this.#groupDescriptorsByOrdinal(rows, (row) =>
+      queueAttachmentOwnerKey(row.ownerThreadId, row.ownerQueuedInputId),
+    );
   }
 
   descriptorsForThreadStashes(
@@ -603,8 +582,7 @@ export class ComposerAttachmentRepository
     threadId: string,
     stashIds: readonly string[],
   ): Map<string, ComposerAttachmentDescriptor[]> {
-    const grouped = new Map<string, ComposerAttachmentDescriptor[]>();
-    if (stashIds.length === 0) return grouped;
+    if (stashIds.length === 0) return new Map();
     const uniqueIds = [...new Set(stashIds)];
     const rows = prepareCached(
       this.database,
@@ -613,15 +591,18 @@ export class ComposerAttachmentRepository
          ${attachmentColumns}
        FROM json_each(?) AS owner
        CROSS JOIN stash_composer_attachments AS link
+         INDEXED BY sqlite_autoindex_stash_composer_attachments_1
          ON link.tenant_id = ?
         AND link.principal_id = ?
         AND link.thread_id = ?
         AND link.stash_id = owner.value
        CROSS JOIN composer_attachments AS attachment
+         INDEXED BY sqlite_autoindex_composer_attachments_1
          ON attachment.tenant_id = link.tenant_id
         AND attachment.owner_principal_id = link.principal_id
         AND attachment.id = link.attachment_id
        CROSS JOIN attachment_blobs AS blob
+         INDEXED BY sqlite_autoindex_attachment_blobs_1
          ON blob.tenant_id = attachment.tenant_id
         AND blob.owner_principal_id = attachment.owner_principal_id
         AND blob.sha256 = attachment.blob_sha256`,
@@ -636,25 +617,39 @@ export class ComposerAttachmentRepository
         readonly ownerOrdinal: number;
       }
     >;
-    const byStash = new Map<
+    return this.#groupDescriptorsByOrdinal(rows, (row) => row.ownerStashId);
+  }
+
+  #groupDescriptorsByOrdinal<
+    R extends ComposerAttachmentRecord & { readonly ownerOrdinal: number },
+  >(
+    rows: readonly R[],
+    keyOf: (row: R) => string,
+  ): Map<string, ComposerAttachmentDescriptor[]> {
+    const byOwner = new Map<
       string,
-      Array<{ readonly ordinal: number; readonly descriptor: ComposerAttachmentDescriptor }>
+      Array<{
+        readonly ordinal: number;
+        readonly descriptor: ComposerAttachmentDescriptor;
+      }>
     >();
     for (const row of rows) {
-      let list = byStash.get(row.ownerStashId);
+      const key = keyOf(row);
+      let list = byOwner.get(key);
       if (!list) {
         list = [];
-        byStash.set(row.ownerStashId, list);
+        byOwner.set(key, list);
       }
       list.push({
         ordinal: row.ownerOrdinal,
         descriptor: this.#descriptor(row),
       });
     }
-    for (const [stashId, list] of byStash) {
+    const grouped = new Map<string, ComposerAttachmentDescriptor[]>();
+    for (const [key, list] of byOwner) {
       list.sort((left, right) => left.ordinal - right.ordinal);
       grouped.set(
-        stashId,
+        key,
         list.map(({ descriptor }) => descriptor),
       );
     }

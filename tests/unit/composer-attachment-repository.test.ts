@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { optimizeDatabase } from "../../src/server/db/database.js";
 import {
   ComposerAttachmentRepository,
   queueAttachmentOwnerKey,
@@ -209,6 +210,28 @@ describe("composer attachment owner reads", () => {
       const prepareRepeat = vi.spyOn(current.database, "prepare");
       expect(queue.listActive(current.scope, THREAD_ID)).toHaveLength(3);
       expect(prepareRepeat).not.toHaveBeenCalled();
+      prepareRepeat.mockRestore();
+
+      optimizeDatabase(current.database, "opened");
+      for (let i = 0; i < 128; i++) {
+        enqueueComposer(
+          `0198aa10-0000-7000-8000-${String(100_000 + i).padStart(12, "0")}`,
+          "Queue growth",
+          current.ids.slice(0, 8),
+          1_000 + i * 2,
+        );
+      }
+      const grownPlan = current.database.prepare(`EXPLAIN QUERY PLAN ${batchSql}`).all(
+        JSON.stringify([[THREAD_ID, first.id], [THREAD_ID, second.id]]),
+        current.scope.tenantId,
+        current.scope.principalId,
+      ) as { detail: string }[];
+      expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) link\b/u.test(detail))?.detail)
+        .toMatch(/SEARCH link .*application_thread_id=\? AND queued_input_id=\?/u);
+      expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) attachment\b/u.test(detail))?.detail)
+        .toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX /u);
+      expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) blob\b/u.test(detail))?.detail)
+        .toMatch(/^SEARCH blob USING (?:COVERING )?INDEX /u);
     } finally {
       vi.restoreAllMocks();
       current.database.close();
@@ -252,7 +275,11 @@ describe("composer attachment owner reads", () => {
       const singleLookup = vi.spyOn(ComposerAttachmentRepository.prototype, "descriptorsForOwner");
       const batchLookup = vi.spyOn(ComposerAttachmentRepository.prototype, "descriptorsForThreadStashes");
       const stashes = inventory.listStashes(current.scope, THREAD_ID);
-      const batchSql = prepare.mock.calls.find(([query]) => query.includes("stash_composer_attachments AS link"))?.[0];
+      const batchSql = prepare.mock.calls.find(
+        ([query]) =>
+          query.includes("AS ownerStashId") &&
+          query.includes("stash_composer_attachments AS link"),
+      )?.[0];
       expect(batchSql).toBeDefined();
       expect(stashes.map((stash) => [stash.id, stash.attachments.map(({ id }) => id)])).toEqual([
         [secondStash.stash.id, [current.ids[3]]],
@@ -291,6 +318,36 @@ describe("composer attachment owner reads", () => {
       expect(plan.some(({ detail }) => /^SEARCH attachment USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
       expect(plan.some(({ detail }) => /^SEARCH blob USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
       expect(plan.some(({ detail }) => detail.includes("TEMP B-TREE"))).toBe(false);
+
+      optimizeDatabase(current.database, "opened");
+      for (let i = 0; i < 48; i++) {
+        const draft = inventory.saveDraft(current.scope, THREAD_ID, {
+          text: "Stash growth",
+          contextExcerpts: [],
+          attachmentIds: current.ids.slice(0, 8),
+          taskReferenceIds: [],
+          expectedRevision: inventory.getDraft(current.scope, THREAD_ID).revision,
+          now: 1_000 + i * 2,
+        });
+        inventory.stashDraft(current.scope, THREAD_ID, {
+          expectedDraftRevision: draft.revision,
+          mutationId: `0198aa10-0000-7000-8000-${String(200_000 + i).padStart(12, "0")}`,
+          maximumStashes: 50,
+          now: 1_001 + i * 2,
+        });
+      }
+      const grownPlan = current.database.prepare(`EXPLAIN QUERY PLAN ${batchSql}`).all(
+        JSON.stringify([firstStash.stash.id, secondStash.stash.id]),
+        current.scope.tenantId,
+        current.scope.principalId,
+        THREAD_ID,
+      ) as { detail: string }[];
+      expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) link\b/u.test(detail))?.detail)
+        .toMatch(/SEARCH link .*thread_id=\? AND stash_id=\?/u);
+      expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) attachment\b/u.test(detail))?.detail)
+        .toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX /u);
+      expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) blob\b/u.test(detail))?.detail)
+        .toMatch(/^SEARCH blob USING (?:COVERING )?INDEX /u);
     } finally {
       vi.restoreAllMocks();
       current.database.close();

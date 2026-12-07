@@ -33,13 +33,13 @@ export class QuestionRequestRepository {
 
   list(scope: RequestScope, threadId: string): QuestionRequestsResult {
     this.inventory.getInventory(scope, threadId);
-    const head = prepareCached(this.database, 
+    const head = prepareCached(this.database,
         `SELECT revision FROM question_request_heads
       WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?`,
       )
       .get(scope.tenantId, scope.principalId, threadId) as
       { revision: number } | undefined;
-    const rows = prepareCached(this.database, 
+    const rows = prepareCached(this.database,
         `SELECT id, source_item_id AS sourceItemId,
       created_at AS createdAt, payload_json AS payloadJson, revision FROM question_requests
       WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND payload_json IS NOT NULL
@@ -107,7 +107,7 @@ export class QuestionRequestRepository {
     id: string,
   ): QuestionRequest | undefined {
     this.inventory.getInventory(scope, threadId);
-    const row = prepareCached(this.database, 
+    const row = prepareCached(this.database,
         `SELECT id, source_item_id AS sourceItemId,
       created_at AS createdAt, payload_json AS payloadJson, revision FROM question_requests
       WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND id = ?
@@ -127,7 +127,7 @@ export class QuestionRequestRepository {
   ): QuestionRequest | undefined {
     return this.database.transaction(() => {
       this.inventory.getInventory(scope, threadId);
-      const count = prepareCached(this.database, 
+      const count = prepareCached(this.database,
           `SELECT COUNT(*) AS count FROM question_requests
         WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND payload_json IS NOT NULL`,
         )
@@ -153,7 +153,7 @@ export class QuestionRequestRepository {
         })),
       });
       const id = randomUUID();
-      const inserted = prepareCached(this.database, 
+      const inserted = prepareCached(this.database,
           `INSERT INTO question_requests
         (tenant_id, principal_id, thread_id, id, source_item_id, created_at, payload_json)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -188,7 +188,7 @@ export class QuestionRequestRepository {
     now: number,
   ): void {
     this.inventory.getInventory(scope, threadId);
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `INSERT INTO question_requests
       (tenant_id, principal_id, thread_id, id, source_item_id, created_at, payload_json)
       VALUES (?, ?, ?, ?, ?, ?, NULL)
@@ -216,7 +216,7 @@ export class QuestionRequestRepository {
       const resolutions = JSON.stringify(
         Object.fromEntries(request.questions.map(({ index }) => [index, "dismissed"])),
       );
-      const result = prepareCached(this.database, 
+      const result = prepareCached(this.database,
           `UPDATE question_requests SET payload_json = NULL, resolution_json = json_patch(resolution_json, ?), revision = revision + 1
         WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND id = ?
           AND payload_json IS NOT NULL AND revision = ?`,
@@ -252,7 +252,7 @@ export class QuestionRequestRepository {
       const remaining = request.questions.filter(
         (question) => !selected.has(question.index),
       );
-      const result = prepareCached(this.database, 
+      const result = prepareCached(this.database,
           `
         UPDATE question_requests SET payload_json = ?, resolution_json = json_patch(resolution_json, ?), revision = revision + 1
         WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND id = ?
@@ -277,7 +277,7 @@ export class QuestionRequestRepository {
   }
 
   #advance(scope: RequestScope, threadId: string): void {
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `INSERT INTO question_request_heads
       (tenant_id, principal_id, thread_id, revision) VALUES (?, ?, ?, 1)
       ON CONFLICT(tenant_id, principal_id, thread_id) DO UPDATE SET revision = revision + 1`,

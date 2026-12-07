@@ -114,7 +114,7 @@ export class ConversationBindingRepository {
     },
   ): { readonly id: string; readonly target: ConversationTarget } {
     return this.database.transaction(() => {
-      const profile = prepareCached(this.database, 
+      const profile = prepareCached(this.database,
           `
             SELECT profile.backend_instance_id AS backendInstanceId,
               profile.execution_environment_id AS executionEnvironmentId
@@ -139,7 +139,7 @@ export class ConversationBindingRepository {
           "The enabled connection profile was not found.",
         );
       }
-      const workspace = prepareCached(this.database, 
+      const workspace = prepareCached(this.database,
           `
             SELECT 1
             FROM workspaces
@@ -160,7 +160,7 @@ export class ConversationBindingRepository {
         );
       }
       const id = input.id ?? randomUUID();
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `
             INSERT INTO application_threads(
               tenant_id, id, owner_principal_id, environment_id, workspace_id,
@@ -184,7 +184,7 @@ export class ConversationBindingRepository {
           input.now,
           input.now,
         );
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `
             INSERT INTO thread_principal_state(
               tenant_id, principal_id, thread_id, inventory_state,
@@ -194,7 +194,7 @@ export class ConversationBindingRepository {
           `,
         )
         .run(scope.tenantId, scope.principalId, id, input.now);
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `
             INSERT INTO thread_drafts(
               tenant_id, principal_id, thread_id, text, updated_at, revision
@@ -274,7 +274,7 @@ export class ConversationBindingRepository {
     if (!this.database.inTransaction) {
       throw new Error("thread_configuration_copy_receipt_outside_transaction");
     }
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `
           INSERT INTO mutation_receipts(
             tenant_id, principal_id, thread_id, mutation_id, operation_kind,
@@ -338,7 +338,7 @@ export class ConversationBindingRepository {
           "Only an unbound draft thread can change workspaces.",
         );
       }
-      const workspace = prepareCached(this.database, 
+      const workspace = prepareCached(this.database,
           `
             SELECT availability
             FROM workspaces
@@ -359,7 +359,7 @@ export class ConversationBindingRepository {
         );
       }
       if (current.workspaceId !== input.workspaceId) {
-        const workspaceBoundContext = prepareCached(this.database, 
+        const workspaceBoundContext = prepareCached(this.database,
             `
               SELECT EXISTS (
                 SELECT 1
@@ -388,7 +388,7 @@ export class ConversationBindingRepository {
             "Remove this draft's context excerpts and context-bearing stashes before changing workspaces.",
           );
         }
-        const changed = prepareCached(this.database, 
+        const changed = prepareCached(this.database,
             `
               UPDATE application_threads
               SET workspace_id = ?, revision = revision + 1, updated_at = ?
@@ -410,7 +410,7 @@ export class ConversationBindingRepository {
             "The thread changed in another client.",
           );
         }
-        prepareCached(this.database, 
+        prepareCached(this.database,
             `
               UPDATE thread_principal_state
               SET preferred_worktree_root_id = NULL,
@@ -432,7 +432,7 @@ export class ConversationBindingRepository {
             "Only an unbound draft thread can change workspaces.",
           );
         }
-        const revision = prepareCached(this.database, 
+        const revision = prepareCached(this.database,
             `
               SELECT revision
               FROM application_threads
@@ -449,7 +449,7 @@ export class ConversationBindingRepository {
           );
         }
       }
-      prepareCached(this.database, 
+      prepareCached(this.database,
           `
             INSERT INTO mutation_receipts(
               tenant_id, principal_id, thread_id, mutation_id, operation_kind,
@@ -501,7 +501,7 @@ export class ConversationBindingRepository {
     scope: RequestScope,
     applicationThreadId: string,
   ): ConversationTarget {
-    const row = prepareCached(this.database, 
+    const row = prepareCached(this.database,
         `
           SELECT backend_instance_id AS backendInstanceId,
             connection_profile_id AS connectionProfileId,
@@ -523,7 +523,7 @@ export class ConversationBindingRepository {
     workspaceId: string,
     executionEnvironmentId: string,
   ): string {
-    const row = prepareCached(this.database, 
+    const row = prepareCached(this.database,
         `
           SELECT canonical_path AS canonicalPath
           FROM workspaces
@@ -547,7 +547,7 @@ export class ConversationBindingRepository {
     scope: RequestScope,
     applicationThreadId: string,
   ): ConversationThreadDefinition | undefined {
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `
           SELECT id, title, backend_instance_id AS backendInstanceId,
             connection_profile_id AS connectionProfileId,
@@ -565,7 +565,7 @@ export class ConversationBindingRepository {
     scope: RequestScope,
     applicationThreadId: string,
   ): ConversationBindingRecord | undefined {
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `
           SELECT ${bindingColumns}
           FROM conversation_bindings
@@ -582,7 +582,7 @@ export class ConversationBindingRepository {
     backendInstanceId: string,
     backendConversationId: string,
   ): ConversationBindingRecord | undefined {
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `
           SELECT ${bindingColumns}
           FROM conversation_bindings
@@ -634,7 +634,7 @@ export class ConversationBindingRepository {
           "Only a thread being created can bind a provider-assigned identity.",
         );
       }
-      const attempt = prepareCached(this.database, 
+      const attempt = prepareCached(this.database,
           `
             SELECT phase, creation_kind AS creationKind,
               provisional_backend_conversation_id AS provisionalId
@@ -713,7 +713,7 @@ export class ConversationBindingRepository {
           "The provider-assigned binding does not match this attempt.",
         );
       }
-      const attempt = prepareCached(this.database, 
+      const attempt = prepareCached(this.database,
           `
             SELECT phase, provisional_backend_conversation_id AS provisionalId,
               accepted_at AS acceptedAt
@@ -755,7 +755,7 @@ export class ConversationBindingRepository {
       new ConversationCreationProvenanceRepository(this.database).recordVerifiedBinding(
         scope, applicationThreadId, input.attemptId, input.acceptedAt,
       );
-      const changed = prepareCached(this.database, 
+      const changed = prepareCached(this.database,
           `
             UPDATE conversation_creation_attempts
             SET phase = 'bound',
@@ -804,7 +804,7 @@ export class ConversationBindingRepository {
       const target = this.getTarget(scope, applicationThreadId);
       const replay = this.getBinding(scope, applicationThreadId);
       if (replay) {
-        const attempt = prepareCached(this.database, 
+        const attempt = prepareCached(this.database,
             `
               SELECT phase, creation_kind AS creationKind,
                 mutation_id AS mutationId,
@@ -865,7 +865,7 @@ export class ConversationBindingRepository {
               attempt,
             );
           }
-          const changed = prepareCached(this.database, 
+          const changed = prepareCached(this.database,
               `
                 UPDATE conversation_creation_attempts
                 SET phase = 'bound', reconciled_at = ?, retry_anchor = NULL
@@ -936,7 +936,7 @@ export class ConversationBindingRepository {
           "Only a thread being created can complete this binding.",
         );
       }
-      const attempt = prepareCached(this.database, 
+      const attempt = prepareCached(this.database,
           `
             SELECT phase, creation_kind AS creationKind,
               mutation_id AS mutationId,
@@ -1017,7 +1017,7 @@ export class ConversationBindingRepository {
         }
         throw error;
       }
-      const attemptChanged = prepareCached(this.database, 
+      const attemptChanged = prepareCached(this.database,
           `
             UPDATE conversation_creation_attempts
             SET phase = 'bound',
@@ -1132,7 +1132,7 @@ export class ConversationBindingRepository {
       readonly acceptedAt: number;
     },
   ): void {
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `
           INSERT INTO conversation_bindings(
             tenant_id, owner_principal_id, application_thread_id,
@@ -1162,7 +1162,7 @@ export class ConversationBindingRepository {
       readonly lastActivityAt: number;
     },
   ): void {
-    const changed = prepareCached(this.database, 
+    const changed = prepareCached(this.database,
         `
           UPDATE application_threads
           SET backing_state = 'bound', availability = 'available',
@@ -1206,7 +1206,7 @@ export class ConversationBindingRepository {
       readonly sourceAutomationRunId: string | null;
     },
   ): void {
-    const origin = prepareCached(this.database, 
+    const origin = prepareCached(this.database,
         `
           SELECT 1
           FROM thread_fork_origins
@@ -1272,7 +1272,7 @@ export class ConversationBindingRepository {
       readonly sourceAutomationRunId: string | null;
     },
   ): void {
-    const origin = prepareCached(this.database, 
+    const origin = prepareCached(this.database,
         `
           SELECT 1
           FROM thread_fork_origins
@@ -1326,7 +1326,7 @@ export class ConversationBindingRepository {
     creationOperationId: string,
     committedAt: number,
   ): void {
-    const originChanged = prepareCached(this.database, 
+    const originChanged = prepareCached(this.database,
         `
           UPDATE thread_fork_origins
           SET origin_state = 'committed', committed_at = ?
@@ -1354,7 +1354,7 @@ export class ConversationBindingRepository {
     scope: RequestScope,
     mutationId: string,
   ): MutationReceipt | undefined {
-    return prepareCached(this.database, 
+    return prepareCached(this.database,
         `
           SELECT thread_id AS threadId, operation_kind AS operationKind,
             request_fingerprint AS requestFingerprint,
@@ -1368,7 +1368,7 @@ export class ConversationBindingRepository {
   }
 
   #bumpGeneration(scope: RequestScope): void {
-    const changed = prepareCached(this.database, 
+    const changed = prepareCached(this.database,
         `
           UPDATE principal_generations
           SET inventory_generation = inventory_generation + 1

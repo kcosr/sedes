@@ -47,7 +47,7 @@ export class BackendCheckpointRepository {
     readonly applicationTurnId: string;
     readonly boundaryKind: "completed_turn_inclusive";
   } {
-    const target = prepareCached(this.database, 
+    const target = prepareCached(this.database,
         `
           SELECT backend_instance_id AS backendInstanceId
           FROM application_threads
@@ -82,7 +82,7 @@ export class BackendCheckpointRepository {
         };
       }
     }
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `
           INSERT INTO backend_checkpoints(
             tenant_id, owner_principal_id, id, application_thread_id,
@@ -150,7 +150,7 @@ export class BackendCheckpointRepository {
         return replay;
       }
     }
-    prepareCached(this.database, 
+    prepareCached(this.database,
         `
           INSERT INTO backend_checkpoints(
             tenant_id, owner_principal_id, id, application_thread_id,
@@ -189,7 +189,7 @@ export class BackendCheckpointRepository {
   }
 
   #find(scope: RequestScope, id: string): BackendCheckpointRecord | undefined {
-    const row = prepareCached(this.database, 
+    const row = prepareCached(this.database,
         `
           SELECT tenant_id AS tenantId,
             owner_principal_id AS ownerPrincipalId,
@@ -227,7 +227,7 @@ export class BackendCheckpointRepository {
     scope: RequestScope,
     applicationThreadId: string,
   ): { readonly backendInstanceId: string } {
-    const target = prepareCached(this.database, 
+    const target = prepareCached(this.database,
         `
           SELECT backend_instance_id AS backendInstanceId
           FROM application_threads
