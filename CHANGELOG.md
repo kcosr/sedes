@@ -656,6 +656,7 @@ User-facing changes are collected here before release. See the
 - Antigravity delivery diagnostics record the first failure in each thread
   observation gap, recovery, and provider handle closure.
   See [delivery diagnostics](docs/developer/diagnostics.md).
+  ([#228](https://github.com/kcosr/sedes/pull/228))
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
 - Sedes accepts bounded assistant and generated-image metadata from Codex
