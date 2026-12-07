@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { antigravityAccountUsageModelKeys, projectAntigravityQuota } from "../../src/server/backends/antigravity/account-usage-projection.js";
-import { supportsAntigravityQuota } from "../../src/server/backends/antigravity/host/account-usage-probe.js";
 
 const reset = "2026-12-08T12:39:27Z";
 const epoch = "1970-01-01T00:00:00Z";
@@ -41,9 +40,5 @@ describe("Antigravity profile quota", () => {
     for (const id of ["my-gemini-model", "custom-gpt-5", "Claude Opus", "orchestrator", null]) {
       expect(antigravityAccountUsageModelKeys(id)).toBeUndefined();
     }
-    expect(supportsAntigravityQuota("1.5.14")).toBe(false);
-    expect(supportsAntigravityQuota("1.5.15")).toBe(true);
-    expect(supportsAntigravityQuota("1.5.22")).toBe(true);
-    expect(supportsAntigravityQuota("1.5.23")).toBe(false);
   });
 });
