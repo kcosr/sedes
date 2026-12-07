@@ -86,7 +86,7 @@ User-facing changes are collected here before release. See the
   `get/create/update/set_state@3`. See [agent tool contracts](docs/internals/agent-tools.md#catalog-and-effects).
   Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. Thread send advances to version 4 and reports its admission mode. See [tool policy sets](docs/user/tool-policies.md).
   ([#96](https://github.com/kcosr/sedes/pull/96), [#112](https://github.com/kcosr/sedes/pull/112), [#116](https://github.com/kcosr/sedes/pull/116), [#142](https://github.com/kcosr/sedes/pull/142), [#156](https://github.com/kcosr/sedes/pull/156))
-  ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182))
+  ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182), [#224](https://github.com/kcosr/sedes/pull/224))
 
 - Upgrade execution sidecars with the server for runtime wire version **17**
   and negotiated traffic compression. Incompatible active services retain the
@@ -133,6 +133,7 @@ User-facing changes are collected here before release. See the
 - Agents can find threads with unacknowledged completions or wake notices.
   Thread reads include the wake time, reason, and saved reminder for pending
   wake notices. See [Sedes tools](docs/user/provider-features.md#let-an-agent-use-sedes-tools).
+  ([#224](https://github.com/kcosr/sedes/pull/224))
 
 - Press Enter in the sidebar filter or choose **Search all threads** to find
   thread details and saved turn summaries across your projects, including
