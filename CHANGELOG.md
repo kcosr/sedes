@@ -136,7 +136,7 @@ User-facing changes are collected here before release. See the
   tool permission prompts from Thread actions. Changing the setting reopens
   the same conversation after work settles. See
   [Antigravity tool permissions](docs/operator/backends/antigravity.md#tool-permissions).
-  ([#225](https://github.com/kcosr/sedes/pull/225))
+  ([#225](https://github.com/kcosr/sedes/pull/225), [#226](https://github.com/kcosr/sedes/pull/226))
 
 - Agents can find threads with unacknowledged completions or wake notices.
   Thread reads include the wake time, reason, and saved reminder for pending
