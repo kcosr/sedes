@@ -178,7 +178,7 @@ async function call(lease: SidecarRuntimeLease, input: AntigravityHostCommandInp
   let crossed = false;
   try {
     const command = antigravityHostCommandSchema.parse({ ...input, controllerEpoch: lease.controllerEpoch, serviceIncarnation: lease.serviceIncarnation });
-    const body = await lease.channel.encodeBody(command); signal?.throwIfAborted(); crossed = true;
+    const body = await lease.channel.encodeBody(command, `antigravity_runtime/${command.action}`); signal?.throwIfAborted(); crossed = true;
     const invoke = async (wireSignal?: AbortSignal) => {
       const encoded = await lease.channel.call(antigravityHostCommandLane(command) === "control" ? antigravityControlOperation : antigravityExecuteOperation,
         body, wireSignal ? { signal: wireSignal } : undefined);

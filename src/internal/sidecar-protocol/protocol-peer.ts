@@ -338,6 +338,7 @@ export class SidecarProtocolPeer {
         .send(frame, {
           lane: definition.lane,
           signal: pending.sendController.signal,
+          diagnosticMethod: `${definition.capabilityId}/${definition.operation}`,
           ...this.#heartbeatWriteOptions(requestId, "request", diagnosticStarted !== undefined),
         })
         .then(() => {
@@ -582,6 +583,7 @@ export class SidecarProtocolPeer {
     readonly capabilityId: string;
     readonly majorVersion: number;
     readonly initialCreditBytes: number;
+    readonly diagnosticMethod?: string;
   }): SidecarOutboundStream {
     validateStreamId(input.streamId);
     validateStreamCredit(input.initialCreditBytes);
@@ -637,7 +639,8 @@ export class SidecarProtocolPeer {
               channel,
               bytes: copy,
             }),
-            { lane:input.capabilityId==="interactive_terminal"?"interactive":"operation" },
+            { lane: input.capabilityId === "interactive_terminal" ? "interactive" : "operation",
+              diagnosticMethod: input.diagnosticMethod ?? `${input.capabilityId}/stream_data` },
           );
           state.sequence += copy.byteLength;
           this.#markOutboundActivity();
@@ -722,7 +725,7 @@ export class SidecarProtocolPeer {
         event: input.event,
         payload,
       }),
-      { lane: "operation" },
+      { lane: "operation", diagnosticMethod: `${input.capabilityId}/${input.event}` },
     );
     this.#markOutboundActivity();
   }
@@ -928,6 +931,7 @@ export class SidecarProtocolPeer {
       if (diagnosticStarted !== undefined) this.#diagnoseHeartbeat(envelope.requestId, "response_queued", { outcome: response.outcome });
       await this.#transport.send(encodeSidecarEnvelope(response), {
         lane: operation.definition.lane,
+        diagnosticMethod: `${operation.definition.capabilityId}/${operation.definition.operation}`,
         ...this.#heartbeatWriteOptions(envelope.requestId, "response", diagnosticStarted !== undefined),
       });
       if (isHello && response.outcome === "ok") this.#onReady?.();

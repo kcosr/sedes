@@ -94,7 +94,7 @@ export function registerAntigravityHost(input: ProviderPolicyAttachment & { read
       if (antigravityHostCommandLane(command) !== operation.lane) throw new AntigravityError("antigravity_operation_lane_invalid");
       const value = await run(command, context.signal);
       try { if ("runtimeId" in command) runtimeVersion = input.hosts.get(command.runtimeId).runtimeVersion; } catch { /* Successfully stopped hosts have no runtime version. */ }
-      return await input.channel.encodeBody({ status: "ok", runtimeVersion, value });
+      return await input.channel.encodeBody({ status: "ok", runtimeVersion, value }, `antigravity_runtime/${command.action}`);
     } catch (error) {
       return await input.channel.encodeBody({ status: "failed", runtimeVersion, failure: error instanceof AntigravityError
         ? { code: error.code, delivery: error.delivery } : error instanceof SidecarOperationError ? { code: "antigravity_policy_denied", delivery: "not_sent" }

@@ -622,6 +622,12 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Sidecars use plain framing when the compressor produces an incomplete or
+  structurally invalid zstd frame. Delivery diagnostics report the checksum
+  boundary, retain more sender frames, and identify streamed Antigravity commands.
+  See [delivery diagnostics](docs/developer/diagnostics.md).
+  ([#222](https://github.com/kcosr/sedes/pull/222))
+
 - Antigravity reads quota without a CLI version allowlist and keeps native
   conversations outside the quota process's temporary profile.
   See [Antigravity account quota](docs/operator/backends/antigravity.md#account-quota).

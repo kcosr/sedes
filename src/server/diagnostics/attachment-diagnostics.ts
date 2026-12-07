@@ -44,6 +44,10 @@ export interface AttachmentDiagnosticFields {
   readonly queuedWriteFrames?: number;
   readonly activeWriteBytes?: number;
   readonly frameBytes?: number;
+  readonly compressedFrame?: number;
+  readonly checksumTrailerBytes?: number;
+  readonly decodedBytes?: number;
+  readonly direction?: "send" | "receive";
   readonly queuedEventBytes?: number;
   readonly queuedEventCount?: number;
 }
@@ -56,8 +60,8 @@ const token = /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,159}$/u;
 const machineCode = /^(?:backend_(?:policy_denied|inspection_authority_changed)|(?:codex|claude|pi|sidecar|ssh|execution|provider|transport|runtime|managed_worker)_[a-z0-9_]+|SQLITE_[A-Z_]+|ERR_[A-Z0-9_]+|E(?:CONNRESET|CONNREFUSED|PIPE|TIMEDOUT|NOENT|ACCES|IO|NOMEM|NOSPC))$/u;
 const closureReasons = new Set(["exit", "spawn_error", "stderr_overflow", "end", "closed", "lease_closed", "lease_rejected", "idle_release", "operator_restart", "supervisor_close", "connection_failed", "receipt_record", "receipt_acknowledge", "thread_evict",
   "process_exit", "active_write_aborted", "stdout_partial_frame", "stdout_error", "stderr_error", "invalid_stdout_frame", "invalid_inbound_frame", "oversized_stdout_frame", "stdin_error", "orphaned_process_group", "process_cleanup_failed"]);
-const textFields = ["backendInstanceId", "executionEnvironmentId", "applicationThreadId", "runtimeId", "handleId", "handleGeneration", "attachmentId", "role", "requestId", "operationId", "method", "stage", "outcome", "transportKind", "reason", "signal", "diagnosticCode"] as const;
-const numberFields = ["pid", "parentPid", "sessionCount", "generation", "controllerEpoch", "carrierGeneration", "attachmentAttempt", "durationMs", "stageDurationMs", "exitCode", "pendingOperationRequests", "pendingOperationSends", "inboundIdleMs", "outboundIdleMs", "outcomeCount", "pendingRequestCount", "queuedWriteBytes", "queuedWriteFrames", "activeWriteBytes", "frameBytes", "queuedEventBytes", "queuedEventCount"] as const;
+const textFields = ["backendInstanceId", "executionEnvironmentId", "applicationThreadId", "runtimeId", "handleId", "handleGeneration", "attachmentId", "role", "requestId", "operationId", "method", "direction", "stage", "outcome", "transportKind", "reason", "signal", "diagnosticCode"] as const;
+const numberFields = ["pid", "parentPid", "sessionCount", "generation", "controllerEpoch", "carrierGeneration", "attachmentAttempt", "durationMs", "stageDurationMs", "exitCode", "pendingOperationRequests", "pendingOperationSends", "inboundIdleMs", "outboundIdleMs", "outcomeCount", "pendingRequestCount", "queuedWriteBytes", "queuedWriteFrames", "activeWriteBytes", "frameBytes", "compressedFrame", "checksumTrailerBytes", "decodedBytes", "queuedEventBytes", "queuedEventCount"] as const;
 
 /** Bounded classes/codes only; even arbitrary exception names/messages, paths,
  * stacks, custom properties and toJSON methods are never serialized. */

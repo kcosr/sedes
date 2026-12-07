@@ -24,7 +24,9 @@ export class SidecarRuntimeChannel {
   onEvent<Payload>(input: { readonly capabilityId: string; readonly majorVersion: number; readonly event: string; readonly schema: z.ZodType<Payload>; readonly listener: (payload: Payload) => void }): () => void {
     return this.peer.onEvent(input);
   }
-  encodeBody(value: unknown): Promise<SidecarRuntimeBody> { return this.#bodies.encode(value); }
+  encodeBody(value: unknown, diagnosticMethod?: string): Promise<SidecarRuntimeBody> {
+    return this.#bodies.encode(value, diagnosticMethod);
+  }
   decodeBody(body: SidecarRuntimeBody): Promise<unknown> { return this.#bodies.decode(body); }
   close(): void { this.#bodies.close(); }
 }

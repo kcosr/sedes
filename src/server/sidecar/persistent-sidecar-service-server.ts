@@ -237,6 +237,13 @@ export class PersistentSidecarServiceServer {
       // errors must detach resource callbacks before peer cancellation runs.
       const transport = new LengthPrefixedSidecarFrameTransport({
         assurance: { kind: "persistent_sidecar_unix", carrierGeneration: request.carrierGeneration }, stream,
+        ...(deliveryDiagnosticsEnabled() ? {
+          onCompressionDiagnostic: (record, error) => attachmentDiagnostic("sidecar_zstd_frame", {
+            executionEnvironmentId: this.#registry.scope.executionEnvironmentId,
+            carrierGeneration: request.carrierGeneration, controllerEpoch,
+            ...record, role: "sidecar",
+          }, error),
+        } : {}),
       });
       const detach = () => {
         this.#registry.detach(controllerEpoch);
