@@ -69,6 +69,20 @@ describe("retained Antigravity native history", () => {
       await expect(f.store.read(f.identity)).rejects.toThrow();
     }
   });
+  it("keeps a cleared generic tool placeholder and reads the later reply", async () => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 132), field(4, 5), field(5, field(12, "cleared-execution"))), 132, 5);
+    f.step(db, 1, response("Later reply"));
+
+    const { native } = await f.store.read(f.identity);
+    expect(native.steps[0]).toMatchObject({ index: 0, type: 132, status: 5, executionId: "cleared-execution" });
+    expect(native.steps[1]?.response?.text).toBe("Later reply");
+  });
+  it.each([2, 3])("still requires a generic tool payload for status %d", async status => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 132), field(4, status)), 132, status);
+    await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
+  });
   it("keeps a cleared system placeholder without projecting a continuation", async () => {
     const f = await fixture(), db = f.create();
     f.step(db, 0, proto(field(1, 101), field(4, 5), field(5, field(3, 5))), 101, 5);

@@ -652,7 +652,7 @@ User-facing changes are collected here before release. See the
   See [Antigravity account quota](docs/operator/backends/antigravity.md#account-quota).
   ([#223](https://github.com/kcosr/sedes/pull/223))
 
-- Antigravity history remains readable when a cleared native command has unusable arguments or a cleared system step has no payload. Cleared planner responses with matching executor receipts no longer keep the thread reconciling.
+- Antigravity history remains readable when a cleared native command has unusable arguments or a cleared system or generic tool step has no payload. Cleared planner responses with matching executor receipts no longer keep the thread reconciling.
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
 - Sedes accepts bounded assistant and generated-image metadata from Codex
