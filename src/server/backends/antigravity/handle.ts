@@ -20,6 +20,7 @@ import { buildAntigravityPrompt } from "./submission.js";
 import { settleObservedAntigravityArchive } from "./archive-preparation.js";
 import { AntigravityUsage } from "./usage.js";
 import { antigravityFailureError, antigravityReadError, antigravityTransportError } from "./errors.js";
+import { attachmentDiagnostic } from "../../diagnostics/attachment-diagnostics.js";
 
 const receiptPollIntervalMs = 1_000;
 
@@ -72,6 +73,7 @@ export class AntigravityHandle implements ConversationHandle {
   #streaming = false;
   #disconnected = false;
   #recovering = false;
+  #observationGapReported = false;
   #ownerUnavailable = false;
   // Background work confirmed before the first disconnect; unknown afterwards.
   #backgroundBeforeDisconnect?: BackendConversationSnapshot["backgroundActivity"];
@@ -282,7 +284,10 @@ export class AntigravityHandle implements ConversationHandle {
         if (this.#deferredHistoryRefresh !== timer || this.#closed || this.#control.signal.aborted) return;
         this.#deferredHistoryRefresh = undefined;
         try { await this.#refresh(true); }
-        catch { this.#markDisconnected(); }
+        catch (error) {
+          this.#reportObservation("disconnected", "deferred_refresh", error);
+          this.#markDisconnected();
+        }
       }).catch(() => undefined);
     }, Math.max(1, Math.ceil(250 - (performance.now() - this.#lastHistoryReadAt))));
     this.#deferredHistoryRefresh = timer; timer.unref();
@@ -338,12 +343,24 @@ export class AntigravityHandle implements ConversationHandle {
     if (JSON.stringify(before.backgroundActivity) !== JSON.stringify(after.backgroundActivity) && after.backgroundActivity)
       this.#emit({ type: "background_activity_changed", activity: after.backgroundActivity });
   }
+  #reportObservation(outcome: "disconnected" | "recovered" | "handle_closed", stage?: string, error?: unknown): void {
+    if (this.#closed || this.#control.signal.aborted) return;
+    if (outcome === "disconnected" && this.#observationGapReported) return;
+    if (outcome === "recovered" && !this.#observationGapReported) return;
+    this.#observationGapReported = outcome === "disconnected";
+    const { applicationThreadId, backendInstanceId, executionEnvironmentId } = this.binding;
+    attachmentDiagnostic("antigravity_thread_observation", {
+      applicationThreadId, backendInstanceId, executionEnvironmentId, stage, outcome,
+    }, error);
+  }
   async #observe(): Promise<void> {
     while (!this.#closed) {
+      let stage = "observe";
       try {
         const observed = await this.driver.input.port.observe({ handleId: this.attachment.handleId, afterSequence: this.#after }, this.#lifetime.signal);
         await this.#serialize(async () => {
           if (this.#closed) return;
+          stage = "apply_observation";
           const replayGap = observed.retainedAfterSequence > this.#after;
           if (replayGap) {
             this.#recovering = true; this.#streaming = false;
@@ -363,20 +380,26 @@ export class AntigravityHandle implements ConversationHandle {
           // acknowledgement is independent of passive SQLite acquisition.
           this.#observeActivePrompts(observed.activePromptIds);
           this.#after = observed.throughSequence;
+          stage = "acknowledge";
           await this.driver.input.port.acknowledge({ handleId: this.attachment.handleId, throughSequence: this.#after }, this.#lifetime.signal);
           this.#disconnected = observed.closed;
+          stage = "refresh";
           await this.#refresh(true, this.#recovering || observed.closed);
           this.#recovering = false;
           this.#setOwnerUnavailable(observed.closed, replayGap);
           this.#syncQuota();
+          this.#reportObservation(observed.closed ? "handle_closed" : "recovered");
         });
         if (observed.closed) { this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return; }
-      } catch {
+      } catch (error) {
         if (this.#closed) return;
         // Store the emitted state as well: an unchanged native revision on
         // reconnect must still produce the restoring state transition.
         const firstGap = !this.#recovering;
-        await this.#serialize(async () => this.#markDisconnected());
+        await this.#serialize(async () => {
+          this.#reportObservation("disconnected", stage, error);
+          this.#markDisconnected();
+        });
         // Reconnect only to retained authority; a missing owner cannot authorize
         // launching/replaying a prompt from this handle.
         const changed = new Set<string>();

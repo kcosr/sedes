@@ -102,6 +102,10 @@ are:
   `frame_byte_limit_exceeded`, `stream_error`, `overflow`, `client_closed`,
   `load_error`, or `unexpected_error`) plus live state and pending counts;
 - `[delivery-rpc]` — Codex RPC method, duration, and outcome;
+- `[delivery-attachment]` event `antigravity_thread_observation` — the first
+  failure in a thread observation gap, recovery after a successful refresh, or
+  a closed provider handle. Includes the Sedes thread, backend, environment,
+  failure stage, and sanitized error classes and codes;
 - `[delivery-attachment]` events `codex_speed_eligibility` and
   `codex_speed_presentation` — Speed eligibility and visible availability
   transitions; see [Codex Speed availability](#codex-speed-availability);
