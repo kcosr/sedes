@@ -83,9 +83,11 @@ start a thread with that selection.
 On a settled thread, open **Thread actions > Antigravity permissions** and choose
 **Skip tool permission prompts**. Sedes closes that thread's ACP process and
 reopens the same native conversation with `--dangerously-skip-permissions` on
-the next attachment. The setting applies to the ACP process and its native
-subagents. Choose **Use native permission policy** to reopen under the host's
-normal Antigravity policy. New and imported threads start with native policy.
+the next attachment. The ACP process and its native subagents can run commands
+and edit files as the execution account without prompting. Use this option on
+an isolated execution host. Choose **Use native permission policy** to reopen
+under the host's normal Antigravity policy. New and imported threads start
+with native policy.
 
 Wait for running turns, background work, approvals, and unresolved deliveries
 to settle before switching. Enabling the override also requires queued work to settle.
