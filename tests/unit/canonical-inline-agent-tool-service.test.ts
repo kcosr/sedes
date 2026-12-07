@@ -300,6 +300,7 @@ describe("CanonicalInlineAgentToolService", () => {
       lifecycle: "snoozed" as const,
       snoozedUntil,
       wakeReminder,
+      unseenCompletion: true as const,
       pinned: false,
       group: null,
       activity: "waiting_for_input" as const,
@@ -312,7 +313,7 @@ describe("CanonicalInlineAgentToolService", () => {
       service.invoke(
         {
           toolId: "thread.status",
-          schemaVersion: 7,
+          schemaVersion: 8,
           requestId: "request-3",
           input: { threadId: "target-thread" },
         },
@@ -325,6 +326,7 @@ describe("CanonicalInlineAgentToolService", () => {
         lifecycle: "snoozed",
         snoozedUntil,
         wakeReminder,
+        unseenCompletion: true,
         pinned: false,
         group: null,
         activity: "waiting_for_input",
@@ -346,7 +348,7 @@ describe("CanonicalInlineAgentToolService", () => {
       service.invoke(
         {
           toolId: "thread.status",
-          schemaVersion: 7,
+          schemaVersion: 8,
           requestId: "missing",
           input: { threadId: "missing-thread" },
         },
@@ -388,7 +390,7 @@ describe("CanonicalInlineAgentToolService", () => {
     const invocation = service.invoke(
       {
         toolId: "thread.status",
-        schemaVersion: 7,
+        schemaVersion: 8,
         requestId: "in-flight-cancel",
         input: { threadId: "target-thread" },
       },
@@ -472,7 +474,7 @@ describe("CanonicalInlineAgentToolService", () => {
       const invocation = service.invoke(
         {
           toolId: "thread.status",
-          schemaVersion: 7,
+          schemaVersion: 8,
           requestId: "deadline",
           input: { threadId: "target-thread" },
         },

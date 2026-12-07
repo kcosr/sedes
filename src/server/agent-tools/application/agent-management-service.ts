@@ -44,6 +44,13 @@ import {
 } from "../environment/environment-authority.js";
 import { CANONICAL_AGENT_TOOL_MANIFEST } from "../registry/canonical-agent-tool-manifest.js";
 import {
+  agentThreadAttentionColumns,
+  agentThreadHasUnseenUpdateSql,
+  projectAgentThreadAttention,
+  type AgentThreadAttentionFields,
+  type AgentThreadAttentionRow,
+} from "./thread-attention-read.js";
+import {
   projectAgentThreadSnooze,
   type AgentThreadSnoozeFields,
 } from "./thread-snooze-presentation.js";
@@ -90,7 +97,7 @@ export type AgentWorkspaceListScope =
 
 export type AgentThreadActivity = "idle" | "running" | "waiting_for_input";
 
-export interface AgentThreadSummary extends AgentThreadSnoozeFields {
+export interface AgentThreadSummary extends AgentThreadSnoozeFields, AgentThreadAttentionFields {
   readonly id: string;
   readonly title: string;
   readonly lastActivityAt: string;
@@ -399,6 +406,7 @@ export class AgentManagementService {
       readonly lifecycle?: AgentThreadSummary["lifecycle"];
       readonly lastActivityAfter?: string;
       readonly hasAutomation?: boolean;
+      readonly hasUnseenUpdate?: boolean;
       readonly cursor?: string;
       readonly pageSize: number;
     },
@@ -455,6 +463,7 @@ export class AgentManagementService {
       request.groupId === undefined ? "all" : request.groupId,
       request.lastActivityAfter ?? null,
       request.hasAutomation ?? null,
+      request.hasUnseenUpdate ?? null,
       request.pageSize,
     ]);
     const after = request.cursor
@@ -501,6 +510,10 @@ export class AgentManagementService {
           AND definition.deleted_at IS NULL
       )`);
     }
+    if (request.hasUnseenUpdate !== undefined) {
+      conditions.push(`${agentThreadHasUnseenUpdateSql} = ?`);
+      parameters.push(request.hasUnseenUpdate ? 1 : 0);
+    }
     if (lastActivityAfter !== undefined) {
       conditions.push("thread.last_activity_at > ?");
       parameters.push(lastActivityAfter);
@@ -518,7 +531,7 @@ export class AgentManagementService {
             thread_group.id AS groupId, thread_group.name AS groupName,
             principal.inventory_state AS inventoryState,
             principal.snoozed_until AS snoozedUntil,
-            principal.wake_reminder_text AS wakeReminderText,
+            ${agentThreadAttentionColumns},
             thread.workspace_id AS workspaceId,
             thread.environment_id AS environmentId,
             backend.kind AS backend, workspace.display_name AS workspaceLabel,
@@ -545,13 +558,12 @@ export class AgentManagementService {
           LIMIT ?
         `,
       )
-      .all(...parameters, request.pageSize + 1) as Array<ThreadGroupMembershipRow & {
+      .all(...parameters, request.pageSize + 1) as Array<ThreadGroupMembershipRow & AgentThreadAttentionRow & {
       readonly id: string;
       readonly sort: number;
       readonly pinned: number;
       readonly inventoryState: AgentThreadSummary["lifecycle"];
       readonly snoozedUntil: number | null;
-      readonly wakeReminderText: string | null;
       readonly backend: BackendKind;
       readonly workspaceId: string;
       readonly environmentId: string;
@@ -598,6 +610,7 @@ export class AgentManagementService {
           backend: row.backend,
           lifecycle: row.inventoryState,
           ...projectAgentThreadSnooze(row),
+          ...projectAgentThreadAttention(row),
           pinned: row.pinned === 1,
           group: projectThreadGroup(row),
           activity: activity(runState),

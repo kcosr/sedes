@@ -413,12 +413,29 @@ across all supported tool presentations.
 the change retired a finished one-time reminder, so the definition they return
 has left the collection; a replay of the same mutation returns the same result.
 
-`thread.status@7` and each `thread.list@11` item include the current
+`thread.status@8` and each `thread.list@12` item include the current
 principal's `pinned` flag and `group`. The latter is either `{ id, name }`
 or `null` for an ungrouped thread. On `thread.list`, omit `groupId` to search
 across Groups, pass `null` to find only ungrouped threads, or pass a Group
 UUID to find its members. All three queries observe the caller's thread scope
 and other filters. Continue a page with the same filter.
+
+Both tools report the current principal's completion and wake attention.
+`unseenCompletion: true` means a recorded turn completion is unacknowledged.
+`wake` contains `wokeAt`, `reason`, and `reminderText` if a reminder was
+saved. The wake reason can be `manual`, `deadline`, `completion`, `failure`,
+`needs-input`, or `activity`. A wake can coexist with an unseen completion.
+Sedes omits each field when its attention is absent and omits both for
+archived threads. The visible thread view acknowledges completions, and its
+wake banner has a separate **Dismiss** action.
+
+Set `hasUnseenUpdate: true` on `thread.list` to match either kind of attention,
+or `false` to match threads with neither. The filter applies before pagination
+and observes the existing project, workspace and environment scope. Use
+`scope: { kind: "all_allowed_environments" }` to search every admitted
+environment and follow `nextCursor` with the same query. The shared projection
+applies to Pi SDK, native Pi, Codex, Claude, Grok, OpenCode, and Antigravity
+through their admitted tool presentations.
 
 `thread.search_summaries@1` is a separate **Threads** read grant in every
 admitted tool presentation. It matches a case-insensitive literal substring in
@@ -437,7 +454,9 @@ from embedded `pi` in the backend field. Thread reads and `automation.list@2`,
 `automation.get@3`, `automation.create@3`, `automation.update@3`, and
 `automation.set_state@3` report parked inventory as `parked`.
 For snoozed threads, `thread.status` and `thread.list` also return
-`snoozedUntil` as an ISO timestamp and `wakeReminder` as text or null.
+`snoozedUntil` as an ISO timestamp and `wakeReminder` as text or null. Use
+`lifecycle: "snoozed"` on `thread.list` to find scheduled reminders. Add
+`hasUnseenUpdate: true` to find snoozed threads with an unacknowledged completion.
 
 Each of these four tools has its own grant in **Threads**.
 

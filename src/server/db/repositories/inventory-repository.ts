@@ -36,8 +36,10 @@ import {
 export type ParkedTurnOutcome = "completed" | "failed" | "interrupted" | "owner_stopped";
 
 export type InventoryState = "active" | "snoozed" | "parked" | "archived";
-export type InventoryWakeReason =
-  "manual" | "deadline" | "completion" | "failure" | "needs-input" | "activity";
+export const inventoryWakeReasons = [
+  "manual", "deadline", "completion", "failure", "needs-input", "activity",
+] as const;
+export type InventoryWakeReason = (typeof inventoryWakeReasons)[number];
 
 export type InventoryRuntimeWakeSignal = {
   readonly kind: "submission_completion";

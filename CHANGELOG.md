@@ -130,6 +130,10 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Agents can find threads with unacknowledged completions or wake notices.
+  Thread reads include the wake time, reason, and saved reminder for pending
+  wake notices. See [Sedes tools](docs/user/provider-features.md#let-an-agent-use-sedes-tools).
+
 - Press Enter in the sidebar filter or choose **Search all threads** to find
   thread details and saved turn summaries across your projects, including
   archived threads. Summary matches open at their turns. Press Escape to clear

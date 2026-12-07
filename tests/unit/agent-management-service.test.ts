@@ -3,6 +3,8 @@ import { AgentManagementService, type AgentThreadSummarySearchInput } from "../.
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { AutomationRepository } from "../../src/server/db/repositories/automation-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
+import { SubmissionCompletionRepository } from "../../src/server/db/repositories/submission-completion-repository.js";
+import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 import { savedAgentDatabase } from "../support/saved-agent-fixture.js";
 import { randomUUID } from "node:crypto";
 import type { TaskScope } from "../../src/shared/protocol/tasks.js";
@@ -245,6 +247,7 @@ function discoveryFixture() {
   };
   return {
     ...current,
+    inventory,
     management,
     automations,
     environment,
@@ -258,6 +261,19 @@ function discoveryFixture() {
     tiedSecond,
     environmentAuthority,
   };
+}
+
+function recordUnseenCompletion(
+  completions: SubmissionCompletionRepository,
+  requestScope: RequestScope,
+  threadId: string,
+): string {
+  const operationId = randomUUID();
+  completions.recordAccepted(requestScope, threadId, { operationId, acceptedAt: 5_900 });
+  completions.observeCompletion(requestScope, threadId, operationId, {
+    completionIdentity: `${operationId}-terminal`, observedAt: 6_100, createAttention: true,
+  });
+  return operationId;
 }
 
 describe("AgentManagementService discovery", () => {
@@ -875,6 +891,125 @@ describe("AgentManagementService discovery", () => {
       expect(active).not.toHaveProperty("wakeReminder");
     } finally {
       current.database.close();
+    }
+  });
+
+  it("paginates admitted threads with unseen completions or wakes", async () => {
+    const f = discoveryFixture();
+    try {
+      const completions = new SubmissionCompletionRepository(f.database);
+      const archivedOperation = recordUnseenCompletion(completions, f.scope, f.tiedFirst.id);
+      for (const thread of [f.tiedSecond, f.newer]) {
+        recordUnseenCompletion(completions, f.scope, thread.id);
+      }
+      f.inventory.transitionInventory(f.scope, f.tiedFirst.id, {
+        expectedRevision: 0, mutationId: randomUUID(), now: 6_000,
+        change: { action: "archive" },
+      });
+      f.inventory.transitionInventory(f.scope, f.tiedSecond.id, {
+        expectedRevision: 0, mutationId: randomUUID(), now: 6_000,
+        change: { action: "snooze", snoozedUntil: 12_000, wakeReminderText: "Review later" },
+      });
+      f.inventory.transitionInventory(f.scope, f.older.id, {
+        expectedRevision: 0, mutationId: randomUUID(), now: 6_000,
+        change: { action: "snooze", snoozedUntil: 9_000, wakeReminderText: "Check the backups" },
+      });
+      f.inventory.wakeDueSnoozes(9_000);
+
+      const authority = {
+        ...f.environmentAuthority,
+        resourceScope: { allowOtherEnvironments: false, allowOtherProjects: false },
+      };
+      const list = (hasUnseenUpdate?: boolean, cursor?: string) => f.management.listThreads(
+        f.scope, undefined, { hasUnseenUpdate, cursor, pageSize: 1 }, authority,
+      );
+      const first = await list(true);
+      expect(first).toEqual({
+        items: [expect.objectContaining({
+          id: f.tiedSecond.id, lifecycle: "snoozed", unseenCompletion: true,
+          snoozedUntil: new Date(12_000).toISOString(), wakeReminder: "Review later",
+        })],
+        nextCursor: expect.any(String),
+      });
+      expect(first.items[0]).not.toHaveProperty("wake");
+      const second = await list(true, first.nextCursor);
+      expect(second).toEqual({
+        items: [expect.objectContaining({
+          id: f.older.id,
+          wake: { wokeAt: new Date(9_000).toISOString(), reason: "deadline", reminderText: "Check the backups" },
+        })],
+      });
+      expect(second.items[0]).not.toHaveProperty("unseenCompletion");
+      expect(second.items[0]).not.toHaveProperty("wakeReminder");
+      await expect(list(false, first.nextCursor)).rejects.toMatchObject({ code: "cursor_invalid" });
+      await expect(list(undefined, first.nextCursor)).rejects.toMatchObject({ code: "cursor_invalid" });
+
+      const withoutUpdates = await list(false);
+      expect(withoutUpdates).toEqual({ items: [expect.objectContaining({ id: f.tiedFirst.id, lifecycle: "archived" })] });
+      expect(withoutUpdates.items[0]).not.toHaveProperty("unseenCompletion");
+      expect(completions.get(f.scope, f.tiedFirst.id, archivedOperation).acknowledgedAt).toBeNull();
+    } finally {
+      f.database.close();
+    }
+  });
+
+  it("reads pending attention without acknowledging it and reflects dismissals in both tools", async () => {
+    const f = discoveryFixture();
+    try {
+      const threadId = f.older.id;
+      const completions = new SubmissionCompletionRepository(f.database);
+      const operationId = recordUnseenCompletion(completions, f.scope, threadId);
+      f.inventory.transitionInventory(f.scope, threadId, {
+        expectedRevision: 0, mutationId: randomUUID(), now: 6_000,
+        change: { action: "snooze", snoozedUntil: 12_000 },
+      });
+      const wokeAt = 7_000;
+      f.inventory.wakeForUserRequest(f.scope, threadId, wokeAt);
+
+      const wake = { wokeAt: new Date(wokeAt).toISOString(), reason: "needs-input" };
+      const snapshot = vi.fn().mockResolvedValue({
+        thread: { runState: "idle" }, attention: { wake: { wokeAt: wake.wokeAt } },
+      });
+      const reader = new DatabaseAgentToolApplicationReader(f.database,
+        { resolve: async () => f.scope }, { snapshot },
+        new DatabaseAgentToolSourceAuthority(f.database, new Uint8Array(32)),
+      );
+      const authority = {
+        ...f.environmentAuthority,
+        resolvedResourceRefs: [{ kind: "thread" as const, id: threadId,
+          environmentId: f.environment.id, projectId: f.workspaceA.projectId,
+          workspaceId: f.workspaceA.id }],
+      };
+      const status = () => reader.readThreadStatus(f.scope, threadId, authority, new AbortController().signal);
+      const list = (hasUnseenUpdate?: boolean) => f.management.listThreads(
+        f.scope, undefined, { hasUnseenUpdate, pageSize: 10 }, f.environmentAuthority,
+      );
+      const writeCount = f.database.prepare("SELECT total_changes()").pluck();
+      const before = writeCount.get();
+      const pendingStatus = await status();
+      expect(pendingStatus).toMatchObject({ unseenCompletion: true });
+      expect(pendingStatus?.wake).toEqual(wake);
+      const pending = (await list(true)).items[0];
+      expect(pending).toMatchObject({ id: threadId, unseenCompletion: true });
+      expect(pending?.wake).toEqual(wake);
+      expect(writeCount.get()).toBe(before);
+
+      f.inventory.acknowledgeWake(f.scope, threadId, wokeAt, 8_000);
+      const afterWake = await status();
+      expect(afterWake).toMatchObject({ unseenCompletion: true });
+      expect(afterWake).not.toHaveProperty("wake");
+      expect((await list(true)).items[0]).not.toHaveProperty("wake");
+
+      completions.acknowledgeThrough(f.scope, threadId, operationId, 8_100);
+      await expect(list(true)).resolves.toEqual({ items: [] });
+      const afterCompletion = await status();
+      expect(afterCompletion).toMatchObject({ threadId });
+      expect(afterCompletion).not.toHaveProperty("unseenCompletion");
+      const listed = (await list()).items.find(({ id }) => id === threadId);
+      expect(listed).toMatchObject({ id: threadId });
+      expect(listed).not.toHaveProperty("unseenCompletion");
+    } finally {
+      f.database.close();
     }
   });
 

@@ -543,18 +543,18 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.status": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.status",
-    schemaVersion: 7,
+    schemaVersion: 8,
     description:
-      "Returns a Sedes thread's lifecycle, activity, pin state, Group membership, and any snooze deadline and reminder.",
+      "Returns a Sedes thread's lifecycle, activity, pin state, Group membership, snooze details, and any unacknowledged completion or wake.",
     catalog: { groupId: "threads", label: "Thread status", order: 10 },
     effects: { application: "read", modelUsage: "none", external: "none" },
   }),
   "thread.list": manifestEntry({
     environmentAuthority: { kind: "scoped_query", resource: "thread" },
     id: "thread.list",
-    schemaVersion: 11,
+    schemaVersion: 12,
     description:
-      "Searches admitted Sedes threads with lifecycle, activity, pin state, Group membership, and snooze details. Filter by groupId, or use null for ungrouped threads. Defaults to the caller's configured environment with newest activity first.",
+      "Searches admitted Sedes threads with lifecycle, activity, pin state, Group membership, snooze details, and any unacknowledged completion or wake. Use hasUnseenUpdate to filter by pending updates. Filter by groupId, or use null for ungrouped threads. Defaults to the caller's configured environment with newest activity first.",
     catalog: { groupId: "threads", label: "List threads", order: 20 },
     effects: { application: "read", modelUsage: "none", external: "none" },
   }),

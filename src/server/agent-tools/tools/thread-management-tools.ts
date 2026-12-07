@@ -28,6 +28,7 @@ import {
   isoDateSchema,
   sharedAdapters,
   targetIdentifierSchema,
+  threadAttentionOutputProperties,
   threadGroupIdToolSchema,
   threadGroupMembershipToolSchema,
   threadSnoozeOutputProperties,
@@ -59,6 +60,7 @@ export type ThreadListInput = {
   readonly lifecycle?: AgentThreadSummary["lifecycle"];
   readonly lastActivityAfter?: string;
   readonly hasAutomation?: boolean;
+  readonly hasUnseenUpdate?: boolean;
   readonly cursor?: string;
   readonly pageSize?: number;
 };
@@ -158,6 +160,7 @@ const threadItemSchema = Type.Object(
       description: "Thread inventory state.",
     }),
     ...threadSnoozeOutputProperties,
+    ...threadAttentionOutputProperties,
     activity: Type.String({
       enum: ["idle", "running", "waiting_for_input"],
       maxLength: 17,
@@ -166,7 +169,7 @@ const threadItemSchema = Type.Object(
     group: threadGroupMembershipToolSchema,
     pinned: Type.Boolean({ description: "Whether this thread is pinned for the current user." }),
   },
-  { additionalProperties: false, maxProperties: 13 },
+  { additionalProperties: false, maxProperties: 15 },
 );
 
 const threadListScopeSchema = Type.Union(
@@ -264,6 +267,10 @@ export function createThreadListToolDefinition(
             }),
           ),
           hasAutomation: Type.Optional(Type.Boolean()),
+          hasUnseenUpdate: Type.Optional(Type.Boolean({
+            description:
+              "Pass true for threads with an unacknowledged completion or wake, or false for threads with neither. Archived threads count as having neither.",
+          })),
           cursor: Type.Optional(
             Type.String({
               minLength: 1,
@@ -283,7 +290,7 @@ export function createThreadListToolDefinition(
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 8,
+          maxProperties: 9,
         },
       ),
     ),
@@ -317,7 +324,7 @@ export function createThreadListToolDefinition(
       pi: {
         name: "sedes_thread_list",
         label: "Sedes thread list",
-        promptSnippet: "Discover Sedes threads and their activity.",
+        promptSnippet: "Discover Sedes threads, activity, and unseen updates.",
       },
       mcp: { name: "sedes_thread_list" },
       http: { invocation: "inline" },

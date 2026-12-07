@@ -5,6 +5,7 @@ import {
   TASK_FILE_MAX_PATH_BYTES,
   TASK_QUERY_MAX_CHARACTERS,
 } from "../../../shared/protocol/tasks.js";
+import { inventoryWakeReasons } from "../../db/repositories/inventory-repository.js";
 import { AGENT_TOOL_JSON_SCHEMA_DIALECT } from "../schema/canonical-json-schema.js";
 import { CanonicalAgentToolRequestError } from "../invocation/canonical-agent-tool-request-error.js";
 
@@ -40,6 +41,23 @@ export const threadSnoozeOutputProperties = {
       description: "Reminder text, or null when snoozed without a reminder.",
     }),
   ),
+};
+export const threadAttentionOutputProperties = {
+  unseenCompletion: Type.Optional(Type.Boolean({
+    description: "True when the thread has an unacknowledged completion. Omitted otherwise.",
+  })),
+  wake: Type.Optional(Type.Object(
+    {
+      wokeAt: isoDateSchema,
+      reason: Type.String({ enum: [...inventoryWakeReasons], maxLength: 11 }),
+      reminderText: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000 })),
+    },
+    {
+      additionalProperties: false,
+      maxProperties: 3,
+      description: "An unacknowledged wake notice with the original reminder text when present.",
+    },
+  )),
 };
 export const taskTitleSchema = Type.String({ minLength: 1, maxLength: 240 });
 export const taskDetailsSchema = Type.String({

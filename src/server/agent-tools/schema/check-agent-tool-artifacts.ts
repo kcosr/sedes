@@ -39,12 +39,16 @@ const historicalArtifactHashes: Readonly<Record<string, string>> =
       "5c0766fcc19a3a82bf5b2fb7f75eb7f09880f9803dab01c4e4d86401b5303bad",
     "thread.send.v2.json":
       "74fcd601875fb8690ab2253b71b812c69814ee9939d0db389280b934f0d2fe27",
+    "thread.status.v7.json":
+      "1db8328703c75fdd457d8af31b22da0f5ecdb53050d5ca231f60ae6188446e2e",
     "thread.status.v6.json":
       "c579e59ecbd10b9e486e2c655e82a52045896894cbc93fa0088db9abd90acb89",
     "thread.status.v5.json":
       "ecf7628f2898b5587e8b94cef78e2f4ee8e87851f27fc28998035f6c7c823f07",
     "thread.list.v6.json":
       "e5c223751b3bf821218ae9939224994a0c6e68670ca8f3e7a74e6ff7d35ca536",
+    "thread.list.v11.json":
+      "0dc68883a6d8669430634faca09f5329c9614760003a77cb67e61b966d1ac1f7",
     "thread.list.v10.json":
       "9fde2a9046d3d2f7eb0d4742dde155fe4d59776dc26ca4cc6135769cfd6e132a",
     "thread.list.v9.json":

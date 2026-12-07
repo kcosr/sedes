@@ -23,6 +23,11 @@ import {
   type TrustedEnvironmentAuthorityGrant,
 } from "../environment/environment-authority.js";
 import {
+  agentThreadAttentionColumns,
+  projectAgentThreadAttention,
+  type AgentThreadAttentionRow,
+} from "./thread-attention-read.js";
+import {
   projectThreadGroup,
   threadGroupMembershipJoins,
   type ThreadGroupMembershipRow,
@@ -111,7 +116,7 @@ export class DatabaseAgentToolApplicationReader
             thread_group.id AS groupId, thread_group.name AS groupName,
             principal.inventory_state AS inventoryState,
             principal.snoozed_until AS snoozedUntil,
-            principal.wake_reminder_text AS wakeReminderText
+            ${agentThreadAttentionColumns}
           FROM application_threads AS thread
           JOIN thread_principal_state AS principal
             ON principal.tenant_id = thread.tenant_id
@@ -126,12 +131,11 @@ export class DatabaseAgentToolApplicationReader
         `,
       )
       .get(scope.tenantId, scope.principalId, threadId) as
-      | (ThreadGroupMembershipRow & {
+      | (ThreadGroupMembershipRow & AgentThreadAttentionRow & {
           readonly backendKind: BackendKind;
           readonly pinned: 0 | 1;
           readonly inventoryState: ThreadStatusResult["lifecycle"];
           readonly snoozedUntil: number | null;
-          readonly wakeReminderText: string | null;
         })
       | undefined;
     if (!row) return undefined;
@@ -142,6 +146,7 @@ export class DatabaseAgentToolApplicationReader
       group: projectThreadGroup(row),
       lifecycle: row.inventoryState,
       ...projectAgentThreadSnooze(row),
+      ...projectAgentThreadAttention(row),
       activity: activity(snapshot.thread.runState),
     };
   }
