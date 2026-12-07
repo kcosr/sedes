@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { attachmentDiagnostic, attachmentDiagnosticError } from "../../src/server/diagnostics/attachment-diagnostics.js";
+import { AntigravityError } from "../../src/server/backends/antigravity/port.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
@@ -8,6 +9,16 @@ it("retains Claude machine codes while excluding provider exception text", () =>
     .toEqual([{ name: "Error", code: "claude_sdk_initialization_timeout" }]);
   expect(attachmentDiagnosticError(new Error("Claude rejected private prompt text")))
     .toEqual([{ name: "Error" }]);
+});
+
+it("retains Antigravity machine codes while excluding native exception text", () => {
+  const failure = new AntigravityError("antigravity_native_semantic_layout_incompatible", "not_sent", {
+    cause: new AntigravityError("Private prompt and path"),
+  });
+  expect(attachmentDiagnosticError(failure)).toEqual([
+    { name: "AntigravityError", code: "antigravity_native_semantic_layout_incompatible" },
+    { name: "AntigravityError" },
+  ]);
 });
 
 it("correlates native Pi handles and preserves machine errors without provider text", () => {

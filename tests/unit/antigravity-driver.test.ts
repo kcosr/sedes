@@ -17,7 +17,7 @@ import { NO_USAGE_CAPTURE, NO_USAGE_SINK, type UsageSink } from "../../src/serve
 import { antigravityHistoryReadSchema } from "../../src/server/backends/antigravity/sidecar/wire.js";
 
 const disposals: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const dispose of disposals.splice(0)) await dispose(); vi.restoreAllMocks(); });
+afterEach(async () => { for (const dispose of disposals.splice(0)) await dispose(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 const scope = { tenantId: "tenant", principalId: "principal" };
 const identity = { sessionId: "4c8ece79-6741-451f-8aa5-e01d576ed055", cwd: "/workspace" };
 const submit: SubmitTurnInput = { applicationOperationId: "send", mutationId: "mutation", reconciliationToken: "private-token", source: { kind: "user" },
@@ -444,6 +444,26 @@ describe("Antigravity driver authority and projection", () => {
     expect(events.filter(event => event.type === "interaction_opened")).toHaveLength(0);
     await expect(handle.respond({ applicationOperationId: "duplicate", interactionId: pending.requestId, kind: "cancel" }))
       .rejects.toMatchObject({ category: "invalid_state" });
+  });
+  it("logs one failure per observation gap, recovery, and eventual closure", async () => {
+    vi.stubEnv("SEDES_DEBUG_DELIVERY", "1");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const prefix = "[delivery-attachment] ";
+    const records = () => log.mock.calls.map(([line]) => String(line))
+      .filter(line => line.startsWith(prefix))
+      .map(line => JSON.parse(line.slice(prefix.length)))
+      .filter(record => record.event === "antigravity_thread_observation");
+    const f = fixture(), failure = new AntigravityError("antigravity_observation_position_invalid");
+    vi.mocked(f.port.observe).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const handle = await f.driver.attach(f.attached);
+
+    await vi.waitFor(() => expect(records().map(record => record.outcome)).toEqual(["disconnected", "recovered"]), { timeout: 2500 });
+    expect(records()[0]).toMatchObject({ applicationThreadId: "thread", stage: "observe",
+      errors: [{ name: "AntigravityError", code: "antigravity_observation_position_invalid" }] });
+    expect(records()[1].stage).toBeUndefined();
+    vi.mocked(f.port.observe).mockResolvedValueOnce({ events: [], throughSequence: 0, retainedAfterSequence: 0, activePromptIds: [], closed: true });
+    await vi.waitFor(() => expect(records().map(record => record.outcome)).toEqual(["disconnected", "recovered", "handle_closed"]));
+    await handle.close();
   });
   it("keeps background work revealed while disconnected fenced after its service is replaced", async () => {
     const f = fixture();

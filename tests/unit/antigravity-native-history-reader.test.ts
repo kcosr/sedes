@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AntigravityNativeHistoryStore, createAntigravityNativeHistoryReader } from "../../src/server/backends/antigravity/native-history.js";
 import { antigravityNativeActivity } from "../../src/server/backends/antigravity/host/native-activity.js";
+import { antigravityNativeExecutionsSettled } from "../../src/server/backends/antigravity/native-execution.js";
 
 const parentId = "8a54e222-1000-4000-8000-000000000001", childId = "8a54e222-1000-4000-8000-000000000002";
 const cleanups: (() => Promise<void>)[] = [];
@@ -77,10 +78,16 @@ describe("retained Antigravity native history", () => {
     const { native } = await f.store.read(f.identity);
     expect(native.steps[0]).toMatchObject({ index: 0, type: 132, status: 5, executionId: "cleared-execution" });
     expect(native.steps[1]?.response?.text).toBe("Later reply");
+    expect(antigravityNativeExecutionsSettled(native)).toBe(false);
   });
-  it.each([2, 3])("still requires a generic tool payload for status %d", async status => {
+  it.each([2, 3, 5])("rejects a payload-free generic tool step without execution metadata for status %d", async status => {
     const f = await fixture(), db = f.create();
     f.step(db, 0, proto(field(1, 132), field(4, status)), 132, status);
+    await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
+  });
+  it("rejects an execution-bound generic placeholder with an unexpected payload field", async () => {
+    const f = await fixture(), db = f.create();
+    f.step(db, 0, proto(field(1, 132), field(4, 5), field(5, field(12, "cleared-execution")), field(24, Buffer.alloc(0))), 132, 5);
     await expect(f.store.read(f.identity)).rejects.toThrow("antigravity_native_semantic_layout_incompatible");
   });
   it("keeps a cleared system placeholder without projecting a continuation", async () => {

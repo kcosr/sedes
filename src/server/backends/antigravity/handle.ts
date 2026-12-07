@@ -343,7 +343,7 @@ export class AntigravityHandle implements ConversationHandle {
     if (JSON.stringify(before.backgroundActivity) !== JSON.stringify(after.backgroundActivity) && after.backgroundActivity)
       this.#emit({ type: "background_activity_changed", activity: after.backgroundActivity });
   }
-  #reportObservation(outcome: "disconnected" | "recovered" | "handle_closed", stage: string, error?: unknown): void {
+  #reportObservation(outcome: "disconnected" | "recovered" | "handle_closed", stage?: string, error?: unknown): void {
     if (this.#closed || this.#control.signal.aborted) return;
     if (outcome === "disconnected" && this.#observationGapReported) return;
     if (outcome === "recovered" && !this.#observationGapReported) return;
@@ -388,7 +388,7 @@ export class AntigravityHandle implements ConversationHandle {
           this.#recovering = false;
           this.#setOwnerUnavailable(observed.closed, replayGap);
           this.#syncQuota();
-          this.#reportObservation(observed.closed ? "handle_closed" : "recovered", stage);
+          this.#reportObservation(observed.closed ? "handle_closed" : "recovered");
         });
         if (observed.closed) { this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return; }
       } catch (error) {
