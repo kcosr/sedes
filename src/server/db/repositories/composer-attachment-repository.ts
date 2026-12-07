@@ -538,6 +538,11 @@ export class ComposerAttachmentRepository
       seen.add(key);
       uniqueOwners.push([owner.threadId, owner.queuedInputId]);
     }
+    // Direct each join to its composite primary-key index. Stale ANALYZE
+    // statistics captured when a link or blob table has only a few rows can
+    // otherwise make SQLite pick a full table SCAN per requested owner after
+    // table growth; composer-attachment-repository.test.ts guards the exact
+    // sqlite_autoindex_*_1 column lists.
     const rows = prepareCached(
       this.database,
       `SELECT link.application_thread_id AS ownerThreadId,
@@ -584,6 +589,8 @@ export class ComposerAttachmentRepository
   ): Map<string, ComposerAttachmentDescriptor[]> {
     if (stashIds.length === 0) return new Map();
     const uniqueIds = [...new Set(stashIds)];
+    // Direct each join to its composite primary-key index (see
+    // descriptorsForQueueOwners and the schema guard test for rationale).
     const rows = prepareCached(
       this.database,
       `SELECT link.stash_id AS ownerStashId,

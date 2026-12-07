@@ -62,8 +62,8 @@ describe("composer attachment owner reads", () => {
         ...(owner.kind === "draft" ? [] : [OWNER_ID])];
       const plan = current.database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...parameters) as { detail: string }[];
       expect(plan[0]?.detail).toMatch(/^SEARCH link USING (?:COVERING )?INDEX /u);
-      expect(plan[1]?.detail).toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX /u);
-      expect(plan[2]?.detail).toMatch(/^SEARCH blob USING (?:COVERING )?INDEX /u);
+      expect(plan[1]?.detail).toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND id=\?\)/u);
+      expect(plan[2]?.detail).toMatch(/^SEARCH blob USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND sha256=\?\)/u);
       expect(plan.some(({ detail }) => detail.includes("TEMP B-TREE"))).toBe(false);
     } finally {
       vi.restoreAllMocks();
@@ -189,9 +189,9 @@ describe("composer attachment owner reads", () => {
           current.scope.tenantId,
           current.scope.principalId,
         ) as { detail: string }[];
-      expect(plan.some(({ detail }) => /^SEARCH link USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
-      expect(plan.some(({ detail }) => /^SEARCH attachment USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
-      expect(plan.some(({ detail }) => /^SEARCH blob USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
+      expect(plan.some(({ detail }) => /^SEARCH link USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND application_thread_id=\? AND queued_input_id=\?\)/u.test(detail))).toBe(true);
+      expect(plan.some(({ detail }) => /^SEARCH attachment USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND id=\?\)/u.test(detail))).toBe(true);
+      expect(plan.some(({ detail }) => /^SEARCH blob USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND sha256=\?\)/u.test(detail))).toBe(true);
       expect(plan.some(({ detail }) => detail.includes("TEMP B-TREE"))).toBe(false);
 
       // Hydrating multiple queued rows uses one batched query instead of per-row lookups.
@@ -229,9 +229,9 @@ describe("composer attachment owner reads", () => {
       expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) link\b/u.test(detail))?.detail)
         .toMatch(/SEARCH link .*application_thread_id=\? AND queued_input_id=\?/u);
       expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) attachment\b/u.test(detail))?.detail)
-        .toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX /u);
+        .toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND id=\?\)/u);
       expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) blob\b/u.test(detail))?.detail)
-        .toMatch(/^SEARCH blob USING (?:COVERING )?INDEX /u);
+        .toMatch(/^SEARCH blob USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND sha256=\?\)/u);
     } finally {
       vi.restoreAllMocks();
       current.database.close();
@@ -314,9 +314,9 @@ describe("composer attachment owner reads", () => {
           current.scope.principalId,
           THREAD_ID,
         ) as { detail: string }[];
-      expect(plan.some(({ detail }) => /^SEARCH link USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
-      expect(plan.some(({ detail }) => /^SEARCH attachment USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
-      expect(plan.some(({ detail }) => /^SEARCH blob USING (?:COVERING )?INDEX /u.test(detail))).toBe(true);
+      expect(plan.some(({ detail }) => /^SEARCH link USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND principal_id=\? AND thread_id=\? AND stash_id=\?\)/u.test(detail))).toBe(true);
+      expect(plan.some(({ detail }) => /^SEARCH attachment USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND id=\?\)/u.test(detail))).toBe(true);
+      expect(plan.some(({ detail }) => /^SEARCH blob USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND sha256=\?\)/u.test(detail))).toBe(true);
       expect(plan.some(({ detail }) => detail.includes("TEMP B-TREE"))).toBe(false);
 
       optimizeDatabase(current.database, "opened");
@@ -345,11 +345,51 @@ describe("composer attachment owner reads", () => {
       expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) link\b/u.test(detail))?.detail)
         .toMatch(/SEARCH link .*thread_id=\? AND stash_id=\?/u);
       expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) attachment\b/u.test(detail))?.detail)
-        .toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX /u);
+        .toMatch(/^SEARCH attachment USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND id=\?\)/u);
       expect(grownPlan.find(({ detail }) => /^(SEARCH|SCAN) blob\b/u.test(detail))?.detail)
-        .toMatch(/^SEARCH blob USING (?:COVERING )?INDEX /u);
+        .toMatch(/^SEARCH blob USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND owner_principal_id=\? AND sha256=\?\)/u);
     } finally {
       vi.restoreAllMocks();
+      current.database.close();
+    }
+  });
+
+  it("guards the exact composite primary-key autoindex columns referenced by INDEXED BY hints", () => {
+    const current = fixture();
+    try {
+      const expected: ReadonlyArray<readonly [string, readonly string[]]> = [
+        [
+          "sqlite_autoindex_queued_input_composer_attachments_1",
+          [
+            "tenant_id",
+            "owner_principal_id",
+            "application_thread_id",
+            "queued_input_id",
+            "ordinal",
+          ],
+        ],
+        [
+          "sqlite_autoindex_stash_composer_attachments_1",
+          ["tenant_id", "principal_id", "thread_id", "stash_id", "ordinal"],
+        ],
+        [
+          "sqlite_autoindex_composer_attachments_1",
+          ["tenant_id", "owner_principal_id", "id"],
+        ],
+        [
+          "sqlite_autoindex_attachment_blobs_1",
+          ["tenant_id", "owner_principal_id", "sha256"],
+        ],
+      ];
+      for (const [indexName, columns] of expected) {
+        const actual = (
+          current.database
+            .prepare(`SELECT name FROM pragma_index_info(?) ORDER BY seqno`)
+            .all(indexName) as Array<{ readonly name: string }>
+        ).map(({ name }) => name);
+        expect(actual, indexName).toEqual(columns);
+      }
+    } finally {
       current.database.close();
     }
   });
