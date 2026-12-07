@@ -81,12 +81,12 @@ User-facing changes are collected here before release. See the
   outside requests are denied. Legacy thread-only policies are disabled for
   review rather than broadened. Saved Agent `list/get/options/create/update`
   contracts advance to version 7 and thread-create to version 6. Agent context
-  advances to version 5, thread status to version 7, and thread listing to version 11.
+  advances to version 5, thread status to version 8, and thread listing to version 12.
   Automation tools that return thread inventory advance to `list@2` and
   `get/create/update/set_state@3`. See [agent tool contracts](docs/internals/agent-tools.md#catalog-and-effects).
   Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. Thread send advances to version 4 and reports its admission mode. See [tool policy sets](docs/user/tool-policies.md).
   ([#96](https://github.com/kcosr/sedes/pull/96), [#112](https://github.com/kcosr/sedes/pull/112), [#116](https://github.com/kcosr/sedes/pull/116), [#142](https://github.com/kcosr/sedes/pull/142), [#156](https://github.com/kcosr/sedes/pull/156))
-  ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182))
+  ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182), [#224](https://github.com/kcosr/sedes/pull/224))
 
 - Upgrade execution sidecars with the server for runtime wire version **17**
   and negotiated traffic compression. Incompatible active services retain the
@@ -129,6 +129,11 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Agents can find threads with unacknowledged completions or wake notices.
+  Thread reads include the wake time, reason, and saved reminder for pending
+  wake notices. See [Sedes tools](docs/user/provider-features.md#let-an-agent-use-sedes-tools).
+  ([#224](https://github.com/kcosr/sedes/pull/224))
 
 - Press Enter in the sidebar filter or choose **Search all threads** to find
   thread details and saved turn summaries across your projects, including

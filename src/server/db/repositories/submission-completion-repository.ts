@@ -11,6 +11,7 @@ import {
 } from "../../../shared/protocol/payload.js";
 import { ComposerAttachmentRepository } from "./composer-attachment-repository.js";
 import { prepareCached } from "../prepared-statements.js";
+import { unacknowledgedCompletionSql } from "./thread-attention-sql.js";
 
 export type SubmissionCompletionObservationRecord = {
   readonly tenantId: string;
@@ -450,10 +451,9 @@ export class SubmissionCompletionRepository {
       this.database,
       `
         SELECT ${columns}
-        FROM submission_completion_observations
+        FROM submission_completion_observations AS completion
         WHERE tenant_id = ? AND owner_principal_id = ?
-          AND attention_created_at IS NOT NULL
-          AND acknowledged_at IS NULL
+          AND ${unacknowledgedCompletionSql("completion")}
         ORDER BY attention_created_at, application_thread_id, operation_id
       `,
     ).all(scope.tenantId, scope.principalId) as ObservationRow[];
@@ -474,11 +474,10 @@ export class SubmissionCompletionRepository {
       `
         SELECT operation_id AS operationId,
           attention_created_at AS attentionCreatedAt
-        FROM submission_completion_observations
+        FROM submission_completion_observations AS completion
         WHERE tenant_id = ? AND owner_principal_id = ?
           AND application_thread_id = ?
-          AND attention_created_at IS NOT NULL
-          AND acknowledged_at IS NULL
+          AND ${unacknowledgedCompletionSql("completion")}
         ORDER BY attention_created_at DESC, operation_id DESC
         LIMIT 1
       `,

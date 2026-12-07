@@ -14,6 +14,10 @@ import type {
 } from "../db/repositories/inventory-repository.js";
 import type { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
 import type { SubmissionCompletionRepository } from "../db/repositories/submission-completion-repository.js";
+import {
+  unacknowledgedCompletionSql,
+  unacknowledgedWakeSql,
+} from "../db/repositories/thread-attention-sql.js";
 import type {
   ApplicationThreadDurableSummary,
   ApplicationThreadSummaryReader,
@@ -406,8 +410,7 @@ export class DatabaseApplicationThreadSummaryReader
             CROSS JOIN submission_completion_observations AS completion
               ON completion.application_thread_id = requested.id
             WHERE completion.tenant_id = ? AND completion.owner_principal_id = ?
-              AND attention_created_at IS NOT NULL
-              AND acknowledged_at IS NULL
+              AND ${unacknowledgedCompletionSql("completion")}
             GROUP BY application_thread_id
           ),
           scoped_stashes AS (
@@ -492,12 +495,7 @@ export class DatabaseApplicationThreadSummaryReader
             coalesce(workpad.non_archived_workpad_count, 0) AS nonArchivedWorkpadCount,
             coalesce(question.pending_question_count, 0) AS pendingQuestionCount,
             CASE
-              WHEN principal.woke_at IS NOT NULL
-                AND (
-                  principal.wake_acknowledged_at IS NULL
-                  OR principal.wake_acknowledged_at < principal.woke_at
-                )
-              THEN 1 ELSE 0
+              WHEN ${unacknowledgedWakeSql("principal")} THEN 1 ELSE 0
             END AS wake,
             CASE
               WHEN automations.automationAttentionCount > 0

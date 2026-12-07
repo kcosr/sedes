@@ -164,7 +164,7 @@ function invokeRemoteThreadStatus(
     adapter: "cli",
     request: {
       toolId: "thread.status",
-      schemaVersion: 7,
+      schemaVersion: 8,
       requestId: "cross-environment-request",
       input: { threadId: "remote-thread" },
     },
@@ -276,7 +276,7 @@ firstAuthority, testAgentToolExecutionAuthority);
         adapter: "http",
         request: {
           toolId: "thread.status",
-          schemaVersion: 7,
+          schemaVersion: 8,
           requestId: "pre-restart-active-work",
           input: { threadId: thread.thread.id },
         },
@@ -701,7 +701,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.status",
-          schemaVersion: 7,
+          schemaVersion: 8,
           requestId: "status-request",
           input: { threadId: thread.thread.id },
         })
@@ -739,7 +739,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.status",
-          schemaVersion: 7,
+          schemaVersion: 8,
           requestId: "snoozed-status-request",
           input: { threadId: thread.thread.id },
         })

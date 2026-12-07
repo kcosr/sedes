@@ -66,8 +66,8 @@ describe("agent management tool definitions", () => {
       "task.update",
     ]);
     expect(registry.get("workspace.list", 5).schemaVersion).toBe(5);
-    expect(registry.get("thread.list", 11).schemaVersion).toBe(11);
-    expect(() => registry.get("thread.list", 10)).toThrow();
+    expect(registry.get("thread.list", 12).schemaVersion).toBe(12);
+    expect(() => registry.get("thread.list", 11)).toThrow();
     expect(registry.get("thread.create", 6).schemaVersion).toBe(6);
     expect(() => registry.get("thread.create", 5)).toThrow();
     expect(registry.get("task.list", 5).schemaVersion).toBe(5);
@@ -128,6 +128,50 @@ describe("agent management tool definitions", () => {
     );
   });
 
+  it("forwards the unseen update filter and validates wake details in thread list results", async () => {
+    const wake = {
+      wokeAt: "2026-11-30T00:00:00.000Z",
+      reason: "needs-input",
+      reminderText: "Check the results",
+    };
+    const item = {
+      id: "thread-a",
+      title: "A thread",
+      lastActivityAt: "2026-11-29T00:00:00.000Z",
+      workspace: { id: "workspace-a", label: "Workspace A" },
+      environment: { id: "environment-a", label: "Local" },
+      backend: "pi",
+      lifecycle: "active",
+      activity: "waiting_for_input",
+      pinned: false,
+      group: null,
+      automations: {
+        totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0,
+        inFlightCount: 0, attentionCount: 0, revision: 0,
+      },
+      wake,
+    };
+    const listThreads = vi.fn().mockResolvedValue({ items: [item] });
+    const definition = createThreadListToolDefinition({ listThreads } as unknown as AgentManagementService);
+    const registry = new AgentToolRegistry();
+    registry.register(definition);
+    const context = invocationContext();
+    expect(registry.validatesInput("thread.list", 12, { hasUnseenUpdate: false })).toBe(true);
+    expect(registry.validatesInput("thread.list", 12, { hasUnseenUpdate: "true" })).toBe(false);
+    await expect(definition.execute({ hasUnseenUpdate: true }, context)).resolves.toEqual({ items: [item] });
+    expect(listThreads).toHaveBeenCalledWith(
+      { tenantId: context.tenantId, principalId: context.principalId },
+      context.defaults.workspaceId,
+      { scope: { kind: "default_environment" }, pageSize: 50, hasUnseenUpdate: true },
+      context.environmentAuthority,
+      context.abortSignal,
+    );
+    expect(registry.validatesOutput("thread.list", 12, { items: [item] })).toBe(true);
+    expect(registry.validatesOutput("thread.list", 12, {
+      items: [{ ...item, wake: { ...wake, reminderText: "X".repeat(1_001) } }],
+    })).toBe(false);
+  });
+
   it("bounds completed-task deletion and forwards trusted authority", async () => {
     const registry = new AgentToolRegistry();
     const deleteTask = vi.fn().mockResolvedValue({ taskId: "task-1", deleted: true });
@@ -183,7 +227,7 @@ describe("agent management tool definitions", () => {
     ).toBe(false);
     expect(registry.validatesInput("environment.list", 1, {})).toBe(true);
     expect(
-      registry.validatesInput("thread.list", 11, {
+      registry.validatesInput("thread.list", 12, {
         scope: { kind: "all_allowed_environments" },
         query: "user docs",
         groupId: "10000000-0000-4000-8000-000000000001",
@@ -192,18 +236,18 @@ describe("agent management tool definitions", () => {
         hasAutomation: false,
       }),
     ).toBe(true);
-    expect(registry.validatesInput("thread.list", 11, { groupId: null })).toBe(true);
-    expect(registry.validatesInput("thread.list", 11, { groupId: "a group name" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 12, { groupId: null })).toBe(true);
+    expect(registry.validatesInput("thread.list", 12, { groupId: "a group name" })).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 11, { lifecycle: "settled" }),
+      registry.validatesInput("thread.list", 12, { lifecycle: "settled" }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 11, {
+      registry.validatesInput("thread.list", 12, {
         scope: { kind: "workspace" },
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 11, { titleFilter: "obsolete" }),
+      registry.validatesInput("thread.list", 12, { titleFilter: "obsolete" }),
     ).toBe(false);
     expect(
       registry.validatesInput("environment.list", 1, { environmentId: "x" }),

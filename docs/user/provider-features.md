@@ -186,8 +186,14 @@ within its tool scope. With no target, the tool uses the agent's own thread.
 An agent can park its own thread from the current turn to keep it Parked on
 success. Failure or interruption returns it to Active. Parking another running
 thread brings it back when that turn ends. A snooze takes a future wake time
-and an optional reminder. The `thread.status`
-and `thread.list` reads show the wake time and reminder of snoozed threads.
+and an optional reminder. The `thread.status` and `thread.list` reads show the
+scheduled wake time and reminder of snoozed threads.
+
+Ask an agent with `thread.list` for snoozed threads to see when they are due
+to wake and what reminders are scheduled. Ask for unseen updates to find
+threads with an unacknowledged completion or wake notice within its tool
+scope. For a wake notice, the agent can report when the thread woke, why it
+woke, and any saved reminder.
 
 In the **Threads** catalog, each of these tools has its own grant.
 
