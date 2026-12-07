@@ -1,3 +1,4 @@
+import { antigravityToolPermissionsMigration } from "./migrations/199-antigravity-tool-permissions.js";
 import { realtimeResponsesSettingsMigration } from "./migrations/198-realtime-responses-settings.js";
 import { realtimeResponsesModelMigration } from "./migrations/197-realtime-responses-model.js";
 import { realtimeAnswerCasualQuestionsMigration } from "./migrations/196-realtime-answer-casual-questions.js";
@@ -411,6 +412,7 @@ export const backendNormalizedMigrations = [
   realtimeAnswerCasualQuestionsMigration,
   realtimeResponsesModelMigration,
   realtimeResponsesSettingsMigration,
+  antigravityToolPermissionsMigration,
 ] as const;
 
 export type DatabaseMigration = {

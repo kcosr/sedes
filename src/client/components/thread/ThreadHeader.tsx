@@ -801,7 +801,7 @@ export const ThreadHeader = memo(function ThreadHeader({
                   <ProviderFeatureThreadDetails
                     store={store}
                     snapshot={snapshot}
-                    disabled={disabled}
+                    disabled={applicationActionsDisabled}
                     mobile={sheet}
                   />
                   {snapshot.thread.backingState === "unbound" &&

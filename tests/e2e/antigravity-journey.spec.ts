@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { test, expect } from "./fixtures";
 import { capture, fillAndPersistDraft, sendCurrentDraft, selectDeliveryMode, selectRadixOption, expectNoPageOverflow, overlaySettled } from "./helpers";
-import { configurationLifecycleResultSchema, configurationSnapshotSchema } from "../../src/shared/protocol/configuration-admin.js";
+import { configurationLifecycleImpactSchema, configurationLifecycleResultSchema, configurationSnapshotSchema } from "../../src/shared/protocol/configuration-admin.js";
 import { normalizedApplicationThreadSummarySchema } from "../../src/shared/protocol/application.js";
-import { normalizedThreadSnapshotSchema } from "../../src/shared/protocol/conversation.js";
+import { normalizedThreadSnapshotSchema, type NormalizedThreadSnapshot } from "../../src/shared/protocol/conversation.js";
 
 test("Antigravity production connection streams, stops, requests permission and reloads native history", async ({ page, request }, testInfo) => {
   const started = await request.post("/__e2e/antigravity");
@@ -255,8 +256,134 @@ test("Antigravity production connection streams, stops, requests permission and 
   }).toEqual({ runState: "idle", queuedCount: 0, turnCount: 6, matchedTurns: [5] });
   await page.reload();
   await expect(page.getByText(nextTurnSteer, { exact: true })).toHaveCount(1);
+
+  const beforePermissionChanges = (await snapshot()).orderedTurnIds;
+  const threadActions = page.getByRole("button", { name: "Thread actions", exact: true });
+  const permissionAction = page.getByRole("menuitem", { name: "Antigravity permissions", exact: true });
+  const openPermissionOptions = async () => {
+    await threadActions.click();
+    await permissionAction.click();
+    return page.getByRole("menu", { name: "Antigravity permissions" });
+  };
+  const changePermissionPolicy = async (action: "enable" | "disable") => {
+    const menu = await openPermissionOptions();
+    const saved = page.waitForResponse(response => response.request().method() === "POST" &&
+      response.url() === operationUrl &&
+      response.request().postDataJSON().operation?.actionId === `${action}_skip_tool_permissions`);
+    await menu.getByRole("menuitemradio", {
+      name: action === "enable" ? "Skip tool permission prompts" : "Use native permission policy", exact: true,
+    }).click();
+    const response = await saved;
+    expect(response.ok(), await response.text()).toBe(true);
+    await threadActions.click();
+    await expect(permissionAction).toContainText(action === "enable" ? "Skip prompts" : "Native policy");
+    await page.keyboard.press("Escape");
+    await expect(composer).toBeEnabled();
+  };
+
+  await changePermissionPolicy("enable");
+  await fillAndPersistDraft(page, "permission", "Message Antigravity");
+  await sendCurrentDraft(page);
+  await expect(page.getByText("Permission skipped.", { exact: true })).toBeVisible();
+  await expect(permission).toBeHidden();
+  await expect.poll(async () => (await snapshot()).runState).toBe("idle");
+  const permissionOptions = await openPermissionOptions();
+  await expect(permissionOptions.getByRole("menuitemradio", { name: "Skip tool permission prompts" })).toHaveAttribute("aria-checked", "true");
+  await capture(page, testInfo, "antigravity-skip-tool-permissions.png");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  await changePermissionPolicy("disable");
+  await fillAndPersistDraft(page, "permission", "Message Antigravity");
+  await sendCurrentDraft(page);
+  await expect(permission).toBeVisible();
+  await permission.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect.poll(async () => (await snapshot()).runState).toBe("idle");
+  const afterPermissionChanges = (await snapshot()).orderedTurnIds;
+  expect(afterPermissionChanges).toHaveLength(beforePermissionChanges.length + 2);
+  expect(afterPermissionChanges.slice(0, beforePermissionChanges.length)).toEqual(beforePermissionChanges);
 });
 
+test("Antigravity restores native permissions after backend opt-in withdrawal with queued input", async () => {
+  const { AntigravityProductionFixture } = await import("../support/antigravity-production-fixture.js");
+  const fixture = await AntigravityProductionFixture.create({ allowSkipToolPermissions: true });
+  try {
+    const threadId = await fixture.createThread();
+    const operations = `/api/threads/${threadId}/operations`;
+    const featureId = "antigravity.permissions";
+    const changePermission = async (snapshot: NormalizedThreadSnapshot, actionId: string) => {
+      const feature = snapshot.capabilities.providerFeatures.find(({ ref }) => ref.featureId === featureId);
+      expect(feature?.operations.map(action => action.actionId)).toContain(actionId);
+      const result = await fixture.json(operations, "POST", {
+        kind: "perform", mutationId: randomUUID(), expectedThreadRevision: snapshot.thread.threadRevision,
+        operation: { action: "perform_provider_feature", feature: feature!.ref, actionId,
+          arguments: null, expectedMutationRevision: feature!.mutationRevision },
+      });
+      expect(result).toMatchObject({ status: "accepted" });
+    };
+    const threadWithMessage = async (message: string) => {
+      const snapshot = await fixture.thread(threadId);
+      return snapshot.runState === "idle" && Object.values(snapshot.itemsById)
+        .some(item => item.kind === "assistant_message" && item.markdown.text === message);
+    };
+
+    await changePermission(await fixture.thread(threadId), "enable_skip_tool_permissions");
+    await fixture.send(threadId, "permission");
+    await expect.poll(() => threadWithMessage("Permission skipped.")).toBe(true);
+    const skipped = await fixture.thread(threadId);
+    expect(skipped.orderedTurnIds).toHaveLength(1);
+    expect(skipped.interactions).toEqual([]);
+    expect(skipped.providerFeatures.find(({ ref }) => ref.featureId === featureId)?.state)
+      .toMatchObject({ kind: "object", entries: [{ key: { text: "skipToolPermissions" }, value: true }] });
+
+    const config = configurationSnapshotSchema.parse(await fixture.json("/api/configuration"));
+    const backend = config.configuration.backends.find(({ id }) => id === fixture.backendId);
+    if (backend?.kind !== "antigravity") throw new Error("Antigravity fixture backend is missing.");
+    backend.moduleConfiguration.allowSkipToolPermissions = false;
+    const saved = configurationSnapshotSchema.parse(await fixture.json("/api/configuration", "PUT", {
+      mutationId: randomUUID(), expectedRevision: config.revision, configuration: config.configuration,
+    }));
+    const restart = { resourceKind: "backend", resourceId: fixture.backendId, action: "restart", expectedRevision: saved.revision };
+    const impact = configurationLifecycleImpactSchema.parse(await fixture.json("/api/configuration/lifecycle/impact", "POST", restart));
+    const restarted = configurationLifecycleResultSchema.parse(await fixture.json("/api/configuration/lifecycle", "POST", {
+      ...restart, mutationId: randomUUID(), expectedIncarnation: impact.incarnation, impactToken: impact.token,
+    }));
+    expect(restarted.state).toBe("applied");
+    expect(restarted.runtime.incarnation).not.toBe(impact.incarnation);
+
+    const queued = fixture.seedRetryWaitingInput(threadId, "permission");
+    const recovery = await fixture.thread(threadId);
+    expect(recovery).toMatchObject({
+      runState: "disconnected",
+      queue: [{ id: queued.id, deliveryOperationId: queued.mutationId, preview: { text: "permission" }, state: "retry_wait" }],
+    });
+    const restoreNative = "disable_skip_tool_permissions";
+    expect(recovery.capabilities.providerFeatures.find(({ ref }) => ref.featureId === featureId)?.operations.map(({ actionId }) => actionId))
+      .toEqual([restoreNative]);
+    await changePermission(recovery, restoreNative);
+
+    const restored = await fixture.thread(threadId);
+    expect(restored.runState).toBe("idle");
+    expect(restored.orderedTurnIds).toEqual(skipped.orderedTurnIds);
+    expect(restored.queue).toEqual(recovery.queue);
+    expect(await fixture.json(operations, "POST", {
+      kind: "restore_queued_input", queuedInputId: queued.id, mutationId: randomUUID(),
+      expectedThreadRevision: restored.thread.threadRevision, expectedDraftRevision: restored.draft.revision,
+    })).toMatchObject({ status: "queue_restored", draft: { text: "permission" }, queue: [] });
+
+    await fixture.send(threadId, "permission");
+    await expect.poll(async () => (await fixture.thread(threadId)).interactions.map(({ title }) => title.text)).toEqual(["Read file"]);
+    const normal = await fixture.thread(threadId);
+    expect(normal.orderedTurnIds.slice(0, skipped.orderedTurnIds.length)).toEqual(skipped.orderedTurnIds);
+    const permission = normal.interactions[0];
+    if (permission?.kind !== "decision") throw new Error("Antigravity fixture permission decision is missing.");
+    const allow = permission.actions.find(action => action.label.text === "Allow");
+    expect(allow).toBeDefined();
+    await fixture.json(operations, "POST", { kind: "respond", operationId: randomUUID(), interactionId: permission.id,
+      response: { kind: "decision", selectedActionId: allow!.id } });
+    await expect.poll(() => threadWithMessage("Permission allowed.")).toBe(true);
+  } finally { await fixture.close(); }
+});
 
 test("Settings records verified retirement for one disabled local Antigravity candidate", async ({ page }, testInfo) => {
   const { AntigravityProductionFixture } = await import("../support/antigravity-production-fixture.js");

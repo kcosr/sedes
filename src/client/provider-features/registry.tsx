@@ -18,11 +18,14 @@ import { codexFastModeClientFeature } from "./codex-fast-mode.js";
 import { codexGoalClientFeature } from "./codex-goal.js";
 import { claudePermissionsClientFeature } from "./claude-permissions.js";
 import { antigravityModeClientFeature } from "./antigravity-mode.js";
+import { antigravityPermissionsClientFeature } from "./antigravity-permissions.js";
 
 type ComposerActionSlot = "primary" | "options";
 
 export interface ClientProviderFeatureModule {
   readonly ref: ProviderFeatureRef;
+  /** A recovery action may be available before the backend reattaches. */
+  readonly allowsDisconnectedThreadActions?: true;
   /** Rows for the Thread actions menu, built from the DropdownMenu parts. */
   renderThreadDetails(input: {
     readonly store: ThreadClientStore;
@@ -78,6 +81,7 @@ export class ClientProviderFeatureRegistry {
 
 export const clientProviderFeatures = new ClientProviderFeatureRegistry([
   antigravityModeClientFeature,
+  antigravityPermissionsClientFeature,
   claudePermissionsClientFeature,
   codexExecutionClientFeature,
   codexGoalClientFeature,
@@ -192,7 +196,8 @@ export function ProviderFeatureThreadDetails({
                 snapshot,
                 capability,
                 ...(featureState ? { featureState } : {}),
-                disabled,
+                disabled: disabled || snapshot.runState === "reconciling" ||
+                  (snapshot.runState === "disconnected" && !module.allowsDisconnectedThreadActions),
                 mobile,
               })}
             </Fragment>

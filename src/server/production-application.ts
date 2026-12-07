@@ -2162,8 +2162,8 @@ export async function startProductionApplication(
       presentation: threadPresentation,
       agentToolPolicies,
       actionPersistence,
-      publishThreadSnapshot: (eventScope, applicationThreadId) =>
-        activeThreadSnapshots.publish(eventScope, applicationThreadId),
+      publishThreadSnapshot: (eventScope, applicationThreadId, options) =>
+        activeThreadSnapshots.publish(eventScope, applicationThreadId, options),
       onPublicationError: reportBackgroundError("Thread mutation publication"),
       onThreadChanged: (eventScope, applicationThreadId) => {
         requestAutomationReadmission?.();

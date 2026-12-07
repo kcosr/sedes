@@ -1878,6 +1878,49 @@ describe("ThreadApplicationService", () => {
     },
   );
 
+  it.each([
+    { queueState: undefined, recoveryAvailable: true },
+    { queueState: "pending", recoveryAvailable: true },
+    { queueState: "retry_wait", recoveryAvailable: true },
+    { queueState: "dispatching", recoveryAvailable: false },
+    { queueState: "uncertain", recoveryAvailable: false },
+  ] as const)("offers disconnected permission recovery with queued input $queueState when safe", async ({ queueState, recoveryAvailable }) => {
+    const feature = mutableProviderFeature("antigravity.permissions");
+    const snapshot = await createService({
+      disconnected: true,
+      includeInteraction: false,
+      queue: queueState === undefined ? [] : [{
+        id: "queue-1",
+        deliveryOperationId: "queue-operation-1",
+        resolvedDeliveryMode: "queue",
+        sequence: 1,
+        origin: "user",
+        isHead: true,
+        state: queueState,
+        ...(queueState === "dispatching" || queueState === "uncertain" ? { deliveryMode: "submit" } : {}),
+        preview: { text: "Next request" },
+        attachmentCount: 0,
+        taskCount: 0,
+        createdAt: "2026-07-30T10:02:00.000Z",
+      }],
+      providerFeatureCapabilities: [{
+        ...feature,
+        operations: [
+          { ...feature.operations[0]!, actionId: "enable_skip_tool_permissions" },
+          { ...feature.operations[0]!, actionId: "disable_skip_tool_permissions" },
+        ],
+      }],
+      providerFeatureConcurrency: (_ref, actionId) => actionId === "disable_skip_tool_permissions"
+        ? { kind: "quiet_thread", allowDisconnected: true, allowUndispatchedQueue: true }
+        : QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY,
+    }).service.snapshot(scope, "thread-1");
+
+    expect(snapshot.capabilities.providerFeatures[0]).toMatchObject(recoveryAvailable ? {
+      availability: "available",
+      operations: [{ actionId: "disable_skip_tool_permissions" }],
+    } : { availability: "read_only" });
+  });
+
   it.each(["creating", "creation_unknown"] as const)(
     "does not advertise submit while a %s first-send must be recovered",
     async (backingState) => {

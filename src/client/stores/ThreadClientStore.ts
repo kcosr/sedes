@@ -2301,6 +2301,7 @@ export class ThreadClientStore {
 
   perform(
     operation: PerformOperation,
+    options?: { readonly waitForPublishedRevision: true },
   ): Promise<
     import("../../shared/protocol/api.js").ThreadApplicationMutationResult
   > {
@@ -2308,7 +2309,7 @@ export class ThreadClientStore {
       const snapshot = this.#requireSnapshot();
       this.#requirePerformCapability(operation);
       const settingsAction = operation.action === "set_setting";
-      return await this.#api.operateThread(this.threadId, {
+      const result = await this.#api.operateThread(this.threadId, {
         kind: "perform",
         mutationId: crypto.randomUUID(),
         expectedThreadRevision: snapshot.thread.threadRevision,
@@ -2317,6 +2318,12 @@ export class ThreadClientStore {
           : {}),
         operation,
       });
+      if (options?.waitForPublishedRevision && result.status === "accepted") {
+        // The accepted setting increments the request's thread revision.
+        // A different process may still be attaching and publishing it.
+        this.#setPendingDeliveryBridge(snapshot.thread.threadRevision + 1);
+      }
+      return result;
     });
   }
 
@@ -3529,7 +3536,7 @@ export class ThreadClientStore {
   }
 
   /**
-   * Fences further delivery until the receipt's thread revision reaches this
+   * Fences further delivery until the accepted thread revision reaches this
    * client, so the next request carries a current expected revision. A Steer
    * still awaiting materialization does not hold the fence: several may be
    * unconfirmed at once, and the server's capabilities decide what is next.

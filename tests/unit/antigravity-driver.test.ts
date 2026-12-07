@@ -32,7 +32,7 @@ function fixture(policy: BackendModelPolicy = { type: "catalog" }, usage?: Usage
   const native: AntigravityNativeHistory = { revision: "a".repeat(64), steps: [], executions: [] };
   let nativeContents = JSON.stringify({ steps: native.steps, executions: native.executions });
   const attachment: AntigravityAttachment = { ...identity, handleId: "handle", generation: "generation", retainedAfterSequence: 0, throughSequence: 0,
-    retainedOperationIds: [], activePromptIds: [], pendingPermissions: [], createdByOperationId: "creation", setup: { initialize: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    skipToolPermissions: false, retainedOperationIds: [], activePromptIds: [], pendingPermissions: [], createdByOperationId: "creation", setup: { initialize: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
       session: { configOptions: [
         { type: "select", category: "model", id: "opaque-model", name: "Model", currentValue: "model", options: [{ value: "model", name: "Model" }, { value: "other", name: "Other" }] },
         { type: "select", category: "thought_level", id: "opaque-effort", name: "Effort", currentValue: "low", options: [{ value: "low", name: "Low" }] },
@@ -70,15 +70,16 @@ function fixture(policy: BackendModelPolicy = { type: "catalog" }, usage?: Usage
     stop: vi.fn(async () => {}), close: vi.fn(async () => {}),
   };
   const desired = { backendInstanceId: instance.id, connectionProfileId: connection.id, executionEnvironmentId: connection.executionEnvironmentId,
-    revision: 0, modelId: "model", thinkingLevel: "low", modeId: null };
+    revision: 0, modelId: "model", thinkingLevel: "low", modeId: null, skipToolPermissions: false };
+  const permissionSkipAllowed = vi.fn(() => true);
   const driver = new AntigravityDriver({ instance, connection, scope, port, settings: { get: () => desired, assertConnection: vi.fn() },
-    modelPolicy: compileBackendModelPolicy(policy, "model_effort"), nativeNamespaceKey: "namespace", correlationKey: Buffer.alloc(32, 7), usage });
+    permissionSkipAllowed, modelPolicy: compileBackendModelPolicy(policy, "model_effort"), nativeNamespaceKey: "namespace", correlationKey: Buffer.alloc(32, 7), usage });
   disposals.push(() => driver.close());
   const attached: AttachConversationInput = { scope, workspace, binding: { tenantId: scope.tenantId, ownerPrincipalId: scope.principalId,
     applicationThreadId: "thread", backendInstanceId: instance.id, connectionProfileId: connection.id, executionEnvironmentId: connection.executionEnvironmentId,
     backendConversationId: identity.sessionId, createdAt: "2026-11-22T00:00:00Z" },
     opaqueBindingDetail: JSON.stringify(driver.nativeBinding(identity.sessionId, identity.cwd)) };
-  return { driver, attached, port, native, attachment, receipts, desired, emit };
+  return { driver, attached, port, native, attachment, receipts, desired, permissionSkipAllowed, emit };
 }
 
 describe("Antigravity archive on a retained owner", () => {
@@ -265,6 +266,95 @@ describe("Antigravity archive on a retained owner", () => {
 });
 
 describe("Antigravity driver authority and projection", () => {
+  it("rejects an attachment whose launch option differs from the saved permission setting", async () => {
+    const f = fixture();
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, skipToolPermissions: true });
+    await expect(f.driver.attach(f.attached)).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    expect(f.port.release).toHaveBeenCalledExactlyOnceWith({ handleId: f.attachment.handleId });
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
+
+  it("reports a required backend restart when the remote launch contract has changed", async () => {
+    const f = fixture();
+    f.desired.skipToolPermissions = true;
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, skipToolPermissions: true });
+    const handle = await f.driver.attach(f.attached);
+    vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError("antigravity_configuration_restart_required"));
+    await expect(handle.submit(submit)).rejects.toMatchObject({
+      backendCode: "antigravity_configuration_restart_required", crossedSubmissionBoundary: false,
+      safeMessage: "Restart the Antigravity backend to apply its saved launch settings.",
+    });
+  });
+
+  it.each(["changed selection", "revoked policy"] as const)("fences both input paths on %s after a flagged attach", async reason => {
+    const f = fixture();
+    f.desired.skipToolPermissions = true;
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, skipToolPermissions: true });
+    const handle = await f.driver.attach(f.attached);
+    expect(f.port.attach).toHaveBeenCalledWith(expect.objectContaining({ skipToolPermissions: true }));
+    if (reason === "changed selection") f.desired.skipToolPermissions = false;
+    else f.permissionSkipAllowed.mockReturnValue(false);
+    await expect(handle.submit(submit)).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    await expect(handle.steer({ ...submit, target: { kind: "conversation" } })).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
+
+  it("withdraws delivery capabilities when a loaded thread loses its skip authorization", async () => {
+    const f = fixture();
+    f.desired.skipToolPermissions = true;
+    vi.mocked(f.port.attach).mockResolvedValue({ ...f.attachment, skipToolPermissions: true });
+    const handle = await f.driver.attach(f.attached);
+    const published = vi.fn();
+    handle.subscribe(published);
+    expect(await handle.backendCapabilities()).toMatchObject({ deliveryModes: ["submit", "steer"] });
+
+    f.permissionSkipAllowed.mockReturnValue(false);
+
+    await vi.waitFor(() => expect(published).toHaveBeenCalledWith(expect.objectContaining({
+      type: "capabilities_changed",
+      capabilities: expect.objectContaining({ deliveryModes: [], interactionKinds: ["decision", "choice"] }),
+    })));
+  });
+
+  it("reattaches a revoked session for observation and cancellation without preparing a launch", async () => {
+    const f = fixture(), prepare = vi.spyOn(f.driver, "environment");
+    const pending = { requestId: "protected", openedAt: "2026-11-22T00:00:00.000Z", request: { sessionId: identity.sessionId,
+      toolCall: { toolCallId: "protected-tool", title: "Permission required" },
+      options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" as const }] } };
+    f.desired.skipToolPermissions = true;
+    f.permissionSkipAllowed.mockReturnValue(false);
+    vi.mocked(f.port.attachExisting).mockResolvedValue({ ...f.attachment, skipToolPermissions: true, pendingPermissions: [pending] });
+    const onControlReady = vi.fn();
+    const handle = await f.driver.attach({ ...f.attached, onControlReady });
+    expect(f.port.attachExisting).toHaveBeenCalledWith(identity);
+    expect(f.port.attach).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(onControlReady).toHaveBeenCalledOnce();
+    expect(await handle.backendCapabilities()).toMatchObject({ deliveryModes: [], actions: [], interactionKinds: ["decision", "choice"] });
+    const review = { applicationOperationId: "decision", interactionId: pending.requestId };
+    await expect(handle.respond({ ...review, kind: "decision", selectedActionId: "allow" })).rejects
+      .toMatchObject({ backendCode: "antigravity_skip_tool_permissions_disabled", crossedSubmissionBoundary: false, retryable: false });
+    expect(f.port.request).not.toHaveBeenCalled();
+    vi.mocked(f.port.request).mockResolvedValueOnce({ status: "completed", result: {} });
+    await handle.respond({ ...review, kind: "cancel" });
+    expect(f.port.request).toHaveBeenCalledExactlyOnceWith({ handleId: f.attachment.handleId, operationId: review.applicationOperationId,
+      command: { type: "permission", requestId: pending.requestId, response: { outcome: { outcome: "cancelled" } } } }, expect.any(AbortSignal));
+  });
+
+  it.each(["missing", "different flag", "different session"] as const)("keeps revoked recovery closed when the owner is %s", async disposition => {
+    const f = fixture();
+    f.desired.skipToolPermissions = true;
+    f.permissionSkipAllowed.mockReturnValue(false);
+    vi.mocked(f.port.attachExisting).mockResolvedValue(disposition === "missing" ? null : {
+      ...f.attachment, skipToolPermissions: disposition !== "different flag",
+      sessionId: disposition === "different session" ? "another-session" : identity.sessionId,
+    });
+    await expect(f.driver.attach(f.attached)).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    expect(f.port.attach).not.toHaveBeenCalled();
+    expect(f.port.create).not.toHaveBeenCalled();
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
+
   it("finishes the native turn once while its prompt callback holds admission across child work", async () => {
     const f = fixture(), handle = await f.driver.attach(f.attached);
     const events: BackendConversationEvent[] = [];

@@ -183,7 +183,7 @@ function retainedPolicyFixture(initial: NormalizedThreadSnapshot) {
     workspace: workspace(),
     replyViewPreference: replyViewPreference(),
   }));
-  const acquire = vi.fn(() => {
+  const acquire = vi.fn<() => { release(): void }>(() => {
     throw new Error("policy publication must not reopen the provider");
   });
   const release = vi.fn();
@@ -463,6 +463,21 @@ describe("ThreadSnapshotPublisher", () => {
     expect(acquire).not.toHaveBeenCalled();
     expect(capture).not.toHaveBeenCalled();
     expect(retainedOverlay).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("reattaches after changing launch settings only for a viewed thread (%s)", async (viewed) => {
+    const fixture = retainedPolicyFixture(snapshot());
+    if (!viewed) fixture.subscription.close();
+    const releaseRuntime = vi.fn();
+    fixture.acquire.mockReturnValue({ release: releaseRuntime });
+
+    await fixture.publisher.publish(scope, "thread-1", { reattachViewedThread: true });
+
+    expect(fixture.acquire).toHaveBeenCalledTimes(viewed ? 1 : 0);
+    expect(releaseRuntime).toHaveBeenCalledTimes(viewed ? 1 : 0);
+    expect(fixture.agentToolPolicy).not.toHaveBeenCalled();
+    fixture.subscription.close();
+    await fixture.publisher.close();
   });
 
   it("refreshes dormant tool eligibility at the same saved revision without reopening the provider", async () => {

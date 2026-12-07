@@ -11,15 +11,15 @@ import { AcpDeliveryError, AcpRemoteError } from "../../../provider-protocol/bin
 import { AntigravityAcpConnection } from "../acp-connection.js";
 import { AntigravityQuotaProbe, antigravityQuotaContext } from "./account-usage-probe.js";
 import { antigravityNativeActivity } from "./native-activity.js";
-import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome } from "../native-execution.js";
+import { antigravityTerminatedExecutionHeads, antigravityNativeTerminalOutcome, antigravityNativeExecutionsSettled } from "../native-execution.js";
 import { antigravityCommandSchema, antigravityAgentToolsSchema, antigravityHistoryReadSchema } from "../sidecar/wire.js";
 import type { AntigravityNativeHistoryReader } from "../native-history.js";
 import { AntigravityError, type AntigravityPort, type AntigravityRuntimeConfiguration, type AntigravityIdentity,
   type AntigravityArchiveOperation, type AntigravityRetiredArchive, type AntigravityArchiveOwner, type AntigravityArchiveProbe, type AntigravityArchiveState, type AntigravityCommand,
-  type AntigravitySetup, type AntigravityAttachment, type AntigravityEvent, type AntigravityOutcome,
+  type AntigravitySetup, type AntigravitySessionLaunch, type AntigravityAttachment, type AntigravityEvent, type AntigravityOutcome,
   type AntigravityHistory, type AntigravityInspection, type AntigravityFailure } from "../port.js";
 
-export interface AntigravityHostAuthority { assertCurrent(): void; assertAdmission(): void; }
+export interface AntigravityHostAuthority { assertCurrent(): void; assertAdmission(skipToolPermissions?: boolean): void; }
 const localAuthority: AntigravityHostAuthority = { assertCurrent() {}, assertAdmission() {} };
 type Permission = { request: RequestPermissionRequest; openedAt: string; resolve(value: RequestPermissionResponse): void };
 type SetterPostcondition = { kind: "config"; id: string; valueFingerprint: string; after: number } | { kind: "mode"; valueFingerprint: string; after: number };
@@ -36,6 +36,7 @@ type CancellationResult = { settledOperationIds: readonly string[]; nativeRevisi
 type Cancellation = { captured: Set<string>; operations: Set<string>; result?: CancellationResult };
 type Creation = { fingerprint: string; result: Promise<AntigravityIdentity>; identity?: AntigravityIdentity; crossed: boolean };
 type OpenHandlers = { authorizeSession(id: string): boolean; update(notification: SessionNotification): void; permission(request: RequestPermissionRequest, signal?: AbortSignal): Promise<RequestPermissionResponse> };
+type SessionLaunch = AntigravitySessionLaunch & { readonly sessionId?: string };
 type ArchiveHistoryCut = { stepCount: number; executionCount: number; fingerprint: string };
 function historyFingerprint(native: AntigravityHistory["native"]): string {
   return digest([native.parentSessionId, native.executorReceiptsOmitted, native.steps, native.executions]);
@@ -53,6 +54,7 @@ type Session = {
   identity: AntigravityIdentity; handleId: string; generation: string; setup: AntigravitySetup;
   loadPermissionChanged?: () => void;
   loadFailed?: true;
+  retirementIncomplete?: true;
   peer: AntigravityAcpConnection; transport: OwnedNdjsonStdioTransport; events: AntigravityEvent[]; sequence: number; offered: number; acknowledged: number;
   archiveOperationIds?: Set<string>; archiveCreation?: string; inheritedOwners?: string[];
   retainedAfter: number; eventBytes: number; attached: boolean; closed: boolean; cleanupUnproven: boolean;
@@ -68,7 +70,7 @@ type Session = {
   uncertainSetters: Map<string, Operation>;
   canceling: boolean; cancellationFailed: boolean; cancellation?: Cancellation; cancelDrain?: Promise<CancellationResult>;
   nativeCounts: { agents: number; commands: number; other: number };
-  quotaContext?: string; environmentFingerprint: string; toolPeerStamp?: string;
+  quotaContext?: string; environmentFingerprint: string; toolPeerStamp?: string; skipToolPermissions: boolean;
   operations: Map<string, Operation>; tombstones: Map<string, Operation>; wake: Set<() => void>; receiptBytes: number;
 };
 const EVENT_BYTES = 32 * 1024 * 1024;
@@ -84,7 +86,7 @@ export class AntigravityHost implements AntigravityPort {
   readonly #creating = new Map<string, Creation>();
   readonly #creationReceipts = new Map<string, { fingerprint: string; identity: AntigravityIdentity }>();
   readonly #creationOrigins = new Map<string, string>();
-  readonly #attaching = new Map<string, Promise<AntigravityAttachment>>();
+  readonly #attaching = new Map<string, { skipToolPermissions: boolean; result: Promise<AntigravityAttachment> }>();
   readonly #ephemeral = new Set<AntigravityAcpConnection>();
   readonly #failedEphemeral = new Set<AntigravityAcpConnection>();
   readonly #released = new Set<string>();
@@ -109,6 +111,7 @@ export class AntigravityHost implements AntigravityPort {
     readonly channels: ExecutionEnvironmentChannelProvider;
     readonly environment: Readonly<Record<string, string | undefined>>;
     readonly history: AntigravityNativeHistoryReader;
+    readonly permissionSkipAllowed?: () => boolean;
     readonly reserveNativeOwner?: () => void;
     readonly releaseNativeOwner?: () => void;
     readonly removeProbe?: (identity: AntigravityIdentity) => Promise<void>;
@@ -122,8 +125,10 @@ export class AntigravityHost implements AntigravityPort {
     if (configuration.executionEnvironmentId !== channels.executionEnvironmentId || configuration.tenantId !== channels.scope.tenantId ||
         configuration.principalId !== channels.scope.principalId) throw new AntigravityError("antigravity_runtime_scope_denied");
   }
-  #admit(authority: AntigravityHostAuthority, signal?: AbortSignal) {
-    authority.assertAdmission(); signal?.throwIfAborted();
+  #admit(authority: AntigravityHostAuthority, signal?: AbortSignal, skipToolPermissions = false) {
+    authority.assertAdmission(skipToolPermissions); signal?.throwIfAborted();
+    if (skipToolPermissions && (this.input.configuration.allowSkipToolPermissions !== true || this.input.permissionSkipAllowed?.() === false))
+      throw new AntigravityError("antigravity_skip_tool_permissions_disabled");
     if (this.#closed || this.#frozen) throw new AntigravityError("antigravity_runtime_closed");
     if (this.#launchCleanupUnproven || this.#historyCleanupUnproven || this.#orphanedTransports.size || [...this.#sessions.values()].some(session => session.cleanupUnproven))
       throw new AntigravityError("antigravity_cleanup_unproven", "not_sent");
@@ -140,10 +145,10 @@ export class AntigravityHost implements AntigravityPort {
     let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); this.#pendingWork.add(promise);
     return () => { this.#pendingWork.delete(promise); resolve(); };
   }
-  async #open(cwd: string, handlers: OpenHandlers, authority: AntigravityHostAuthority, executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"], agentTools?: Parameters<AntigravityPort["attach"]>[0]["agentTools"]) {
+  async #open(cwd: string, handlers: OpenHandlers, authority: AntigravityHostAuthority, launch?: SessionLaunch) {
     if (this.#closed || this.#frozen) throw new AntigravityError("antigravity_runtime_closed");
     const finish = this.#beginWork();
-    try { return await this.#openPeer(cwd, handlers, authority, executionEnvironment, agentTools); }
+    try { return await this.#openPeer(cwd, handlers, authority, launch); }
     finally { finish(); }
   }
   async #executable() {
@@ -152,7 +157,7 @@ export class AntigravityHost implements AntigravityPort {
     if (!resolver) throw new AntigravityError("antigravity_executable_resolution_unsupported");
     return resolver.call(this.input.channels, config, { commandName: "agy", ...(config.executablePath ? { configuredPath: config.executablePath } : {}) });
   }
-  async #environment(executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"]) {
+  async #environment(executionEnvironment?: AntigravitySessionLaunch["executionEnvironment"]) {
     const baseline: Record<string, string> = {};
     for (const name of ["HOME", "USERPROFILE", "PATH", "LANG", "LC_ALL", "TZ", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) {
       const value = this.input.environment[name]; if (value !== undefined) baseline[name] = value;
@@ -162,11 +167,13 @@ export class AntigravityHost implements AntigravityPort {
       await resolveEnvironmentVariables(this.input.configuration.startupEnvironmentVariables ?? {}, this.input.environment)),
       await resolveEnvironmentVariables(executionEnvironment ?? {}, this.input.environment)), AGY_CLI_DISABLE_AUTO_UPDATE: "1" };
   }
-  async #openPeer(cwd: string, handlers: OpenHandlers, authority: AntigravityHostAuthority, executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"], agentTools?: Parameters<AntigravityPort["attach"]>[0]["agentTools"]) {
+  async #openPeer(cwd: string, handlers: OpenHandlers, authority: AntigravityHostAuthority, launch?: SessionLaunch) {
     const config = this.input.configuration;
-    const environment = await this.#environment(executionEnvironment);
+    const skipToolPermissions = launch?.skipToolPermissions === true;
+    const environment = await this.#environment(launch?.executionEnvironment);
     const executable = await this.#executable();
     const quotaContext = (await antigravityQuotaContext(executable.canonicalPath, environment, config))?.fingerprint;
+    const agentTools = launch?.agentTools;
     if (agentTools?.surface === "cli") {
       const tools = antigravityAgentToolsSchema.parse(agentTools);
       if (!path.isAbsolute(tools.executableDirectory)) throw new AntigravityError("antigravity_agent_tool_directory_invalid");
@@ -175,7 +182,8 @@ export class AntigravityHost implements AntigravityPort {
     }
     const prepared = await this.input.channels.prepareOwnedProcess(config, { executablePath: executable.canonicalPath, workingDirectory: cwd });
     const factory = new OwnedNdjsonStdioTransportFactory({ scope: config, channels: this.input.channels,
-      process: prepared, environment, commandArguments: ["acp", "--disable-telemetry", ...(config.geminiDirectory ? ["--gemini-dir", config.geminiDirectory] : [])],
+      process: prepared, environment, commandArguments: ["acp", "--disable-telemetry", ...(config.geminiDirectory ? ["--gemini-dir", config.geminiDirectory] : []),
+        ...(skipToolPermissions ? ["--dangerously-skip-permissions"] : [])],
       retainStderr: false, assuranceDiagnosticPrefix: "antigravity", transportDiagnosticPrefix: "antigravity_stdio" });
     const generation = ++this.#generation;
     const controller = new AbortController();
@@ -184,7 +192,13 @@ export class AntigravityHost implements AntigravityPort {
     let transport: OwnedNdjsonStdioTransport | undefined;
     try {
       if (this.#closed || this.#frozen) throw new AntigravityError("antigravity_runtime_closed");
-      this.#admit(authority);
+      if (skipToolPermissions && launch?.sessionId) {
+        // session/load can resume pending native activity before sending any
+        // further user input. Check the saved conversation before launch.
+        const identity = { sessionId: launch.sessionId, cwd };
+        await this.#assertIdleForSkippedLoad(identity, controller.signal);
+      }
+      this.#admit(authority, controller.signal, skipToolPermissions);
       this.input.reserveNativeOwner?.();
       transport = await factory.open(config, generation, controller.signal, { launchStarted() {}, cleanupProven() {}, cleanupFailed: () => { this.#launchCleanupUnproven = true; } });
       const peer = await (this.input.launch ?? AntigravityAcpConnection.open)({ transport, scope: config, generation,
@@ -192,7 +206,7 @@ export class AntigravityHost implements AntigravityPort {
       this.runtimeVersion = peer.initialize.agentInfo?.version ?? null;
       this.#ephemeral.add(peer);
       if (this.#closed || this.#frozen) { await this.#closeEphemeral(peer); throw new AntigravityError("antigravity_runtime_closed"); }
-      return { peer, transport, quotaContext };
+      return { peer, transport, quotaContext, skipToolPermissions };
     } catch (error) {
       if (transport) try { await transport.close("antigravity_launch_failed"); }
       catch (cleanupError) { this.#orphanedTransports.add(transport); throw new AntigravityError("antigravity_cleanup_unproven", "sent_outcome_unknown", { cause: cleanupError }); }
@@ -268,18 +282,19 @@ export class AntigravityHost implements AntigravityPort {
   }
   async create(input: Parameters<AntigravityPort["create"]>[0], signal?: AbortSignal, authority = localAuthority): Promise<AntigravityIdentity> {
     this.#current(authority, signal);
-    const fingerprint = digest(input);
+    const skipToolPermissions = input.skipToolPermissions === true;
+    const fingerprint = digest({ ...input, skipToolPermissions });
     const acknowledged = this.#creationReceipts.get(input.operationId);
     if (acknowledged) { if (acknowledged.fingerprint !== fingerprint) throw new AntigravityError("antigravity_operation_conflict"); return acknowledged.identity; }
     const retained = this.#creating.get(input.operationId);
     if (retained) { if (retained.fingerprint !== fingerprint) throw new AntigravityError("antigravity_operation_conflict"); return retained.identity ?? retained.result; }
-    this.#admit(authority, signal);
+    this.#admit(authority, signal, skipToolPermissions);
     if (this.#creating.size >= 256) throw new AntigravityError("antigravity_creation_capacity");
     if (this.#creationReceipts.size + this.#creating.size >= 4096) throw new AntigravityError("antigravity_creation_receipt_capacity");
     let resolve!: (identity: AntigravityIdentity) => void, reject!: (error: unknown) => void;
     const result = new Promise<AntigravityIdentity>((yes, no) => { resolve = yes; reject = no; });
     const receipt: Creation = { fingerprint, result, crossed: false }; this.#creating.set(input.operationId, receipt);
-    void this.#establish({ cwd: input.cwd, executionEnvironment: input.executionEnvironment, agentTools: input.agentTools }, authority,
+    void this.#establish({ cwd: input.cwd, executionEnvironment: input.executionEnvironment, agentTools: input.agentTools, skipToolPermissions }, authority,
       { requested: () => { receipt.crossed = true; }, created: identity => {
         receipt.identity = identity; this.#creationOrigins.set(JSON.stringify([identity.sessionId, identity.cwd]), input.operationId);
       } })
@@ -297,7 +312,7 @@ export class AntigravityHost implements AntigravityPort {
     if (!identity || identity.sessionId !== input.sessionId || identity.cwd !== input.cwd) throw new AntigravityError("antigravity_creation_identity_mismatch");
     if (receipt) { this.#creating.delete(input.operationId); this.#creationReceipts.set(input.operationId, { fingerprint: receipt.fingerprint, identity }); }
   }
-  async #establish(input: Parameters<AntigravityPort["attach"]>[0] | Omit<Parameters<AntigravityPort["attach"]>[0], "sessionId">, authority: AntigravityHostAuthority,
+  async #establish(input: SessionLaunch & { readonly cwd: string }, authority: AntigravityHostAuthority,
     creation?: { requested(): void; created(identity: AntigravityIdentity): void }, replacing?: Session): Promise<AntigravityAttachment> {
     const retained = this.#sessions.size - (replacing ? 1 : 0);
     if (retained + this.#establishing >= MAX_SESSIONS) throw new AntigravityError("antigravity_session_capacity");
@@ -308,14 +323,14 @@ export class AntigravityHost implements AntigravityPort {
     }
     finally { this.#establishing--; finish(); }
   }
-  async #establishSession(input: { cwd: string; sessionId?: string; executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"]; agentTools?: Parameters<AntigravityPort["attach"]>[0]["agentTools"] }, authority: AntigravityHostAuthority,
+  async #establishSession(input: SessionLaunch & { readonly cwd: string }, authority: AntigravityHostAuthority,
     creation?: { requested(): void; created(identity: AntigravityIdentity): void }, replacing?: Session): Promise<AntigravityAttachment> {
     const cwd = await realpath(input.cwd);
     if (cwd !== input.cwd) throw new AntigravityError("antigravity_workspace_not_canonical");
     let session: Session | undefined;
     const early: SessionNotification[] = [];
     let earlyBytes = 0;
-    const { peer, transport, quotaContext } = await this.#open(cwd, {
+    const { peer, transport, quotaContext, skipToolPermissions } = await this.#open(cwd, {
       authorizeSession: id => !session?.closed && (input.sessionId ? id === input.sessionId : !session || id === session.identity.sessionId),
       update: notification => {
         if (session) this.#update(session, notification);
@@ -326,9 +341,9 @@ export class AntigravityHost implements AntigravityPort {
         }
       },
       permission: (request, signal) => session ? this.#permission(session, request, signal) : Promise.resolve({ outcome: { outcome: "cancelled" } }),
-    }, authority, input.executionEnvironment, input.agentTools);
+    }, authority, input);
     try {
-      this.#admit(authority);
+      this.#admit(authority, undefined, skipToolPermissions);
       const tools = input.agentTools ? antigravityAgentToolsSchema.parse(input.agentTools) : undefined;
       if (tools && !path.isAbsolute(tools.executableDirectory)) throw new AntigravityError("antigravity_agent_tool_directory_invalid");
       const mcpServers = tools?.surface === "native" ? [{ name: "sedes", command: path.join(tools.executableDirectory, "sedes"), args: ["mcp", "--mode", tools.mode],
@@ -338,9 +353,9 @@ export class AntigravityHost implements AntigravityPort {
       const response = input.sessionId ? undefined : await peer.create(cwd, mcpServers);
       const sessionId = input.sessionId ?? response!.sessionId;
       if (!input.sessionId) creation?.created({ sessionId, cwd });
-      this.#admit(authority);
+      this.#admit(authority, undefined, skipToolPermissions);
       if (early.some(notification => notification.sessionId !== sessionId)) throw new AntigravityError("antigravity_session_mismatch");
-      session = { quotaContext, identity: { sessionId, cwd }, handleId: randomUUID(), generation: randomUUID(),
+      session = { quotaContext, skipToolPermissions, identity: { sessionId, cwd }, handleId: randomUUID(), generation: randomUUID(),
         setup: { initialize: peer.initialize, session: response ?? {} }, peer, transport, events: [], sequence: 0, offered: 0, acknowledged: 0,
         retainedAfter: 0, eventBytes: 0, attached: true, closed: false, cleanupUnproven: false,
         activePrompts: new Set(), cancelledPrompts: new Set(), tools: new Set(), permissions: new Map(), operations: new Map(), tombstones: new Map(), wake: new Set(), receiptBytes: 0, nativeActive: false, nativeUnknown: true, nativeForegroundActive: false, nativeReadable: false, nativeHeadIndex: -1, promptSettlementEpoch: 0, configurationObservation: 0, modeObservation: 0, uncertainSetters: new Map(), canceling: false, cancellationFailed: false, nativeCounts: { agents: 0, commands: 0, other: 0 },
@@ -348,9 +363,17 @@ export class AntigravityHost implements AntigravityPort {
         environmentFingerprint: digest(input.executionEnvironment ?? {}) };
       // Replay updates belong to the attach baseline, never to an accepted new input.
       for (const notification of early) this.#update(session, notification);
-      if (input.sessionId) await this.#loadBoundSession(session, mcpServers);
+      if (input.sessionId) {
+        if (skipToolPermissions) {
+          // Initialization can take time. Recheck the native session before
+          // this peer is allowed to load it.
+          await this.#assertIdleForSkippedLoad(session.identity);
+          this.#admit(authority, undefined, true);
+        }
+        await this.#loadBoundSession(session, mcpServers);
+      }
       await this.#refreshNative(session);
-      this.#admit(authority);
+      this.#admit(authority, undefined, skipToolPermissions);
       if (session.closed || ((session.loadPermissionChanged || replacing) && !session.nativeReadable))
         throw new AntigravityError("antigravity_session_load_unavailable");
       if (replacing) {
@@ -443,6 +466,26 @@ export class AntigravityHost implements AntigravityPort {
     void reading.finally(() => this.#historyReads.delete(reading)).catch(() => undefined);
     return reading;
   }
+  async #assertIdleForSkippedLoad(identity: AntigravityIdentity, launchSignal?: AbortSignal) {
+    const controller = new AbortController();
+    const deadline = launchSignal ?? AbortSignal.timeout(this.input.configuration.initializationTimeoutMs);
+    const signal = AbortSignal.any([controller.signal, deadline]);
+    this.#launchControllers.add(controller);
+    try {
+      const history = await this.#readNative(identity, signal);
+      signal.throwIfAborted();
+      if (history.sessionId === identity.sessionId && history.cwd === identity.cwd) {
+        const activity = antigravityNativeActivity(history.native);
+        if (!activity.active && !activity.unknown && antigravityNativeExecutionsSettled(history.native)) return;
+      }
+    } catch (cause) {
+      if (signal.aborted && signal.reason instanceof AntigravityError) throw signal.reason;
+      throw new AntigravityError("antigravity_skip_tool_permissions_idle_unproven", "not_sent", { cause });
+    } finally {
+      this.#launchControllers.delete(controller);
+    }
+    throw new AntigravityError("antigravity_skip_tool_permissions_idle_unproven");
+  }
   #closeHistory(): Promise<void> {
     this.#historyClosed = true;
     if (this.#closingHistory) return this.#closingHistory;
@@ -470,8 +513,13 @@ export class AntigravityHost implements AntigravityPort {
     finally { if (timer) clearTimeout(timer); }
   }
   async attach(input: Parameters<AntigravityPort["attach"]>[0], signal?: AbortSignal, authority = localAuthority) {
+    const skipToolPermissions = input.skipToolPermissions === true;
+    // Reusing this exact peer lets the controller drain work across launch
+    // configuration changes. New launches and native effects check the flag.
     this.#admit(authority, signal);
     let session = this.#find(input);
+    if (session && session.skipToolPermissions !== skipToolPermissions)
+      throw new AntigravityError("antigravity_permission_launch_mismatch");
     if (session?.loadFailed && session.environmentFingerprint !== digest(input.executionEnvironment ?? {}))
       throw new AntigravityError("antigravity_execution_environment_restart_required");
     // A failed load can leave a stale running row in SQLite. Keep exposing the
@@ -479,14 +527,23 @@ export class AntigravityHost implements AntigravityPort {
     // Preserve its activity inventory until a replacement successfully reads it.
     if (!session || (session.loadFailed && session.sequence === session.acknowledged &&
         ![...session.operations.values()].some(operation => operation.outcome.status === "pending"))) {
+      this.#admit(authority, signal, skipToolPermissions);
       const key = JSON.stringify([input.cwd, input.sessionId]);
       let pending = this.#attaching.get(key);
-      if (!pending) { pending = this.#establish(input, authority, undefined, session).finally(() => this.#attaching.delete(key)); this.#attaching.set(key, pending); }
-      const result = await pending;
-      this.#admit(authority, signal);
+      if (pending && pending.skipToolPermissions !== skipToolPermissions)
+        throw new AntigravityError("antigravity_permission_launch_mismatch");
+      if (!pending) {
+        pending = { skipToolPermissions, result: this.#establish(input, authority, undefined, session).finally(() => this.#attaching.delete(key)) };
+        this.#attaching.set(key, pending);
+      }
+      const result = await pending.result;
+      this.#admit(authority, signal, skipToolPermissions);
       session = this.#get(result.handleId);
     }
-    if (session.closed && !session.loadFailed) throw new AntigravityError("antigravity_session_closed", "sent_outcome_unknown");
+    // An explicitly closed peer can still own output that arrived during
+    // retirement. Let the original generation drain those events on attach.
+    if (session.closed && !session.loadFailed && !session.retirementIncomplete)
+      throw new AntigravityError("antigravity_session_closed", "sent_outcome_unknown");
     if (session.environmentFingerprint !== digest(input.executionEnvironment ?? {})) throw new AntigravityError("antigravity_execution_environment_restart_required");
     session.attached = true; return this.#attachment(session);
   }
@@ -594,7 +651,8 @@ export class AntigravityHost implements AntigravityPort {
   }
   #attachment(session: Session): AntigravityAttachment {
     const createdByOperationId = this.#creationOrigins.get(JSON.stringify([session.identity.sessionId, session.identity.cwd]));
-    return { ...session.identity, ...(session.toolPeerStamp ? { toolPeerStamp: session.toolPeerStamp } : {}), handleId: session.handleId, generation: session.generation, setup: session.setup,
+    return { ...session.identity, skipToolPermissions: session.skipToolPermissions,
+      ...(session.toolPeerStamp ? { toolPeerStamp: session.toolPeerStamp } : {}), handleId: session.handleId, generation: session.generation, setup: session.setup,
       ...(session.loadPermissionChanged ? { loading: true } : {}), ...(session.closed ? { closed: true } : {}),
       ...(createdByOperationId ? { createdByOperationId } : {}),
       throughSequence: session.sequence, retainedAfterSequence: session.retainedAfter, retainedOperationIds: [...session.operations.keys()],
@@ -609,16 +667,19 @@ export class AntigravityHost implements AntigravityPort {
     // Retained cancel and deny controls can outlive the original policy, but a
     // fenced host shutdown must not admit a new operation during its final read.
     if (this.#frozen || this.#closed) throw new AntigravityError("antigravity_runtime_closed");
-    if (command.type !== "cancel" && command.type !== "permission") this.#admit(authority, signal);
+    if (command.type !== "cancel" && command.type !== "permission") this.#admit(authority, signal, session.skipToolPermissions);
     if (command.type === "permission" && command.response.outcome.outcome === "selected") {
       const optionId = command.response.outcome.optionId;
       const option = session.permissions.get(command.requestId)?.request.options.find(option => option.optionId === optionId);
-      if (option?.kind === "allow_once" || option?.kind === "allow_always") this.#admit(authority, signal);
+      if (option?.kind === "allow_once" || option?.kind === "allow_always") this.#admit(authority, signal, session.skipToolPermissions);
     }
     if (session.closed) throw new AntigravityError("antigravity_session_closed", "not_sent");
     if (session.loadPermissionChanged && command.type !== "permission" && command.type !== "cancel")
       throw new AntigravityError("antigravity_session_loading");
-    if (command.type === "prompt" || command.type === "steer") { await this.#refreshNative(session); this.#admit(authority, signal); }
+    if (command.type === "prompt" || command.type === "steer") {
+      await this.#refreshNative(session);
+      this.#admit(authority, signal, session.skipToolPermissions);
+    }
     const control = command.type === "cancel" || command.type === "permission";
     if (session.operations.size >= 512 + (control ? 128 : 0)) throw new AntigravityError("antigravity_operation_capacity");
     if (session.operations.size + session.tombstones.size >= 4096 + (control ? 128 : 0)) throw new AntigravityError("antigravity_operation_receipt_capacity");
@@ -1049,7 +1110,10 @@ export class AntigravityHost implements AntigravityPort {
     // retained generation. The expected transport-close notice alone has no
     // remaining application effect once owned process cleanup is proven.
     if (clean && (session.retainedAfter > frontier || session.operations.size || this.#busy(session) ||
-        session.events.some(event => event.sequence > frontier && (event.kind !== "failure" || event.failure.code !== "antigravity_process_closed")))) return false;
+        session.events.some(event => event.sequence > frontier && (event.kind !== "failure" || event.failure.code !== "antigravity_process_closed")))) {
+      session.retirementIncomplete = true;
+      return false;
+    }
     if (clean && history) this.#rememberCleanRetirement(session, history);
     this.#forgetHandle(session);
     await this.#forgetHistory(session.identity);

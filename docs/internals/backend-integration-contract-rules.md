@@ -2592,6 +2592,15 @@ state or mapping Plan/Auto to shared tool-access settings. Its clear action
 preserves the native choice. Every other backend intentionally omits this
 provider-specific feature.
 
+Provider actions that change how an existing session launches use quiet-thread
+retirement. Hold the maintenance fence through provider residency release and
+the revision-checked settings commit. Revalidate queued input and operation
+uncertainty before saving. A provider may expose a specific quiet recovery
+action on a disconnected thread when it can prove residency release inside the
+fence. Antigravity implements this path for `antigravity.permissions@1`.
+Pi SDK, native Pi, Codex, Claude, Grok, and OpenCode intentionally omit this
+feature and keep their existing controls.
+
 When a start receipt grants per-turn controls, distinguish compatible status
 hints from intervening ownership loss. Retain bounded evidence for that pending
 request: its original lifetime, generation, and any observed turn identity.

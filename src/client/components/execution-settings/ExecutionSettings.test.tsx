@@ -72,6 +72,31 @@ beforeEach(() => { vi.stubGlobal("ResizeObserver", class { observe(): void {} un
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("execution configuration administration", () => {
+  it("saves the backend opt-in for skipping tool permission prompts on Antigravity threads", async () => {
+    const document = configuration();
+    const backend = { ...backendEditors.antigravity.createBackend("antigravity-backend"), label: "Antigravity" };
+    document.backends.push(backend);
+    document.targets.push(backendEditors.antigravity.createTarget("antigravity-target", backend.id, localId));
+    const api = renderAt(`/settings/backends/${backend.id}/edit`, controls(document));
+
+    const optIn = await screen.findByRole("switch", { name: "Allow threads to skip tool permission prompts" });
+    expect(optIn).not.toBeChecked();
+    fireEvent.click(optIn);
+    expect(optIn).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Save backend" }));
+    await waitFor(() => expect(api.saveConfiguration).toHaveBeenCalledTimes(1));
+    expect(api.saveConfiguration.mock.calls[0]![0].configuration.backends[0]).toMatchObject({
+      id: backend.id, moduleConfiguration: { allowSkipToolPermissions: true },
+    });
+    expect(await screen.findByText("Saved")).toBeVisible();
+    fireEvent.click(screen.getByRole("switch", { name: "Allow threads to skip tool permission prompts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save backend" }));
+    await waitFor(() => expect(api.saveConfiguration).toHaveBeenCalledTimes(2));
+    expect(api.saveConfiguration.mock.calls[1]![0].configuration.backends[0]).toMatchObject({
+      id: backend.id, moduleConfiguration: { allowSkipToolPermissions: false },
+    });
+  });
+
   it.each([remoteId, outboundId])("saves compression changes in both directions for remote environment %s", async id => {
     const api = controls(configurationWithOutbound(), [runtime({ resourceId: id, activeResources: 1 })]);
     renderAt(environmentPath(id, "/edit"), api);

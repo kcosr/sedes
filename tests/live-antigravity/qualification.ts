@@ -18,11 +18,12 @@ export function gate() {
   if (!path.isAbsolute(geminiDirectory)) throw new Error("LIVE_ANTIGRAVITY_BLOCKER: native Gemini directory must be absolute");
   return { executablePath, modelId, geminiDirectory, thinkingLevel: process.env.SEDES_LIVE_ANTIGRAVITY_THINKING_LEVEL ?? "low" };
 }
-export async function localFixture() {
+export async function localFixture(options: { readonly allowSkipToolPermissions?: boolean } = {}) {
   const selected = gate(); const directory = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-live-antigravity-")));
   const cwd = path.join(directory, "workspace"); await mkdir(cwd, { mode: 0o700 });
   const configuration: AntigravityRuntimeConfiguration = { tenantId: randomUUID(), principalId: randomUUID(), backendInstanceId: randomUUID(), executionEnvironmentId: randomUUID(),
-    executablePath: selected.executablePath, geminiDirectory: selected.geminiDirectory, initializationTimeoutMs: 30_000 };
+    executablePath: selected.executablePath, geminiDirectory: selected.geminiDirectory, initializationTimeoutMs: 30_000,
+    allowSkipToolPermissions: options.allowSkipToolPermissions };
   const channels = new LocalEnvironmentChannelProvider({ scope: configuration, executionEnvironmentId: configuration.executionEnvironmentId, environment: process.env });
   const host = new AntigravityHost({ configuration, channels, environment: process.env, history: createAntigravityNativeHistoryReader(configuration), observationWaitMs: 50 });
   let identity: AntigravityIdentity | undefined;
@@ -39,10 +40,16 @@ export async function localFixture() {
 }
 export async function newSession(port: AntigravityPort, cwd: string, created?: (identity: AntigravityIdentity) => void,
   executionEnvironment?: Parameters<AntigravityPort["attach"]>[0]["executionEnvironment"]) {
-  const selected = gate(); const operationId = randomUUID(); const identity = await port.create({ cwd, operationId, executionEnvironment });
+  gate(); const operationId = randomUUID(); const identity = await port.create({ cwd, operationId, executionEnvironment });
   created?.(identity);
   const attachment = await port.attach({ ...identity, executionEnvironment }); expect(attachment.createdByOperationId).toBe(operationId);
   await port.acknowledgeCreation({ ...identity, operationId });
+  await configureQualifiedModel(port, attachment);
+  return { identity, attachment };
+}
+
+export async function configureQualifiedModel(port: AntigravityPort, attachment: AntigravityAttachment) {
+  const selected = gate();
   const model = select(attachment, "model");
   expect(flatten(model.options).map(option => option.value)).toContain(selected.modelId);
   const modelResult = await command(port, attachment.handleId, { type: "set_config", origin: "session_configuration", configId: model.id, value: selected.modelId });
@@ -53,7 +60,6 @@ export async function newSession(port: AntigravityPort, cwd: string, created?: (
     expect(flatten(thinking[0]!.options).map(option => option.value)).toContain(selected.thinkingLevel);
     await command(port, attachment.handleId, { type: "set_config", origin: "session_configuration", configId: thinking[0]!.id, value: selected.thinkingLevel });
   }
-  return { identity, attachment };
 }
 function select(attachment: AntigravityAttachment, category: string) {
   const options = attachment.setup.session.configOptions?.filter(option => option.category === category);

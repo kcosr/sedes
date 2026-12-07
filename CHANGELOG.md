@@ -56,9 +56,11 @@ User-facing changes are collected here before release. See the
   ([#121](https://github.com/kcosr/sedes/pull/121))
 
 - Upgrade the server and browser/packaged clients together for client protocol
-  **188**. Upgrade Claude, Antigravity, and Codex sidecars with the server
-  for `claude_persistent_runtime@8`, `antigravity_runtime@8`, and `codex_runtime@2`
-  to check an unopened thread’s activity. Rebuild Android and Electron clients for native voice snapshot **17**
+  **188**. Upgrade Claude and Codex sidecars with the server for
+  `claude_persistent_runtime@8` and `codex_runtime@2` to check an unopened
+  thread’s activity. Upgrade Antigravity sidecars to `antigravity_runtime@9`
+  for [thread permission settings](docs/operator/backends/antigravity.md#tool-permissions).
+  Rebuild Android and Electron clients for native voice snapshot **17**
   and the early reply subscription for progress updates and final answers. See
   [early reply playback](docs/operator/clients/voice.md#early-reply-playback).
   ([#165](https://github.com/kcosr/sedes/pull/165), [#169](https://github.com/kcosr/sedes/pull/169), [#178](https://github.com/kcosr/sedes/pull/178))
@@ -129,6 +131,11 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Antigravity threads can switch between native tool permissions and skipping
+  tool permission prompts after the backend opts in. Changing the setting
+  reopens the same conversation after work settles. See
+  [Antigravity tool permissions](docs/operator/backends/antigravity.md#tool-permissions).
 
 - Agents can find threads with unacknowledged completions or wake notices.
   Thread reads include the wake time, reason, and saved reminder for pending

@@ -13,9 +13,13 @@ import type { AntigravityAttachment, AntigravityInspection, AntigravityPort } fr
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { threadAgentToolPolicyRepository } from "../support/thread-agent-tool-policy.js";
 import { AntigravityActionPersistence } from "../../src/server/backends/antigravity/action-persistence.js";
+import { AntigravityAutomationPolicy } from "../../src/server/backends/antigravity/automation-policy.js";
 import { serializeAntigravityBinding } from "../../src/server/backends/antigravity/binding.js";
 import { AntigravityModeCatalog } from "../../src/server/backends/antigravity/mode-catalog.js";
 import { ANTIGRAVITY_MODE_FEATURE_REF } from "../../src/server/backends/antigravity/mode-feature.js";
+import {
+  ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_PERMISSIONS_FEATURE_REF,
+} from "../../src/server/backends/antigravity/permissions-feature.js";
 import { encodeAntigravityModelSetting } from "../../src/server/backends/antigravity/model-selection.js";
 import { AntigravitySavedAgentAdapter } from "../../src/server/backends/antigravity/saved-agent-adapter.js";
 import { AntigravityThreadPersistence } from "../../src/server/backends/antigravity/thread-persistence.js";
@@ -397,7 +401,7 @@ describe("Antigravity persistence", () => {
           finalized: { applicationTurnId: randomUUID(), outcome: "completed", result: { text: "Done" }, classifiedResult: null } });
       }
       const retained: AntigravityAttachment = { sessionId: session.sessionId, cwd: session.cwd, handleId: session.handleId,
-        generation: session.generation, createdByOperationId: "unbound-creation", throughSequence: 10, retainedAfterSequence: 10,
+        generation: session.generation, skipToolPermissions: false, createdByOperationId: "unbound-creation", throughSequence: 10, retainedAfterSequence: 10,
         setup: { initialize: { protocolVersion: 1 }, session: {} }, activePromptIds: ["pending"], pendingPermissions: [],
         retainedOperationIds: ["delivered", "pending", "uncertain", "accepted-without-completion", "unowned"] };
       const inspection: AntigravityInspection = { runtimeId: randomUUID(), revision: "revision", state: "active", blockers: ["unsettled_outcome"],
@@ -631,6 +635,112 @@ describe("Antigravity persistence", () => {
       expect(persistence.getBindingDetail(scope, thread.id)).toBe(encoded);
       expect(() => persistence.getBindingDetail(other, thread.id)).toThrow(/does not match/);
       expect(database.pragma("foreign_key_check")).toEqual([]);
+    } finally { database.close(); }
+  });
+
+  it("adds native permission defaults to existing Antigravity settings without rewriting their revision or mode", () => {
+    const { database, scope } = savedAgentDatabase(198);
+    try {
+      const connection = antigravityConnection({ database, scope });
+      const workspace = insertPreRootGrantWorkspace(database, scope, {
+        environmentId: connection.executionEnvironmentId, canonicalPath: "/tmp/antigravity", displayName: "Project",
+        project: { kind: "new", name: "Project" }, available: true, trustState: "trusted", environmentConfigurationRevision: 0, now: 225,
+      });
+      const thread = new ConversationBindingRepository(database).createUnboundThread(scope, {
+        workspaceId: workspace.id, connectionProfileId: connection.id, title: "Existing", now: 230,
+      });
+      database.prepare(`
+        INSERT INTO antigravity_thread_settings(
+          tenant_id, owner_principal_id, application_thread_id, backend_instance_id, connection_profile_id,
+          execution_environment_id, desired_model_id, desired_thinking_level, desired_mode_id, revision, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'model-a', 'low', 'auto', 3, 230, 235)
+      `).run(scope.tenantId, scope.principalId, thread.id, connection.backendInstanceId, connection.id, connection.executionEnvironmentId);
+
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+
+      expect(new AntigravityThreadRepository(database).get(scope, thread.id)).toMatchObject({
+        modelId: "model-a", thinkingLevel: "low", modeId: "auto", skipToolPermissions: false, revision: 3,
+      });
+      expect(database.pragma("foreign_key_check")).toEqual([]);
+    } finally { database.close(); }
+  });
+
+  it("persists explicit skip permission changes for the exact thread and still allows restoring native policy after revocation", async () => {
+    const { database, scope } = savedAgentDatabase();
+    try {
+      const connection = antigravityConnection({ database, scope });
+      const workspace = insertPreRootGrantWorkspace(database, scope, {
+        environmentId: connection.executionEnvironmentId, canonicalPath: "/tmp/antigravity", displayName: "Project",
+        project: { kind: "new", name: "Project" }, available: true, trustState: "trusted", environmentConfigurationRevision: 0, now: 225,
+      });
+      const bindings = new ConversationBindingRepository(database);
+      const draft = (title: string) => bindings.createUnboundThread(scope, {
+        workspaceId: workspace.id, connectionProfileId: connection.id, title, now: 230,
+      });
+      const thread = draft("Permission thread");
+      const settings = new AntigravityThreadRepository(database);
+      const initial = { modelId: "model-a", thinkingLevel: "low", modeId: "auto" };
+      settings.initialize(scope, thread.id, connection, initial, 230);
+      expect(settings.get(scope, thread.id)).toMatchObject({ ...initial, skipToolPermissions: false, revision: 0 });
+
+      const policy = compileBackendModelPolicy({ type: "catalog" }, "model_effort");
+      let skipAllowed = false;
+      const permissionSkipAllowed = () => skipAllowed;
+      const action = new AntigravityActionPersistence(settings, scope, "ag", policy, undefined, permissionSkipAllowed);
+      const presentation = new AntigravityThreadPresentation(settings, policy, undefined, permissionSkipAllowed);
+      const automation = new AntigravityAutomationPolicy(settings, policy, scope, "ag", permissionSkipAllowed);
+      const backend = new BackendConfigurationRepository(database).getBackend(scope, "ag");
+      const readPresentation = () => presentation.read({
+        scope, applicationThreadId: thread.id, backend: { ...backend, enabled: backend.enabled === 1 }, connection,
+      });
+      const operations = async () => (await readPresentation()).providerFeatureCapabilities
+        .find(({ ref }) => ref.featureId === ANTIGRAVITY_PERMISSIONS_FEATURE_REF.featureId)?.operations.map(({ actionId }) => actionId);
+      const mutation = (actionId: string) => ({
+        mutationId: randomUUID(), now: 240, expectedThreadRevision: settings.target(scope, thread.id).revision,
+        operation: {
+          action: "perform_provider_feature" as const, feature: ANTIGRAVITY_PERMISSIONS_FEATURE_REF,
+          actionId, arguments: null, expectedMutationRevision: settings.get(scope, thread.id).revision,
+        },
+      });
+      const enable = mutation(ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS);
+      await expect(operations()).resolves.toBeUndefined();
+      await expect(action.performProviderFeature(scope, thread.id, enable)).rejects.toThrow(/does not allow/i);
+      expect(action.providerFeatureRuntime(enable.operation, "bound")).toBe("retired");
+      expect(action.providerFeatureRuntime(enable.operation, "unbound")).toBeUndefined();
+      expect(action.providerFeatureRuntime({ ...enable.operation, feature: ANTIGRAVITY_MODE_FEATURE_REF, actionId: "keep_native_mode" }, "bound")).toBeUndefined();
+      expect(action.providerFeatureConcurrency(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS)).toEqual({ kind: "quiet_thread" });
+      expect(action.providerFeatureConcurrency(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS))
+        .toEqual({ kind: "quiet_thread", allowDisconnected: true, allowUndispatchedQueue: true });
+
+      skipAllowed = true;
+      await expect(operations()).resolves.toEqual([ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS]);
+      await expect(action.performProviderFeature({ ...scope, principalId: randomUUID() }, thread.id, enable)).rejects.toMatchObject({ code: "conflict" });
+      const accepted = await action.performProviderFeature(scope, thread.id, enable);
+      expect(settings.get(scope, thread.id)).toMatchObject({ ...initial, skipToolPermissions: true, revision: 1 });
+      await expect(action.performProviderFeature(scope, thread.id, { ...enable, mutationId: randomUUID() })).rejects.toMatchObject({ code: "conflict" });
+      expect(automation.assertCanAutomate(scope, thread.id)).toBeUndefined();
+      expect((await readPresentation()).providerFeatureStates
+        .find(({ ref }) => ref.featureId === ANTIGRAVITY_PERMISSIONS_FEATURE_REF.featureId)?.state)
+        .toEqual({ kind: "object", entries: [{ key: { text: "skipToolPermissions" }, value: true }] });
+
+      const mode = mutation("keep_native_mode");
+      await action.performProviderFeature(scope, thread.id, {
+        ...mode, operation: { ...mode.operation, feature: ANTIGRAVITY_MODE_FEATURE_REF },
+      });
+      expect(settings.get(scope, thread.id)).toMatchObject({ skipToolPermissions: true, modeId: null, revision: 2 });
+      const other = draft("Another thread");
+      settings.initialize(scope, other.id, connection, initial, 235);
+      expect(settings.get(scope, other.id)).toMatchObject({ ...initial, skipToolPermissions: false, revision: 0 });
+
+      skipAllowed = false;
+      await expect(operations()).resolves.toEqual([ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS]);
+      await expect(action.performProviderFeature(scope, thread.id, enable)).resolves.toEqual(accepted);
+      await expect(action.performProviderFeature(scope, other.id, enable)).rejects.toMatchObject({ code: "conflict" });
+      expect(() => automation.assertCanAutomate(scope, thread.id)).toThrow(/native Antigravity permissions/i);
+      expect((await readPresentation()).automationAllowed).toBe(false);
+      await action.performProviderFeature(scope, thread.id, mutation(ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS));
+      expect(settings.get(scope, thread.id)).toMatchObject({ skipToolPermissions: false, modeId: null, revision: 3 });
+      await expect(operations()).resolves.toBeUndefined();
     } finally { database.close(); }
   });
 

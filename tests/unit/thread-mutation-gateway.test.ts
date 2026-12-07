@@ -5665,22 +5665,30 @@ describe("ThreadMutationGateway durable submission observation", () => {
   });
 });
 
+type ProviderFeatureQueueState = "pending" | "retry_wait" | "dispatching" | "uncertain";
+
 function providerFeatureMutationFixture(input: {
   readonly concurrency: ProviderFeatureConcurrency;
-  readonly runState: "idle" | "running";
+  readonly runState: "idle" | "running" | "disconnected";
   readonly queuedInput: boolean;
+  readonly queueState?: ProviderFeatureQueueState;
   readonly cancelAutomaticModelRetry?: (scope: RequestScope, threadId: string, mode?: "native_only") => boolean;
   readonly feature?: { readonly featureId: string; readonly schemaVersion: number };
   readonly actionId?: string;
+  readonly runtimeDisposition?: "attached" | "retired";
+  readonly providerServiceReplaced?: boolean;
 }) {
   const feature = input.feature ?? { featureId: "codex.tui", schemaVersion: 1 };
   const actionId = input.actionId ?? "start";
+  let queueState = input.queueState ?? (input.queuedInput ? "pending" : undefined);
+  const lifecycle: string[] = [];
   const database = {
     prepare: (sql: string) => ({
-      get: () =>
-        input.queuedInput && sql.includes("FROM queued_inputs")
-          ? { present: 1 as const }
-          : undefined,
+      get: (_tenantId: string, _principalId: string, _threadId: string, allowUndispatchedQueue?: number) => {
+        if (!sql.includes("FROM queued_inputs") || queueState === undefined) return undefined;
+        if (allowUndispatchedQueue && queueState !== "dispatching" && queueState !== "uncertain") return undefined;
+        return { present: 1 as const };
+      },
     }),
   };
   const mutateProviderFeature = vi.fn(async () => ({
@@ -5706,6 +5714,19 @@ function providerFeatureMutationFixture(input: {
     release,
   }));
   const providerFeatureConcurrency = vi.fn(() => input.concurrency);
+  const runWithRuntimeRetired = vi.fn(async <Result>(
+    _scope: RequestScope,
+    _threadId: string,
+    apply: () => Promise<Result>,
+    options?: { readonly purpose: "provider_replaced" },
+  ) => {
+    if (input.runState !== "idle" && !(input.runState === "disconnected" &&
+      input.providerServiceReplaced && options?.purpose === "provider_replaced")) throw new ThreadRuntimeNotIdleError();
+    lifecycle.push("runtime_retired");
+    try { return await apply(); }
+    finally { lifecycle.push("retirement_released"); }
+  });
+  const releaseProviderResidency = vi.fn(async () => { lifecycle.push("provider_released"); });
   const performProviderFeature = vi.fn(
     async (
       _scope: RequestScope,
@@ -5722,6 +5743,7 @@ function providerFeatureMutationFixture(input: {
         }>;
       },
     ) => {
+      lifecycle.push("feature_saved");
       await request.mutateExternal?.({
         ...feature,
         actionId,
@@ -5760,7 +5782,7 @@ function providerFeatureMutationFixture(input: {
     } as never,
     completions: { database } as never,
     queueGateway: {} as never,
-    runtimes: { acquire } as never,
+    runtimes: { acquire, runWithRuntimeRetired, releaseProviderResidency } as never,
     interactions: {} as never,
     presentation: {
       read: vi.fn(async () => ({
@@ -5787,7 +5809,7 @@ function providerFeatureMutationFixture(input: {
         "backend-1",
         {
           providerFeatureConcurrency,
-          requiresRuntimeProviderFeature: () => true,
+          providerFeatureRuntime: () => input.runtimeDisposition ?? "attached",
           replayProviderFeature: () => undefined,
           performProviderFeature,
         } as never,
@@ -5815,6 +5837,10 @@ function providerFeatureMutationFixture(input: {
     providerFeatureConcurrency,
     performProviderFeature,
     mutateProviderFeature,
+    lifecycle,
+    runWithRuntimeRetired,
+    releaseProviderResidency,
+    enqueueInput: (state: ProviderFeatureQueueState = "pending") => { queueState = state; },
   };
 }
 
@@ -5982,6 +6008,113 @@ describe("ThreadMutationGateway provider-feature concurrency", () => {
     ).rejects.toMatchObject({ code: "invalid_transition" });
     expect(subject.performProviderFeature).not.toHaveBeenCalled();
     expect(subject.mutateProviderFeature).not.toHaveBeenCalled();
+  });
+});
+
+describe("ThreadMutationGateway retired provider features", () => {
+  function fixture(runState: "idle" | "running" = "idle", queueState?: ProviderFeatureQueueState) {
+    return providerFeatureMutationFixture({
+      runState, queuedInput: false, queueState,
+      concurrency: { kind: "quiet_thread", allowDisconnected: true, allowUndispatchedQueue: true },
+      runtimeDisposition: "retired",
+      feature: { featureId: "antigravity.permissions", schemaVersion: 1 },
+      actionId: "disable_skip_tool_permissions",
+    });
+  }
+
+  it("retires and saves under the per-thread fence without acquiring a new runtime", async () => {
+    const subject = fixture();
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).resolves.toEqual({
+      status: "accepted", operationId: subject.operation.mutationId,
+    });
+    expect(subject.lifecycle).toEqual(["runtime_retired", "provider_released", "feature_saved", "retirement_released"]);
+    expect(subject.releaseProviderResidency).toHaveBeenCalledExactlyOnceWith(scope, "thread-1", { failurePolicy: "propagate" });
+    expect(subject.acquire).not.toHaveBeenCalled();
+  });
+
+  it("rechecks for a dispatch after retiring the old provider process", async () => {
+    const subject = fixture("idle", "pending");
+    subject.releaseProviderResidency.mockImplementationOnce(async () => { subject.enqueueInput("dispatching"); });
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it.each(["pending", "retry_wait"] as const)("restores native permissions while input is %s", async (state) => {
+    const subject = fixture("idle", state);
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).resolves.toMatchObject({ status: "accepted" });
+    expect(subject.performProviderFeature).toHaveBeenCalledOnce();
+  });
+
+  it.each(["dispatching", "uncertain"] as const)("blocks permission changes while queued delivery is %s", async (state) => {
+    const subject = fixture("idle", state);
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.runWithRuntimeRetired).not.toHaveBeenCalled();
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it("blocks enabling the permission override while input is pending", async () => {
+    const subject = providerFeatureMutationFixture({
+      runState: "idle", queuedInput: true,
+      concurrency: QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY,
+      runtimeDisposition: "retired",
+      feature: { featureId: "antigravity.permissions", schemaVersion: 1 },
+      actionId: "enable_skip_tool_permissions",
+    });
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.acquire).not.toHaveBeenCalled();
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it("keeps settings intact when active work blocks retirement", async () => {
+    const subject = fixture("running");
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.releaseProviderResidency).not.toHaveBeenCalled();
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it("requires a usable idle runtime before enabling a launch override", async () => {
+    const subject = providerFeatureMutationFixture({
+      runState: "disconnected", queuedInput: false,
+      concurrency: QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY,
+      runtimeDisposition: "retired",
+      feature: { featureId: "antigravity.permissions", schemaVersion: 1 },
+      actionId: "enable_skip_tool_permissions",
+    });
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.acquire).toHaveBeenCalledOnce();
+    expect(subject.runWithRuntimeRetired).not.toHaveBeenCalled();
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("restores native policy through a disconnected actor with replacement proof %s", async (providerServiceReplaced) => {
+    const subject = providerFeatureMutationFixture({
+      runState: "disconnected", queuedInput: false, providerServiceReplaced,
+      concurrency: { kind: "quiet_thread", allowDisconnected: true },
+      runtimeDisposition: "retired",
+      feature: { featureId: "antigravity.permissions", schemaVersion: 1 },
+      actionId: "disable_skip_tool_permissions",
+    });
+    const mutation = subject.gateway.mutate(scope, "thread-1", subject.operation);
+    if (providerServiceReplaced) {
+      await expect(mutation).resolves.toEqual({ status: "accepted", operationId: subject.operation.mutationId });
+      expect(subject.releaseProviderResidency).toHaveBeenCalledOnce();
+      expect(subject.performProviderFeature).toHaveBeenCalledOnce();
+    } else {
+      await expect(mutation).rejects.toMatchObject({ code: "invalid_transition" });
+      expect(subject.releaseProviderResidency).not.toHaveBeenCalled();
+      expect(subject.performProviderFeature).not.toHaveBeenCalled();
+    }
+    expect(subject.runWithRuntimeRetired).toHaveBeenCalledExactlyOnceWith(
+      scope, "thread-1", expect.any(Function), { purpose: "provider_replaced" },
+    );
+    expect(subject.acquire).not.toHaveBeenCalled();
+  });
+
+  it("keeps settings intact when the provider cannot prove release", async () => {
+    const subject = fixture();
+    subject.releaseProviderResidency.mockRejectedValueOnce(new ThreadProviderReleaseFailedError(new Error("sidecar unavailable")));
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "runtime_unavailable", retryable: true });
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
   });
 });
 

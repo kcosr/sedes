@@ -61,6 +61,7 @@ import type { ProviderFeatureConcurrency } from "../provider-features/contracts.
 import type { ThreadAgentToolPolicyRepository } from "../db/repositories/thread-agent-tool-policy-repository.js";
 import type { ToolInitiator } from "../agent-tools/contracts/tool-initiator.js";
 import { ThreadCompletionCallbackRepository } from "../db/repositories/thread-completion-callback-repository.js";
+import type { ThreadSnapshotPublicationOptions } from "../events/thread-snapshot-publisher.js";
 import {
   ThreadProviderOutputUndeliveredError,
   ThreadProviderReleaseFailedError,
@@ -215,17 +216,14 @@ export interface ThreadActionPersistenceProvider {
     feature: ProviderFeatureRef,
     actionId: string,
   ): ProviderFeatureConcurrency;
-  /**
-   * True when the feature requires an attached conversation handle for a
-   * durable external provider RPC.
-   */
-  requiresRuntimeProviderFeature?(
+  /** Attached features call the provider. Retired features change a session's launch settings. */
+  providerFeatureRuntime?(
     operation: Extract<
       ThreadPerformAction,
       { readonly action: "perform_provider_feature" }
     >,
     backingState: "unbound" | "creating" | "bound" | "creation_unknown",
-  ): boolean;
+  ): "attached" | "retired" | undefined;
   performProviderFeature?(
     scope: RequestScope,
     applicationThreadId: string,
@@ -241,7 +239,7 @@ export interface ThreadActionPersistenceProvider {
       readonly assertAdmission?: () => void;
       readonly featureState?: import("../../shared/protocol/payload.js").BoundedValue;
       /**
-       * Present when requiresRuntimeProviderFeature is true. Invokes the
+       * Present for an attached provider feature. Invokes the
        * attached handle's durable provider-feature mutation path.
        */
       readonly mutateExternal?: (input: {
@@ -366,7 +364,11 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   readonly #mailboxes = new Map<string, SerializedMailbox>();
   readonly #interruptDeadlines = new Map<string, { controller: AbortController; timer: ReturnType<typeof setTimeout> }>();
   readonly #detachedPublications = new Set<Promise<void>>();
-  readonly #pendingPublications = new Map<string, { snapshot: boolean; application: boolean }>();
+  readonly #pendingPublications = new Map<string, {
+    snapshot: boolean;
+    application: boolean;
+    options?: ThreadSnapshotPublicationOptions;
+  }>();
   readonly #lateActionClosing = new AbortController();
   readonly #callbacks: ThreadCompletionCallbackRepository;
   #activity: ThreadActivityService | undefined;
@@ -398,6 +400,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       readonly publishThreadSnapshot: (
         scope: RequestScope,
         applicationThreadId: string,
+        options?: ThreadSnapshotPublicationOptions,
       ) => Promise<void>;
       /**
        * Reports post-acceptance publication failures. The durable receipt is
@@ -1107,12 +1110,12 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     return true;
   }
 
-  #scheduleSubmissionPublication(scope: RequestScope, applicationThreadId: string): void {
+  #scheduleSubmissionPublication(scope: RequestScope, applicationThreadId: string, options?: ThreadSnapshotPublicationOptions): void {
     this.#ownDetachedPublication(async () => {
       // Publication may acquire the newly bound actor. Let the authoritative
       // observer finish before any runtime replacement can wait on its drain.
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      await this.#publishThreadSnapshot(scope, applicationThreadId);
+      await this.#publishThreadSnapshot(scope, applicationThreadId, options);
       await this.#changed(scope, applicationThreadId);
     });
   }
@@ -3303,6 +3306,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
   #hasActiveQueuedInput(
     scope: RequestScope,
     applicationThreadId: string,
+    allowUndispatchedQueue = false,
   ): boolean {
     const row = this.input.operations.database
       .prepare(
@@ -3312,12 +3316,28 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ?
             AND state IN ('pending', 'retry_wait', 'dispatching', 'uncertain')
+            AND (? = 0 OR state IN ('dispatching', 'uncertain'))
           LIMIT 1
         `,
       )
-      .get(scope.tenantId, scope.principalId, applicationThreadId) as
+      .get(scope.tenantId, scope.principalId, applicationThreadId, allowUndispatchedQueue ? 1 : 0) as
       { readonly present: 1 } | undefined;
     return row !== undefined;
+  }
+
+  #withProviderSessionReleased<Result>(
+    scope: RequestScope,
+    applicationThreadId: string,
+    apply: () => Result | Promise<Result>,
+    allowProviderReplacement = false,
+  ): Promise<Result> {
+    const releaseAndApply = async () => {
+      await this.input.runtimes.releaseProviderResidency(scope, applicationThreadId, { failurePolicy: "propagate" });
+      return apply();
+    };
+    return allowProviderReplacement
+      ? this.input.runtimes.runWithRuntimeRetired(scope, applicationThreadId, releaseAndApply, { purpose: "provider_replaced" })
+      : this.input.runtimes.runWithRuntimeRetired(scope, applicationThreadId, releaseAndApply);
   }
 
   async #setAgentToolPolicy(
@@ -3371,13 +3391,10 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
     if (aggregate.thread.backingState === "bound" && !preservesRuntime) {
       try {
-        await this.input.runtimes.runWithRuntimeRetired(
+        await this.#withProviderSessionReleased(
           scope,
           applicationThreadId,
-          async () => {
-            await this.input.runtimes.releaseProviderResidency(
-              scope, applicationThreadId, { failurePolicy: "propagate" },
-            );
+          () => {
             assertAuthority?.();
             return this.input.agentToolPolicies.update(
               scope,
@@ -3482,16 +3499,19 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     // supersedes delayed automatic work before any asynchronous admission.
     this.input.cancelAutomaticModelRetry?.(scope, applicationThreadId, "native_only");
     try {
+    const runtimeDisposition = provider?.providerFeatureRuntime?.(operation.operation, aggregate.thread.backingState);
     const concurrency = provider?.providerFeatureConcurrency(
       operation.operation.feature,
       operation.operation.actionId,
     );
     const allowsActiveTurn =
-      concurrency?.kind === "concurrent" && concurrency.activeTurn;
+      runtimeDisposition !== "retired" && concurrency?.kind === "concurrent" && concurrency.activeTurn;
     const allowsQueuedInput =
-      concurrency?.kind === "concurrent" && concurrency.queuedInput;
-    const requiresRuntime =
-      provider?.requiresRuntimeProviderFeature?.(operation.operation, aggregate.thread.backingState) === true;
+      runtimeDisposition !== "retired" && concurrency?.kind === "concurrent" && concurrency.queuedInput;
+    const canRetireDisconnected = runtimeDisposition === "retired" &&
+      concurrency?.kind === "quiet_thread" && concurrency.allowDisconnected === true;
+    const allowUndispatchedQueue = runtimeDisposition === "retired" &&
+      concurrency?.kind === "quiet_thread" && concurrency.allowUndispatchedQueue === true;
     if (
       aggregate.thread.availability !== "available" ||
       aggregate.inventory.inventoryState === "archived" ||
@@ -3502,14 +3522,14 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         applicationThreadId,
       ) !== undefined ||
       (!allowsQueuedInput &&
-        this.#hasActiveQueuedInput(scope, applicationThreadId))
+        this.#hasActiveQueuedInput(scope, applicationThreadId, allowUndispatchedQueue))
     ) {
       throw new DomainError(
         "invalid_transition",
         "The requested provider feature is unavailable in the current thread state.",
       );
     }
-    if (aggregate.thread.backingState === "bound" && !allowsActiveTurn) {
+    if (aggregate.thread.backingState === "bound" && !allowsActiveTurn && !canRetireDisconnected) {
       const runtime = await this.#acquireActiveWorkspaceRuntime(
         scope,
         applicationThreadId,
@@ -3528,7 +3548,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         runtime.release();
       }
     }
-    if (requiresRuntime && aggregate.thread.backingState !== "bound") {
+    if (runtimeDisposition === "attached" && aggregate.thread.backingState !== "bound") {
       throw new DomainError(
         "invalid_transition",
         "The provider feature requires a bound thread.",
@@ -3541,8 +3561,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           latest.thread.connectionProfileId !== aggregate.thread.connectionProfileId ||
           latest.thread.backingState !== aggregate.thread.backingState ||
           latest.thread.availability !== "available" || latest.inventory.inventoryState === "archived" ||
+          (runtimeDisposition === "retired" && latest.thread.revision !== operation.expectedThreadRevision) ||
           this.input.operations.findUncertainThreadOperation(scope, applicationThreadId) !== undefined ||
-          (!allowsQueuedInput && this.#hasActiveQueuedInput(scope, applicationThreadId))) {
+          (!allowsQueuedInput && this.#hasActiveQueuedInput(scope, applicationThreadId, allowUndispatchedQueue))) {
         throw new DomainError("invalid_transition", "The provider feature authority changed.");
       }
     };
@@ -3570,13 +3591,16 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         "The requested provider feature action is unavailable or stale.",
       );
     }
-    if (!provider?.performProviderFeature) {
+    const perform = provider?.performProviderFeature?.bind(provider);
+    if (!perform) {
       throw new DomainError(
         "invalid_transition",
         "The provider feature persistence boundary is unavailable.",
       );
     }
-    if (requiresRuntime) {
+    const featureState = presentation.providerFeatureStates.find(({ ref }) =>
+      ref.featureId === operation.operation.feature.featureId && ref.schemaVersion === operation.operation.feature.schemaVersion)?.state;
+    if (runtimeDisposition === "attached") {
       const runtime = await this.#acquireActiveWorkspaceRuntime(
         scope,
         applicationThreadId,
@@ -3584,15 +3608,15 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       try {
         const result = await runtime.actor.runProviderFeatureMutation(async actor => {
           // The first lookup preceded awaits. A duplicate may have committed meanwhile.
-          const replay = provider.replayProviderFeature?.(scope, applicationThreadId, {
+          const replay = provider?.replayProviderFeature?.(scope, applicationThreadId, {
             mutationId: operation.mutationId, expectedThreadRevision: operation.expectedThreadRevision, operation: operation.operation,
           });
           if (replay) return replay;
           assertAdmission();
-          return await provider.performProviderFeature!(scope, applicationThreadId, {
+          return await perform(scope, applicationThreadId, {
             mutationId: operation.mutationId, expectedThreadRevision: operation.expectedThreadRevision,
             operation: operation.operation, now: this.#now(), actor, assertAdmission,
-            featureState: presentation.providerFeatureStates.find(({ ref }) => ref.featureId === operation.operation.feature.featureId && ref.schemaVersion === operation.operation.feature.schemaVersion)?.state,
+            featureState,
             mutateExternal: actor.mutateExternal,
           });
         });
@@ -3602,26 +3626,41 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         runtime.release();
       }
     }
-    assertAdmission();
-    const result = await provider.performProviderFeature(
-      scope,
-      applicationThreadId,
-      {
+    const persist = () => {
+      assertAdmission();
+      return perform(scope, applicationThreadId, {
         mutationId: operation.mutationId,
         expectedThreadRevision: operation.expectedThreadRevision,
         operation: operation.operation,
         now: this.#now(),
         assertAdmission,
-        featureState: presentation.providerFeatureStates.find(({ ref }) => ref.featureId === operation.operation.feature.featureId && ref.schemaVersion === operation.operation.feature.schemaVersion)?.state,
-      },
-    );
-    this.#scheduleSubmissionPublication(scope, applicationThreadId);
+        featureState,
+      });
+    };
+    if (runtimeDisposition === "retired") assertAdmission();
+    const result = runtimeDisposition === "retired"
+      ? await this.#withProviderSessionReleased(scope, applicationThreadId, persist, canRetireDisconnected)
+      : await persist();
+    this.#scheduleSubmissionPublication(scope, applicationThreadId,
+      runtimeDisposition === "retired" ? { reattachViewedThread: true } : undefined);
     return "status" in result ? result : { status: "accepted", operationId: result.applicationOperationId };
     } catch (error) {
       const replay = provider?.replayProviderFeature?.(scope, applicationThreadId, {
         mutationId: operation.mutationId, expectedThreadRevision: operation.expectedThreadRevision, operation: operation.operation,
       });
       if (replay) return "status" in replay ? replay : { status: "accepted", operationId: replay.applicationOperationId };
+      if (error instanceof ThreadRuntimeNotIdleError) {
+        throw new DomainError("invalid_transition", "Wait for the thread’s active work to finish before changing this setting.", false, { cause: error });
+      }
+      if (error instanceof ThreadProviderOutputUndeliveredError) {
+        throw new DomainError("invalid_transition", "Reopen the thread to apply its retained agent output, then try again.", false, { cause: error });
+      }
+      if (error instanceof ThreadProviderReleaseFailedError) {
+        throw new DomainError("runtime_unavailable", "Sedes could not release the provider session. Reconnect the provider and try again.", true, { cause: error });
+      }
+      if (error instanceof ThreadRuntimeRetirementUnprovenError) {
+        throw new DomainError("operation_outcome_uncertain", "Sedes could not confirm that the thread’s provider process stopped.", false, { cause: error });
+      }
       throw error;
     }
   }
@@ -3640,6 +3679,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       }
     } catch (error) {
       this.#pendingPublications.set(key, {
+        ...this.#pendingPublications.get(key),
         snapshot: this.#pendingPublications.get(key)?.snapshot ?? false,
         application: true,
       });
@@ -3647,11 +3687,13 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     }
   }
 
-  async #publishThreadSnapshot(scope: RequestScope, applicationThreadId: string): Promise<void> {
+  async #publishThreadSnapshot(scope: RequestScope, applicationThreadId: string, options?: ThreadSnapshotPublicationOptions): Promise<void> {
     const key = this.#publicationKey(scope, applicationThreadId);
     const pending = this.#pendingPublications.get(key);
+    const requested = options ?? (pending?.snapshot ? pending.options : undefined);
     try {
-      await this.input.publishThreadSnapshot(scope, applicationThreadId);
+      if (requested) await this.input.publishThreadSnapshot(scope, applicationThreadId, requested);
+      else await this.input.publishThreadSnapshot(scope, applicationThreadId);
       if (pending && this.#pendingPublications.get(key) === pending) {
         pending.snapshot = false;
         if (!pending.application) this.#pendingPublications.delete(key);
@@ -3659,7 +3701,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     } catch (error) {
       // The durable mutation may already have committed. Preserve its owed
       // publications so a later no-op recovery can retry only unfinished work.
-      this.#pendingPublications.set(key, { snapshot: true, application: true });
+      this.#pendingPublications.set(key, {
+        snapshot: true, application: true, ...(requested ? { options: requested } : {}),
+      });
       throw error;
     }
   }

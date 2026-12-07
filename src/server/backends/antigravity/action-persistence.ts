@@ -1,21 +1,25 @@
 import { threadTitleInputSchema } from "../../../shared/protocol/api.js";
+import type { ProviderFeatureRef } from "../../../shared/protocol/provider-feature.js";
 import { createHash } from "node:crypto";
 import type { ThreadActionPersistenceProvider, ThreadPerformAction } from "../../conversations/thread-mutation-gateway.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
-import { QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY } from "../../provider-features/contracts.js";
+import { QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY, type ProviderFeatureConcurrency } from "../../provider-features/contracts.js";
 import type { CompiledBackendModelPolicy } from "../model-policy.js";
 import { antigravityModelIsAllowed, decodeAntigravityModelSetting } from "./model-selection.js";
-import type { AntigravityDesiredSettings, AntigravityThreadRepository } from "./thread-repository.js";
+import type { AntigravityDesiredSettings, AntigravityThreadRepository, AntigravityThreadTarget } from "./thread-repository.js";
 import { ProviderFeatureMutationRepository } from "../../db/repositories/provider-feature-mutation-repository.js";
 import { compiledProviderFeatureRegistry } from "../../provider-features/compiled-provider-feature-registry.js";
 import { ANTIGRAVITY_MODE_FEATURE_REF, antigravityModeForAction } from "./mode-feature.js";
 import { AntigravityModeCatalog } from "./mode-catalog.js";
+import { antigravitySkipToolPermissionsForAction } from "./permissions-feature.js";
 
-type ModeMutation = {
+type FeatureOperation = Extract<ThreadPerformAction, { action: "perform_provider_feature" }>;
+
+type FeatureMutation = {
   readonly mutationId: string;
   readonly expectedThreadRevision: number;
-  readonly operation: Extract<ThreadPerformAction, { action: "perform_provider_feature" }>;
+  readonly operation: FeatureOperation;
 };
 
 export class AntigravityActionPersistence implements ThreadActionPersistenceProvider {
@@ -25,11 +29,21 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
     readonly backendInstanceId: string,
     readonly modelPolicy: CompiledBackendModelPolicy,
     readonly modes: AntigravityModeCatalog = new AntigravityModeCatalog(),
+    readonly permissionSkipAllowed: () => boolean = () => false,
   ) {}
 
   async afterInterruptAccepted(): Promise<boolean> { return false; }
   async afterPersistAccepted(): Promise<void> {}
-  providerFeatureConcurrency() { return QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY; }
+  providerFeatureConcurrency(feature: ProviderFeatureRef, actionId: string): ProviderFeatureConcurrency {
+    return antigravitySkipToolPermissionsForAction(feature, actionId) === false
+      ? { kind: "quiet_thread", allowDisconnected: true, allowUndispatchedQueue: true }
+      : QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY;
+  }
+
+  providerFeatureRuntime(operation: FeatureOperation, backingState: AntigravityThreadTarget["backingState"]): "retired" | undefined {
+    if (backingState === "bound" &&
+        antigravitySkipToolPermissionsForAction(operation.feature, operation.actionId) !== undefined) return "retired";
+  }
 
   isLocalOperation(operation: ThreadPerformAction): boolean {
     return operation.action === "set_setting" && (operation.settingId === "model" || operation.settingId === "thinking_level");
@@ -37,7 +51,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
 
   driverAction(): never { throw unsupportedAction(); }
 
-  replayProviderFeature(scope: RequestScope, applicationThreadId: string, input: ModeMutation) {
+  replayProviderFeature(scope: RequestScope, applicationThreadId: string, input: FeatureMutation) {
     this.#assertScope(scope);
     const receipt = new ProviderFeatureMutationRepository(this.settings.database).find(scope, input.mutationId);
     if (!receipt) return undefined;
@@ -50,18 +64,13 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
     return { applicationOperationId: receipt.mutationId };
   }
 
-  async performProviderFeature(scope: RequestScope, applicationThreadId: string, input: ModeMutation & { readonly now: number }) {
+  async performProviderFeature(scope: RequestScope, applicationThreadId: string, input: FeatureMutation & { readonly now: number }) {
     this.#assertScope(scope);
     const replay = this.replayProviderFeature(scope, applicationThreadId, input);
     if (replay) return replay;
-    const registered = compiledProviderFeatureRegistry.validateAction({ ref: input.operation.feature, backendKind: "antigravity",
-      actionId: input.operation.actionId, arguments: input.operation.arguments });
-    if (registered.module.ref.featureId !== ANTIGRAVITY_MODE_FEATURE_REF.featureId ||
-        registered.module.ref.schemaVersion !== ANTIGRAVITY_MODE_FEATURE_REF.schemaVersion) throw unsupportedAction();
-    const modeId = antigravityModeForAction(input.operation.actionId);
-    if (modeId === undefined || modeId !== null && !this.modes.allows(modeId)) throw unsupportedAction();
     const requestFingerprint = fingerprint(applicationThreadId, input);
     return this.settings.database.transaction(() => {
+      const desired = this.#desiredFeatureChange(input.operation);
       const target = this.settings.target(scope, applicationThreadId);
       const current = this.settings.get(scope, applicationThreadId);
       if (target.backendInstanceId !== this.backendInstanceId || target.revision !== input.expectedThreadRevision ||
@@ -71,10 +80,16 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
       const receipt = receipts.prepare(scope, { applicationThreadId, mutationId: input.mutationId,
         featureId: input.operation.feature.featureId, schemaVersion: input.operation.feature.schemaVersion, actionId: input.operation.actionId,
         expectedThreadRevision: input.expectedThreadRevision, expectedMutationRevision: input.operation.expectedMutationRevision,
-        requestFingerprint, desiredPostcondition: { modeId }, now: input.now });
+        requestFingerprint, desiredPostcondition: desired, now: input.now });
       if (receipt.state !== "prepared") throw changed();
-      this.settings.updateDesired(scope, applicationThreadId, { expectedRevision: current.revision,
-        desired: { modelId: current.modelId, thinkingLevel: current.thinkingLevel, modeId }, now: input.now });
+      if ("skipToolPermissions" in desired) {
+        this.settings.updateSkipToolPermissions(scope, applicationThreadId, {
+          expectedRevision: current.revision, skipToolPermissions: desired.skipToolPermissions, now: input.now,
+        });
+      } else {
+        this.settings.updateDesired(scope, applicationThreadId, { expectedRevision: current.revision,
+          desired: { modelId: current.modelId, thinkingLevel: current.thinkingLevel, modeId: desired.modeId }, now: input.now });
+      }
       const updated = this.settings.database.prepare(`UPDATE application_threads SET revision = revision + 1, updated_at = max(updated_at, ?)
         WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND backend_instance_id = ? AND revision = ?`)
         .run(input.now, scope.tenantId, scope.principalId, applicationThreadId, this.backendInstanceId, input.expectedThreadRevision);
@@ -82,9 +97,25 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
       const generation = this.settings.database.prepare(`UPDATE principal_generations SET inventory_generation = inventory_generation + 1
         WHERE tenant_id = ? AND principal_id = ?`).run(scope.tenantId, scope.principalId);
       if (generation.changes !== 1) throw new Error("antigravity_inventory_generation_missing");
-      receipts.accept(scope, input.mutationId, { requestFingerprint, result: { modeId }, now: input.now });
+      receipts.accept(scope, input.mutationId, { requestFingerprint, result: desired, now: input.now });
       return { applicationOperationId: input.mutationId };
     })();
+  }
+
+  #desiredFeatureChange(operation: FeatureOperation): { modeId: string | null } | { skipToolPermissions: boolean } {
+    compiledProviderFeatureRegistry.validateAction({ ref: operation.feature, backendKind: "antigravity",
+      actionId: operation.actionId, arguments: operation.arguments });
+    const skipToolPermissions = antigravitySkipToolPermissionsForAction(operation.feature, operation.actionId);
+    if (skipToolPermissions !== undefined) {
+      if (skipToolPermissions && !this.permissionSkipAllowed()) {
+        throw new DomainError("invalid_transition", "This Antigravity backend does not allow skipping tool permissions.");
+      }
+      return { skipToolPermissions };
+    }
+    if (operation.feature.featureId !== ANTIGRAVITY_MODE_FEATURE_REF.featureId) throw unsupportedAction();
+    const modeId = antigravityModeForAction(operation.actionId);
+    if (modeId === undefined || (modeId !== null && !this.modes.allows(modeId))) throw unsupportedAction();
+    return { modeId };
   }
 
   #assertScope(scope: RequestScope): void {
@@ -153,7 +184,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
   }
 }
 
-function fingerprint(applicationThreadId: string, input: ModeMutation): string {
+function fingerprint(applicationThreadId: string, input: FeatureMutation): string {
   return createHash("sha256").update(JSON.stringify([applicationThreadId, input.expectedThreadRevision, input.operation])).digest("hex");
 }
 

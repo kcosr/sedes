@@ -37,10 +37,13 @@ export function registerAntigravityHost(input: ProviderPolicyAttachment & { read
     if (command.action === "release") { await input.hosts.release(command.runtimeId, command.input.handleId, signal, authority); return { ok: true }; }
     const mode = attached.get(command.runtimeId); if (!mode) throw new AntigravityError("antigravity_runtime_not_attached");
     const host = input.hosts.get(command.runtimeId);
-    const callAuthority = { assertCurrent, assertAdmission: () => {
+    const callAuthority = { assertCurrent, assertAdmission: (skipToolPermissions = false) => {
       if (mode === "retained") throw new AntigravityError("antigravity_recovery_read_only");
-      try { currentBackendGrant(input, host); }
+      let grant;
+      try { grant = currentBackendGrant(input, host); }
       catch (cause) { throw new AntigravityError("antigravity_recovery_read_only", "not_sent", { cause }); }
+      if (skipToolPermissions && grant.launchDigest !== observedLaunchDigest(host))
+        throw new AntigravityError("antigravity_configuration_restart_required");
       const tools = command.action === "create" || command.action === "attach" ? command.input.agentTools : undefined;
       if (tools) {
         if (!input.validateAgentToolRoute) throw new AntigravityError("antigravity_tool_route_denied");

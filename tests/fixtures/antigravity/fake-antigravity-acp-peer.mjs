@@ -42,6 +42,7 @@ let mode = "default";
 const geminiFlag = process.argv.indexOf("--gemini-dir");
 const geminiDirectory = geminiFlag >= 0 ? process.argv[geminiFlag + 1] : undefined;
 const openHistory = geminiDirectory ? (await import("./native-history-fixture.mjs")).openFixtureHistory : undefined;
+const skipToolPermissions = process.argv.includes("--dangerously-skip-permissions");
 
 const reply = (id, result) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 const update = value => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: value } })}\n`);
@@ -155,6 +156,11 @@ try {
         const prompt = { id: message.id, index: history?.begin(stored, withdrawnSteer) };
         withdrawnSteer = undefined;
         if (userText === "permission") {
+          if (skipToolPermissions) {
+            stream("Permission skipped.");
+            finish(prompt, "Permission skipped.");
+            break;
+          }
           if (prompt.index !== undefined) history.response(prompt.index, "Awaiting permission.");
           stream("Awaiting permission.");
           permissionPrompt = prompt;

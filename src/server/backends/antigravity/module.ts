@@ -33,15 +33,17 @@ interface CreatePortInput {
   readonly context: BackendModuleRuntimeContext;
   readonly configuration: AntigravityRuntimeConfiguration;
   readonly environment: BackendModuleConfigurationInput["environment"];
+  readonly permissionSkipAllowed: () => boolean;
 }
 
-function createPort({ context, configuration, environment }: CreatePortInput): AntigravityPort {
+function createPort({ context, configuration, environment, permissionSkipAllowed }: CreatePortInput): AntigravityPort {
   if (context.environmentOperations.environmentKind !== "local") {
     if (!context.sidecarRuntime) throw new Error("antigravity_sidecar_required");
     return new AntigravityRemotePort({ configuration, sidecarRuntime: context.sidecarRuntime, assertNativeOwner: context.assertNativeOwner, confirmNativeOwner: context.confirmNativeOwner });
   }
   return new AntigravityHost({
     configuration,
+    permissionSkipAllowed,
     reserveNativeOwner: () => {
       context.assertNativeOwner?.(configuration.backendInstanceId);
       context.confirmNativeOwner?.(configuration.backendInstanceId);
@@ -78,6 +80,12 @@ export class AntigravityBackendModule implements BackendModule {
       throw new Error("antigravity_configuration_invalid");
     }
     const prepared = parseAntigravityBackendConfiguration(input);
+    const permissionSkipAllowed = () => {
+      const current = input.readCurrentBackend ? input.readCurrentBackend() : input.backend;
+      return prepared.moduleConfiguration.allowSkipToolPermissions === true &&
+        current?.id === input.backend.id && current.kind === this.backendKind &&
+        current.enabled && current.moduleConfiguration?.allowSkipToolPermissions === true;
+    };
     const namespace = `antigravity:${createHash("sha256").update(JSON.stringify([
       prepared.executionEnvironmentId, prepared.moduleConfiguration.geminiDirectory ?? null,
     ])).digest("hex")}`;
@@ -122,8 +130,8 @@ export class AntigravityBackendModule implements BackendModule {
           throw new Error("antigravity_runtime_context_invalid");
         }
         const configuration = configurationFor(context);
-        const port = this.createHostPort({ context, configuration, environment: input.environment });
-        const runtime = createRuntime(context, port, prepared, namespace, configuration.executionEnvironmentId);
+        const port = this.createHostPort({ context, configuration, environment: input.environment, permissionSkipAllowed });
+        const runtime = createRuntime(context, port, prepared, namespace, configuration.executionEnvironmentId, permissionSkipAllowed);
         constructed = true;
         return runtime;
       },
@@ -149,6 +157,7 @@ function createRuntime(
   prepared: ReturnType<typeof parseAntigravityBackendConfiguration>,
   nativeNamespaceKey: string,
   executionEnvironmentId: string,
+  permissionSkipAllowed: () => boolean,
 ): BackendModuleRuntime {
   const { scope, instance } = context;
   const profileFor = (id: string) => context.connections.find(connection => connection.id === id);
@@ -157,7 +166,7 @@ function createRuntime(
   const settings = new AntigravityThreadRepository(context.database);
   const operations = new ConversationOperationRepository(context.database);
   const modeCatalog = new AntigravityModeCatalog();
-  const actionPersistence = new AntigravityActionPersistence(settings, scope, instance.id, prepared.modelPolicy, modeCatalog);
+  const actionPersistence = new AntigravityActionPersistence(settings, scope, instance.id, prepared.modelPolicy, modeCatalog, permissionSkipAllowed);
   const archiveReceipts = new AntigravityArchiveReceipts(context.database, actionPersistence);
   const obligations = new ThreadArchiveObligationRepository(context.database);
   const agentTools = new AntigravityAgentToolService({ facade: context.agentTools, cli: context.agentToolCli,
@@ -194,7 +203,7 @@ function createRuntime(
         assertConnection(connection);
         let driver = drivers.get(connection.id);
         if (driver?.connection.configurationRevision !== connection.configurationRevision) {
-          driver = new AntigravityDriver({ instance, connection, scope, port, settings,
+          driver = new AntigravityDriver({ instance, connection, scope, port, settings, permissionSkipAllowed,
             modelPolicy: prepared.modelPolicy, nativeNamespaceKey, correlationKey, usage: context.usage, agentTools, modeCatalog, archiveReceipts, accountUsage,
             ...(context.settleRetainedArchiveSnapshot ? { archiveObserver: {
               retained: threadId => obligations.read(scope, threadId)?.retainedOwner,
@@ -210,10 +219,10 @@ function createRuntime(
     },
     threadPersistence, bindingDetails: threadPersistence, discoveryPersistence: threadPersistence,
     discovery: { nativeNamespaceKey(connection) { assertConnection(connection); return nativeNamespaceKey; } },
-    presentation: new AntigravityThreadPresentation(settings, prepared.modelPolicy, modeCatalog),
+    presentation: new AntigravityThreadPresentation(settings, prepared.modelPolicy, modeCatalog, permissionSkipAllowed),
     actionPersistence,
     savedAgents: new AntigravitySavedAgentAdapter(threadPersistence, modeCatalog),
-    automationExecutionPolicy: new AntigravityAutomationPolicy(settings, prepared.modelPolicy, scope, instance.id),
+    automationExecutionPolicy: new AntigravityAutomationPolicy(settings, prepared.modelPolicy, scope, instance.id, permissionSkipAllowed),
     managedProviderTerminals, installationAdvisories: NO_ACTIVE_BACKEND_INSTALLATION_ADVISORIES,
     unresolvedSubmissionRecovery: "attach",
     agentToolRuntimeAvailability: input => agentTools.availability(input),

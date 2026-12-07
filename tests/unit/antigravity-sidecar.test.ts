@@ -23,7 +23,7 @@ const scope = { tenantId: "tenant", principalId: "principal" };
 const serviceConfiguration = { environmentRevision: 1, operationsRevision: 1 };
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => { vi.unstubAllEnvs(); for (const close of cleanup.splice(0).reverse()) await close(); });
-async function fixture(profileHome = false) {
+async function fixture(profileHome = false, allowSkipToolPermissions = false) {
   const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-antigravity-sidecar-test-")));
   cleanup.push(() => rm(cwd, { recursive: true, force: true }));
   if (profileHome) {
@@ -34,7 +34,8 @@ async function fixture(profileHome = false) {
   }
   const executablePath = path.join(cwd, "agy");
   await copyFile(fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)), executablePath); await chmod(executablePath, 0o755);
-  const configuration: AntigravityRuntimeConfiguration = { ...scope, backendInstanceId: "backend", executionEnvironmentId: "remote", executablePath, initializationTimeoutMs: 1000 };
+  const configuration: AntigravityRuntimeConfiguration = { ...scope, backendInstanceId: "backend", executionEnvironmentId: "remote",
+    executablePath, initializationTimeoutMs: 1000, allowSkipToolPermissions };
   const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: "remote", environment: process.env });
   cleanup.push(async () => channels.close());
   const services = new PersistentSidecarServiceRegistry({ scope: { ...scope, executionEnvironmentId: "remote", installationId: "installation" }, buildId: "test", artifactSha256: "a".repeat(64), runtimeWireVersion: 1, configuration: serviceConfiguration });
@@ -80,6 +81,89 @@ function proxy(f: Awaited<ReturnType<typeof fixture>>, getLease: () => SidecarRu
   const port = new AntigravityRemotePort({ configuration: f.configuration, sidecarRuntime: runtime }); cleanup.push(() => port.close()); return { port, runtime };
 }
 describe("Antigravity persistent sidecar", () => {
+  it("enforces the backend opt-in on the execution host before launching a flagged process", async () => {
+    const f = await fixture(), carrier = await attachment(f);
+    const { port } = proxy(f, () => carrier.lease);
+    await expect(port.create({ cwd: f.cwd, operationId: "denied", skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_disabled", delivery: "not_sent" });
+    expect(f.launched).not.toHaveBeenCalled();
+  });
+
+  it("fences flagged launches and retained prompts when the current backend grant withdraws permission", async () => {
+    const f = await fixture(false, true), first = await attachment(f);
+    const { port } = proxy(f, () => first.lease);
+    const identity = await port.create({ cwd: f.cwd, operationId: "flagged", skipToolPermissions: true });
+    const flagged = await port.attach({ ...identity, skipToolPermissions: true });
+    await port.acknowledgeCreation({ ...identity, operationId: "flagged" });
+    expect(flagged.skipToolPermissions).toBe(true);
+    await expect(port.attach(identity)).rejects.toMatchObject({ code: "antigravity_permission_launch_mismatch", delivery: "not_sent" });
+    const original = f.services.executionPolicy(first.epoch).backends[0]!;
+    installFixturePolicy(f.services, first.epoch, serviceConfiguration, { roots: [], capabilities: [],
+      backends: [{ ...original, launchDigest: runtimeLaunchDigest.antigravity({ ...f.configuration, allowSkipToolPermissions: false }) }] });
+    const revoked = { code: "antigravity_configuration_restart_required", delivery: "not_sent" };
+    await expect(port.create({ cwd: f.cwd, operationId: "denied", skipToolPermissions: true })).rejects.toMatchObject(revoked);
+    await expect(port.attach({ sessionId: "another-session", cwd: f.cwd, skipToolPermissions: true })).rejects.toMatchObject(revoked);
+    for (const type of ["prompt", "steer"] as const) {
+      await expect(port.request({ handleId: flagged.handleId, operationId: type, command: { type, prompt: [{ type: "text", text: "fixture" }] } }))
+        .rejects.toMatchObject(revoked);
+    }
+    expect(await port.attachExisting(identity)).toMatchObject({ handleId: flagged.handleId, skipToolPermissions: true, activePromptIds: [] });
+    expect(await port.retireSession(identity)).toBe("retired");
+    const normal = await port.attach(identity);
+    expect(normal).toMatchObject({ ...identity, skipToolPermissions: false });
+    expect(normal.generation).not.toBe(flagged.generation);
+    await port.request({ handleId: normal.handleId, operationId: "ordinary", command: { type: "prompt", prompt: [{ type: "text", text: "hello" }] } });
+    await vi.waitFor(async () => expect(await port.outcome({ handleId: normal.handleId, operationId: "ordinary" })).toMatchObject({ status: "completed" }));
+    expect(f.launched).toHaveBeenCalledTimes(2);
+  });
+
+  it("reconnects to the exact flagged peer after a startup edit and drains it without granting new work", async () => {
+    const f = await fixture(false, true), first = await attachment(f), initial = proxy(f, () => first.lease);
+    const identity = await initial.port.create({ cwd: f.cwd, operationId: "create", skipToolPermissions: true });
+    const flagged = await initial.port.attach({ ...identity, skipToolPermissions: true });
+    await initial.port.acknowledgeCreation({ ...identity, operationId: "create" });
+    await initial.port.request({ handleId: flagged.handleId, operationId: "running",
+      command: { type: "prompt", prompt: [{ type: "text", text: "wait" }] } });
+    await initial.port.close();
+    await first.disconnect();
+
+    const second = await attachment(f), resumed = proxy(f, () => second.lease);
+    const grant = f.services.executionPolicy(second.epoch).backends[0]!;
+    const edited = { ...f.configuration, initializationTimeoutMs: 2000 };
+    installFixturePolicy(f.services, second.epoch, serviceConfiguration, {
+      roots: [], capabilities: [], backends: [{ ...grant, launchDigest: runtimeLaunchDigest.antigravity(edited) }],
+    });
+    await expect(resumed.port.attach({ ...identity, skipToolPermissions: true })).resolves.toMatchObject({
+      handleId: flagged.handleId, generation: flagged.generation, skipToolPermissions: true, activePromptIds: ["running"],
+    });
+    await expect(resumed.port.attach(identity)).rejects.toMatchObject({ code: "antigravity_permission_launch_mismatch", delivery: "not_sent" });
+    await expect(resumed.port.attach({ ...identity, skipToolPermissions: true,
+      executionEnvironment: { TEST_VARIABLE: { kind: "literal", value: "changed" } } }))
+      .rejects.toMatchObject({ code: "antigravity_execution_environment_restart_required", delivery: "not_sent" });
+    await expect(resumed.port.request({ handleId: flagged.handleId, operationId: "steer",
+      command: { type: "steer", prompt: [{ type: "text", text: "must not execute" }] } }))
+      .rejects.toMatchObject({ code: "antigravity_configuration_restart_required", delivery: "not_sent" });
+    expect(f.launched).toHaveBeenCalledOnce();
+
+    await resumed.port.request({ handleId: flagged.handleId, operationId: "stop", command: { type: "cancel" } });
+    await vi.waitFor(async () => {
+      expect(await resumed.port.outcome({ handleId: flagged.handleId, operationId: "running" }))
+        .toMatchObject({ status: "completed", result: { stopReason: "cancelled" } });
+      expect(await resumed.port.outcome({ handleId: flagged.handleId, operationId: "stop" })).toMatchObject({ status: "completed" });
+    });
+    const observed = await resumed.port.observe({ handleId: flagged.handleId, afterSequence: flagged.retainedAfterSequence });
+    await resumed.port.acknowledge({ handleId: flagged.handleId, throughSequence: observed.throughSequence });
+    for (const operationId of ["running", "stop"])
+      await resumed.port.acknowledgeOperation({ handleId: flagged.handleId, operationId });
+    await expect(resumed.port.retireSession(identity)).resolves.toBe("retired");
+    await expect(resumed.port.attach({ ...identity, skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_configuration_restart_required", delivery: "not_sent" });
+    const native = await resumed.port.attach(identity);
+    expect(native).toMatchObject({ ...identity, skipToolPermissions: false });
+    expect(native.generation).not.toBe(flagged.generation);
+    expect(f.launched).toHaveBeenCalledTimes(2);
+  });
+
   it.runIf(process.platform === "linux")("reads the admitted host profile over the optional capability without opening a new runtime", async () => {
     const f = await fixture(true), carrier = await attachment(f);
     const { port, runtime } = proxy(f, () => carrier.lease);
@@ -297,7 +381,7 @@ describe("Antigravity persistent sidecar", () => {
       .rejects.toMatchObject({ code: "antigravity_history_revision_unproven" });
   });
   it("carries stranded pending receipts and requires native executor evidence in its versioned contract", () => {
-    expect(antigravityRuntimeCapability.majorVersion).toBe(8);
+    expect(antigravityRuntimeCapability.majorVersion).toBe(9);
     const stranded = { status: "pending", strandedAfterPermissionRejection: true };
     expect(antigravityOutcomeSchema.parse(stranded)).toEqual(stranded);
     const history = { sessionId: "session", cwd: "/workspace", native: { steps: [], revision: "a".repeat(64) } };
@@ -435,7 +519,7 @@ describe("Antigravity persistent sidecar", () => {
     expect(f.createHost).toHaveBeenCalledOnce();
   });
   it("denies wrong scope and the previous capability before execution", async () => {
-    const f = await fixture(), connected = await attachment(f, "normal", 7);
+    const f = await fixture(), connected = await attachment(f, "normal", 8);
     await expect(f.hosts.ensure({ ...f.configuration, principalId: "wrong" }, connected.epoch)).rejects.toMatchObject({ code: "antigravity_configuration_scope_denied" });
     const { port } = proxy(f, () => connected.lease);
     await expect(port.create({ cwd: f.cwd, operationId: "create" })).rejects.toMatchObject({ code: "antigravity_remote_unsupported" });

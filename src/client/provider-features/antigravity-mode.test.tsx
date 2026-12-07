@@ -13,9 +13,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const ref = { featureId: "antigravity.mode", schemaVersion: 1 };
-function fixture(desiredMode: string | null = null, unavailable = false) {
+function fixture(desiredMode: string | null = null, unavailable = false, runState: NormalizedThreadSnapshot["runState"] = "idle") {
   const perform = vi.fn().mockResolvedValue(undefined);
   const snapshot = {
+    runState,
     capabilities: { providerFeatures: [{ ref, revision: 9, mutationRevision: 4, label: { text: "Antigravity mode" },
       availability: unavailable ? "unavailable" : "available", ...(unavailable ? { unavailableReason: { text: "Disconnected" } } : {}),
       presentationSlots: ["thread_details"], operations: ["keep_native_mode", "set_mode_default", "set_mode_plan"].map(actionId => ({
@@ -54,6 +55,13 @@ describe("antigravity.mode@1 client", () => {
     const f = fixture("plan", true); f.show(); const menu = await openModes();
     expect(within(menu).getByRole("status")).toHaveTextContent("Disconnected");
     for (const item of within(menu).getAllByRole("menuitemradio")) expect(item).toHaveAttribute("data-disabled");
+    expect(f.perform).not.toHaveBeenCalled();
+  });
+  it("keeps mode controls disabled after a backend disconnect", async () => {
+    const f = fixture("plan", false, "disconnected"); f.show(); const menu = await openModes();
+    const option = within(menu).getByRole("menuitemradio", { name: "Keep native mode" });
+    expect(option).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(option);
     expect(f.perform).not.toHaveBeenCalled();
   });
   it("rejects unknown state contracts without exposing actions", () => {

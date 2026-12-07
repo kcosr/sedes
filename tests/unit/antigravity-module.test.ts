@@ -9,6 +9,7 @@ import type { AgentBackendInstance, AgentConnectionProfile } from "../../src/ser
 import { unavailableEnvironmentOperations } from "../../src/server/execution/environment-operations.js";
 import { NO_USAGE_SINK } from "../../src/server/usage/contracts.js";
 import { planBackendNativeStores } from "../../src/server/runtime/backend-module-startup.js";
+import type { ConfigurationBackend } from "../../src/shared/protocol/configuration-admin.js";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.restoreAllMocks(); });
@@ -18,7 +19,10 @@ function configuration(backendId = "backend", geminiDirectory?: string, environm
     connections: [{ id: "target", kind: "antigravity_acp", backendInstanceId: backendId, executionEnvironmentId: environmentId, enabled: true, moduleConfiguration: { defaults: {} } }],
     executionEnvironments: [{ id: environmentId, kind: "ssh" }], environment: {} };
 }
-function fixture(geminiDirectory?: string) {
+function fixture(geminiDirectory?: string, permissionPolicy?: {
+  readonly applied: boolean;
+  readonly readCurrentBackend: () => ConfigurationBackend | undefined;
+}) {
   const database = new Database(":memory:"); cleanup.push(async () => database.close());
   const scope = { tenantId: "tenant", principalId: "principal" };
   const instance: AgentBackendInstance = { id: "backend", tenantId: scope.tenantId, kind: "antigravity", label: "Antigravity", enabled: true,
@@ -39,7 +43,13 @@ function fixture(geminiDirectory?: string) {
       invoke: vi.fn() },
   };
   const closePort = vi.fn(async () => {}), port = { close: closePort } as unknown as AntigravityPort;
-  const createPort = vi.fn(() => port), module = new AntigravityBackendModule(createPort), prepared = module.prepare(configuration("backend", geminiDirectory));
+  const createPort = vi.fn(() => port), module = new AntigravityBackendModule(createPort);
+  const input = configuration("backend", geminiDirectory);
+  const prepared = module.prepare(permissionPolicy ? {
+    ...input,
+    backend: { ...input.backend, moduleConfiguration: { ...input.backend.moduleConfiguration, allowSkipToolPermissions: permissionPolicy.applied } },
+    readCurrentBackend: permissionPolicy.readCurrentBackend,
+  } : input);
   const runtime = prepared.createRuntime(context); cleanup.push(() => runtime.close());
   const driver = runtime.driverFactory.create(connection) as AntigravityDriver;
   const lease = () => driver.input.agentTools!.prepareLaunch({ scope, applicationThreadId: "thread", workspaceId: "workspace", executionEnvironmentId: "environment" });
@@ -70,6 +80,21 @@ describe("Antigravity module ownership", () => {
     expect(first.prepared.nativeNamespaces).toEqual(second.prepared.nativeNamespaces);
     expect(first.driver.nativeBinding("4c8ece79-6741-451f-8aa5-e01d576ed055", "/workspace").nativeNamespaceKey)
       .not.toEqual(second.driver.nativeBinding("4c8ece79-6741-451f-8aa5-e01d576ed055", "/workspace").nativeNamespaceKey);
+  });
+  it("requires both the applied and current backend configurations to opt into skipping tool permissions", () => {
+    let desired: ConfigurationBackend | undefined = {
+      id: "backend", label: "Antigravity", kind: "antigravity", enabled: true,
+      modelPolicy: { type: "catalog" }, moduleConfiguration: { initializationTimeoutMs: 30_000, allowSkipToolPermissions: true },
+    };
+    const readCurrentBackend = () => desired;
+    const notApplied = fixture(undefined, { applied: false, readCurrentBackend });
+    const applied = fixture(undefined, { applied: true, readCurrentBackend });
+    expect(notApplied.driver.input.permissionSkipAllowed?.()).toBe(false);
+    expect(applied.driver.input.permissionSkipAllowed?.()).toBe(true);
+    desired = { ...desired, moduleConfiguration: { initializationTimeoutMs: 30_000 } };
+    expect(applied.driver.input.permissionSkipAllowed?.()).toBe(false);
+    desired = undefined;
+    expect(applied.driver.input.permissionSkipAllowed?.()).toBe(false);
   });
   it("closes the owner despite a driver failure, then retries releases before dropping endpoint authority", async () => {
     const f = fixture(); await f.lease(); let ownerClosed = false;

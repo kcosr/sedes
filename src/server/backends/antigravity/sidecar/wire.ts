@@ -29,7 +29,7 @@ function acp<T>(decode: (value: unknown) => unknown | undefined) {
 }
 export const antigravityConfigurationSchema = z.strictObject({
   tenantId: id, principalId: id, backendInstanceId: id, executionEnvironmentId: id,
-  executablePath: hostPath.optional(), geminiDirectory: hostPath.optional(),
+  executablePath: hostPath.optional(), geminiDirectory: hostPath.optional(), allowSkipToolPermissions: z.boolean().optional(),
   initializationTimeoutMs: z.number().int().min(1000).max(120_000), startupEnvironmentVariables: environmentVariableOverridesSchema.optional(),
 });
 export const antigravityIdentitySchema = z.strictObject({ sessionId: id, cwd: hostPath });
@@ -53,6 +53,8 @@ export const antigravityCommandSchema = z.discriminatedUnion("type", [
 ]);
 const handle = z.strictObject({ handleId: id });
 const operation = handle.extend({ operationId: id });
+const sessionLaunch = { executionEnvironment: environmentVariableOverridesSchema.optional(), agentTools: antigravityAgentToolsSchema.optional(),
+  skipToolPermissions: z.boolean() };
 const authority = { controllerEpoch: z.number().int().positive(), serviceIncarnation: id };
 function command<const Action extends string, Schema extends z.ZodType>(action: Action, input: Schema) {
   return z.strictObject({ ...authority, runtimeId: id, action: z.literal(action), input });
@@ -63,11 +65,11 @@ export const antigravityHostCommandSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...authority, action: z.literal("lookup_retained"), backendInstanceId: id }),
   command("catalog", z.strictObject({ cwd: hostPath })),
   command("connect", z.strictObject({})),
-  command("create", z.strictObject({ cwd: hostPath, operationId: id, title: z.string().max(4096).optional(), executionEnvironment: environmentVariableOverridesSchema.optional(), agentTools: antigravityAgentToolsSchema.optional() })),
+  command("create", z.strictObject({ cwd: hostPath, operationId: id, title: z.string().max(4096).optional(), ...sessionLaunch })),
   command("acknowledge_creation", antigravityIdentitySchema.extend({ operationId: id })),
   command("list", z.strictObject({ cwd: hostPath, cursor: id.optional() })),
   command("history", antigravityHistoryReadSchema),
-  command("attach", antigravityIdentitySchema.extend({ executionEnvironment: environmentVariableOverridesSchema.optional(), agentTools: antigravityAgentToolsSchema.optional() })),
+  command("attach", antigravityIdentitySchema.extend(sessionLaunch)),
   command("probe_archive_owner", antigravityIdentitySchema), command("read_archive_state", antigravityArchiveOwnerSchema),
   command("confirm_archive_cut", antigravityArchiveOwnerSchema.extend({ throughSequence: z.number().int().nonnegative(), nativeRevision: z.string().regex(/^[a-f0-9]{64}$/u) })),
   command("release_archive_claim", antigravityArchiveOwnerSchema),
@@ -93,7 +95,7 @@ export const antigravityQuotaOperation = {
 } as const;
 export const antigravityQuotaCapability = { ...quotaCapability, operations: [antigravityQuotaOperation.operation] } as const;
 
-const capability = { capabilityId: "antigravity_runtime", majorVersion: 8 } as const;
+const capability = { capabilityId: "antigravity_runtime", majorVersion: 9 } as const;
 export const antigravityExecuteOperation = { ...capability, operation: "runtime.execute", requestSchema: sidecarRuntimeBodySchema,
   responseSchema: sidecarRuntimeBodySchema, lane: "operation", maximumDeadlineMilliseconds: 120_000,
 } satisfies SidecarOperationDefinition<z.infer<typeof sidecarRuntimeBodySchema>, z.infer<typeof sidecarRuntimeBodySchema>>;
@@ -116,7 +118,7 @@ export const antigravityHostResponseSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("failed"), runtimeVersion: z.string().max(128).nullable(), failure: antigravityFailureSchema }),
 ]);
 export const antigravityAttachmentSchema = antigravityIdentitySchema.extend({ toolPeerStamp: z.string().regex(/^[0-9a-f]{64}$/u).optional(), handleId: id, generation: id, setup: antigravitySetupSchema,
-  loading: z.literal(true).optional(), closed: z.literal(true).optional(),
+  skipToolPermissions: z.boolean(), loading: z.literal(true).optional(), closed: z.literal(true).optional(),
   createdByOperationId: id.optional(),
   throughSequence: position, retainedAfterSequence: position, retainedOperationIds: z.array(id).max(640), activePromptIds: z.array(id).max(32),
   pendingPermissions: z.array(z.strictObject({ requestId: id, openedAt: z.iso.datetime(), request: acp<RequestPermissionRequest>(decodeRequestPermissionRequest) })).max(64) });

@@ -179,11 +179,12 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
     return QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY;
   }
 
-  requiresRuntimeProviderFeature(operation: FeatureInput["operation"], backingState: ThreadTarget["backingState"]): boolean {
-    return (operation.feature.featureId === CODEX_FAST_MODE_FEATURE_REF.featureId &&
+  providerFeatureRuntime(operation: FeatureInput["operation"], backingState: ThreadTarget["backingState"]): "attached" | undefined {
+    const requiresRuntime = (operation.feature.featureId === CODEX_FAST_MODE_FEATURE_REF.featureId &&
       operation.feature.schemaVersion === CODEX_FAST_MODE_FEATURE_REF.schemaVersion && backingState === "bound") ||
       (operation.feature.featureId === CODEX_GOAL_FEATURE_REF.featureId && operation.feature.schemaVersion === CODEX_GOAL_FEATURE_REF.schemaVersion) ||
       (operation.feature.featureId === CODEX_TUI_FEATURE_REF.featureId && operation.feature.schemaVersion === CODEX_TUI_FEATURE_REF.schemaVersion);
+    return requiresRuntime ? "attached" : undefined;
   }
 
   isLocalOperation(operation: ThreadPerformAction): boolean {

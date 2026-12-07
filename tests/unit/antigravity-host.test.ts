@@ -20,7 +20,7 @@ import { projectAntigravityHistory } from "../../src/server/backends/antigravity
 const roots: string[] = [], hosts: AntigravityHost[] = [];
 const realSetTimeout = globalThis.setTimeout;
 afterEach(async () => { vi.unstubAllEnvs(); vi.restoreAllMocks(); for (const host of hosts.splice(0)) await host.close().catch(() => undefined); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
-async function fixture(cancellationDrainTimeoutMs = 1000, profileHome = false) {
+async function fixture(cancellationDrainTimeoutMs = 1000, profileHome = false, permissionSkipAllowed?: () => boolean) {
   const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-antigravity-host-test-"))); roots.push(cwd);
   if (profileHome) {
     vi.stubEnv("HOME", cwd);
@@ -30,14 +30,16 @@ async function fixture(cancellationDrainTimeoutMs = 1000, profileHome = false) {
   }
   const executablePath = path.join(cwd, "agy");
   await copyFile(fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)), executablePath); await chmod(executablePath, 0o755);
-  const configuration: AntigravityRuntimeConfiguration = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "environment", executablePath, initializationTimeoutMs: 1000 };
+  const configuration: AntigravityRuntimeConfiguration = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend",
+    executionEnvironmentId: "environment", executablePath, initializationTimeoutMs: 1000, allowSkipToolPermissions: permissionSkipAllowed !== undefined };
   const channels = new LocalEnvironmentChannelProvider({ scope: { tenantId: configuration.tenantId, principalId: configuration.principalId }, executionEnvironmentId: configuration.executionEnvironmentId, environment: process.env });
-  const readHistory = vi.fn(async (identity: { sessionId: string; cwd: string }): Promise<AntigravityHistory> => ({ ...identity, native: { steps: [], executions: [], revision: "a".repeat(64) } }));
+  const readHistory = vi.fn(async (identity: { sessionId: string; cwd: string }, _signal?: AbortSignal): Promise<AntigravityHistory> =>
+    ({ ...identity, native: { steps: [], executions: [], revision: "a".repeat(64) } }));
   const history = { read: readHistory, forget: vi.fn(async () => undefined), close: vi.fn(async () => undefined) };
   const removeProbe = vi.fn(async (_identity: { sessionId: string; cwd: string }) => undefined);
   let emit: ((notification: SessionNotification) => void) | undefined;
   let permission: ((request: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>) | undefined;
-  const host = new AntigravityHost({ configuration, channels, environment: process.env, history, removeProbe, observationWaitMs: 5, cancellationPollIntervalMs: 5, cancellationDrainTimeoutMs,
+  const host = new AntigravityHost({ configuration, channels, environment: process.env, history, permissionSkipAllowed, removeProbe, observationWaitMs: 5, cancellationPollIntervalMs: 5, cancellationDrainTimeoutMs,
     launch: async input => { emit = input.update; permission = input.permission; return AntigravityAcpConnection.open(input); } }); hosts.push(host);
   return { cwd, host, configuration, channels, readHistory, history, removeProbe, emit: (notification: SessionNotification) => emit!(notification),
     permission: (request: RequestPermissionRequest) => permission!(request, new AbortController().signal) };
@@ -51,6 +53,217 @@ async function drain(host: AntigravityHost, handleId: string): Promise<Antigravi
   await host.acknowledge({ handleId, throughSequence: observed.throughSequence }); return [...observed.events];
 }
 describe("Antigravity execution host", () => {
+  it("scopes the permission flag to a session launch and reloads the same conversation after retirement", async () => {
+    const f = await fixture(1000, false, () => true);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    await f.host.connect();
+    await f.host.catalog({ cwd: f.cwd });
+    await f.host.listSessions({ cwd: f.cwd });
+    const regular = await f.host.create({ cwd: f.cwd, operationId: "regular" });
+    const skipped = await f.host.create({ cwd: f.cwd, operationId: "skipped", skipToolPermissions: true });
+    expect(await f.host.attach(regular)).toMatchObject({ skipToolPermissions: false });
+    const before = await f.host.attach({ ...skipped, skipToolPermissions: true });
+    expect(before.skipToolPermissions).toBe(true);
+    await f.host.acknowledgeCreation({ ...skipped, operationId: "skipped" });
+    await drain(f.host, before.handleId);
+    expect(await f.host.retireSession(skipped)).toBe("retired");
+    const after = await f.host.attach(skipped);
+    expect(after).toMatchObject({ ...skipped, skipToolPermissions: false });
+    expect(after.generation).not.toBe(before.generation);
+    expect(open.mock.calls.map(([, input]) => input.arguments.includes("--dangerously-skip-permissions")))
+      .toEqual([false, false, false, false, true, false]);
+  });
+
+  it("makes output arriving during clean retirement available before a permission switch", async () => {
+    const f = await fixture(1000, false, () => true);
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    const before = await f.host.attach(identity);
+    await drain(f.host, before.handleId);
+    const close = AntigravityAcpConnection.prototype.close;
+    const update = { sessionUpdate: "agent_message_chunk" as const, content: { type: "text" as const, text: "Final output" } };
+    vi.spyOn(AntigravityAcpConnection.prototype, "close").mockImplementationOnce(async function (this: AntigravityAcpConnection) {
+      f.emit({ sessionId: identity.sessionId, update });
+      await close.call(this);
+    });
+    expect(await f.host.retireSession(identity)).toBe("undelivered");
+    expect(await f.host.attach(identity)).toMatchObject({ handleId: before.handleId, closed: true, skipToolPermissions: false });
+    expect(await drain(f.host, before.handleId)).toContainEqual(expect.objectContaining({ kind: "update", notification: { sessionId: identity.sessionId, update } }));
+    expect(await f.host.retireSession(identity)).toBe("retired");
+    const after = await f.host.attach({ ...identity, skipToolPermissions: true });
+    expect(after).toMatchObject({ ...identity, skipToolPermissions: true });
+    expect(after.generation).not.toBe(before.generation);
+  });
+
+  it("denies a flagged create or attach when its backend has not authorized it", async () => {
+    const f = await fixture();
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    await expect(f.host.create({ cwd: f.cwd, operationId: "blocked", skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_disabled", delivery: "not_sent" });
+    await expect(f.host.attach({ cwd: f.cwd, sessionId: "bound", skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_disabled", delivery: "not_sent" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("refuses permission mismatches during attach and on subsequent lookup", async () => {
+    const f = await fixture(1000, false, () => true);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    const loading = f.host.attach({ ...identity, skipToolPermissions: true });
+    const mismatch = { code: "antigravity_permission_launch_mismatch", delivery: "not_sent" };
+    await expect(f.host.attach(identity)).rejects.toMatchObject(mismatch);
+    const [a, b] = await Promise.all([loading, f.host.attach({ ...identity, skipToolPermissions: true })]);
+    expect(b).toMatchObject({ handleId: a.handleId, generation: a.generation, skipToolPermissions: true });
+    await expect(f.host.attach(identity)).rejects.toMatchObject(mismatch);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
+  it.each([1, 0])("requires idle native history before launching a flagged load with step status %i", async status => {
+    const f = await fixture(1000, false, () => true);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    f.readHistory.mockResolvedValueOnce({ ...identity, native: { revision: "a".repeat(64),
+      steps: [{ index: 0, status, type: 15, hasSubtrajectory: false }], executions: [] } });
+    await expect(f.host.attach({ ...identity, skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_idle_unproven", delivery: "not_sent" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  describe("native settlement before a flagged load", () => {
+    const base = { executionId: "foreground", status: 3, hasSubtrajectory: false };
+    const input = { ...base, index: 0, type: 14, user: { text: "Original input" } };
+    const tool = { id: "tool", name: "run_command", argumentsJson: "{}" };
+    const final = { ...base, index: 1, type: 15, response: { text: "Finished", thinking: "", stopReason: 2, toolCalls: [] } };
+    const calling = { ...final, response: { ...final.response, toolCalls: [tool] } };
+    const toolResult = { ...base, index: 2, type: 132, tool: { ...tool, result: "Success" } };
+    const continued = { executionId: base.executionId, lastStepIndex: toolResult.index, terminationReason: 7, proceededWithAutoContinue: true };
+    const cancelled = { ...continued, terminationReason: 2, proceededWithAutoContinue: false };
+    const finalReceipt = { ...cancelled, lastStepIndex: final.index, terminationReason: 4 };
+    const successorFinal = { ...final, executionId: "successor", index: 3 };
+    const unrelated = { ...input, executionId: successorFinal.executionId, index: 3 };
+
+    it.each([
+      { case: "persisted user input", steps: [input], executions: [] },
+      { case: "planner tool-call response", steps: [input, calling], executions: [] },
+      { case: "completed tool tail", steps: [input, calling, toolResult], executions: [] },
+      { case: "cancelled tool without exact executor receipt",
+        steps: [input, calling, { ...toolResult, status: 6 }], executions: [{ ...cancelled, lastStepIndex: 1 }] },
+      { case: "continuing executor", steps: [input, calling, toolResult], executions: [continued] },
+      { case: "later unrelated completion after a continuing executor",
+        steps: [input, calling, toolResult, unrelated, { ...successorFinal, index: 4 }], executions: [continued] },
+      { case: "terminal planner with a continuing executor receipt",
+        steps: [input, final], executions: [{ ...finalReceipt, proceededWithAutoContinue: true }] },
+      { case: "terminal planner with conflicting executor receipts",
+        steps: [input, final], executions: [finalReceipt, { ...finalReceipt, terminationReason: 7 }] },
+      { case: "terminal planner with omitted receipt inventory", steps: [input, final], executions: [], executorReceiptsOmitted: true as const },
+      { case: "an unstarted input at the native tail",
+        steps: [input, final, { ...input, index: 2 }], executions: [finalReceipt] },
+    ])("refuses a $case without launching a peer", async ({ steps, executions, executorReceiptsOmitted }) => {
+      const f = await fixture(1000, false, () => true);
+      const open = vi.spyOn(f.channels, "openOwnedProcess");
+      const identity = { cwd: f.cwd, sessionId: "bound" };
+      f.readHistory.mockResolvedValue({ ...identity, native: { steps, executions, executorReceiptsOmitted, revision: "a".repeat(64) } });
+      await expect(f.host.attach({ ...identity, skipToolPermissions: true }))
+        .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_idle_unproven", delivery: "not_sent" });
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { case: "a terminal planner with a complete receipt inventory", steps: [input, final], executions: [] },
+      { case: "an exact executor cancellation", steps: [input, calling, { ...toolResult, status: 6 }], executions: [cancelled] },
+      { case: "a settled successor to an earlier exact auto-continue",
+        steps: [input, calling, toolResult, successorFinal], executions: [continued] },
+      { case: "an unstarted input followed by a new settled input",
+        steps: [input, final, { ...input, index: 2 }, unrelated, { ...successorFinal, index: 4 }], executions: [finalReceipt] },
+    ])("accepts $case", async ({ steps, executions }) => {
+      const f = await fixture(1000, false, () => true);
+      const identity = { cwd: f.cwd, sessionId: "bound" };
+      f.readHistory.mockResolvedValue({ ...identity, native: { steps, executions, revision: "a".repeat(64) } });
+      await expect(f.host.attach({ ...identity, skipToolPermissions: true })).resolves.toMatchObject({ ...identity, skipToolPermissions: true });
+    });
+  });
+
+  it.each(["before launch", "before load"] as const)("cancels the flagged idle read %s when the host stops", async stage => {
+    const f = await fixture(1000, false, () => true);
+    const load = vi.spyOn(AntigravityAcpConnection.prototype, "load");
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    if (stage === "before load") f.readHistory.mockResolvedValueOnce({ ...identity, native: { steps: [], executions: [], revision: "a".repeat(64) } });
+    let entered!: () => void;
+    const reading = new Promise<void>(resolve => { entered = resolve; });
+    f.readHistory.mockImplementationOnce((_identity, signal) => new Promise((_resolve, reject) => {
+      entered();
+      if (!signal) throw new Error("missing idle-check signal");
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const attaching = expect(f.host.attach({ ...identity, skipToolPermissions: true })).rejects
+      .toMatchObject({ code: "antigravity_runtime_stopping", delivery: "not_sent" });
+    await reading;
+    await Promise.all([attaching, f.host.stop({ expectedRevision: f.host.snapshot().revision, force: true })]);
+    expect(load).not.toHaveBeenCalled();
+    expect(f.host.snapshot().retainedSessions).toEqual([]);
+  });
+
+  it("rejects a native idle read that returns after the flagged launch deadline", async () => {
+    const f = await fixture(1000, false, () => true);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    f.readHistory.mockImplementationOnce((_identity, signal) => new Promise(resolve => {
+      signal!.addEventListener("abort", () => resolve({ ...identity, native: { steps: [], executions: [], revision: "a".repeat(64) } }), { once: true });
+    }));
+    await expect(f.host.attach({ ...identity, skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_idle_unproven", delivery: "not_sent" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("rechecks native history after launch before a flagged peer can load an unresolved tool tail", async () => {
+    const f = await fixture(1000, false, () => true);
+    const load = vi.spyOn(AntigravityAcpConnection.prototype, "load");
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    f.readHistory.mockResolvedValueOnce({ ...identity, native: { revision: "a".repeat(64), steps: [], executions: [] } });
+    f.readHistory.mockResolvedValueOnce({ ...identity, native: { revision: "b".repeat(64),
+      steps: [{ index: 0, status: 3, type: 132, hasSubtrajectory: false, executionId: "unsettled",
+        tool: { id: "call", name: "run_command", argumentsJson: "{}", result: "Done" } }], executions: [] } });
+    await expect(f.host.attach({ ...identity, skipToolPermissions: true }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_idle_unproven", delivery: "not_sent" });
+    expect(load).not.toHaveBeenCalled();
+    expect(f.host.snapshot().retainedSessions).toEqual([]);
+  });
+
+  it("drains a detached flagged session after local policy revocation and resumes under native policy", async () => {
+    const gate = vi.fn(() => true);
+    const f = await fixture(1000, false, gate);
+    const open = vi.spyOn(f.channels, "openOwnedProcess");
+    const identity = { cwd: f.cwd, sessionId: "bound" };
+    const { handleId, generation } = await f.host.attach({ ...identity, skipToolPermissions: true });
+    const decision = f.permission({ sessionId: identity.sessionId, toolCall: { toolCallId: "protected-tool", title: "Permission required" },
+      options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] });
+    f.host.detach();
+    gate.mockReturnValue(false);
+    const recovered = await f.host.attachExisting(identity);
+    expect(recovered).toMatchObject({ handleId, generation, skipToolPermissions: true, activePromptIds: [] });
+    expect(open).toHaveBeenCalledOnce();
+    const requestId = recovered!.pendingPermissions[0]!.requestId;
+    for (const type of ["prompt", "steer"] as const) {
+      await expect(f.host.request({ handleId, operationId: type, command: { type, prompt: [{ type: "text", text: "fixture" }] } }))
+        .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_disabled", delivery: "not_sent" });
+    }
+    await expect(f.host.request({ handleId, operationId: "set-mode", command: { type: "set_mode", origin: "thread_action", modeId: "auto" } }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_disabled", delivery: "not_sent" });
+    await expect(f.host.request({ handleId, operationId: "approve", command: { type: "permission", requestId,
+      response: { outcome: { outcome: "selected", optionId: "allow" } } } }))
+      .rejects.toMatchObject({ code: "antigravity_skip_tool_permissions_disabled", delivery: "not_sent" });
+    expect(await f.host.retireSession(identity)).toBe("busy");
+    await f.host.request({ handleId, operationId: "deny", command: { type: "permission", requestId,
+      response: { outcome: { outcome: "selected", optionId: "deny" } } } });
+    await expect(decision).resolves.toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
+    await settled(f.host, handleId, "deny");
+    await f.host.acknowledgeOperation({ handleId, operationId: "deny" });
+    await drain(f.host, handleId);
+    expect(await f.host.retireSession(identity)).toBe("retired");
+    expect(await f.host.attach(identity)).toMatchObject({ ...identity, skipToolPermissions: false });
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it.runIf(process.platform === "linux")("reads only quota for exact attached generations and reuses it on membership checks", async () => {
     const f = await fixture(1000, true);
     const profile = path.join(f.cwd, ".gemini", "antigravity-cli");

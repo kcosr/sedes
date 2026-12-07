@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { AntigravityModeCatalog } from "../../src/server/backends/antigravity/mode-catalog.js";
 import { ANTIGRAVITY_MODE_FEATURE_REF } from "../../src/server/backends/antigravity/mode-feature.js";
+import {
+  ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_PERMISSIONS_FEATURE_REF,
+} from "../../src/server/backends/antigravity/permissions-feature.js";
 import { compiledProviderFeatureRegistry } from "../../src/server/provider-features/compiled-provider-feature-registry.js";
 import { antigravityCapabilities } from "../../src/server/backends/antigravity/catalog.js";
 import type { AntigravitySetup } from "../../src/server/backends/antigravity/port.js";
@@ -22,7 +25,7 @@ describe("Antigravity native mode feature", () => {
     expect(antigravityCapabilities(setup, "connection").effectiveSettings).not.toHaveProperty("toolAccess");
   });
   it("registers closed null-argument actions only for Antigravity", () => {
-    expect(compiledProviderFeatureRegistry.refs("antigravity")).toEqual([ANTIGRAVITY_MODE_FEATURE_REF]);
+    expect(compiledProviderFeatureRegistry.refs("antigravity")).toEqual([ANTIGRAVITY_MODE_FEATURE_REF, ANTIGRAVITY_PERMISSIONS_FEATURE_REF]);
     const validate = (actionId: string, args: unknown = null) => compiledProviderFeatureRegistry.validateAction({
       ref: ANTIGRAVITY_MODE_FEATURE_REF, backendKind: "antigravity", actionId, arguments: args,
     });
@@ -31,5 +34,18 @@ describe("Antigravity native mode feature", () => {
     expect(() => validate("arbitrary_native_mode")).toThrow("action_not_registered");
     expect(() => compiledProviderFeatureRegistry.module(ANTIGRAVITY_MODE_FEATURE_REF, "claude_agent_sdk")).toThrow("backend_mismatch");
     expect(() => compiledProviderFeatureRegistry.module({ ...ANTIGRAVITY_MODE_FEATURE_REF, schemaVersion: 2 }, "antigravity")).toThrow("feature_version_unsupported");
+  });
+  it("registers the exact permission actions only for Antigravity", () => {
+    const module = compiledProviderFeatureRegistry.module(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, "antigravity");
+    expect(module.operations.map(({ actionId }) => actionId)).toEqual([
+      ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS,
+    ]);
+    expect(() => compiledProviderFeatureRegistry.validateAction({
+      ref: ANTIGRAVITY_PERMISSIONS_FEATURE_REF, backendKind: "antigravity",
+      actionId: ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS, arguments: { skipToolPermissions: true },
+    })).toThrow("arguments_invalid");
+    for (const backendKind of ["pi", "pi_native", "codex_app_server", "claude_agent_sdk", "grok_build", "opencode"] as const) {
+      expect(() => compiledProviderFeatureRegistry.module(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, backendKind)).toThrow("backend_mismatch");
+    }
   });
 });

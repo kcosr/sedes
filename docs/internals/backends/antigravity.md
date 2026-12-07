@@ -43,6 +43,26 @@ preference. Clearing the preference leaves the current native mode unchanged.
 The feature deliberately reports desired state only, with no inferred effective
 permission classification. Other backends do not advertise this feature.
 
+The `antigravity.permissions@1` feature saves the thread's permission launch
+override using the same scoped settings revision. Backend configuration and the
+execution-host grant must allow the override. Creation and attachment pass the
+thread choice to the host. Each ACP session reports its launch choice, and a
+retained process with a different choice cannot accept new input. Fresh flagged
+attachments require readable, settled native history before loading a session.
+Catalog and connection probes use native permissions.
+
+Bound changes retire the existing session under the application maintenance
+fence before committing the new setting. Open thread streams receive a new
+runtime snapshot and the composer waits for the committed revision. Threads
+with no viewer reattach on demand. Disabling a saved override is exposed
+on a disconnected thread so the application can try to prove that its old
+process has stopped. Thread and provider work must settle before the change
+commits. Restoring native policy preserves undispatched queued input.
+A changed execution-host launch configuration can require a backend restart
+before new flagged work. A retained session can still expose output and allow
+Stop. The browser displays the saved launch choice. Provider permission
+decisions can still depend on native policy.
+
 ## Transport and recovery
 
 The reviewed shared ACP v1 binding owns framing, SDK validation and request
@@ -374,7 +394,7 @@ of its normalized history prefix permits replay after later appends. Rewriting
 the captured facts invalidates that proof. An exact signed terminal turn and
 its durable result settle a lost prompt callback. Definitively rejected controls
 use the saved scoped application rejection, including its translated command.
-The private `antigravity_runtime` sidecar capability is version 8.
+The private `antigravity_runtime` sidecar capability is version 9.
 
 ## Cross-backend audit
 

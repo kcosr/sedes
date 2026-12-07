@@ -1102,6 +1102,9 @@ function composeCapabilities(input: {
   const settingsMutationQueueBlocked = input.queue.some(
     ({ state }) => state !== "failed",
   );
+  const unsettledQueueDispatch = input.queue.some(
+    ({ state }) => state === "dispatching" || state === "uncertain",
+  );
   const reason = (available: boolean, message: string) =>
     available ? {} : { unavailableReason: { text: message } };
   // A child the provider already returned finishes through recovery, and the
@@ -1380,7 +1383,6 @@ function composeCapabilities(input: {
         feature.availability === "available" &&
         available &&
         !archived &&
-        !backendTransitioning &&
         input.recovery === undefined;
       const mutableOperations = feature.operations.filter((action) => {
         if (!applicationMutable) return false;
@@ -1388,16 +1390,21 @@ function composeCapabilities(input: {
           feature.ref,
           action.actionId,
         );
+        const queuedWorkBlocksAction = concurrency.kind === "quiet_thread" && concurrency.allowUndispatchedQueue
+          ? unsettledQueueDispatch : settingsMutationQueueBlocked;
         return (
+          (!backendTransitioning ||
+            (input.actualRunState === "disconnected" &&
+              concurrency.kind === "quiet_thread" && concurrency.allowDisconnected)) &&
           (!inFlight ||
             (concurrency.kind === "concurrent" && concurrency.activeTurn)) &&
-          (!settingsMutationQueueBlocked ||
+          (!queuedWorkBlocksAction ||
             (concurrency.kind === "concurrent" && concurrency.queuedInput))
         );
       });
       const mutable =
         applicationMutable &&
-        (feature.operations.length === 0 || mutableOperations.length > 0);
+        (feature.operations.length === 0 ? !backendTransitioning : mutableOperations.length > 0);
       return {
         ...feature,
         ...(mutable && mutableOperations.length !== feature.operations.length

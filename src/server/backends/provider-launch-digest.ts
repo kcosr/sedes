@@ -20,7 +20,8 @@ export const runtimeLaunchDigest = {
       config.projectTrusted, config.initializationTimeoutMs, startup]);
   },
   antigravity(config: ModuleConfiguration<"antigravity">, startup: EnvironmentVariableOverrides = {}) {
-    return configurationFingerprint(["antigravity", config.executablePath ?? null, config.geminiDirectory ?? null, config.initializationTimeoutMs, startup]);
+    return configurationFingerprint(["antigravity", config.executablePath ?? null, config.geminiDirectory ?? null,
+      config.initializationTimeoutMs, config.allowSkipToolPermissions === true, startup]);
   },
   opencode(config: ModuleConfiguration<"opencode">, startup: EnvironmentVariableOverrides = {}) {
     return configurationFingerprint(["opencode", config.nativeStorePath ?? null, config.configDirectory ?? null, config.connection, startup]);

@@ -11,6 +11,7 @@ export interface AntigravityDesiredSettings {
 }
 
 export interface AntigravityThreadSettings extends AntigravityDesiredSettings {
+  readonly skipToolPermissions: boolean;
   readonly revision: number;
   readonly backendInstanceId: string;
   readonly connectionProfileId: string;
@@ -83,12 +84,15 @@ export class AntigravityThreadRepository {
     const settings = this.database.prepare(`
       SELECT backend_instance_id AS backendInstanceId, connection_profile_id AS connectionProfileId,
         execution_environment_id AS executionEnvironmentId, desired_model_id AS modelId,
-        desired_thinking_level AS thinkingLevel, desired_mode_id AS modeId, revision
+        desired_thinking_level AS thinkingLevel, desired_mode_id AS modeId,
+        skip_tool_permissions AS skipToolPermissions, revision
       FROM antigravity_thread_settings
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
-    `).get(scope.tenantId, scope.principalId, applicationThreadId) as AntigravityThreadSettings | undefined;
+    `).get(scope.tenantId, scope.principalId, applicationThreadId) as
+      | (Omit<AntigravityThreadSettings, "skipToolPermissions"> & { readonly skipToolPermissions: 0 | 1 })
+      | undefined;
     if (!settings) throw missingThread();
-    return settings;
+    return { ...settings, skipToolPermissions: settings.skipToolPermissions === 1 };
   }
 
   updateDesired(scope: RequestScope, applicationThreadId: string, input: {
@@ -111,6 +115,22 @@ export class AntigravityThreadRepository {
       }
       return this.get(scope, applicationThreadId);
     })();
+  }
+
+  updateSkipToolPermissions(scope: RequestScope, applicationThreadId: string, input: {
+    readonly expectedRevision: number;
+    readonly skipToolPermissions: boolean;
+    readonly now: number;
+  }): void {
+    const updated = this.database.prepare(`
+      UPDATE antigravity_thread_settings
+      SET skip_tool_permissions = ?, revision = revision + 1, updated_at = ?
+      WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND revision = ?
+    `).run(input.skipToolPermissions ? 1 : 0, input.now,
+      scope.tenantId, scope.principalId, applicationThreadId, input.expectedRevision);
+    if (updated.changes !== 1) {
+      throw new DomainError("conflict", "The Antigravity thread settings changed or were unavailable.");
+    }
   }
 
   markLocalTitleOverride(scope: RequestScope, applicationThreadId: string, now: number): void {

@@ -30,6 +30,7 @@ export interface AntigravityDriverInput {
   readonly scope: RequestScope;
   readonly port: AntigravityPort;
   readonly settings: Pick<AntigravityThreadRepository, "get" | "assertConnection">;
+  readonly permissionSkipAllowed?: () => boolean;
   readonly modelPolicy: CompiledBackendModelPolicy;
   readonly nativeNamespaceKey: string;
   readonly correlationKey: Uint8Array;
@@ -57,6 +58,7 @@ export class AntigravityDriver implements ConversationBackendDriver {
     if (this.instance.kind !== "antigravity" || this.connection.kind !== "antigravity_acp" || this.connection.backendInstanceId !== this.instance.id)
       throw unavailable("The Antigravity connection is invalid.");
   }
+  get permissionSkipAllowed(): boolean { return this.input.permissionSkipAllowed?.() === true; }
   assertScope(scope: RequestScope): void {
     if (this.#closed || scope.tenantId !== this.input.scope.tenantId || scope.principalId !== this.input.scope.principalId ||
       this.instance.tenantId !== scope.tenantId || this.connection.tenantId !== scope.tenantId || this.connection.ownerPrincipalId !== scope.principalId)
@@ -165,8 +167,28 @@ export class AntigravityDriver implements ConversationBackendDriver {
     // A failed-load peer can be replaced by a normal attach. Preserve the
     // original generation's durable facts before this admission if it is idle.
     await settleObservedAntigravityArchive(this, input);
-    const attachment = await this.input.port.attach({ sessionId: detail.sessionId, cwd: detail.canonicalWorkspacePath,
-      ...await this.#launch(input.binding.applicationThreadId, input.workspace.summary.id) }).catch(error => { throw antigravityReadError(error); });
+    const threadId = input.binding.applicationThreadId;
+    const identity = { sessionId: detail.sessionId, cwd: detail.canonicalWorkspacePath };
+    const recoveringPermissions = this.input.settings.get(input.scope, threadId).skipToolPermissions && !this.permissionSkipAllowed;
+    // Withdrawal denies new launches. The original peer can still deliver
+    // receipts and accept cancellation while the thread drains.
+    const attachment = await (recoveringPermissions
+      ? this.input.port.attachExisting(identity)
+      : this.input.port.attach({ ...identity, ...await this.#launch(threadId, input.workspace.summary.id) }))
+      .catch(error => { throw antigravityReadError(error); });
+    if (!attachment) throw antigravityReadError(new AntigravityError("antigravity_skip_tool_permissions_disabled"));
+    if (attachment.sessionId !== identity.sessionId || attachment.cwd !== identity.cwd)
+      throw unavailable("The Antigravity session does not match this thread.");
+    try {
+      if (recoveringPermissions) {
+        if (!attachment.skipToolPermissions || !this.input.settings.get(input.scope, threadId).skipToolPermissions)
+          throw antigravityReadError(new AntigravityError("antigravity_permission_launch_mismatch"));
+      } else this.assertPermissionLaunch(threadId, attachment.skipToolPermissions);
+    }
+    catch (error) {
+      await this.input.port.release({ handleId: attachment.handleId }).catch(() => undefined);
+      throw error;
+    }
     const handle = new AntigravityHandle(this, input, detail, attachment);
     this.handles.add(handle);
     try {
@@ -177,9 +199,23 @@ export class AntigravityDriver implements ConversationBackendDriver {
     catch (error) { await handle.close().catch(() => undefined); throw antigravityReadError(error); }
   }
   async #launch(threadId: string, workspaceId: string) {
-    try { return { agentTools: await this.input.agentTools?.prepareLaunch(this.toolSource(threadId, workspaceId)),
-      executionEnvironment: await this.environment(threadId) }; }
+    let agentTools, executionEnvironment;
+    try {
+      agentTools = await this.input.agentTools?.prepareLaunch(this.toolSource(threadId, workspaceId));
+      executionEnvironment = await this.environment(threadId);
+    }
     catch { throw unavailable("Antigravity could not prepare the thread's scoped tools or execution environment. No session was started."); }
+    return { agentTools, executionEnvironment, skipToolPermissions: this.#desiredSkipToolPermissions(threadId) };
+  }
+  #desiredSkipToolPermissions(threadId: string): boolean {
+    const { skipToolPermissions } = this.input.settings.get(this.input.scope, threadId);
+    if (skipToolPermissions && !this.permissionSkipAllowed)
+      throw antigravityReadError(new AntigravityError("antigravity_skip_tool_permissions_disabled"));
+    return skipToolPermissions;
+  }
+  assertPermissionLaunch(threadId: string, launchedSkipToolPermissions: boolean): void {
+    if (this.#desiredSkipToolPermissions(threadId) !== launchedSkipToolPermissions)
+      throw antigravityReadError(new AntigravityError("antigravity_permission_launch_mismatch"));
   }
   async openHistory(input: ReadConversationInput): Promise<ConversationHistoryReader> {
     const detail = this.validate(input);

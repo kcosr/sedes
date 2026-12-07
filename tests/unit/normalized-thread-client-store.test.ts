@@ -5532,6 +5532,32 @@ describe("ThreadClientStore normalized operations", () => {
     expect(operateThread).toHaveBeenCalledTimes(3);
   });
 
+  it("waits for the published thread revision before sending after a permission switch", async () => {
+    const operateThread = vi.fn().mockResolvedValue({ status: "accepted", operationId: "permission-change" });
+    const transport = new FakeTransport();
+    const store = new ThreadClientStore("thread-1", { operateThread } as unknown as ApiClient, transport);
+    await store.start();
+    const initial = snapshotWithDeliveryModes();
+    const feature = { featureId: "antigravity.permissions", schemaVersion: 1 };
+    const actionId = "enable_skip_tool_permissions";
+    initial.capabilities.providerFeatures = [{ ref: feature, revision: 1, mutationRevision: 1,
+      availability: "available", presentationSlots: ["thread_details"], label: { text: "Antigravity permissions" },
+      operations: [{ actionId, label: { text: "Skip tool permission prompts" }, confirmation: "none", execution: "inline",
+        effects: { application: "write", modelUsage: "none", external: "none" } }] }];
+    installSnapshot(transport, initial);
+
+    await store.perform({ action: "perform_provider_feature", feature, actionId, arguments: null,
+      expectedMutationRevision: 1 }, { waitForPublishedRevision: true });
+    expect(store.getSnapshot().pendingDeliveryThreadRevision).toBe(8);
+    expect(() => store.stageComposerTransfer("next-delivery", "submit", composerDraft("Continue")))
+      .toThrow("Wait for the pending delivery to resolve");
+
+    emitServerQueue(transport, 1, []);
+    await vi.waitFor(() => expect(store.getSnapshot().pendingDeliveryThreadRevision).toBeUndefined());
+    expect(() => store.stageComposerTransfer("next-delivery", "submit", composerDraft("Continue"))).not.toThrow();
+    store.dispose();
+  });
+
   it("shows the terminal Stop diagnostic and admits a new Stop with a fresh operation ID", async () => {
     const diagnostic = "Stop reached its deadline without a confirmed outcome. You may issue a new Stop.";
     const operateThread = vi.fn().mockResolvedValueOnce({ status: "recovery_required", retryable: false, diagnostic })

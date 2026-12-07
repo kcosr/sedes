@@ -63,9 +63,8 @@ identifiers; model availability and reasoning choices are rechecked before
 delivery. A disposable native session discovers each model's actual reasoning
 options without changing the user's session.
 
-Native modes are exact provider identifiers. Sedes does not equate `plan` with
-read-only execution or `auto` with unrestricted execution. Native permissions
-and workspace trust remain Antigravity's responsibility.
+Native modes are exact provider identifiers. Antigravity controls the behavior
+of `plan`, `auto`, native permissions, and workspace trust.
 
 In a thread's **Thread actions > Antigravity mode** menu, choose Default,
 Accept edits, Auto, or Plan when the installed provider advertises that choice.
@@ -78,6 +77,33 @@ Saved Agents inherit the target's mode default and can override it with a
 qualified mode the target currently advertises. If the target stops advertising
 the selected mode, the editor marks it unavailable and the Saved Agent cannot
 start a thread with that selection.
+
+### Tool permissions
+
+On an isolated execution host, enable **Allow threads to skip tool permission
+prompts** in the Antigravity backend's settings. The backend setting
+`allowSkipToolPermissions` defaults to off. Apply any requested backend restart
+before using the thread control.
+
+On a settled thread, open **Thread actions > Antigravity permissions** and choose
+**Skip tool permission prompts**. Sedes closes that thread's ACP process and
+reopens the same native conversation with `--dangerously-skip-permissions` on
+the next attachment. The setting applies to the ACP process and its native
+subagents. Choose **Use native permission policy** to reopen under the host's
+normal Antigravity policy. New and imported threads start with native policy.
+
+Wait for running turns, background work, approvals, and unresolved deliveries
+to settle before switching. Enabling the override also requires queued work to settle.
+When restoring native permissions, inputs that are still queued can run under
+the restored policy. Sedes checks the new process's launch setting before
+sending. Withdrawing the backend opt-in blocks new Sedes inputs under the
+override. Reopen an affected thread to observe retained output or stop work,
+then choose **Use native permission policy**.
+
+Antigravity still applies provider-enforced exceptions. Plan review and questions
+can still pause a turn. See [Google's ACP flags](https://antigravity.google/docs/ide/extensions/acp/#flags).
+
+### Environment variables
 
 Startup and per-thread environment definitions are resolved on the execution
 host. Secret-file paths refer to that host. Provider identity and Sedes authority
@@ -116,7 +142,7 @@ lists the thread as blocking the upgrade, review the impact and confirm
 **Upgrade and restart** to install the fix.
 
 Remote instances require an execution sidecar advertising
-`antigravity_runtime` capability 8. Upgrade main and the sidecar together before
+`antigravity_runtime` capability 9. Upgrade main and the sidecar together before
 enabling this backend. There is no local fallback when a remote host is offline.
 Reconnect restores exact retained session authority; it does not replay an
 uncertain submission or silently create another session.

@@ -11,12 +11,16 @@ export class AntigravityAutomationPolicy implements AutomationExecutionPolicy {
     readonly modelPolicy: CompiledBackendModelPolicy,
     readonly scope: RequestScope,
     readonly backendInstanceId: string,
+    readonly permissionSkipAllowed: () => boolean = () => false,
   ) {}
 
   assertCanAutomate(scope: RequestScope, applicationThreadId: string): void {
     if (scope.tenantId !== this.scope.tenantId || scope.principalId !== this.scope.principalId) throw unavailable();
     const current = this.settings.get(scope, applicationThreadId);
     if (current.backendInstanceId !== this.backendInstanceId || !antigravityModelIsAllowed(this.modelPolicy, current)) throw unavailable();
+    if (current.skipToolPermissions && !this.permissionSkipAllowed()) {
+      throw new DomainError("invalid_transition", "Choose native Antigravity permissions before running automation on this thread.");
+    }
   }
 }
 

@@ -78,6 +78,7 @@ export class AntigravityHandle implements ConversationHandle {
   #serviceRetired = false;
   #contextUsage?: UsageSnapshot["context"];
   #configurationSequence: number;
+  #permissionSkipAllowed: boolean;
   constructor(readonly driver: AntigravityDriver, readonly attached: AttachConversationInput,
     readonly detail: AntigravityBinding, readonly attachment: AntigravityAttachment) {
     this.binding = attached.binding; this.#setup = attachment.setup; this.#after = attachment.retainedAfterSequence;
@@ -85,6 +86,7 @@ export class AntigravityHandle implements ConversationHandle {
     this.#disconnected = attachment.closed === true;
     this.#permissionSequence = attachment.throughSequence;
     this.#configurationSequence = attachment.throughSequence;
+    this.#permissionSkipAllowed = driver.permissionSkipAllowed;
     this.#accounting = new AntigravityUsage(driver.input.usage, this.binding, detail.nativeNamespaceKey);
     this.#control.signal.addEventListener("abort", () => this.#cancelDeferredHistoryRefresh(), { once: true });
   }
@@ -368,6 +370,13 @@ export class AntigravityHandle implements ConversationHandle {
           await this.#refresh(true, this.#recovering || observed.closed);
           this.#recovering = false;
           this.#setOwnerUnavailable(observed.closed, replayGap);
+          if (this.attachment.skipToolPermissions) {
+            const allowed = this.driver.permissionSkipAllowed;
+            if (allowed !== this.#permissionSkipAllowed) {
+              this.#permissionSkipAllowed = allowed;
+              this.#emit({ type: "capabilities_changed", capabilities: this.#capabilities() });
+            }
+          }
           this.#syncQuota();
         });
         if (observed.closed) { this.#control.abort(); this.#emit({ type: "resnapshot_required", reason: "provider_handle_closed" }); return; }
@@ -484,7 +493,12 @@ export class AntigravityHandle implements ConversationHandle {
   }
   async history(input: HistoryPageInput) { this.#assert(); return antigravityHistoryPage(this.#projection.snapshot, input); }
   async locateTurn(input: LocateTurnInput) { this.#assert(); return locateAntigravityTurn(this.#projection.snapshot, input); }
-  async backendCapabilities() { this.#assert(); return antigravityCapabilities(this.#setup, this.driver.connection.id); }
+  #capabilities() {
+    const capabilities = antigravityCapabilities(this.#setup, this.driver.connection.id);
+    if (!this.attachment.skipToolPermissions || this.driver.permissionSkipAllowed) return capabilities;
+    return { ...capabilities, revision: `${capabilities.revision}:permissions_disabled`, actions: [], deliveryModes: [], steerTarget: null };
+  }
+  async backendCapabilities() { this.#assert(); return this.#capabilities(); }
   async usage() { this.#assert(); return this.#projection.usage; }
   isNativeRecoveryTurn(backendTurnId: string): boolean { return backendTurnId.startsWith("continuation:"); }
   async captureSubmissionRetryAnchor(): Promise<string> {
@@ -494,7 +508,9 @@ export class AntigravityHandle implements ConversationHandle {
   }
   async #request(operationId: string, command: AntigravityCommand): Promise<AntigravityOutcome> {
     this.#assert();
-    const newSetter = (command.type === "set_config" || command.type === "set_mode") && !this.#requestedSetters.has(operationId);
+    const setter = command.type === "set_config" || command.type === "set_mode";
+    if (setter) this.driver.assertPermissionLaunch(this.binding.applicationThreadId, this.attachment.skipToolPermissions);
+    const newSetter = setter && !this.#requestedSetters.has(operationId);
     if (newSetter) this.#requestedSetters.add(operationId);
     if (command.type !== "prompt" && command.type !== "steer") this.#controlOperations.set(operationId, command.type);
     this.#receipts.set(operationId, { status: "pending" });
@@ -592,6 +608,7 @@ export class AntigravityHandle implements ConversationHandle {
     }
   }
   async #configure(): Promise<void> {
+    this.driver.assertPermissionLaunch(this.binding.applicationThreadId, this.attachment.skipToolPermissions);
     for (const [id, kind] of this.#controlOperations) if (kind === "set_config" || kind === "set_mode") {
       const value = this.#receipts.get(id);
       if (value?.status === "pending" || value?.status === "failed" && value.failure.delivery === "sent_outcome_unknown")
@@ -656,10 +673,10 @@ export class AntigravityHandle implements ConversationHandle {
     this.#applySetup({ ...this.#setup, session: { ...this.#setup.session, configOptions } });
   }
   #applySetup(setup: AntigravitySetup): void {
-    const before = antigravityCapabilities(this.#setup, this.driver.connection.id);
+    const before = this.#capabilities();
     this.#setup = setup;
     if (!this.#loading) this.driver.input.modeCatalog?.observe(this.#setup);
-    const capabilities = antigravityCapabilities(this.#setup, this.driver.connection.id);
+    const capabilities = this.#capabilities();
     if (JSON.stringify(before) !== JSON.stringify(capabilities)) this.#emit({ type: "capabilities_changed", capabilities });
   }
   async submit(input: SubmitTurnInput) {
@@ -668,6 +685,7 @@ export class AntigravityHandle implements ConversationHandle {
     await this.#configure();
     const prompt = await buildAntigravityPrompt(this.scope, input, this.driver.input.agentTools?.instructions(
       this.driver.toolSource(this.binding.applicationThreadId, this.attached.workspace.summary.id), this.attachment.toolPeerStamp));
+    this.driver.assertPermissionLaunch(this.binding.applicationThreadId, this.attachment.skipToolPermissions);
     this.#pendingSubmit = input.applicationOperationId; this.#streaming = true;
     let outcome: AntigravityOutcome;
     try { outcome = await this.#request(input.applicationOperationId, { type: "prompt", prompt }); }
@@ -694,6 +712,7 @@ export class AntigravityHandle implements ConversationHandle {
     this.#assertSelection(antigravityConfigValue(this.#setup, "model"), antigravityConfigValue(this.#setup, "thought_level"));
     const prompt = await buildAntigravityPrompt(this.scope, { ...input, source: { kind: "user" } },
       this.driver.input.agentTools?.instructions(this.driver.toolSource(this.binding.applicationThreadId, this.attached.workspace.summary.id), this.attachment.toolPeerStamp), "steer");
+    this.driver.assertPermissionLaunch(this.binding.applicationThreadId, this.attachment.skipToolPermissions);
     const outcome = await this.#request(input.applicationOperationId, { type: "steer", prompt });
     if (outcome.status === "failed" && outcome.failure.delivery !== "sent_outcome_unknown") { await this.#ackReceipt(input.applicationOperationId).catch(() => undefined); throw outcomeError(outcome); }
     this.#streaming = true;
@@ -743,7 +762,10 @@ export class AntigravityHandle implements ConversationHandle {
     const request = this.#permissions.get(input.interactionId)?.request;
     if (!request) throw unsupported("The Antigravity interaction is no longer pending.");
     const selected = input.kind === "decision" ? input.selectedActionId : input.kind === "choice" && input.selectedOptionIds.length === 1 ? input.selectedOptionIds[0] : undefined;
-    if (input.kind !== "cancel" && !request.options.some(option => option.optionId === selected)) throw unsupported("The selected interaction response is invalid.");
+    const option = request.options.find(option => option.optionId === selected);
+    if (input.kind !== "cancel" && !option) throw unsupported("The selected interaction response is invalid.");
+    if (option?.kind === "allow_once" || option?.kind === "allow_always")
+      this.driver.assertPermissionLaunch(this.binding.applicationThreadId, this.attachment.skipToolPermissions);
     await this.#request(input.applicationOperationId, { type: "permission", requestId: input.interactionId,
       response: { outcome: input.kind === "cancel" ? { outcome: "cancelled" } : { outcome: "selected", optionId: selected! } } });
     await this.#wait(input.applicationOperationId);

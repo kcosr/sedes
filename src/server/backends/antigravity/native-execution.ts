@@ -33,13 +33,18 @@ export function antigravityExecutionEvidence(native: ExecutionHistory) {
   for (const receipt of native.executions) receipts.set(receipt.executionId, receipts.has(receipt.executionId) ? null : receipt);
   const terminated = new Map<string, TerminatedExecution>();
   const settledHeads = new Map<string, number>();
+  const continuingHeads = new Map<string, number>();
   for (const [id, head] of heads) {
     const receipt = receipts.get(id);
     // A queued input may be written after the executor has stopped, or may be
     // included in last_step_idx without ever starting. It is not execution
     // progress. Check the receipt's exact native index and execution identity.
-    if (unsettled.has(id) || receipt === null || (receipt && (receipt.proceededWithAutoContinue ||
+    if (unsettled.has(id) || receipt === null || (receipt && (
         steps.get(receipt.lastStepIndex)?.executionId !== id || head.index > receipt.lastStepIndex))) continue;
+    if (receipt?.proceededWithAutoContinue) {
+      continuingHeads.set(id, head.index);
+      continue;
+    }
     // NO_TOOL_CALL alone does not prove an outcome. A cleared planner at
     // the matching frontier proves the response was discarded, even when
     // Antigravity retained partial text in that step.
@@ -54,7 +59,44 @@ export function antigravityExecutionEvidence(native: ExecutionHistory) {
       settledHeads.set(id, head.index);
     }
   }
-  return { terminated, settledHeads, unstarted: unconsumed };
+  return { heads, receipts, terminated, settledHeads, continuingHeads, unstarted: unconsumed };
+}
+
+/** A passive launch guard needs proof of settlement even when every row's status
+ * is terminal. It does not interpret application messages or build a transcript. */
+export function antigravityNativeExecutionsSettled(native: ExecutionHistory): boolean {
+  if (native.executorReceiptsOmitted) return false;
+  const { heads, receipts, settledHeads, continuingHeads, unstarted } = antigravityExecutionEvidence(native);
+  for (const id of receipts.keys()) if (!heads.has(id)) return false;
+  let pendingContinuation = false, unownedWork = false, unstartedInput = false;
+  for (const step of native.steps) {
+    if (isAntigravityStandaloneDiagnostic(step)) continue;
+    if (unstarted.has(step.index)) {
+      // Non-consumption cannot authorize loading a trailing input under the
+      // override. A later ordinary input can leave it behind in history.
+      unstartedInput = true;
+      continue;
+    }
+    const ordinaryInput = step.user && !(step.isInterruptingStep && step.startedAt && step.completedAt);
+    if ((ordinaryInput || step.continuation) && (pendingContinuation || unownedWork)) return false;
+    if (ordinaryInput) unstartedInput = false;
+    if (!step.executionId) {
+      if (antigravityNativeTerminalOutcome(step)) unownedWork = false;
+      else if (step.user || step.response || step.tool || step.command || step.continuation ||
+          step.task || step.hasSubtrajectory || step.subagents?.length) unownedWork = true;
+      continue;
+    }
+    if (heads.get(step.executionId)?.index !== step.index) continue;
+    // A later terminal executor segment can settle an earlier exact
+    // auto-continue in the same work. A new input cannot settle it.
+    if (continuingHeads.get(step.executionId) === step.index) pendingContinuation = true;
+    else if (settledHeads.get(step.executionId) === step.index ||
+        !receipts.has(step.executionId) && antigravityNativeTerminalOutcome(step)) {
+      pendingContinuation = false;
+      unownedWork = false;
+    } else return false;
+  }
+  return !pendingContinuation && !unownedWork && !unstartedInput;
 }
 
 export function antigravityTerminatedExecutionHeads(native: ExecutionHistory): ReadonlyMap<string, TerminatedExecution> {

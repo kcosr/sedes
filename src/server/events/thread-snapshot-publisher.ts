@@ -24,6 +24,10 @@ interface PublicationMailbox {
   accepted: number;
 }
 
+export interface ThreadSnapshotPublicationOptions {
+  readonly reattachViewedThread: true;
+}
+
 export class ThreadSnapshotPublisher {
   readonly #publicationMailboxes = new Map<string, PublicationMailbox>();
   readonly #scheduledPublications = new Set<Promise<void>>();
@@ -78,9 +82,10 @@ export class ThreadSnapshotPublisher {
   async publish(
     scope: RequestScope,
     applicationThreadId: string,
+    options?: ThreadSnapshotPublicationOptions,
   ): Promise<void> {
     this.#assertAccepting();
-    await this.#publishThread(scope, applicationThreadId);
+    await this.#publishThread(scope, applicationThreadId, options);
     await this.onThreadChanged?.(scope, applicationThreadId);
   }
 
@@ -163,6 +168,7 @@ export class ThreadSnapshotPublisher {
   async #publishThread(
     scope: RequestScope,
     applicationThreadId: string,
+    options?: ThreadSnapshotPublicationOptions,
   ): Promise<void> {
     await this.#serialize(scope, applicationThreadId, async () => {
       while (true) {
@@ -183,21 +189,7 @@ export class ThreadSnapshotPublisher {
             );
           } catch (error) {
             if (error instanceof ThreadRuntimeRestoreFailedError) {
-              const quiet = this.runtimes.quiet(scope, applicationThreadId);
-              try {
-                if (quiet.hub.subscriberCount > 0) {
-                  await quiet.hub.serializeApplicationPublication(async () => {
-                    const snapshot = await this.application.disconnectedSnapshot(
-                      scope,
-                      applicationThreadId,
-                    );
-                    // A concurrent successful acquire owns its own baseline.
-                    quiet.publishIfUnowned(snapshot);
-                  });
-                }
-              } finally {
-                quiet.release();
-              }
+              await this.#publishDisconnectedIfViewed(scope, applicationThreadId);
               return;
             }
             if (!isProjectionGuardFailure(error)) throw error;
@@ -218,9 +210,11 @@ export class ThreadSnapshotPublisher {
           try {
             requiresBoundGeneration =
               quiet.hub.subscriberCount > 0 &&
-              quiet.hub.snapshot !== undefined &&
-              quiet.hub.snapshot.thread.backingState !== "bound";
+              (options?.reattachViewedThread === true ||
+                (quiet.hub.snapshot !== undefined &&
+                  quiet.hub.snapshot.thread.backingState !== "bound"));
             if (
+              !requiresBoundGeneration &&
               quiet.hub.subscriberCount > 0 &&
               quiet.hub.snapshot?.thread.backingState === "bound"
             ) {
@@ -267,14 +261,15 @@ export class ThreadSnapshotPublisher {
             quiet.release();
           }
           if (requiresBoundGeneration) {
-            const runtime = await this.runtimes.acquire(
-              scope,
-              applicationThreadId,
-            );
-            // Runtime establishment waits for the actor bridge's authoritative
-            // provider-generation snapshot. Publishing another replacement
-            // here would create two baselines for the same generation.
-            runtime.release();
+            try {
+              const runtime = await this.runtimes.acquire(scope, applicationThreadId);
+              // Establishment publishes the replacement generation, including
+              // any committed launch settings. The same hub owns all viewers.
+              runtime.release();
+            } catch (error) {
+              if (options?.reattachViewedThread) await this.#publishDisconnectedIfViewed(scope, applicationThreadId);
+              throw error;
+            }
           }
           // Other dormant overlays wait for the next authoritative attach;
           // publication alone must not restart the provider.
@@ -330,6 +325,21 @@ export class ThreadSnapshotPublisher {
         }
       }
     });
+  }
+
+  async #publishDisconnectedIfViewed(scope: RequestScope, applicationThreadId: string): Promise<void> {
+    const quiet = this.runtimes.quiet(scope, applicationThreadId);
+    try {
+      if (quiet.hub.subscriberCount > 0) {
+        await quiet.hub.serializeApplicationPublication(async () => {
+          const snapshot = await this.application.disconnectedSnapshot(scope, applicationThreadId);
+          // A concurrent successful acquire owns its own baseline.
+          quiet.publishIfUnowned(snapshot);
+        });
+      }
+    } finally {
+      quiet.release();
+    }
   }
 
   static applicationChangeIncrementals(

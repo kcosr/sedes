@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import type { RunningApplication } from "../../src/server/production-application.js";
+import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
 import { deriveSidecarInstallationIdentity, loadOrCreateToolProvenanceKey } from "../../src/server/security/installation-secret.js";
 import type { SidecarArtifactRegistration } from "../../src/server/sidecar/sidecar-artifact.js";
@@ -53,6 +54,7 @@ export class AntigravityProductionFixture {
     readonly topology?: AntigravityProductionTopology;
     readonly executablePath?: string;
     readonly geminiDirectory?: string;
+    readonly allowSkipToolPermissions?: boolean;
     readonly defaults?: { modelId?: string; thinkingLevel?: string; modeId?: string };
   } = {}) {
     const parent = options.parentDirectory ?? tmpdir();
@@ -111,6 +113,7 @@ export class AntigravityProductionFixture {
             moduleConfiguration: {
               executablePath: options.executablePath ?? fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)),
               ...((options.geminiDirectory || !options.executablePath) ? { geminiDirectory: options.geminiDirectory ?? path.join(fixture.directory, "gemini") } : {}),
+              allowSkipToolPermissions: options.allowSkipToolPermissions,
             } }],
           targets: [{ id: fixture.targetTemplateId, kind: "antigravity_acp", backendInstanceId: fixture.backendId,
             executionEnvironmentId: fixture.environmentId, label: "Antigravity", enabled: true,
@@ -188,6 +191,28 @@ export class AntigravityProductionFixture {
     })).threadId;
   }
   async thread(threadId: string) { return normalizedThreadSnapshotSchema.parse(await this.json(`/api/threads/${threadId}?activityDetail=full`)); }
+  /** Keep an admitted input in its retry window while the test changes connection policy. */
+  seedRetryWaitingInput(threadId: string, text: string) {
+    const database = new Database(path.join(this.directory, "main", "overlay.sqlite"));
+    try {
+      const scope = new SingleUserIdentityProvider(database).getScope();
+      const queue = new QueuedInputRepository(database);
+      const now = Date.now();
+      return database.transaction(() => {
+        const { item } = queue.enqueue(scope, threadId, {
+          mutationId: randomUUID(), text, contextExcerpts: [], attachmentIds: [], taskReferences: [], now,
+          source: { kind: "direct_input", resolvedDeliveryMode: "queue", expectedThreadRevision: queue.getThreadRevision(scope, threadId) },
+        });
+        if (queue.claimHead(scope, threadId, "fixture-retry-anchor", now)?.id !== item.id) {
+          throw new Error("antigravity_fixture_queue_claim_missing");
+        }
+        return queue.handleCleanFailure(scope, threadId, item.id, {
+          expectedState: "dispatching", retryable: true, diagnostic: "Fixture input did not reach the provider.", now,
+          retryPolicy: { maximumRetries: 1, baseDelayMilliseconds: 3_600_000, maximumDelayMilliseconds: 3_600_000 },
+        });
+      })();
+    } finally { database.close(); }
+  }
   async send(threadId: string, text: string) {
     let snapshot = await this.thread(threadId);
     await this.json(`/api/threads/${threadId}/draft`, "PUT", { text, contextExcerpts: [], attachmentIds: [], taskReferenceIds: [], expectedRevision: snapshot.draft.revision });

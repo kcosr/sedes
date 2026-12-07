@@ -17,10 +17,12 @@ import type {
  * Capability composition and mutation enforcement consume the same backend
  * contribution. Concurrent actions bypass only active-turn and queued-input
  * quietness; every other application, provider, scope, and recovery gate
- * remains authoritative.
+ * remains authoritative. A quiet action may request disconnected recovery
+ * visibility when its mutation can prove that the provider session has stopped.
+ * It may also keep undispatched input queued through that same fence.
  */
 export type ProviderFeatureConcurrency =
-  | { readonly kind: "quiet_thread" }
+  | { readonly kind: "quiet_thread"; readonly allowDisconnected?: true; readonly allowUndispatchedQueue?: true }
   | {
       readonly kind: "concurrent";
       readonly activeTurn: true;

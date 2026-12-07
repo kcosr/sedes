@@ -64,7 +64,7 @@ export interface AcquireConversationActorOptions {
 export type ConversationActorRetirementDisposition =
   | { readonly kind: "idle" }
   | { readonly kind: "archive"; readonly signal?: AbortSignal; readonly observeOwner?: () => void; readonly shouldRetire?: () => boolean }
-  /** Management confirmed a successor to the provider service behind this runtime. */
+  /** Allows a disconnected actor to retire once it proves its provider service was replaced. */
   | { readonly kind: "provider_replaced" }
   | { readonly kind: "unprojected_detach"; readonly expectedGeneration: string }
   | {

@@ -96,7 +96,9 @@ export class AntigravityRemotePort implements AntigravityPort {
   }
   async catalog(input: Parameters<AntigravityPort["catalog"]>[0], signal?: AbortSignal) { return antigravitySetupSchema.parse(await this.#invoke("catalog", input, signal)); }
   async connect(signal?: AbortSignal) { return z.strictObject({ runtimeId: z.string().uuid(), version: z.string().min(1).max(128) }).parse(await this.#invoke("connect", {}, signal)); }
-  async create(input: Parameters<AntigravityPort["create"]>[0], signal?: AbortSignal) { return antigravityIdentitySchema.parse(await this.#invoke("create", input, signal)); }
+  async create(input: Parameters<AntigravityPort["create"]>[0], signal?: AbortSignal) {
+    return antigravityIdentitySchema.parse(await this.#invoke("create", { ...input, skipToolPermissions: input.skipToolPermissions === true }, signal));
+  }
   async acknowledgeCreation(input: Parameters<AntigravityPort["acknowledgeCreation"]>[0], signal?: AbortSignal) { antigravitySuccessSchema.parse(await this.#invoke("acknowledge_creation", input, signal, true)); }
   async listSessions(input: Parameters<AntigravityPort["listSessions"]>[0], signal?: AbortSignal) { return antigravityListSchema.parse(await this.#invoke("list", input, signal)); }
   async readHistory(input: Parameters<AntigravityPort["readHistory"]>[0], signal?: AbortSignal) {
@@ -105,7 +107,8 @@ export class AntigravityRemotePort implements AntigravityPort {
     return history;
   }
   async attach(input: Parameters<AntigravityPort["attach"]>[0], signal?: AbortSignal) {
-    const result = antigravityAttachmentSchema.parse(await this.#invoke("attach", input, signal)); this.#handles.add(result.handleId); return result;
+    const result = antigravityAttachmentSchema.parse(await this.#invoke("attach", { ...input, skipToolPermissions: input.skipToolPermissions === true }, signal));
+    this.#handles.add(result.handleId); return result;
   }
   async probeArchiveOwner(input: Parameters<AntigravityPort["probeArchiveOwner"]>[0], signal?: AbortSignal) {
     try { return antigravityArchiveProbeSchema.nullable().parse(await this.#invoke("probe_archive_owner", input, signal, true)); }

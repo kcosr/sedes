@@ -8,6 +8,7 @@ import type { AntigravityNativeHistory } from "./native-schema.js";
 export interface AntigravityRuntimeConfiguration extends EnvironmentChannelScope {
   readonly executablePath?: string;
   readonly geminiDirectory?: string;
+  readonly allowSkipToolPermissions?: boolean;
   readonly initializationTimeoutMs: number;
   readonly startupEnvironmentVariables?: EnvironmentVariableOverrides;
 }
@@ -20,6 +21,11 @@ export interface AntigravityAgentTools {
   readonly sourceCapability: string;
   readonly executableDirectory: string;
   readonly inheritedPath: string;
+}
+export interface AntigravitySessionLaunch {
+  readonly executionEnvironment?: EnvironmentVariableOverrides;
+  readonly agentTools?: AntigravityAgentTools;
+  readonly skipToolPermissions?: boolean;
 }
 export interface AntigravitySetup {
   readonly initialize: InitializeResponse;
@@ -50,6 +56,8 @@ export type AntigravityEvent = { readonly sequence: number } & (
   | { readonly kind: "operation"; readonly operationId: string; readonly outcome: AntigravityOutcome }
   | { readonly kind: "failure"; readonly failure: AntigravityFailure });
 export interface AntigravityAttachment extends AntigravityIdentity {
+  /** The permission flag actually passed when this peer was launched. */
+  readonly skipToolPermissions: boolean;
   /** Exact bound session awaiting its load response after an early permission. */
   readonly loading?: true;
   /** A dead generation retained for delivery of its events and operation receipts. */
@@ -126,12 +134,12 @@ export interface AntigravityPort {
   readonly serviceReplaced?: boolean;
   connect(signal?: AbortSignal): Promise<{ readonly runtimeId: string; readonly version: string }>;
   catalog(input: { readonly cwd: string }, signal?: AbortSignal): Promise<AntigravitySetup>;
-  create(input: { readonly cwd: string; readonly operationId: string; readonly title?: string; readonly executionEnvironment?: EnvironmentVariableOverrides; readonly agentTools?: AntigravityAgentTools }, signal?: AbortSignal): Promise<AntigravityIdentity>;
+  create(input: AntigravitySessionLaunch & { readonly cwd: string; readonly operationId: string; readonly title?: string }, signal?: AbortSignal): Promise<AntigravityIdentity>;
   acknowledgeCreation(input: AntigravityIdentity & { readonly operationId: string }, signal?: AbortSignal): Promise<void>;
   listSessions(input: { readonly cwd: string; readonly cursor?: string }, signal?: AbortSignal): Promise<{ readonly sessions: readonly AntigravitySessionSummary[]; readonly cursor?: string }>;
   /** Null proves the exact requested native revision is still current. */
   readHistory(input: AntigravityIdentity & { readonly knownRevision?: string }, signal?: AbortSignal): Promise<AntigravityHistory | null>;
-  attach(input: AntigravityIdentity & { readonly executionEnvironment?: EnvironmentVariableOverrides; readonly agentTools?: AntigravityAgentTools }, signal?: AbortSignal): Promise<AntigravityAttachment>;
+  attach(input: AntigravityIdentity & AntigravitySessionLaunch, signal?: AbortSignal): Promise<AntigravityAttachment>;
   probeArchiveOwner(input: AntigravityIdentity, signal?: AbortSignal): Promise<AntigravityArchiveProbe | null>;
   readRetiredArchive(input: AntigravityIdentity & { readonly ownerKey: string }, signal?: AbortSignal): Promise<AntigravityRetiredArchive | null>;
   releaseArchiveClaim(input: AntigravityArchiveOwner, signal?: AbortSignal): Promise<void>;
