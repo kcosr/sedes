@@ -5,6 +5,7 @@ import {
   randomBytes,
 } from "node:crypto";
 import { BackendError } from "../contracts.js";
+import { mapCodexReadError } from "./codex-read-errors.js";
 import type { CodexSharedClientFacade } from "./codex-client-facade.js";
 import {
   CODEX_C1_MAX_ITEMS_PER_TURN,
@@ -32,6 +33,7 @@ import { CODEX_HISTORY_TIMEOUT_MILLISECONDS } from "./codex-history-timeouts.js"
 const CURRENT_HEAD_REFRESH_TIMEOUT_MILLISECONDS = 1_000;
 const CURSOR_PREFIX = "codex-paginated-history:v1:";
 const MAXIMUM_NORMALIZED_CURSOR_CHARACTERS = 512;
+const OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS = 1_000;
 const RECENT_PROVIDER_CURSOR_WINDOW = 8;
 
 type ProviderCursorState = {
@@ -1069,29 +1071,48 @@ export class CodexPaginatedHistoryAdapter {
       );
     // When on the final provider page (nextCursor === null) with uninspected
     // tail shells and the oldest visible turn wasn't already known at attach,
-    // probe the in-page remainder one shell at a time (at most 1 item page per
-    // shell, failing open on errors) until we either prove an older visible
-    // turn exists or exhaust hidden-only tail shells.
+    // probe the in-page remainder one shell at a time under a short
+    // independent deadline (failing closed on protocol contradictions, failing
+    // open on timeouts or transient read errors so the completed page is never
+    // discarded).
     if (
       hasUninspectedRemainder &&
       this.#terminalOldestVisibleTurnDigest === undefined &&
       response.nextCursor === null &&
       visibleShellIds.length > 0
     ) {
-      let probeOffset = offset;
-      while (probeOffset < response.data.length && seenTurnIds.remaining() > 0) {
-        signal.throwIfAborted();
-        const candidate = response.data[probeOffset]!;
-        const visibility = await this.#probeTurnVisibility(candidate, signal);
-        if (visibility !== "hidden") {
-          break;
+      const lookaheadAbort = new AbortController();
+      const lookaheadTimer = setTimeout(
+        () => lookaheadAbort.abort(),
+        OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+      );
+      const lookaheadSignal = AbortSignal.any([signal, lookaheadAbort.signal]);
+      try {
+        let probeOffset = offset;
+        while (
+          probeOffset < response.data.length &&
+          seenTurnIds.remaining() > 0 &&
+          !lookaheadSignal.aborted
+        ) {
+          signal.throwIfAborted();
+          const candidate = response.data[probeOffset]!;
+          const visibility = await this.#probeTurnVisibility(
+            candidate,
+            lookaheadSignal,
+            signal,
+          );
+          if (visibility !== "hidden") {
+            break;
+          }
+          seenTurnIds.addOrThrow(candidate.id);
+          consumedShells.push(candidate);
+          probeOffset += 1;
         }
-        seenTurnIds.addOrThrow(candidate.id);
-        consumedShells.push(candidate);
-        probeOffset += 1;
+        offset = probeOffset;
+        hasUninspectedRemainder = offset < response.data.length;
+      } finally {
+        clearTimeout(lookaheadTimer);
       }
-      offset = probeOffset;
-      hasUninspectedRemainder = offset < response.data.length;
     }
     let nextProviderCursor = reachedKnownOldestVisibleTurn
       ? null
@@ -1106,8 +1127,8 @@ export class CodexPaginatedHistoryAdapter {
     );
     // When a full requested page landed cleanly on the end of a provider page
     // and the oldest visible turn wasn't already known at attach, run a
-    // bounded one-page non-fatal lookahead so a hidden-only final provider page
-    // does not advertise an empty continuation.
+    // bounded one-page lookahead under a short independent deadline so a
+    // hidden-only final provider page does not advertise an empty continuation.
     if (
       !reachedKnownOldestVisibleTurn &&
       !hasUninspectedRemainder &&
@@ -1118,11 +1139,20 @@ export class CodexPaginatedHistoryAdapter {
       seenCursors.remaining() > 0
     ) {
       const lookaheadCursor = nextProviderCursor;
+      const lookaheadAbort = new AbortController();
+      const lookaheadTimer = setTimeout(
+        () => lookaheadAbort.abort(),
+        OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+      );
+      const lookaheadSignal = AbortSignal.any([signal, lookaheadAbort.signal]);
       try {
-        const lookahead = await this.#requestTurns(
-          lookaheadCursor,
-          Math.min(CODEX_C1_MAX_TURNS_PAGE_ITEMS, seenTurnIds.remaining()),
-          signal,
+        const lookahead = await raceWithAbortSignal(
+          this.#requestTurns(
+            lookaheadCursor,
+            Math.min(CODEX_C1_MAX_TURNS_PAGE_ITEMS, seenTurnIds.remaining()),
+            lookaheadSignal,
+          ),
+          lookaheadSignal,
         );
         seenCursors.addOrThrow(lookaheadCursor);
         if (
@@ -1141,6 +1171,12 @@ export class CodexPaginatedHistoryAdapter {
             "codex_paginated_turn_cursor_no_progress",
           );
         }
+        if (lookahead.data.length === 0 && lookahead.nextCursor !== null) {
+          throw protocolError(
+            "Codex returned a paginated turn page that made no progress.",
+            "codex_paginated_turn_cursor_no_progress",
+          );
+        }
         for (const shell of lookahead.data) {
           seenTurnIds.addOrThrow(shell.id);
         }
@@ -1150,6 +1186,7 @@ export class CodexPaginatedHistoryAdapter {
           signal.throwIfAborted();
           const visibility = await this.#probeTurnVisibility(
             lookahead.data[index]!,
+            lookaheadSignal,
             signal,
           );
           if (visibility !== "hidden") {
@@ -1167,15 +1204,13 @@ export class CodexPaginatedHistoryAdapter {
         }
       } catch (error) {
         if (signal.aborted) throw error;
-        if (
-          error instanceof BackendError &&
-          (error.backendCode === "codex_paginated_turn_cursor_no_progress" ||
-            error.backendCode === "codex_paginated_turn_duplicate")
-        ) {
+        if (mapCodexReadError(error).category === "incompatible_protocol") {
           throw error;
         }
-        // Fail open for optional lookahead: keep the already-validated page and
-        // its continuation cursor.
+        // Fail open for optional lookahead timeouts or transient errors: keep
+        // the already-validated page and its continuation cursor.
+      } finally {
+        clearTimeout(lookaheadTimer);
       }
     }
     if (visibleShellIds.length > 0 || nextProviderCursor === null) {
@@ -1298,13 +1333,25 @@ export class CodexPaginatedHistoryAdapter {
       const remaining = seenTurnIds.remaining();
       if (remaining <= skip || seenCursors.remaining() === 0) {
         if (visibleCount > 0 || validation?.hasPriorVisibleTurns) {
-          if (
-            visibleCount === 0 &&
-            validation?.handoffProgress &&
-            skip === 0 &&
-            providerCursor !== null
-          ) {
-            validation.handoffProgress.advancedCursor = providerCursor;
+          if (skip === 0 && providerCursor !== null) {
+            if (page.source.segments.length > 0) {
+              page = {
+                ...page,
+                source: {
+                  segments: page.source.segments.map((segment, index, segments) =>
+                    index === segments.length - 1
+                      ? {
+                          ...segment,
+                          nextProviderCursor: providerCursor,
+                          nextSkip: undefined,
+                        }
+                      : segment,
+                  ),
+                },
+              };
+            } else if (validation?.handoffProgress) {
+              validation.handoffProgress.advancedCursor = providerCursor;
+            }
           }
           return page;
         }
@@ -1572,25 +1619,35 @@ export class CodexPaginatedHistoryAdapter {
 
   async #probeTurnVisibility(
     shell: CodexTurn,
-    signal: AbortSignal,
+    lookaheadSignal: AbortSignal,
+    callerSignal: AbortSignal,
   ): Promise<"visible" | "hidden" | "unknown"> {
     try {
-      const response = await this.#client.requestWithReceipt(
-        codexThreadItemsListMethod,
-        {
-          threadId: this.#thread.id,
-          turnId: shell.id,
-          limit: CODEX_C1_MAX_THREAD_ITEMS_PAGE_ITEMS,
-          sortDirection: "asc",
-        },
-        { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal },
+      const response = await raceWithAbortSignal(
+        this.#client.requestWithReceipt(
+          codexThreadItemsListMethod,
+          {
+            threadId: this.#thread.id,
+            turnId: shell.id,
+            limit: CODEX_C1_MAX_THREAD_ITEMS_PAGE_ITEMS,
+            sortDirection: "asc",
+          },
+          {
+            timeoutMilliseconds: OPTIONAL_LOOKAHEAD_TIMEOUT_MILLISECONDS,
+            signal: lookaheadSignal,
+          },
+        ),
+        lookaheadSignal,
       );
       this.#assertGeneration(response.generation);
       const items: CodexThreadItem[] = [];
       const itemIds = new Set<string>();
       for (const entry of response.result.data) {
         if (entry.turnId !== shell.id || itemIds.has(entry.item.id)) {
-          return "unknown";
+          throw protocolError(
+            "Codex returned items outside the requested paginated turn.",
+            "codex_paginated_item_filter_invalid",
+          );
         }
         itemIds.add(entry.item.id);
         items.push(entry.item);
@@ -1605,7 +1662,10 @@ export class CodexPaginatedHistoryAdapter {
       }
       return response.result.nextCursor === null ? "hidden" : "unknown";
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (callerSignal.aborted) throw error;
+      if (mapCodexReadError(error).category === "incompatible_protocol") {
+        throw error;
+      }
       return "unknown";
     }
   }
@@ -1944,6 +2004,32 @@ class BoundedExactTurnIdentitySet {
 
 function turnIdDigest(nativeTurnId: string): string {
   return createHash("sha256").update(nativeTurnId, "utf8").digest("base64url");
+}
+
+function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  promise.catch(() => {});
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const onAbort = () =>
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function paginatedEvidenceDigest(value: unknown): string {
