@@ -170,18 +170,19 @@ message text or timing.
 
 ## Account quota
 
-On Linux with stock Antigravity 1.5.15 through 1.5.22, an attached personal
-Google OAuth thread can show the remaining included quota for the backend's
-native CLI profile. Sedes reads the CLI's built-in `/usage` command on the
-execution host when an eligible thread attaches, then every five minutes while
-a thread remains attached. Opening the details or changing
-models reuses that observation. The read uses an empty working directory and
-isolates CLI customization discovery from the profile's login and application
-data. The CLI may update its own logs and caches. Google stores the CLI telemetry
-choice with the signed-in account. See [CLI configuration keys](https://antigravity.google/docs/cli/reference#configuration-keys-settingsjson).
+On Linux, an attached personal Google OAuth thread can show the remaining
+included quota for the backend's native CLI profile. Sedes reads the CLI's
+built-in `/usage` command on the execution host when an eligible thread
+attaches, then every five minutes while a thread remains attached. Opening the
+details or changing models reuses that observation.
 
-Antigravity 1.5.14 still supports conversations, but its print command
-can prune native history at startup.
+Each read uses a private temporary home and app-data directory seeded only
+with the selected profile's OAuth credential. Native conversations, settings,
+MCP servers, and plugins stay outside the quota process's profile. Sedes
+removes the temporary copy during cleanup, including any credential refresh
+the CLI writes there. A missing credential skips the command. Google stores
+the CLI telemetry choice with the signed-in account.
+See [CLI configuration keys](https://antigravity.google/docs/cli/reference#configuration-keys-settingsjson).
 
 The signed-in ACP catalog supplies model IDs and labels. Direct GPT IDs are
 covered by fixture tests. The live catalog used for qualification offered Gemini,

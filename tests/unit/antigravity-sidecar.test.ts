@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { runtimeLaunchDigest } from "../../src/server/backends/provider-launch-digest.js";
 import { attachFixturePolicy, installFixturePolicy } from "../helpers/execution-policy-fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, chmod, copyFile, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, chmod, copyFile, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,9 @@ async function fixture(profileHome = false) {
   cleanup.push(() => rm(cwd, { recursive: true, force: true }));
   if (profileHome) {
     vi.stubEnv("HOME", cwd);
-    await mkdir(path.join(cwd, ".gemini", "antigravity-cli"), { recursive: true });
+    const profile = path.join(cwd, ".gemini", "antigravity-cli");
+    await mkdir(profile, { recursive: true });
+    await writeFile(path.join(profile, "antigravity-oauth-token"), "fixture token", { mode: 0o600 });
   }
   const executablePath = path.join(cwd, "agy");
   await copyFile(fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)), executablePath); await chmod(executablePath, 0o755);

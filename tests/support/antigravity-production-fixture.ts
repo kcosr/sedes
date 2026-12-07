@@ -60,6 +60,11 @@ export class AntigravityProductionFixture {
     const fixture = new AntigravityProductionFixture(await mkdtemp(path.join(parent, "antigravity-production-")), options.topology ?? "local");
     try {
       await mkdir(fixture.workspace);
+      if (options.quotaModels && !options.executablePath && !options.geminiDirectory) {
+        const profile = path.join(fixture.directory, "gemini", "antigravity-cli");
+        await mkdir(profile, { recursive: true });
+        await writeFile(path.join(profile, "antigravity-oauth-token"), "fixture token", { mode: 0o600 });
+      }
       if (fixture.topology === "ssh") {
         if (!productionOpenSshAvailable) throw new Error("antigravity_fixture_openssh_unavailable");
         for (const directory of [fixture.hostHome, fixture.binDirectory, path.join(fixture.directory, "main-home")]) await mkdir(directory, { mode: 0o700 });
@@ -99,7 +104,10 @@ export class AntigravityProductionFixture {
             : { id: fixture.environmentId, kind: "ssh", label: "Antigravity SSH host", hostAlias: "sedes-production-fixture", connectionCompression: true,
               workspaceRoots: [fixture.workspace], operations: { kind: "sidecar", enabledCapabilities: [...SSH_CAPABILITIES] } }],
           backends: [{ id: fixture.backendId, kind: "antigravity", label: "Antigravity", enabled: true, modelPolicy: { type: "catalog" },
-            ...(options.quotaModels ? { environmentVariables: { execution: { TMPDIR: { kind: "literal", value: fixture.directory } }, startup: { AGY_FIXTURE_QUOTA: { kind: "literal", value: "1" } } } } : {}),
+            ...(options.quotaModels ? { environmentVariables: {
+              execution: { TMPDIR: { kind: "literal", value: fixture.directory } },
+              startup: { AGY_FIXTURE_QUOTA: { kind: "literal", value: "1" }, AGY_FIXTURE_VERSION: { kind: "literal", value: "1.5.23" } },
+            } } : {}),
             moduleConfiguration: {
               executablePath: options.executablePath ?? fileURLToPath(new URL("../fixtures/antigravity/fake-antigravity-acp-peer.mjs", import.meta.url)),
               ...((options.geminiDirectory || !options.executablePath) ? { geminiDirectory: options.geminiDirectory ?? path.join(fixture.directory, "gemini") } : {}),
