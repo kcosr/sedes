@@ -702,7 +702,7 @@ export class ConversationLifecycleService {
     return operation;
   }
 
-  #abortedResult(scope: RequestScope, attempt: ConversationCreationAttemptRecord): FirstSendResult {
+  #abortedResult(scope: RequestScope, attempt: ConversationCreationAttemptRecord): LifecycleAbortedResult {
     if (attempt.initiatingAgentThreadId) this.#scheduleSettleRefresh?.(scope, attempt.initiatingAgentThreadId);
     return { status: "aborted", attempt };
   }

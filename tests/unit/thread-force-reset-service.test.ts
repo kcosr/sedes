@@ -315,7 +315,7 @@ describe("ThreadForceResetService", () => {
         forceReset: vi.fn(() => ({
           ...committed(),
           affectedThreadIds: ["clone-child"],
-          releasedThreadIds: [],
+          releasedThreadIds: ["callback-caller", "fork-source", "clone-child"],
           resetRunAnchorThreadIds: ["anchor", "clone-child"],
         })),
       } as never,
@@ -333,6 +333,8 @@ describe("ThreadForceResetService", () => {
     expect(scheduleThreadPublications).toHaveBeenCalledExactlyOnceWith(scope, [
       "clone-child",
       "anchor",
+      "callback-caller",
+      "fork-source",
     ]);
   });
 
