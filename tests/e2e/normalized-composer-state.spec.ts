@@ -73,8 +73,14 @@ test("composer settings yield in order as the available width changes", async ({
   await expect(reasoning).toHaveAccessibleName("Reasoning Extra High");
   const attach = footer.getByRole("button", { name: "Attach files", exact: true });
   await expect(attach).toHaveCSS("width", "36px");
-  await expect(footer).toHaveCSS("column-gap", "10px");
-  await expect(footer.locator(".send-group")).toHaveCSS("column-gap", "5px");
+  const sendGroup = footer.locator(".send-group");
+  await expect(sendGroup).toHaveCSS("column-gap", "5px");
+  const speed = sendGroup.getByRole("button", { name: /^Speed,/u });
+  const [reasoningBounds, speedBounds] = await Promise.all([
+    reasoning.boundingBox(),
+    speed.boundingBox(),
+  ]);
+  expect(speedBounds!.x - reasoningBounds!.x - reasoningBounds!.width).toBeGreaterThanOrEqual(9.5);
   await capture(page, testInfo, "composer-reasoning-bars-mobile.png");
 
   expect((await page.request.post("/__e2e/codex/turn-completion/arm")).status()).toBe(204);
@@ -127,6 +133,29 @@ test("composer settings yield in order as the available width changes", async ({
     await fillAndPersistDraft(page, "", "Message Codex");
     await expect(send).toBeHidden();
     await expect(model).toBeVisible();
+
+    // Find a width that fits the current row with Stop, but needs the
+    // disclosure once space for the follow-up Send button is included.
+    await page.setViewportSize({ width: 1160, height: 760 });
+    await expect(footer).toHaveAttribute("data-options-layout", "inline");
+    const stack = page.locator(".composer-stack").filter({ has: composer });
+    const stopOnlyWidth = await footer.evaluate(element => {
+      const attach = element.querySelector(".attachment-button")!.getBoundingClientRect();
+      const options = element.querySelector(".composer-options-settings")!.getBoundingClientRect();
+      const actions = element.querySelector(".send-group")!.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return options.right - attach.left + actions.width + Number.parseFloat(style.columnGap) +
+        Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight);
+    });
+    await stack.evaluate((element, width) => { element.style.maxWidth = `${Math.ceil(width + 20)}px`; }, stopOnlyWidth);
+    await expect(footer).toHaveAttribute("data-options-layout", "compact");
+    await message.fill("A draft that reveals Send.");
+    await expect(send).toBeEnabled();
+    await expect(footer).toHaveAttribute("data-options-layout", "compact");
+    await message.fill("");
+    await stack.evaluate(element => { element.style.removeProperty("max-width"); });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(send).toBeHidden();
   } finally {
     expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
   }

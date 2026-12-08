@@ -438,8 +438,9 @@ in the attachment picker.
 
 ### Use a skill
 
-Open **Composer options** and choose **Choose skill**, or type `/skill` by
-itself, to search skills for the current project and backend. The selected skill follows the draft
+Select **Choose skill** next to **Attach files** or in **Composer options**.
+You can also type `/skill` by itself to search skills for the current project
+and backend. The selected skill follows the draft
 through stash, queue, retry, first send, or Steer. A skill may be sent without
 additional text.
 
@@ -447,9 +448,9 @@ additional text.
 
 Saved prompts are reusable pieces of text managed under **Settings > Prompts**.
 Turn on **Show Prompts** and choose where the picker opens. **Above composer**
-puts the **Prompts** tab to the right of the **Composer options** chevron.
+puts the **Prompts** tab above the message box.
 **Composer toolbar** adds an icon next to **Stash prompt** on desktop. On mobile,
-expand **Composer options** to find the icon just to the right of **Choose skill**.
+the icon is next to **Choose skill**. Expand **Composer options** if the row is collapsed.
 
 - Select a prompt row to append its text and immediately use the current
   delivery action: Send while idle, or the selected Steer/Queue action while a
@@ -483,9 +484,10 @@ and choose **Add to message** or **Add note**. See
 
 ## Send, Steer, Queue, and Stop
 
-**Composer options** is the chevron beside **Prompts**. It opens a row with
-Skills, Codex Goal when available, Reply view, and the Steer/Queue selector.
-The row starts collapsed, and the client remembers whether you expand it.
+When the composer has room, Skills and Codex Goal appear next to **Attach files**,
+and Reply view and Steer/Queue follow the reasoning selector. In a narrower
+composer, the **Composer options** chevron reveals these controls in a separate
+row. The row starts collapsed, and the client remembers whether you expand it.
 At narrow panel widths, **Thread actions** and the sidebar thread menu still
 offer **Reply view**.
 
@@ -524,11 +526,11 @@ unavailable, it stays selected and you can switch to Queue when available.
 For a backend without Steer, active-turn input uses Queue and the thread
 keeps its saved preference.
 
-Open **Composer options** to choose **Steer** or **Queue** while idle or during
-a turn. Choosing a mode saves the preference on the server for this thread
+Use the Steer/Queue selector while idle or during a turn. Choosing a mode saves
+the preference on the server for this thread
 without submitting the draft. Other clients, incoming thread notifications,
 and ordinary agent sends use the same preference. While a turn accepts
-follow-up input, the send arrow uses the mode shown in **Composer options**.
+follow-up input, the send arrow uses the selected mode.
 During a run, the send arrow appears once you add draft content such as text,
 attachments, or references. **Stop** stays at the right edge.
 When Send is available during a retry delay, the arrow starts a new turn and
@@ -807,7 +809,7 @@ After choosing a recipient in Notifications, use **Notify** in an ended turn’s
 
 With **Turn completed → Send to thread** enabled, a successful background Claude subagent can trigger a separate reply in its parent thread. Each such reply can reach the recipient and receive its own summary, including when no client is open. A status update or a task notice incorporated into a reply already underway does not create another delivery. Opening history does not send old replies.
 
-Open **Reply view** in **Composer options**, **Thread actions**, or the sidebar
+Open **Reply view** in the composer, **Thread actions**, or the sidebar
 thread menu. Choose **Use default**, **Full**, or **Summary**. **Use default**
 follows your account setting in Quick settings and Notifications. The choice
 is saved per thread across clients. Ordinary new threads and forks start with

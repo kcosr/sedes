@@ -33,10 +33,6 @@
   box-shadow: 0 0 0 3px color-mix(in oklch, var(--primary) 18%, transparent);
 }
 
-.skill-popover.composer-thread-picker {
-  width: min(var(--radix-popover-trigger-width), var(--radix-popover-content-available-width));
-}
-
 .composer-thread-picker-list {
   container: composer-thread-picker / inline-size;
 }

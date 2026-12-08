@@ -30,7 +30,7 @@ export function ComposerThreadPicker({ open, onOpenChange, menu, locations, back
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor virtualRef={virtualAnchor} />
       <PopoverContent side="top" align="start" sideOffset={8} role="dialog" aria-label="Reference a thread"
-        className="skill-popover composer-thread-picker max-h-[min(var(--radix-popover-content-available-height),440px,70dvh)] gap-0 overflow-hidden p-0"
+        className="skill-popover max-h-[min(var(--radix-popover-content-available-height),440px,70dvh)] gap-0 overflow-hidden p-0"
         onOpenAutoFocus={(event) => { restoreComposerFocus.current = false; event.preventDefault(); }}
         onEscapeKeyDown={() => { restoreComposerFocus.current = true; }}
         onInteractOutside={(event) => {

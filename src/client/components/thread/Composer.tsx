@@ -426,7 +426,12 @@ export function Composer({
   const state = useThreadStore(store);
   const voice = useNativeVoice();
   const [voiceComposerInstance] = useState(() => ++nextVoiceComposerInstance);
-  const { footerRef: composerFooterRef, onPickerOpenChange } = useComposerSettingsFit();
+  const {
+    footerRef: composerFooterRef,
+    optionsLayout,
+    dismissRevealedOptions,
+    onPickerOpenChange,
+  } = useComposerSettingsFit();
   const chatViewVisible = useContext(ChatViewVisibilityContext);
   const voiceTargetActive = useContext(VoiceComposerTargetContext);
   const voiceDiagnosticPresentation = useRef({ active, chatVisible: chatViewVisible });
@@ -490,6 +495,7 @@ export function Composer({
   const attachmentPickerAdmitted = useRef(false);
   const composerId = useId();
   const composerOptionsId = useId();
+  const composerOptionSettingsId = useId();
   const stashButtons = useRef<Array<HTMLButtonElement | null>>([]);
   const [stashOpen, setStashOpen] = useState(false);
   // The stash clears the whole stack, including the Prompts tab.
@@ -510,6 +516,18 @@ export function Composer({
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
   const [dismissedCommandDraft, setDismissedCommandDraft] = useState<string>();
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
+  const skillOpenedFromEditor = useRef(false);
+  const composerCard = useRef<HTMLDivElement>(null);
+  const skillTrigger = useRef<HTMLButtonElement>(null);
+  const skillAnchor = useMemo(() => ({ current: {
+    getBoundingClientRect() {
+      const card = composerCard.current?.getBoundingClientRect();
+      const trigger = skillTrigger.current?.getBoundingClientRect();
+      if (!card || !trigger) return new DOMRect();
+      return new DOMRect(card.left + 9, trigger.top, Math.max(0, card.width - 18), trigger.height);
+    },
+    get contextElement() { return composerCard.current ?? undefined; },
+  } }), []);
   const skillSearchRef = useRef<HTMLInputElement>(null);
   const skillPickerFocus = usePickerFocus(skillSearchRef);
   const skillList = useRef<HTMLDivElement>(null);
@@ -524,7 +542,10 @@ export function Composer({
   const mobileTerminalLayout = useMediaQuery(MOBILE_TUI_MEDIA_QUERY);
   const mobileComposerLayout = useTouchDensity();
   const [optionsExpanded, setOptionsExpanded] = useState(getComposerOptionsExpanded);
-  const showComposerOptions = optionsExpanded || skillPickerOpen;
+  const optionsInline = optionsLayout === "inline";
+  const revealComposerOptions = optionsExpanded || skillPickerOpen;
+  const optionsRevealedByResize = optionsLayout === "compact-revealed";
+  const showComposerOptions = revealComposerOptions || optionsRevealedByResize;
   const [tuiSubmissionError, setTuiSubmissionError] = useState<string>();
   const [attachmentInputError, setAttachmentInputError] = useState<string>();
   const [promptInputError, setPromptInputError] = useState<string>();
@@ -1293,6 +1314,7 @@ export function Composer({
   useEffect(() => {
     const query = skillTriggerQuery(composerText);
     if (query === undefined) return;
+    skillOpenedFromEditor.current = true;
     skillPickerFocus.requestSearchFocus();
     setSkillQuery(query);
     setSkillPickerOpen(true);
@@ -3110,7 +3132,7 @@ export function Composer({
         onRetry={() => promptStore.refresh()}
         updateAvailable={promptState?.updateAvailable === true}
         onOpen={() => {
-          if (triggerVariant === "toolbar" && mobileComposerLayout) {
+          if (triggerVariant === "toolbar" && mobileComposerLayout && !optionsInline) {
             setOptionsExpanded(true);
           }
           promptStore.applyAvailableUpdate();
@@ -3132,6 +3154,7 @@ export function Composer({
   const sendActionLabel = promptDeliveryMode === "submit"
     ? DELIVERY_LABELS.submit
     : `Send as ${DELIVERY_LABELS[promptDeliveryMode]}`;
+  const showSend = snapshot.runState !== "stopping" && (!busy || hasDraftContent);
 
   const renderDeliveryMenu = () => (
     <DropdownMenu>
@@ -3199,6 +3222,271 @@ export function Composer({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+
+  const optionsHidden = !optionsInline && !showComposerOptions;
+  const optionActions = (
+    <div
+      key="option-actions"
+      id={composerOptionsId}
+      className="composer-options-actions"
+      role="group"
+      aria-label="Composer options"
+      aria-hidden={optionsHidden || undefined}
+    >
+      <Popover
+        open={active && skillPickerOpen}
+        onOpenChange={(open) => {
+          if (open) skillOpenedFromEditor.current = false;
+          setSkillPickerOpen(open);
+          if (!open) setSkillQuery("");
+        }}
+      >
+        <PopoverAnchor virtualRef={skillAnchor} />
+        <PopoverTrigger asChild>
+          <button
+            ref={skillTrigger}
+            type="button"
+            onPointerDown={skillPickerFocus.onPointerDown}
+            onKeyDown={skillPickerFocus.onKeyDown}
+            className={`skill-button${selectedSkillId ? " active" : ""}`}
+            aria-label="Choose skill"
+            title="Choose skill (/skill)"
+            disabled={effectiveDisabled}
+          >
+            <Sparkles
+              size={15}
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          onOpenAutoFocus={skillPickerFocus.onOpenAutoFocus}
+          onInteractOutside={(event) => {
+            const target = event.target;
+            if (
+              !optionsInline && !optionsExpanded &&
+              target instanceof Element &&
+              target.closest(".composer-options-actions .composer-prompt-toolbar") &&
+              composerStack.current?.contains(target)
+            ) {
+              // Keep the row revealed by /skill visible as focus moves to Prompts.
+              setOptionsExpanded(true);
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            const openedFromEditor = skillOpenedFromEditor.current;
+            skillOpenedFromEditor.current = false;
+            if (!openedFromEditor && (optionsInline || optionsExpanded || optionsRevealedByResize)) return;
+            event.preventDefault();
+            if (active && document.activeElement === document.body) {
+              composerInput.current?.focus({ preventScroll: true });
+            }
+          }}
+          className="skill-popover max-h-[min(var(--radix-popover-content-available-height),440px,70dvh)] gap-0 overflow-hidden p-0"
+          role="dialog"
+          aria-label="Choose a skill"
+          side="top"
+          align="start"
+          sideOffset={8}
+        >
+          <SearchableSelectSearch
+            type="search"
+            value={skillQuery}
+            ref={skillSearchRef}
+            aria-label="Search skills"
+            placeholder="Search skills"
+            onChange={(event) => setSkillQuery(event.target.value)}
+            onKeyDown={(event) => {
+              // Up and Down step from the search into the list.
+              if (
+                (event.key === "ArrowDown" ||
+                  event.key === "ArrowUp") &&
+                moveListFocus(skillRows(), event.key)
+              ) {
+                event.preventDefault();
+              }
+            }}
+          />
+          <div
+            ref={skillList}
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-(--menu-panel-padding)"
+            onKeyDown={(event) => {
+              if (moveListFocus(skillRows(), event.key)) {
+                event.preventDefault();
+              }
+            }}
+          >
+            {matchingSkills.length > 0 && (
+              <ul
+                aria-label="Skills"
+                className="m-0 flex list-none flex-col p-0"
+              >
+                {matchingSkills.map((skill) => {
+                  const selected = skill.id === selectedSkillId;
+                  return (
+                    <li key={skill.id} className="flex shrink-0">
+                      <button
+                        type="button"
+                        data-slot="skill-option"
+                        aria-pressed={selected}
+                        className={cn(
+                          menuRowClass,
+                          "hover:bg-(--hover) focus-visible:bg-(--hover) aria-pressed:font-medium",
+                        )}
+                        onClick={() => chooseSkill(skill)}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">
+                            {skill.displayName?.text ??
+                              skill.name.text}
+                          </span>
+                          {skill.description && (
+                            <span
+                              data-slot="skill-item-description"
+                              className={cn(
+                                menuDescriptionClass,
+                                "truncate",
+                              )}
+                            >
+                              {skill.description.text}
+                            </span>
+                          )}
+                        </span>
+                        {selected && (
+                          <Check
+                            className="size-4 text-foreground"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {skillsLoading && skills.length === 0 && (
+              <p className={cn(menuEmptyClass, "m-0")} role="status">
+                <LoaderCircle aria-hidden="true" />
+                Loading skills…
+              </p>
+            )}
+            {!skillsLoading && skillsError && (
+              <Callout
+                tone="danger"
+                role="alert"
+                action={
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void loadSkills(true)}
+                  >
+                    Retry
+                  </Button>
+                }
+              >
+                {skillsError}
+              </Callout>
+            )}
+            {!skillsLoading &&
+              !skillsError &&
+              skills.length === 0 && (
+                <p className={cn(menuEmptyClass, "m-0")}>
+                  No skills available
+                </p>
+              )}
+            {!skillsLoading &&
+              !skillsError &&
+              skills.length > 0 &&
+              matchingSkills.length === 0 && (
+                <p className={cn(menuEmptyClass, "m-0")} role="status">
+                  No matching skills
+                </p>
+              )}
+          </div>
+        </PopoverContent>
+      </Popover>
+      {promptsInToolbar &&
+        mobileComposerLayout &&
+        renderPromptPicker("toolbar")}
+      <ProviderFeatureComposerActions
+        store={store}
+        snapshot={snapshot}
+        disabled={effectiveDisabled}
+        mobile={mobileComposerLayout}
+        slot="options"
+      />
+    </div>
+  );
+  const optionSettings = (
+    <div
+      key="option-settings"
+      id={composerOptionSettingsId}
+      className="composer-options-settings"
+      aria-hidden={optionsHidden || undefined}
+    >
+      {!tuiActive && applicationStore && (
+        <ComposerReplyViewControl
+          threadId={store.threadId}
+          preference={replyView}
+          store={applicationStore}
+          disabled={effectiveDisabled}
+        />
+      )}
+      {!tuiActive && renderDeliveryMenu()}
+    </div>
+  );
+  const attachmentButton = (
+    <button
+      key="attach"
+      type="button"
+      className="attachment-button"
+      aria-label="Attach files"
+      title={
+        snapshot.capabilities.composerAttachments.fileStaging
+          .availability === "unavailable"
+          ? snapshot.capabilities.composerAttachments
+              .fileStaging.reason.text
+          : "Attach files"
+      }
+      disabled={
+        effectiveDisabled ||
+        draftConflict ||
+        snapshot.capabilities.composerAttachments.fileStaging
+          .availability !== "available"
+      }
+      onClick={() => {
+        attachmentPickerAdmitted.current = true;
+        fileInput.current?.click();
+      }}
+    >
+      <Paperclip
+        size={15}
+        strokeWidth={1.8}
+        aria-hidden="true"
+      />
+    </button>
+  );
+  const threadSettings = (
+    <div className="composer-tools" key="thread-settings">
+      <ThreadSettingsControls
+        store={store}
+        snapshot={snapshot}
+        disabled={effectiveDisabled || !active}
+        mobile={mobileComposerLayout}
+        onPickerOpenChange={onPickerOpenChange}
+      />
+    </div>
+  );
+  const toolbarControls = optionsInline
+    ? [attachmentButton, optionActions, threadSettings, optionSettings]
+    : [
+        optionActions,
+        optionSettings,
+        <div key="options-divider" className="composer-options-divider" aria-hidden="true" />,
+        attachmentButton,
+        threadSettings,
+      ];
 
   return (
     <div className={`composer-wrap${tuiActive ? " tui-dock" : ""}`}>
@@ -3285,25 +3573,28 @@ export function Composer({
       >
         <div className="composer-prompt-rail">
           {!tuiActive && !promptsInToolbar && <QuestionInboxButton />}
-          <button
-            type="button"
-            className="composer-prompt-trigger composer-prompt-tab composer-options-tab"
-            aria-label="Composer options"
-            title="Composer options"
-            aria-expanded={showComposerOptions}
-            aria-controls={composerOptionsId}
-            onClick={() => {
-              if (skillPickerOpen) {
-                setSkillPickerOpen(false);
-                setSkillQuery("");
-              }
-              const next = !showComposerOptions;
-              setComposerOptionsExpanded(next);
-              setOptionsExpanded(next);
-            }}
-          >
-            {showComposerOptions ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
-          </button>
+          {!optionsInline && (
+            <button
+              type="button"
+              className="composer-prompt-trigger composer-prompt-tab composer-options-tab"
+              aria-label="Composer options"
+              title="Composer options"
+              aria-expanded={showComposerOptions}
+              aria-controls={`${composerOptionsId} ${composerOptionSettingsId}`}
+              onClick={() => {
+                if (skillPickerOpen) {
+                  setSkillPickerOpen(false);
+                  setSkillQuery("");
+                }
+                const next = !showComposerOptions;
+                dismissRevealedOptions();
+                setComposerOptionsExpanded(next);
+                setOptionsExpanded(next);
+              }}
+            >
+              {showComposerOptions ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+            </button>
+          )}
           {promptsAboveComposer && renderPromptPicker("tab")}
         </div>
         <QuestionInboxPanel />
@@ -3328,6 +3619,7 @@ export function Composer({
                   keeps one stable gap above every pending-input configuration,
                   and its offset also clears the Prompts tab rail above. */}
               <div
+                ref={composerCard}
                 className={`composer ${draftEditingDisabled ? "disabled" : ""}${
                   attachmentDragActive ? " attachment-drag-active" : ""
                 }${taskDragActive ? " task-drag-active" : ""}${threadDragActive ? " thread-drag-active" : ""}`}
@@ -3765,270 +4057,43 @@ export function Composer({
                   </div>
                 )}
                 <div
-                  id={composerOptionsId}
-                  className="composer-options-row"
-                  role="group"
-                  aria-label="Composer options"
-                  hidden={!showComposerOptions}
+                  className="composer-footer"
+                  ref={composerFooterRef}
+                  data-options-layout={optionsLayout}
+                  data-options-expanded={revealComposerOptions || undefined}
                 >
-                  <div className="composer-options-actions">
-                    <Popover
-                      open={active && skillPickerOpen}
-                      onOpenChange={(open) => {
-                        setSkillPickerOpen(open);
-                        if (!open) setSkillQuery("");
-                      }}
-                    >
-                      <PopoverTrigger asChild>
-                        <button
-                          type="button"
-                          onPointerDown={skillPickerFocus.onPointerDown}
-                          onKeyDown={skillPickerFocus.onKeyDown}
-                          className={`skill-button${selectedSkillId ? " active" : ""}`}
-                          aria-label="Choose skill"
-                          title="Choose skill (/skill)"
-                          disabled={effectiveDisabled}
-                        >
-                          <Sparkles
-                            size={15}
-                            strokeWidth={1.8}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        onOpenAutoFocus={skillPickerFocus.onOpenAutoFocus}
-                        onInteractOutside={(event) => {
-                          const target = event.target;
-                          if (
-                            !optionsExpanded &&
-                            target instanceof Element &&
-                            target.closest(".composer-options-actions .composer-prompt-toolbar") &&
-                            composerStack.current?.contains(target)
-                          ) {
-                            // Keep the row revealed by /skill visible as focus moves to Prompts.
-                            setOptionsExpanded(true);
-                          }
-                        }}
-                        onCloseAutoFocus={(event) => {
-                          if (optionsExpanded) return;
-                          event.preventDefault();
-                          if (active && document.activeElement === document.body) {
-                            composerInput.current?.focus({ preventScroll: true });
-                          }
-                        }}
-                        className="skill-popover max-h-[min(var(--radix-popover-content-available-height),440px,70dvh)] gap-0 overflow-hidden p-0"
-                        role="dialog"
-                        aria-label="Choose a skill"
-                        side="top"
-                        align="start"
-                        sideOffset={8}
-                      >
-                        <SearchableSelectSearch
-                          type="search"
-                          value={skillQuery}
-                          ref={skillSearchRef}
-                          aria-label="Search skills"
-                          placeholder="Search skills"
-                          onChange={(event) => setSkillQuery(event.target.value)}
-                          onKeyDown={(event) => {
-                            // Up and Down step from the search into the list.
-                            if (
-                              (event.key === "ArrowDown" ||
-                                event.key === "ArrowUp") &&
-                              moveListFocus(skillRows(), event.key)
-                            ) {
-                              event.preventDefault();
-                            }
-                          }}
-                        />
-                        <div
-                          ref={skillList}
-                          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-(--menu-panel-padding)"
-                          onKeyDown={(event) => {
-                            if (moveListFocus(skillRows(), event.key)) {
-                              event.preventDefault();
-                            }
-                          }}
-                        >
-                          {matchingSkills.length > 0 && (
-                            <ul
-                              aria-label="Skills"
-                              className="m-0 flex list-none flex-col p-0"
-                            >
-                              {matchingSkills.map((skill) => {
-                                const selected = skill.id === selectedSkillId;
-                                return (
-                                  <li key={skill.id} className="flex shrink-0">
-                                    <button
-                                      type="button"
-                                      data-slot="skill-option"
-                                      aria-pressed={selected}
-                                      className={cn(
-                                        menuRowClass,
-                                        "hover:bg-(--hover) focus-visible:bg-(--hover) aria-pressed:font-medium",
-                                      )}
-                                      onClick={() => chooseSkill(skill)}
-                                    >
-                                      <span className="min-w-0 flex-1">
-                                        <span className="block truncate">
-                                          {skill.displayName?.text ??
-                                            skill.name.text}
-                                        </span>
-                                        {skill.description && (
-                                          <span
-                                            data-slot="skill-item-description"
-                                            className={cn(
-                                              menuDescriptionClass,
-                                              "truncate",
-                                            )}
-                                          >
-                                            {skill.description.text}
-                                          </span>
-                                        )}
-                                      </span>
-                                      {selected && (
-                                        <Check
-                                          className="size-4 text-foreground"
-                                          aria-hidden="true"
-                                        />
-                                      )}
-                                    </button>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                          {skillsLoading && skills.length === 0 && (
-                            <p className={cn(menuEmptyClass, "m-0")} role="status">
-                              <LoaderCircle aria-hidden="true" />
-                              Loading skills…
-                            </p>
-                          )}
-                          {!skillsLoading && skillsError && (
-                            <Callout
-                              tone="danger"
-                              role="alert"
-                              action={
-                                <Button
-                                  variant="outline"
-                                  size="xs"
-                                  onClick={() => void loadSkills(true)}
-                                >
-                                  Retry
-                                </Button>
-                              }
-                            >
-                              {skillsError}
-                            </Callout>
-                          )}
-                          {!skillsLoading &&
-                            !skillsError &&
-                            skills.length === 0 && (
-                              <p className={cn(menuEmptyClass, "m-0")}>
-                                No skills available
-                              </p>
-                            )}
-                          {!skillsLoading &&
-                            !skillsError &&
-                            skills.length > 0 &&
-                            matchingSkills.length === 0 && (
-                              <p className={cn(menuEmptyClass, "m-0")} role="status">
-                                No matching skills
-                              </p>
-                            )}
-                        </div>
-                      </PopoverContent>
-                    </Popover>
-                    {promptsInToolbar &&
-                      mobileComposerLayout &&
-                      renderPromptPicker("toolbar")}
-                    <ProviderFeatureComposerActions
-                      store={store}
-                      snapshot={snapshot}
-                      disabled={effectiveDisabled}
-                      mobile={mobileComposerLayout}
-                      slot="options"
-                    />
-                  </div>
-                  <div className="composer-options-settings">
-                    {!tuiActive && applicationStore && (
-                      <ComposerReplyViewControl
-                        threadId={store.threadId}
-                        preference={replyView}
-                        store={applicationStore}
-                        disabled={effectiveDisabled}
-                      />
-                    )}
-                    {!tuiActive && renderDeliveryMenu()}
-                  </div>
-                </div>
-                <div className="composer-footer" ref={composerFooterRef}>
-                  <div className="composer-tools">
-                    <ComposerThreadPicker
-                      anchor={composerInput}
-                      open={active && threadPickerOpen}
-                      onOpenChange={(open) => { if (!open) closeThreadPicker(); }}
-                      menu={threadMenu}
-                      locations={referenceLocations}
-                      backgroundWorkCurrent={application.authoritative && application.connection === "connected"}
-                      listId={threadListId}
-                    />
-                    <input
-                      ref={fileInput}
-                      className="sr-only"
-                      type="file"
-                      multiple
-                      tabIndex={-1}
-                      aria-hidden="true"
-                      onChange={(event) => {
-                        const preservePickerAdmission =
-                          attachmentPickerAdmitted.current;
-                        attachmentPickerAdmitted.current = false;
-                        addAttachmentFiles(
-                          Array.from(event.currentTarget.files ?? []),
-                          preservePickerAdmission,
-                        );
-                        event.currentTarget.value = "";
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="attachment-button"
-                      aria-label="Attach files"
-                      title={
-                        snapshot.capabilities.composerAttachments.fileStaging
-                          .availability === "unavailable"
-                          ? snapshot.capabilities.composerAttachments
-                              .fileStaging.reason.text
-                          : "Attach files"
-                      }
-                      disabled={
-                        effectiveDisabled ||
-                        draftConflict ||
-                        snapshot.capabilities.composerAttachments.fileStaging
-                          .availability !== "available"
-                      }
-                      onClick={() => {
-                        attachmentPickerAdmitted.current = true;
-                        fileInput.current?.click();
-                      }}
-                    >
-                      <Paperclip
-                        size={15}
-                        strokeWidth={1.8}
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <ThreadSettingsControls
-                      store={store}
-                      snapshot={snapshot}
-                      disabled={effectiveDisabled || !active}
-                      mobile={mobileComposerLayout}
-                      onPickerOpenChange={onPickerOpenChange}
-                    />
-                  </div>
-                  <div className="send-group">
+                  <ComposerThreadPicker
+                    anchor={composerInput}
+                    open={active && threadPickerOpen}
+                    onOpenChange={(open) => { if (!open) closeThreadPicker(); }}
+                    menu={threadMenu}
+                    locations={referenceLocations}
+                    backgroundWorkCurrent={application.authoritative && application.connection === "connected"}
+                    listId={threadListId}
+                  />
+                  <input
+                    ref={fileInput}
+                    className="sr-only"
+                    type="file"
+                    multiple
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    onChange={(event) => {
+                      const preservePickerAdmission =
+                        attachmentPickerAdmitted.current;
+                      attachmentPickerAdmitted.current = false;
+                      addAttachmentFiles(
+                        Array.from(event.currentTarget.files ?? []),
+                        preservePickerAdmission,
+                      );
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                  {toolbarControls}
+                  <div
+                    className="send-group"
+                    data-reserve-send={(!tuiActive && !showSend && snapshot.runState !== "stopping") || undefined}
+                  >
                     <ProviderFeatureComposerActions
                       store={store}
                       snapshot={snapshot}
@@ -4213,7 +4278,7 @@ export function Composer({
                       </button>
                     ) : (
                       <>
-                        {snapshot.runState !== "stopping" && (!busy || hasDraftContent) && (
+                        {showSend && (
                           <button
                             className="send-button"
                             aria-label={sendActionLabel}

@@ -59,6 +59,8 @@ test("Queue clears before its request and ambiguous Steer remains until exact ma
   await expect(delivery).toBeFocused();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "Composer options", exact: true })).toBeVisible();
+  await openComposerOptions(page);
   await delivery.click();
   await expect(page.getByRole("menu")).toBeVisible();
   await expectDeliveryMenuAboveTrigger(page);

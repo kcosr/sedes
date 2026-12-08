@@ -455,7 +455,7 @@ User-facing changes are collected here before release. See the
 ### Changed
 
 - On mobile, the **Composer toolbar** placement for saved prompts puts the
-  Prompts icon beside Skills in the expanded **Composer options** row. See
+  Prompts icon beside Skills. See
   [Use a saved prompt](docs/user/conversations.md#use-a-saved-prompt).
   ([#206](https://github.com/kcosr/sedes/pull/206))
 
@@ -467,9 +467,10 @@ User-facing changes are collected here before release. See the
   content, with **Stop** at the right edge. Disabled Model and Reasoning
   selectors dim and keep their selected values visible. Disabled Reasoning keeps
   its tooltip without highlighting on hover.
-  **Composer options** starts collapsed and remembers your choice. It holds
-  Skills, Codex Goal, Reply view, and a single Steer/Queue selector for idle
-  and running threads. In **Reply view**, **Use default** shows the inherited
+  Skills and Codex Goal sit beside Attach, and Reply view and Steer/Queue
+  follow Reasoning when the composer has room. In narrower panels,
+  **Composer options** holds those controls and remembers whether you expand
+  the row. In **Reply view**, **Use default** shows the inherited
   view. Quick menus open near their buttons, and the mobile model picker opens
   for browsing without bringing up the keyboard.
   See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
