@@ -1,4 +1,5 @@
 import {
+  bulkInventoryActionApplies,
   ARCHIVE_IMPACT_TASK_SUMMARY_LIMIT,
   BULK_INVENTORY_BLOCKER_SUMMARY_LIMIT,
   MAXIMUM_BULK_INVENTORY_OPEN_TASKS,
@@ -51,22 +52,6 @@ function effectiveRunState(
   return loaded ?? "idle";
 }
 
-function isAffected(
-  action: BulkInventoryAction,
-  state: InventoryPrincipalStateRecord,
-): boolean {
-  switch (action) {
-    case "park":
-      return (
-        state.inventoryState === "active" || state.inventoryState === "snoozed" || state.inventoryState === "settled"
-      );
-    case "unpark":
-      return state.inventoryState === "parked";
-    case "archive":
-      return state.inventoryState !== "archived";
-  }
-}
-
 /**
  * Principal-scoped, backend-neutral lifecycle boundary for a browser-frozen
  * sidebar stack. The browser selects members; this service re-derives every
@@ -82,7 +67,7 @@ export class ThreadBulkInventoryService {
       >;
       readonly runtimes: Pick<ThreadRuntimeCoordinator, "captureLoadedState"> &
         ArchivedThreadRuntimeRetirement;
-      readonly publications: Pick<InventoryService, "publishCommitted">;
+      readonly inventoryService: Pick<InventoryService, "publishCommitted" | "hasRuntimeWorkPreventingSettle">;
       readonly nativeArchive?: {
         archive(scope: RequestScope, threadIds: readonly string[]): Promise<void>;
       };
@@ -103,14 +88,13 @@ export class ThreadBulkInventoryService {
   ): Promise<BulkInventoryImpact> {
     const states = this.#loadVisibleStates(scope, input.threadIds);
     const affectedStates = states.filter((state) =>
-      isAffected(input.action, state),
+      bulkInventoryActionApplies(input.action, state.inventoryState),
     );
     const affectedThreadIds = affectedStates.map(({ threadId }) => threadId);
     const inspection = await this.#inspectThreads(
       scope,
       affectedThreadIds,
-      input.action !== "unpark",
-      input.action === "archive",
+      input.action,
     );
     const blocked = inspection.blocked;
     const blockerItems = affectedThreadIds
@@ -126,8 +110,9 @@ export class ThreadBulkInventoryService {
     );
     return {
       action: input.action,
-      targets: states.map(({ threadId, inventoryRevision }) => ({
+      targets: states.map(({ threadId, inventoryRevision, inventoryState }) => ({
         threadId,
+        inventoryState,
         expectedRevision: inventoryRevision,
       })),
       targetCount: states.length,
@@ -179,7 +164,7 @@ export class ThreadBulkInventoryService {
 
     const states = this.#loadMutationStates(scope, input.targets);
     const affectedThreadIds = states
-      .filter((state) => isAffected(input.action, state))
+      .filter((state) => bulkInventoryActionApplies(input.action, state.inventoryState))
       .map(({ threadId }) => threadId);
     if (affectedThreadIds.length === 0) {
       throw new DomainError(
@@ -192,13 +177,16 @@ export class ThreadBulkInventoryService {
         ? (input.openTaskDisposition ?? "keep")
         : "keep";
     const transition = async (beginCommit?: () => void) => {
-      const blocked = input.action === "unpark" ? new Map<string, BulkInventoryBlockerReason>()
-        : (await this.#inspectThreads(scope, affectedThreadIds, true, input.action === "archive")).blocked;
+      const blocked = input.action === "park" || input.action === "archive"
+        ? (await this.#inspectThreads(scope, affectedThreadIds, input.action)).blocked
+        : new Map<string, BulkInventoryBlockerReason>();
       beginCommit?.();
       return this.input.inventory.bulkInventoryTransition(scope, {
         ...input,
         beforeCommit: beginCommit,
         blockedThreadIds: new Set(blocked.keys()),
+        hasRuntimeWorkPreventingSettle: (threadId) =>
+          this.input.inventoryService.hasRuntimeWorkPreventingSettle(scope, threadId),
         now,
         ...(input.action === "archive"
           ? {
@@ -302,8 +290,7 @@ export class ThreadBulkInventoryService {
   async #inspectThreads(
     scope: RequestScope,
     threadIds: readonly string[],
-    checkBlockers: boolean,
-    forArchive: boolean,
+    action: BulkInventoryAction,
   ): Promise<{
     readonly blocked: ReadonlyMap<string, BulkInventoryBlockerReason>;
     readonly stashedPromptCount: number;
@@ -327,7 +314,11 @@ export class ThreadBulkInventoryService {
             throw new DomainError("not_found", "The thread was not found.");
           stashedPromptCount += summary.stashedPromptCount;
           pendingQuestionCount += summary.pendingQuestionCount;
-          if (!checkBlockers) return;
+          if (action === "settle" && this.input.inventoryService.hasRuntimeWorkPreventingSettle(scope, threadId)) {
+            blocked.set(threadId, "active");
+          }
+          if (action !== "park" && action !== "archive") return;
+          const forArchive = action === "archive";
           const loaded = await this.input.runtimes.captureLoadedState(
             scope,
             threadId,
@@ -347,11 +338,11 @@ export class ThreadBulkInventoryService {
         }),
       );
     }
-    if (checkBlockers) {
-      for (const threadId of this.input.inventory.findArchiveDurablyBlockedThreadIds(
-        scope,
-        threadIds,
-      )) {
+    if (action === "settle" || action === "park" || action === "archive") {
+      const unresolved = action === "settle"
+        ? this.input.inventory.findThreadsWithWorkPreventingSettle(scope, threadIds)
+        : this.input.inventory.findArchiveDurablyBlockedThreadIds(scope, threadIds);
+      for (const threadId of unresolved) {
         if (!blocked.has(threadId)) blocked.set(threadId, "active");
       }
     }
@@ -365,7 +356,7 @@ export class ThreadBulkInventoryService {
     now: number,
   ): Promise<void> {
     if (states.length > 0) {
-      await this.input.publications.publishCommitted(scope, states, now);
+      await this.input.inventoryService.publishCommitted(scope, states, now);
     }
     for (const taskId of movedTaskIds) {
       await this.input.taskPublications.publishTaskChange(scope, taskId);

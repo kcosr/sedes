@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { loadE2ERunContext } from "./run-context.js";
 import type { Locator, Page } from "@playwright/test";
 import {
   normalizedApplicationSessionSchema,
@@ -18,6 +21,7 @@ import {
   expectNoPageOverflow,
   fillAndPersistDraft,
   openSedesWorkspace,
+  openWorkspaceDirectory,
   overlaySettled,
   selectCustomNewThreadTarget,
   selectRadixOption,
@@ -297,7 +301,7 @@ async function assignExistingGroup(
 async function expectInventoryStates(
   page: Page,
   expected: Readonly<
-    Record<string, "active" | "snoozed" | "parked" | "archived">
+    Record<string, "active" | "snoozed" | "parked" | "settled" | "archived">
   >,
 ): Promise<void> {
   await expect
@@ -317,7 +321,7 @@ async function expectInventoryStates(
 async function transitionInventory(
   page: Page,
   threadId: string,
-  action: "snooze" | "wake",
+  action: "snooze" | "wake" | "park" | "settle",
 ): Promise<void> {
   const [session, snapshot] = await Promise.all([
     currentSession(page),
@@ -337,6 +341,7 @@ async function transitionInventory(
         action,
         expectedRevision: thread.inventoryRevision,
         mutationId: randomUUID(),
+        ...(action === "park" ? { expectedStashedPromptCount: thread.stashedPromptCount } : {}),
         ...(action === "snooze"
           ? { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() }
           : {}),
@@ -756,7 +761,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(roster).toBeVisible();
 
   await roster
-    .getByRole("button", { name: "Manage group Focus cluster" })
+    .getByRole("button", { name: "More actions for Focus cluster", exact: true })
     .click();
   const renameGroupItem = page.getByRole("menuitem", {
     name: "Rename group…",
@@ -865,12 +870,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
 
   await expect(groupStack).toHaveCount(1);
   await groupStack.hover();
-  const parkStack = groupStack.getByTestId("thread-stack-face-park");
-  await expect(parkStack).toHaveAccessibleName(
-    "Park 2 threads in Focus cluster",
-  );
-  await expect(groupStack.getByTitle("Pin")).toHaveCount(0);
-  await expect(groupStack.getByTitle("Snooze")).toHaveCount(0);
+  const more = groupStack.getByRole("button", { name: "More actions for Focus cluster", exact: true });
   const taskSession = await currentSession(page);
   const stackTasks = [];
   for (const [threadId, title] of [
@@ -891,7 +891,10 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
       response.url().endsWith("/api/thread-inventory/bulk") &&
       response.status() === 200,
   );
-  await parkStack.click();
+  await more.click();
+  const stateActions = page.getByRole("menuitem", { name: /^(?:Park|Unpark|Settle|Unsettle)$/u });
+  await expect(stateActions).toHaveText(["Park", "Settle"]);
+  await page.getByRole("menuitem", { name: "Park", exact: true }).click();
   const stackActionDialog = page.getByRole("dialog", {
     name: "Park threads in Focus cluster",
   });
@@ -920,15 +923,13 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await groupStack.click({ button: "right" });
   const stackMenu = page.getByTestId("thread-stack-context-menu");
   await expect(stackMenu).toBeVisible();
-  await expect(
-    stackMenu.getByRole("menuitem", { name: "Park stack", exact: true }),
-  ).toBeDisabled();
+  await expect(stateActions).toHaveText(["Unpark", "Settle"]);
   await expect(stackMenu.getByRole("menuitem", { name: "Pin" })).toHaveCount(0);
   await expect(
     stackMenu.getByRole("menuitem", { name: "Snooze…" }),
   ).toHaveCount(0);
   await stackMenu
-    .getByRole("menuitem", { name: "Unpark stack", exact: true })
+    .getByRole("menuitem", { name: "Unpark", exact: true })
     .click();
   const unparkDialog = page.getByRole("dialog", {
     name: "Unpark threads in Focus cluster",
@@ -957,7 +958,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect(groupStack).toHaveCount(1);
   await groupStack.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Archive stack" }).click();
+  await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
   const blockedArchiveDialog = page.getByRole("dialog", {
     name: "Archive threads in Focus cluster",
   });
@@ -1023,9 +1024,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
       ),
     ).toHaveCount(1);
   }
-  await expect(
-    roster.getByRole("button", { name: /Manage group/u }),
-  ).toHaveCount(0);
+  await expect(roster.getByRole("button", { name: /^Filter by /u })).toBeVisible();
   await expect(projectStack).not.toContainText(/3 threads?/iu);
   await capture(page, testInfo, "sidebar-project-stack-desktop.png");
 
@@ -1089,6 +1088,9 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await capture(page, testInfo, "sidebar-thread-group-card-desktop.png");
   await expectNoPageOverflow(page);
 
+  // A two-member sheet is shorter than the anchored group menu. Its actions
+  // must still be visible and clickable above the sheet.
+  await transitionInventory(page, filteredId, "snooze");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/threads/${selectedId}`);
   await page.getByRole("button", { name: "Open thread navigation" }).click();
@@ -1100,10 +1102,10 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await mobileStack.click({ button: "right" });
   const sheet = page.getByTestId("thread-group-sheet");
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByTestId("thread-group-member")).toHaveCount(3);
-  await expect(
-    sheet.getByTestId("thread-stack-header-park"),
-  ).toHaveAccessibleName("Park 3 threads in Focus cluster");
+  await expect(sheet.getByTestId("thread-group-member")).toHaveCount(2);
+  const headerMore = sheet.getByRole("button", { name: "More actions for Focus cluster", exact: true });
+  await expect(headerMore).toBeInViewport();
+  await expect(sheet.getByRole("button", { name: "Filter by Focus cluster", exact: true })).toBeInViewport();
   await expect(
     page.getByTestId("thread-stack-context-menu"),
   ).toHaveCount(0);
@@ -1114,7 +1116,16 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
     })
     .toBeLessThanOrEqual(1);
   await capture(page, testInfo, "sidebar-thread-stack-combined-sheet-mobile.png");
-  await page.keyboard.press("Escape");
+  await headerMore.click();
+  await expect(stateActions).toHaveText(["Park", "Settle"]);
+  await expect(page.getByRole("menuitem", { name: "Rename group…", exact: true })).toBeVisible();
+  await capture(page, testInfo, "sidebar-thread-stack-actions-mobile.png");
+  await page.getByRole("menuitem", { name: "Settle", exact: true }).click();
+  const settleDialog = page.getByRole("dialog", { name: "Settle threads in Focus cluster" });
+  await expect(settleDialog).toContainText("Settle 2 threads.");
+  await expect(settleDialog.getByRole("list", { name: "Affected threads" }).getByRole("listitem")).toHaveCount(2);
+  await settleDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(settleDialog).toBeHidden();
   await expect(sheet).toBeHidden();
   await expect(drawer).toBeVisible();
 
@@ -1127,6 +1138,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
     new RegExp(`/threads/${mobileRepresentativeId!}$`),
   );
   await expect(drawer).toBeHidden();
+  await transitionInventory(page, filteredId, "wake");
 
   await page.getByRole("button", { name: "Open thread navigation" }).click();
   await expect(drawer).toBeVisible();
@@ -1178,12 +1190,8 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(drawer).toBeVisible();
   await mobileStack.click({ button: "right" });
   await expect(sheet).toBeVisible();
-  await expect(
-    sheet.getByTestId("thread-stack-header-park"),
-  ).toHaveAccessibleName("Park 3 threads in Focus cluster");
-  await expect(
-    sheet.getByTestId("thread-stack-header-unpark"),
-  ).toBeDisabled();
+  await expect(headerMore).toBeInViewport();
+  await expect(sheet.getByRole("button", { name: "Archive Focus cluster stack", exact: true })).toBeInViewport();
   const mobileArchiveImpact = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -1221,6 +1229,65 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
     [ordinaryId]: "active",
   });
   await expectNoPageOverflow(page);
+});
+
+test("mobile project stack applies state actions to matching members", async ({ page }, testInfo) => {
+  const projectName = "Release checks";
+  const workspace = path.join(loadE2ERunContext().workspacesDirectory, randomUUID(), projectName);
+  await mkdir(workspace, { recursive: true });
+  await openWorkspaceDirectory(page, workspace);
+  const parkedId = await createNamedDraft(page, "Resume work");
+  const settledId = await createNamedDraft(page, "Merged change");
+  await transitionInventory(page, parkedId, "park");
+  await transitionInventory(page, settledId, "settle");
+
+  // Discovery contributes the project's third member, an active conversation.
+  const { project } = await pickerContext(page, parkedId);
+  const snapshot = await currentSnapshot(page);
+  const active = snapshot.threads.find(thread => thread.title.text === `Imported Codex history — ${projectName}`);
+  if (!active) throw new Error("Missing project history fixture");
+  const sidebar = page.getByTestId("desktop-sidebar");
+  await sidebar.getByTestId("view-options-trigger").click();
+  await page.getByRole("group", { name: "Group by" }).getByRole("menuitemradio", { name: "Timeline" }).click();
+  await sidebar.getByTestId("view-options-trigger").click();
+  await page.getByRole("group", { name: "Stack by" }).getByRole("menuitemradio", { name: "Projects" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Open thread navigation" }).click();
+  const drawer = page.getByRole("dialog", { name: "Thread navigation" });
+  const stack = drawer.locator(`[data-testid="project-stack"][data-project-id="${project.id}"]`);
+  await stack.click({ button: "right" });
+  const sheet = page.getByTestId("thread-group-sheet");
+  await expect(sheet.getByTestId("thread-group-member")).toHaveCount(3);
+  await expect(sheet.getByRole("button", { name: `Filter by ${projectName}`, exact: true })).toBeInViewport();
+  await expect(sheet.getByRole("button", { name: `Archive ${projectName} stack`, exact: true })).toBeInViewport();
+  await sheet.getByRole("button", { name: `More actions for ${projectName}`, exact: true }).click();
+  const stateActions = page.getByRole("menuitem", { name: /^(?:Park|Unpark|Settle|Unsettle)$/u });
+  await expect(stateActions).toHaveText(["Park", "Unpark", "Settle", "Unsettle"]);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "sidebar-project-stack-actions-mobile.png");
+  await page.getByRole("menuitem", { name: "Settle", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: `Settle threads in ${projectName}` });
+  await expect(confirmation).toContainText("Settle 2 threads. 1 of 3 unchanged.");
+  const affected = confirmation.getByRole("list", { name: "Affected threads" });
+  await expect(affected.getByRole("listitem")).toHaveCount(2);
+  await expect(affected).toContainText("Resume work");
+  await expect(affected).toContainText(active.title.text);
+  await capture(page, testInfo, "sidebar-project-stack-settle-mobile.png");
+  await confirmation.getByRole("button", { name: "Settle", exact: true }).click();
+  await expect(confirmation).toBeHidden();
+  await expectInventoryStates(page, { [parkedId]: "settled", [settledId]: "settled", [active.id]: "settled" });
+
+  const settledShelf = drawer.locator('[data-testid="flat-group"][data-group="settled"]');
+  await settledShelf.getByRole("button", { name: /^Settled · /u }).click();
+  await stack.click({ button: "right" });
+  await sheet.getByRole("button", { name: `More actions for ${projectName}`, exact: true }).click();
+  await expect(stateActions).toHaveText(["Park", "Unsettle"]);
+  await page.getByRole("menuitem", { name: "Unsettle", exact: true }).click();
+  const unsettle = page.getByRole("dialog", { name: `Unsettle threads in ${projectName}` });
+  await expect(unsettle).toContainText("Unsettle 3 threads.");
+  await unsettle.getByRole("button", { name: "Unsettle", exact: true }).click();
+  await expect(unsettle).toBeHidden();
+  await expectInventoryStates(page, { [parkedId]: "active", [settledId]: "active", [active.id]: "active" });
 });
 
 test("move to group searches destinations on desktop and mobile", async ({

@@ -22,6 +22,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { bulkInventoryActionApplies } from "../../shared/index.js";
 import type {
   BulkInventoryAction,
   BulkInventoryMutationRequest,
@@ -104,7 +105,6 @@ import {
   Archive,
   ArrowDownToDot,
   ArrowDownWideNarrow,
-  ArrowUpFromDot,
   ArrowUpWideNarrow,
   Box,
   Bookmark,
@@ -157,7 +157,6 @@ import {
   ContextMenuItem,
   ContextMenuLabel,
   ContextMenuSeparator,
-  ContextMenuValue,
   ContextMenuTrigger,
 } from "@client/components/ui/context-menu";
 import {
@@ -190,7 +189,7 @@ import { ForkProvenanceButton } from "./lineage/ForkProvenanceButton.js";
 import { useArchiveThreadAction } from "./thread/ArchiveChoicesDialog.js";
 import { ParkImpactDialog } from "./thread/ParkImpactDialog.js";
 import { ThreadRowInventoryActions } from "./thread/ThreadRowInventoryActions.js";
-import { inventoryActionLabel } from "./thread/inventory-action-labels.js";
+import { inventoryActionIcon, inventoryActionLabel } from "./thread/inventory-action-labels.js";
 import { SnoozeDialog } from "./thread/SnoozeDialog.js";
 import { BackendBrandIcon } from "./brand-icons.js";
 import {
@@ -1911,24 +1910,6 @@ export function InventorySidebar({
               onNavigate={onNavigate}
               peekBind={peek.bind}
               onDismissPeek={peek.hide}
-              onFilterGroup={(groupId) =>
-                setSidebarInventoryScope({
-                  groupFilterId: groupId,
-                  ungroupedFilter: false,
-                })
-              }
-              renderGroupManagement={(
-                group,
-                elevated,
-                onInteractionOpenChange,
-              ) => (
-                <GroupManagementControl
-                  group={group}
-                  store={store}
-                  elevated={elevated}
-                  onInteractionOpenChange={onInteractionOpenChange}
-                />
-              )}
               environmentTintStyleForWorkspace={
                 environmentTintStyleForWorkspace
               }
@@ -1994,24 +1975,6 @@ export function InventorySidebar({
                     onNavigate={onNavigate}
                     peekBind={peek.bind}
                     onDismissPeek={peek.hide}
-                    onFilterGroup={(groupId) =>
-                      setSidebarInventoryScope({
-                        groupFilterId: groupId,
-                        ungroupedFilter: false,
-                      })
-                    }
-                    renderGroupManagement={(
-                      group,
-                      elevated,
-                      onInteractionOpenChange,
-                    ) => (
-                      <GroupManagementControl
-                        group={group}
-                        store={store}
-                        elevated={elevated}
-                        onInteractionOpenChange={onInteractionOpenChange}
-                      />
-                    )}
                     environmentTintStyleForWorkspace={
                       environmentTintStyleForWorkspace
                     }
@@ -2280,11 +2243,15 @@ function GroupManagementControl({
   group,
   store,
   elevated = false,
+  trigger,
+  children,
   onInteractionOpenChange,
 }: {
   readonly group: NormalizedThreadGroup;
   readonly store: ApplicationClientStore;
   readonly elevated?: boolean;
+  readonly trigger?: React.ReactElement;
+  readonly children?: React.ReactNode;
   readonly onInteractionOpenChange?: (open: boolean) => void;
 }): React.JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -2336,7 +2303,7 @@ function GroupManagementControl({
         }}
       >
         <DropdownMenuTrigger asChild>
-          <Button
+          {trigger ?? <Button
             type="button"
             variant="outline"
             size="icon-sm"
@@ -2345,9 +2312,10 @@ function GroupManagementControl({
             title="Manage group"
           >
             <MoreHorizontal size={15} />
-          </Button>
+          </Button>}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {children && <>{children}<DropdownMenuSeparator /></>}
           <DropdownMenuItem onSelect={() => open("rename")}>
             <PencilLine aria-hidden="true" />
             Rename group…
@@ -2627,8 +2595,6 @@ function ThreadStackItem({
   renderRow,
   peekBind,
   onDismissPeek,
-  onFilterGroup,
-  renderGroupManagement,
 }: {
   readonly entry: Extract<SidebarStackEntry, { readonly kind: "stack" }>;
   readonly stack:
@@ -2653,12 +2619,6 @@ function ThreadStackItem({
   readonly renderRow: RenderGroupModeRow;
   readonly peekBind: (id: string) => ThreadPeekBindings;
   readonly onDismissPeek: () => void;
-  readonly onFilterGroup?: (groupId: string) => void;
-  readonly renderGroupManagement?: (
-    group: NormalizedThreadGroup,
-    elevated: boolean,
-    onInteractionOpenChange: (open: boolean) => void,
-  ) => React.ReactNode;
 }): React.JSX.Element {
   const taskDrag = useTaskDrag();
   const threadDrag = useThreadDrag();
@@ -2676,7 +2636,14 @@ function ThreadStackItem({
   const [stackRequestLocked, setStackRequestLocked] = useState(false);
   const [stackActionError, setStackActionError] = useState("");
   const stackFaceLink = useRef<HTMLElement | null>(null);
-  const stackSurfaceInteractionOpen = useRef(false);
+  // Menu focus and pointer events can still reach the roster during the
+  // same event that replaces it with the confirmation.
+  const stackConfirmationOpen = useRef(false);
+  const showStackConfirmation = (next: boolean) => {
+    stackConfirmationOpen.current = next;
+    setStackActionOpen(next);
+  };
+  const [faceMoreOpen, setFaceMoreOpen] = useState(false);
   const stackLongPressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -2692,6 +2659,7 @@ function ThreadStackItem({
     | {
         readonly action: BulkInventoryAction;
         readonly threadIds: readonly string[];
+        readonly titles: ReadonlyMap<string, string>;
       }
     | undefined
   >(undefined);
@@ -2701,7 +2669,7 @@ function ThreadStackItem({
   const interactionOpen = useRef(false);
   const activeInteractions = useRef(new Set<string>());
   const handleOpenChange = (next: boolean) => {
-    if (!next && interactionOpen.current) return;
+    if ((next && stackConfirmationOpen.current) || (!next && interactionOpen.current)) return;
     setOpen(next);
   };
   const closeTimer = useRef<number | undefined>(undefined);
@@ -2727,7 +2695,7 @@ function ThreadStackItem({
   };
   const openRoster = () => {
     cancelClose();
-    if (stackSurfaceInteractionOpen.current) return;
+    if (stackConfirmationOpen.current || stackMenuOpen || faceMoreOpen) return;
     setOpen(true);
   };
   const scheduleClose = (event?: React.SyntheticEvent<HTMLElement>) => {
@@ -2743,6 +2711,7 @@ function ThreadStackItem({
     }, 140);
   };
   const handleInteractionOpenChange = (key: string, next: boolean) => {
+    if (stackConfirmationOpen.current) return;
     if (next) activeInteractions.current.add(key);
     else activeInteractions.current.delete(key);
     const anyOpen = activeInteractions.current.size > 0;
@@ -2762,7 +2731,7 @@ function ThreadStackItem({
   };
   const openMobileRoster = () => {
     cancelStackLongPress();
-    stackSurfaceInteractionOpen.current = false;
+    if (stackConfirmationOpen.current) return;
     setStackMenuOpen(false);
     cancelClose();
     setAutoFocusMembers(false);
@@ -2772,7 +2741,8 @@ function ThreadStackItem({
   const beginStackLongPress = (event: React.PointerEvent<HTMLElement>) => {
     if (
       (event.pointerType !== "touch" && event.pointerType !== "pen") ||
-      event.button !== 0
+      event.button !== 0 ||
+      !event.currentTarget.contains(event.target as Node)
     ) {
       return;
     }
@@ -2818,13 +2788,9 @@ function ThreadStackItem({
     },
     [],
   );
-  const memberCount = entry.members.length;
-  const parkCount = entry.members.filter(
-    ({ inventoryState }) => inventoryState !== "parked",
-  ).length;
-  const unparkCount = entry.members.filter(
-    ({ inventoryState }) => inventoryState === "parked",
-  ).length;
+  const stateActions = (["park", "unpark", "settle", "unsettle"] as const).filter((action) =>
+    entry.members.some((thread) => bulkInventoryActionApplies(action, thread.inventoryState)),
+  );
   const archives = getThreadArchiveOperations(store);
   const stackKey = JSON.stringify([entry.stackBy, entry.stackId]);
   const rosterId = `thread-stack-roster-${entry.stackBy}-${entry.stackId}`;
@@ -2859,14 +2825,16 @@ function ThreadStackItem({
     const prior = action === "archive" ? archives.stack(stackKey) : undefined;
     const threadIds = prior?.request.targets.map(target => target.threadId)
       ?? Object.freeze(entry.members.map(({ id }) => id));
-    requestedStackAction.current = { action, threadIds };
+    const titles = prior?.titles ?? new Map(entry.members.map((thread) => [thread.id, thread.title.text]));
+    requestedStackAction.current = { action, threadIds, titles };
+    activeInteractions.current.clear();
+    interactionOpen.current = false;
     confirmedMutation.current = prior?.request;
-    stackSurfaceInteractionOpen.current = true;
+    showStackConfirmation(true);
     setStackMenuOpen(false);
     setOpen(false);
     onDismissPeek();
     setStackAction(action);
-    setStackActionOpen(true);
     if (prior) {
       setStackImpact(prior.impact);
       setStackImpactLoading(false);
@@ -2879,8 +2847,7 @@ function ThreadStackItem({
   const openRosterFromMenu = () => {
     setAutoFocusMembers(true);
     window.setTimeout(() => {
-      stackSurfaceInteractionOpen.current = false;
-      openRoster();
+      if (!stackConfirmationOpen.current) setOpen(true);
     }, 0);
   };
   const reloadStackImpact = () => {
@@ -2891,7 +2858,8 @@ function ThreadStackItem({
   const confirmStackAction = (options: {
     readonly openTaskDisposition?: OpenTaskDisposition;
   }) => {
-    if (!stackImpact || stackMutationPending) return;
+    const selection = requestedStackAction.current;
+    if (!selection || !stackImpact || stackMutationPending) return;
     const request =
       confirmedMutation.current ??
       store.createBulkInventoryMutationRequest(stackImpact, options);
@@ -2900,10 +2868,10 @@ function ThreadStackItem({
     setStackMutationPending(true);
     setStackActionError("");
     const sent = request.action === "archive"
-      ? archives.submitStack(stackKey, stackImpact, request)
+      ? archives.submitStack(stackKey, stackImpact, request, selection.titles)
       : store.mutateBulkInventory(request);
     void sent.then((result) => {
-        setStackActionOpen(false);
+        showStackConfirmation(false);
         if (request.action === "archive" && leaveArchivedThread(result.changedThreadIds)) {
           onNavigate({ keepDrawerOpen: true });
         }
@@ -2919,45 +2887,94 @@ function ThreadStackItem({
       .finally(() => setStackMutationPending(false));
   };
 
-  const actionAvailable = (action: BulkInventoryAction) =>
-    action === "park"
-      ? parkCount > 0
-      : action === "unpark"
-        ? unparkCount > 0
-        : memberCount > 0;
-  const actionCount = (action: BulkInventoryAction) =>
-    action === "park"
-      ? parkCount
-      : action === "unpark"
-        ? unparkCount
-        : memberCount;
-  const actionIcon = (action: BulkInventoryAction, size: number) =>
-    action === "park" ? (
-      <ArrowDownToDot size={size} strokeWidth={1.8} />
-    ) : action === "unpark" ? (
-      <ArrowUpFromDot size={size} strokeWidth={1.8} />
-    ) : (
-      <Archive size={size} strokeWidth={1.8} />
-    );
-  const stackActionButtons = (surface: "face" | "header") =>
-    (["park", "unpark", "archive"] as const).map((action) => (
+  const stateMenuItems = (Item: typeof DropdownMenuItem | typeof ContextMenuItem) =>
+    stateActions.map((action) => {
+      const Icon = inventoryActionIcon(action);
+      return (
+        <Item key={action} onSelect={() => requestStackAction(action)}>
+          <Icon aria-hidden="true" />
+          {inventoryActionLabel(action)}
+        </Item>
+      );
+    });
+  const stackActionButtons = (surface: "face" | "header") => {
+    const header = surface === "header";
+    const buttonClass = header ? "thread-stack-header-action" : "thread-quick-action thread-quick-action-icon";
+    const moreButton = (
       <button
-        key={action}
         type="button"
-        className={
-          surface === "face"
-            ? `thread-quick-action thread-quick-action-icon${action === "archive" ? " thread-row-archive" : ""}`
-            : "thread-stack-header-action"
-        }
-        data-testid={`thread-stack-${surface}-${inventoryActionLabel(action).toLowerCase()}`}
-        aria-label={`${inventoryActionLabel(action)} ${actionCount(action)} ${actionCount(action) === 1 ? "thread" : "threads"} in ${stack.label}`}
-        title={`${inventoryActionLabel(action)} stack`}
-        disabled={!actionAvailable(action) || stackMutationPending}
-        onClick={() => requestStackAction(action)}
+        className={buttonClass}
+        data-testid={`thread-stack-${surface}-more`}
+        aria-label={`More actions for ${stack.label}`}
+        title="More actions"
+        disabled={stackMutationPending}
       >
-        {actionIcon(action, surface === "face" ? 15 : 16)}
+        <MoreHorizontal size={16} aria-hidden="true" />
       </button>
-    ));
+    );
+    const onMenuOpenChange = (next: boolean) => {
+      if (header) {
+        handleInteractionOpenChange("stack-header-more", next);
+      } else {
+        setFaceMoreOpen(next);
+        if (next) {
+          cancelClose();
+          setOpen(false);
+          onDismissPeek();
+        }
+      }
+    };
+    return (
+      <>
+        <button
+          type="button"
+          className={`${buttonClass}${header ? "" : " thread-row-archive"}`}
+          data-testid={`thread-stack-${surface}-archive`}
+          aria-label={`Archive ${stack.label} stack`}
+          title="Archive stack"
+          disabled={stackMutationPending}
+          onClick={() => requestStackAction("archive")}
+        >
+          <Archive size={header ? 16 : 15} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+        {header && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Filter by ${stack.label}`}
+            title={`Filter by ${stack.kind}`}
+            onClick={() => {
+              handleOpenChange(false);
+              setSidebarInventoryScope(stack.kind === "group"
+                ? { groupFilterId: stack.id, ungroupedFilter: false }
+                : { projectFilterId: stack.id });
+            }}
+          >
+            <ListFilter aria-hidden="true" />
+          </Button>
+        )}
+        {stack.kind === "group" ? (
+          <GroupManagementControl
+            group={stack.group}
+            store={store}
+            elevated={header}
+            trigger={moreButton}
+            onInteractionOpenChange={onMenuOpenChange}
+          >
+            {stateMenuItems(DropdownMenuItem)}
+          </GroupManagementControl>
+        ) : (
+          <DropdownMenu onOpenChange={onMenuOpenChange}>
+            <DropdownMenuTrigger asChild>{moreButton}</DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {stateMenuItems(DropdownMenuItem)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </>
+    );
+  };
 
   const wrapStackContextMenu = (children: React.ReactNode) =>
     mobile ? (
@@ -2968,12 +2985,13 @@ function ThreadStackItem({
         onPointerUp={cancelStackLongPress}
         onPointerCancel={cancelStackLongPress}
         onContextMenuCapture={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return;
           event.preventDefault();
           event.stopPropagation();
           openMobileRoster();
         }}
         onClickCapture={(event) => {
-          if (!suppressStackClick.current) return;
+          if (!suppressStackClick.current || !event.currentTarget.contains(event.target as Node)) return;
           suppressStackClick.current = false;
           if (suppressStackClickTimer.current) {
             clearTimeout(suppressStackClickTimer.current);
@@ -2989,7 +3007,6 @@ function ThreadStackItem({
       <ContextMenu
         open={stackMenuOpen}
         onOpenChange={(next) => {
-          stackSurfaceInteractionOpen.current = next;
           setStackMenuOpen(next);
           if (next) {
             cancelClose();
@@ -2998,7 +3015,7 @@ function ThreadStackItem({
           }
         }}
       >
-        <ContextMenuTrigger asChild>
+        <ContextMenuTrigger asChild disabled={faceMoreOpen}>
           <div style={{ display: "contents" }}>{children}</div>
         </ContextMenuTrigger>
         <ContextMenuContent
@@ -3006,10 +3023,7 @@ function ThreadStackItem({
           aria-label={`Actions for ${stack.label} stack`}
           collisionPadding={12}
         >
-          <ContextMenuLabel
-            variant="header"
-            description={`${memberCount} ${memberCount === 1 ? "thread" : "threads"}`}
-          >
+          <ContextMenuLabel variant="header">
             {stack.label}
           </ContextMenuLabel>
           <ContextMenuSeparator />
@@ -3018,21 +3032,12 @@ function ThreadStackItem({
             View threads
           </ContextMenuItem>
           <ContextMenuSeparator />
-          {(["park", "unpark", "archive"] as const).map((action) => (
-            <ContextMenuItem
-              key={action}
-              disabled={!actionAvailable(action)}
-              onSelect={() => requestStackAction(action)}
-            >
-              {actionIcon(action, 16)}
-              {inventoryActionLabel(action)} stack
-              {!actionAvailable(action) && (
-                <ContextMenuValue aria-hidden="true">
-                  {action === "unpark" ? "None parked" : "None active"}
-                </ContextMenuValue>
-              )}
-            </ContextMenuItem>
-          ))}
+          {stateMenuItems(ContextMenuItem)}
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => requestStackAction("archive")}>
+            <Archive aria-hidden="true" />
+            Archive
+          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
     );
@@ -3128,33 +3133,7 @@ function ThreadStackItem({
         }}
         onFocusCapture={cancelClose}
         onBlurCapture={scheduleClose}
-        headerActions={
-          <>
-            {mobile ? stackActionButtons("header") : null}
-            {stack.kind === "group" &&
-            onFilterGroup &&
-            renderGroupManagement ? (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Filter by ${stack.label}`}
-                  title="Filter by group"
-                  onClick={() => {
-                    handleOpenChange(false);
-                    onFilterGroup(stack.id);
-                  }}
-                >
-                  <ListFilter />
-                </Button>
-                {renderGroupManagement(stack.group, true, (next) =>
-                  handleInteractionOpenChange("group-management", next),
-                )}
-              </>
-            ) : null}
-          </>
-        }
+        headerActions={stackActionButtons("header")}
         renderMember={(member, { close, isSelected }) =>
           renderRow(member, {
             renameSurface: `stack-member:${stack.kind}:${stack.id}`,
@@ -3176,8 +3155,7 @@ function ThreadStackItem({
         open={stackActionOpen}
         onOpenChange={(next) => {
           if (stackMutationPending && !next) return;
-          setStackActionOpen(next);
-          stackSurfaceInteractionOpen.current = next || stackMenuOpen;
+          showStackConfirmation(next);
         }}
         label={stack.label}
         action={stackAction}
@@ -3189,9 +3167,7 @@ function ThreadStackItem({
         error={stackActionError}
         onReload={reloadStackImpact}
         onConfirm={confirmStackAction}
-        threadTitleFor={(threadId) =>
-          entry.members.find(({ id }) => id === threadId)?.title.text
-        }
+        threadTitleFor={(threadId) => requestedStackAction.current?.titles.get(threadId)}
         returnFocusRef={stackFaceLink}
       />
     </>
@@ -3300,8 +3276,6 @@ function FlatGroupList({
   onNavigate,
   peekBind,
   onDismissPeek,
-  onFilterGroup,
-  renderGroupManagement,
   environmentTintStyleForWorkspace,
 }: {
   readonly groups: readonly SidebarStackedGroup[];
@@ -3348,12 +3322,6 @@ function FlatGroupList({
   }) => void;
   readonly peekBind: (id: string) => ThreadPeekBindings;
   readonly onDismissPeek: () => void;
-  readonly onFilterGroup: (groupId: string) => void;
-  readonly renderGroupManagement: (
-    group: NormalizedThreadGroup,
-    elevated: boolean,
-    onInteractionOpenChange: (open: boolean) => void,
-  ) => React.ReactNode;
   readonly environmentTintStyleForWorkspace: EnvironmentTintStyleForWorkspace;
 }): React.JSX.Element {
   if (groups.length === 0) {
@@ -3499,8 +3467,6 @@ function FlatGroupList({
                     renderRow={renderRow}
                     peekBind={peekBind}
                     onDismissPeek={onDismissPeek}
-                    onFilterGroup={onFilterGroup}
-                    renderGroupManagement={renderGroupManagement}
                   />
                 ),
               )}

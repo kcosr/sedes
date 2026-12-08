@@ -19,6 +19,7 @@ import {
   stashIdSchema,
   taskIdSchema,
   threadIdSchema,
+  threadInventoryStateSchema,
   workspaceIdSchema,
 } from "./domain.js";
 import {
@@ -576,12 +577,26 @@ export const MAXIMUM_BULK_INVENTORY_TARGETS = 1_000;
 export const BULK_INVENTORY_BLOCKER_SUMMARY_LIMIT = 100;
 export const MAXIMUM_BULK_INVENTORY_OPEN_TASKS = 10_000;
 
-export const bulkInventoryActionSchema = z.enum([
-  "park",
-  "unpark",
-  "archive",
-]);
+export const bulkInventoryActionSchema = z.enum(["park", "unpark", "settle", "unsettle", "archive"]);
 export type BulkInventoryAction = z.infer<typeof bulkInventoryActionSchema>;
+
+type InventoryState = z.infer<typeof threadInventoryStateSchema>;
+const bulkInventoryTransitions: Record<BulkInventoryAction, { from: readonly InventoryState[]; to: InventoryState }> = {
+  park: { from: ["active", "snoozed", "settled"], to: "parked" },
+  unpark: { from: ["parked"], to: "active" },
+  settle: { from: ["active", "parked"], to: "settled" },
+  unsettle: { from: ["settled"], to: "active" },
+  archive: { from: ["active", "parked", "settled", "snoozed"], to: "archived" },
+};
+
+/** Whether this action changes the member’s inventory state. Work blockers are checked separately. */
+export function bulkInventoryActionApplies(action: BulkInventoryAction, state: InventoryState): boolean {
+  return bulkInventoryTransitions[action].from.includes(state);
+}
+
+export function bulkInventoryDestination(action: BulkInventoryAction): InventoryState {
+  return bulkInventoryTransitions[action].to;
+}
 
 const bulkInventoryThreadIdsSchema = z
   .array(threadIdSchema)
@@ -606,15 +621,20 @@ export const bulkInventoryTargetSchema = z.strictObject({
 });
 export type BulkInventoryTarget = z.infer<typeof bulkInventoryTargetSchema>;
 
-const bulkInventoryTargetsSchema = z
-  .array(bulkInventoryTargetSchema)
-  .min(2)
-  .max(MAXIMUM_BULK_INVENTORY_TARGETS)
-  .refine(
-    (targets) =>
-      new Set(targets.map(({ threadId }) => threadId)).size === targets.length,
-    "Bulk inventory targets must be unique.",
-  );
+function bulkTargets<T extends z.ZodType<BulkInventoryTarget>>(targetSchema: T) {
+  return z.array(targetSchema)
+    .min(2)
+    .max(MAXIMUM_BULK_INVENTORY_TARGETS)
+    .refine(
+      (targets) => new Set(targets.map(({ threadId }) => threadId)).size === targets.length,
+      "Bulk inventory targets must be unique.",
+    );
+}
+
+const bulkInventoryTargetsSchema = bulkTargets(bulkInventoryTargetSchema);
+const bulkInventoryImpactTargetsSchema = bulkTargets(
+  bulkInventoryTargetSchema.extend({ inventoryState: threadInventoryStateSchema }),
+);
 
 export const bulkInventoryBlockerReasonSchema = z.enum(["running", "active"]);
 export type BulkInventoryBlockerReason = z.infer<
@@ -647,7 +667,7 @@ const bulkInventoryBlockerCollectionSchema = z
 export const bulkInventoryImpactSchema = z
   .strictObject({
     action: bulkInventoryActionSchema,
-    targets: bulkInventoryTargetsSchema,
+    targets: bulkInventoryImpactTargetsSchema,
     targetCount: z.number().int().min(2).max(MAXIMUM_BULK_INVENTORY_TARGETS),
     affectedCount: z
       .number()
@@ -674,8 +694,9 @@ export const bulkInventoryImpactSchema = z
     available: z.boolean(),
   })
   .refine(
-    ({ targets, targetCount, affectedCount, unchangedCount }) =>
+    ({ action, targets, targetCount, affectedCount, unchangedCount }) =>
       targets.length === targetCount &&
+      targets.filter(({ inventoryState }) => bulkInventoryActionApplies(action, inventoryState)).length === affectedCount &&
       affectedCount + unchangedCount === targetCount,
     "Bulk inventory impact counts must match its frozen targets.",
   )
@@ -717,7 +738,7 @@ export const bulkInventoryMutationRequestSchema = z.discriminatedUnion(
         confirmedBulkInventoryCountsSchema.expectedStashedPromptCount,
     }),
     z.strictObject({
-      action: z.literal("unpark"),
+      action: z.enum(["unpark", "settle", "unsettle"]),
       targets: bulkInventoryTargetsSchema,
       mutationId: mutationIdSchema,
     }),

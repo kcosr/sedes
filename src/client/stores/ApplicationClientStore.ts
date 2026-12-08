@@ -403,39 +403,32 @@ export class ApplicationClientStore {
     impact: BulkInventoryImpact,
     options: { readonly openTaskDisposition?: OpenTaskDisposition } = {},
   ): BulkInventoryMutationRequest {
-    const targets = impact.targets.map((target) => ({ ...target }));
-    for (const target of targets) Object.freeze(target);
+    const targets = impact.targets.map(({ threadId, expectedRevision }) =>
+      Object.freeze({ threadId, expectedRevision }),
+    );
     Object.freeze(targets);
-    const mutationId = crypto.randomUUID();
-    if (impact.action === "unpark") {
-      const request: BulkInventoryMutationRequest = {
-        action: "unpark",
-        targets,
-        mutationId,
-      };
-      Object.freeze(request);
-      return request;
+    const confirmed = { targets, mutationId: crypto.randomUUID() };
+    if (impact.action === "archive") {
+      return Object.freeze({
+        ...confirmed,
+        action: impact.action,
+        expectedStashedPromptCount: impact.stashedPromptCount,
+        expectedPendingQuestionCount: impact.pendingQuestionCount,
+        expectedOpenTaskCount: impact.openTasks.total,
+        expectedOpenTaskSnapshot: impact.openTasks.snapshot,
+        ...(impact.openTasks.total > 0 && options.openTaskDisposition
+          ? { openTaskDisposition: options.openTaskDisposition }
+          : {}),
+      });
     }
-    const confirmed = {
-      targets,
-      expectedStashedPromptCount: impact.stashedPromptCount,
-      mutationId,
-    };
-    const request: BulkInventoryMutationRequest =
-      impact.action === "park"
-        ? { action: "park", ...confirmed }
-        : {
-            action: "archive",
-            ...confirmed,
-            expectedPendingQuestionCount: impact.pendingQuestionCount,
-            expectedOpenTaskCount: impact.openTasks.total,
-            expectedOpenTaskSnapshot: impact.openTasks.snapshot,
-            ...(impact.openTasks.total > 0 && options.openTaskDisposition
-              ? { openTaskDisposition: options.openTaskDisposition }
-              : {}),
-          };
-    Object.freeze(request);
-    return request;
+    if (impact.action === "park") {
+      return Object.freeze({
+        ...confirmed,
+        action: impact.action,
+        expectedStashedPromptCount: impact.stashedPromptCount,
+      });
+    }
+    return Object.freeze({ ...confirmed, action: impact.action });
   }
 
   mutateBulkInventory(

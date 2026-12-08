@@ -2065,7 +2065,7 @@ export async function startProductionApplication(
       inventory: inventoryRepository,
       summaries: applicationThreadSummaries,
       runtimes,
-      publications: inventory,
+      inventoryService: inventory,
       nativeArchive,
       tasks: taskRepository,
       taskPublications: tasks,

@@ -673,6 +673,11 @@ state, including threads previously renamed from Settled to Parked by migration
 172. Upgrade the server and browser or packaged clients together for client
 protocol 209. See [Settle finished work](../user/organize-work.md#settle-finished-work).
 
+Client protocol 210 adds Settle and Unsettle to sidebar stacks and includes
+each thread’s inventory state in the confirmation preview. Deploy the server
+and clients together. Existing sidecars compatible with protocol 209 servers
+also work with this change. See [stack actions](../user/organize-work.md#stack-related-rows).
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

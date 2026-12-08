@@ -47,6 +47,7 @@ function archiveRefused(error: unknown): boolean {
 }
 
 interface ConfirmedStackArchive {
+  readonly titles: ReadonlyMap<string, string>;
   readonly impact: BulkInventoryImpact;
   readonly request: Extract<BulkInventoryMutationRequest, { action: "archive" }>;
   pending?: Promise<BulkInventoryMutationResult>;
@@ -105,8 +106,8 @@ class ThreadArchiveOperations {
 
   stack(key: string) { return this.#stacks.get(key); }
 
-  submitStack(key: string, impact: BulkInventoryImpact, request: ConfirmedStackArchive["request"]) {
-    const attempt = this.#stacks.get(key) ?? { request, impact };
+  submitStack(key: string, impact: BulkInventoryImpact, request: ConfirmedStackArchive["request"], titles: ReadonlyMap<string, string>) {
+    const attempt = this.#stacks.get(key) ?? { request, impact, titles };
     this.#stacks.set(key, attempt);
     attempt.pending ??= this.store.mutateBulkInventory(attempt.request)
       .then(result => { this.#stacks.delete(key); return result; })

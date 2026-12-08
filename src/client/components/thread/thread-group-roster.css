@@ -94,13 +94,15 @@
    the handle drags the sheet down to dismiss it. */
 [data-slot="dialog-content"].thread-group-roster-sheet {
   gap: 0;
-  overflow: hidden;
+  /* The roster list scrolls independently. Header menus portal into this
+     sheet and need room to open above its top edge. */
+  overflow: visible;
   padding: 0 0 max(var(--space-2), env(safe-area-inset-bottom));
-  transform: translateY(var(--thread-group-sheet-drag-offset, 0));
   transition: transform var(--duration-fast) ease-out;
 }
 
 [data-slot="dialog-content"].thread-group-roster-sheet.is-dragging {
+  transform: translateY(var(--thread-group-sheet-drag-offset, 0px));
   transition: none;
 }
 

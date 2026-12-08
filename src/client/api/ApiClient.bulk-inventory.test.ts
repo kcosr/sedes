@@ -23,10 +23,12 @@ describe("ApiClient bulk inventory", () => {
       {
         threadId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         expectedRevision: 2,
+        inventoryState: "settled",
       },
       {
         threadId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
         expectedRevision: 4,
+        inventoryState: "parked",
       },
     ],
     targetCount: 2,
@@ -80,7 +82,7 @@ describe("ApiClient bulk inventory", () => {
     vi.stubGlobal("fetch", fetchMock);
     const request = {
       action: "park" as const,
-      targets: impact.targets,
+      targets: impact.targets.map(({ threadId, expectedRevision }) => ({ threadId, expectedRevision })),
       expectedStashedPromptCount: 0,
       mutationId: "11111111-1111-4111-8111-111111111111",
     };

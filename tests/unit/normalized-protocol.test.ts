@@ -2516,7 +2516,7 @@ describe("application sidebar background-work wire contract", () => {
     expect(normalizedApplicationEventSchema.parse(event)).toMatchObject({ thread: { inventoryState } });
   });
   it("carries the same counts through snapshot and thread-upsert events without changing run state", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(209);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(210);
     expect(normalizedApplicationEventSchema.parse({ type: "snapshot", generation: "generation-1", snapshot }))
       .toMatchObject({ snapshot: { threads: [{ runState: "idle", backgroundWork }] } });
     expect(normalizedApplicationEventSchema.parse({ type: "thread_upsert", generation: "generation-1", thread }))

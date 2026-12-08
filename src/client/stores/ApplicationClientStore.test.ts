@@ -735,11 +735,15 @@ describe("ApplicationClientStore created-thread workspace handoff", () => {
 });
 
 describe("ApplicationClientStore bulk inventory", () => {
+  const confirmedTargets = [
+    { threadId: "thread-a", expectedRevision: 3 },
+    { threadId: "thread-b", expectedRevision: 7 },
+  ];
   const impact = {
     action: "park" as const,
     targets: [
-      { threadId: "thread-a", expectedRevision: 3 },
-      { threadId: "thread-b", expectedRevision: 7 },
+      { ...confirmedTargets[0]!, inventoryState: "active" as const },
+      { ...confirmedTargets[1]!, inventoryState: "parked" as const },
     ],
     targetCount: 2,
     pendingQuestionCount: 0,
@@ -778,7 +782,7 @@ describe("ApplicationClientStore bulk inventory", () => {
 
     expect(request).toMatchObject({
       action: "park",
-      targets: impact.targets,
+      targets: confirmedTargets,
       expectedStashedPromptCount: 2,
       mutationId: expect.any(String),
     });
@@ -820,6 +824,18 @@ describe("ApplicationClientStore bulk inventory", () => {
     expect(refreshed.mutationId).not.toBe(request.mutationId);
   });
 
+  it.each(["unpark", "settle", "unsettle"] as const)(
+    "creates a revision-only %s request for the complete reviewed roster",
+    (action) => {
+      const store = new ApplicationClientStore({} as ApiClient, {} as EventStreamTransport);
+      const request = store.createBulkInventoryMutationRequest({ ...impact, action }, {
+        openTaskDisposition: "complete",
+      });
+      expect(request).toEqual({ action, targets: confirmedTargets, mutationId: expect.any(String) });
+      expect(request.targets.every(Object.isFrozen)).toBe(true);
+    },
+  );
+
   it("omits all task confirmation fields when parking even with a supplied task choice", () => {
     const store = new ApplicationClientStore(
       {} as ApiClient,
@@ -831,7 +847,7 @@ describe("ApplicationClientStore bulk inventory", () => {
     }, { openTaskDisposition: "complete" });
     expect(request).toEqual({
       action: "park",
-      targets: impact.targets,
+      targets: confirmedTargets,
       expectedStashedPromptCount: impact.stashedPromptCount,
       mutationId: expect.any(String),
     });
