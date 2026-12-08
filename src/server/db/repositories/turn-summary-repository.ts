@@ -92,8 +92,7 @@ export class TurnSummaryRepository {
 
   isPublished(scope: RequestScope, delivery: SummaryDelivery, revision: number): boolean {
     return Boolean(
-      this.db
-        .prepare(
+      prepareCached(this.db,
           `SELECT 1 FROM turn_summaries WHERE ${keyFields} AND turn_id = ?
       AND published_delivery_id = latest_delivery_id AND published_delivery_id = ? AND source_digest = ? AND revision = ?`,
         )
@@ -110,8 +109,7 @@ export class TurnSummaryRepository {
   }
 
   private receipt(scope: RequestScope, deliveryId: string): StoredDelivery | undefined {
-    return this.db
-      .prepare(
+    return prepareCached(this.db,
         `SELECT delivery_id AS deliveryId, operation_id AS operationId, delivery_mode AS deliveryMode, source_thread_id AS sourceThreadId,
       source_turn_id AS sourceTurnId, recipient_thread_id AS recipientThreadId, source_digest AS sourceDigest, origin,
       dispatch_generation AS dispatchGeneration, user_input_revision AS userInputRevision, source_client_id AS sourceClientId,
@@ -151,8 +149,7 @@ export class TurnSummaryRepository {
     this.inventory.getInventory(scope, recipientThreadId);
     if (sourceThreadId === recipientThreadId)
       throw new DomainError("bad_request", "A thread cannot notify itself.");
-    this.db
-      .prepare(
+    prepareCached(this.db,
         `INSERT INTO summary_delivery_receipts (tenant_id, principal_id, delivery_id, source_thread_id,
       source_turn_id, recipient_thread_id, operation_id, delivery_mode, source_digest, origin, dispatch_generation, user_input_revision, source_client_id, previous_delivery_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT latest_delivery_id FROM turn_summaries WHERE ${keyFields} AND turn_id = ?))`,
@@ -176,8 +173,7 @@ export class TurnSummaryRepository {
         sourceThreadId,
         sourceTurnId,
       );
-    const updated = this.db
-      .prepare(
+    const updated = prepareCached(this.db,
         `INSERT INTO turn_summaries(tenant_id,principal_id,thread_id,turn_id,latest_delivery_id,source_digest)
       VALUES(?,?,?,?,?,?) ON CONFLICT(tenant_id,principal_id,thread_id,turn_id) DO UPDATE SET latest_delivery_id=excluded.latest_delivery_id
       WHERE turn_summaries.source_digest=excluded.source_digest`,
@@ -252,8 +248,7 @@ export class TurnSummaryRepository {
       }
       // Explicit queue retries are new mutations in the original delivery's
       // scoped retry lineage. No other input in this thread can grant this result.
-      const admitted = this.db
-        .prepare(
+      const admitted = prepareCached(this.db,
           `
         WITH RECURSIVE delivery_inputs(id, state) AS (
           SELECT id, state FROM queued_inputs
@@ -287,8 +282,7 @@ export class TurnSummaryRepository {
           delivery: deliveryId,
         });
       if (!admitted) throw denied();
-      const row = this.db
-        .prepare(
+      const row = prepareCached(this.db,
           `UPDATE turn_summaries SET summary_text=?,origin=?,published_delivery_id=?,revision=revision+1
         WHERE ${keyFields} AND turn_id=? AND latest_delivery_id=? AND source_digest=? RETURNING ${stateFields}`,
         )
@@ -305,8 +299,7 @@ export class TurnSummaryRepository {
         ) as OverlayRow | undefined;
       if (!row)
         throw new DomainError("conflict", "A newer notification or source revision superseded this delivery.");
-      this.db
-        .prepare(
+      prepareCached(this.db,
           `UPDATE summary_delivery_receipts SET decision_hash=?,decision_revision=?
         WHERE tenant_id=? AND principal_id=? AND delivery_id=?`,
         )

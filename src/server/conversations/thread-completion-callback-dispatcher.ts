@@ -188,12 +188,10 @@ export class ThreadCompletionCallbackDispatcher {
     ) {
       return false;
     }
-    return this.#repository
-      .listActiveHeads(scope)
-      .some(
-        (candidate) =>
-          candidate.applicationThreadId === ready.callback.callerThreadId,
-      );
+    return (
+      this.#repository.findActiveHead(scope, ready.callback.callerThreadId) !==
+      undefined
+    );
   }
 
   async #plan(
@@ -241,12 +239,10 @@ export class ThreadCompletionCallbackDispatcher {
         resolvedDeliveryMode,
       };
     }
-    const existingHead = this.#repository
-      .listActiveHeads(scope)
-      .find(
-        (candidate) =>
-          candidate.applicationThreadId === ready.callback.callerThreadId,
-      );
+    const existingHead = this.#repository.findActiveHead(
+      scope,
+      ready.callback.callerThreadId,
+    );
     if (existingHead) {
       return {
         expectedThreadRevision: caller.thread.revision,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { prepareCached } from "../prepared-statements.js";
 import type Database from "better-sqlite3";
 import type {
   AutomationDefinitionRecord,
@@ -238,8 +239,7 @@ export class AutomationRepository {
     scope: RequestScope,
     mutationId: string,
   ): AutomationMutationReceipt | undefined {
-    return this.database
-      .prepare(
+    return prepareCached(this.database,
         `
           SELECT automation_id AS automationId,
             mutation_kind AS mutationKind,
@@ -260,8 +260,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): void {
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `
           INSERT INTO automation_mutation_receipts(
             tenant_id, owner_principal_id, mutation_id, automation_id,
@@ -286,8 +285,7 @@ export class AutomationRepository {
     scope: RequestScope,
     threadId: string,
   ): { groupId: string | null; backendLabel: string; available: boolean } {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `SELECT membership.group_id AS groupId, backend.label AS backendLabel,
       thread.availability = 'available' AND workspace.availability = 'available' AND workspace.removed_at IS NULL
         AND (environment.availability = 'available' OR environment.diagnostic_code = 'ssh_environment_not_validated') AS available
@@ -312,8 +310,7 @@ export class AutomationRepository {
   }
 
   nextActionAt(scope: RequestScope, automationId: string): number | null {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `SELECT ${nextActionAtSql("definition")} AS nextActionAt
       FROM automation_definitions AS definition WHERE tenant_id=? AND owner_principal_id=? AND id=?`,
       )
@@ -331,8 +328,7 @@ export class AutomationRepository {
       after?: { createdAt: number; id: string };
     },
   ): AutomationDefinitionRecord[] {
-    const rows = this.database
-      .prepare(
+    const rows = prepareCached(this.database,
         `SELECT ${definitionColumns} FROM automation_definitions AS definition
       WHERE tenant_id=? AND owner_principal_id=? AND deleted_at IS NULL
       AND (? IS NULL OR anchor_thread_id=?)
@@ -363,8 +359,7 @@ export class AutomationRepository {
   /** Consumed schedule identity, including a pending invocation: prevents rearming. */
   isExhausted(scope: RequestScope, automationId: string): boolean {
     return Boolean(
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `SELECT 1 FROM automation_definitions AS definition
       WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND ${consumedOnceSql("definition")}`,
         )
@@ -374,8 +369,7 @@ export class AutomationRepository {
 
   isDefinitionExhausted(scope: RequestScope, automationId: string): boolean {
     return Boolean(
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `SELECT 1 FROM automation_definitions AS definition
       WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND ${exhaustedSql("definition")}`,
         )
@@ -398,8 +392,7 @@ export class AutomationRepository {
     scope: RequestScope,
     automationId: string,
   ): AutomationRunRecord | undefined {
-    const uncertain = this.database
-      .prepare(
+    const uncertain = prepareCached(this.database,
         `SELECT ${runColumns} FROM automation_runs
       WHERE tenant_id = ? AND owner_principal_id = ? AND automation_id = ? AND state = 'uncertain' AND force_reset_at IS NULL
       ORDER BY created_at DESC, id DESC LIMIT 1`,
@@ -407,8 +400,7 @@ export class AutomationRepository {
       .get(scope.tenantId, scope.principalId, automationId) as
       RunRow | undefined;
     if (uncertain) return runFromRow(uncertain);
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `SELECT ${runColumns} FROM automation_runs AS failure WHERE tenant_id = ?
       AND owner_principal_id = ? AND automation_id = ? AND id = (
         SELECT ${latestDecisiveRunIdSql("definition")} FROM automation_definitions AS definition
@@ -450,8 +442,7 @@ export class AutomationRepository {
           "Only a delivered or failed run can be acknowledged.",
         );
       if (run.acknowledgedAt === null && run.forceResetAt === null)
-        this.database
-          .prepare(
+        prepareCached(this.database,
             `UPDATE automation_runs
         SET acknowledged_at = ? WHERE tenant_id = ? AND owner_principal_id = ? AND automation_id = ? AND id = ?
         AND acknowledged_at IS NULL`,
@@ -468,8 +459,7 @@ export class AutomationRepository {
     code: string,
     now: number,
   ): void {
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `UPDATE automation_runs SET state = 'cancelled', prompt_snapshot = NULL,
       eligible_at = NULL, error_code = ?, finished_at = ?, updated_at = ?
       WHERE tenant_id = ? AND owner_principal_id = ? AND automation_id = ? AND state = 'deferred'`,
@@ -489,8 +479,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): AutomationRunRecord {
-    const changed = this.database
-      .prepare(
+    const changed = prepareCached(this.database,
         `UPDATE automation_runs SET state = 'deferred', claim_token = NULL,
       lease_expires_at = NULL, started_at = NULL, accepted_at = NULL, deferred_reason = ?, eligible_at = ?,
       initial_eligible_at = CASE WHEN deferred_reason IS NULL THEN coalesce(?, initial_eligible_at) ELSE initial_eligible_at END,
@@ -577,8 +566,7 @@ export class AutomationRepository {
         eligibleAt: number | null;
       }
     | undefined {
-    const source = this.database
-      .prepare(
+    const source = prepareCached(this.database,
         `SELECT inventory.inventory_state AS inventoryState,
       inventory.snoozed_until AS snoozedUntil, thread.backing_state AS backingState,
       workspace.removed_at AS removedAt FROM application_threads AS thread
@@ -613,8 +601,7 @@ export class AutomationRepository {
     )
       return { reason: "snoozed", eligibleAt: source.snoozedUntil };
     if (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `SELECT 1 FROM automation_runs WHERE tenant_id = ? AND owner_principal_id = ?
       AND anchor_thread_id = ? AND id <> ? AND state = 'dispatching' LIMIT 1`,
         )
@@ -626,8 +613,7 @@ export class AutomationRepository {
     if (source.backingState === "creation_unknown")
       return { reason: "source_recovery", eligibleAt: null };
     const targetThreadId = run.childThreadId ?? run.anchorThreadId;
-    const pending = this.database
-      .prepare(
+    const pending = prepareCached(this.database,
         `SELECT count(*) AS count FROM queued_inputs
       WHERE tenant_id=? AND owner_principal_id=? AND application_thread_id=?
       AND (state IN ('pending','retry_wait','dispatching','uncertain') OR (state='failed' AND failure_acknowledged_at IS NULL))`,
@@ -644,8 +630,7 @@ export class AutomationRepository {
         ).hasBlockingThreadOperation(scope, run.anchorThreadId)
       )
         return { reason: "source_recovery", eligibleAt: null };
-      const blocked = this.database
-        .prepare(
+      const blocked = prepareCached(this.database,
           `SELECT state FROM queued_inputs WHERE tenant_id=? AND owner_principal_id=? AND application_thread_id=?
         AND (state IN ('pending','retry_wait','dispatching','uncertain') OR (state='failed' AND failure_acknowledged_at IS NULL))
         ORDER BY CASE WHEN state IN ('uncertain','failed') THEN 0 ELSE 1 END LIMIT 1`,
@@ -666,8 +651,7 @@ export class AutomationRepository {
 
   listDeferredRuns(now: number, limit: number): AutomationRunRecord[] {
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `SELECT ${runColumns} FROM automation_runs WHERE state = 'deferred'
            AND (
              eligible_at IS NULL OR eligible_at <= ?
@@ -694,8 +678,7 @@ export class AutomationRepository {
 
   hasDeferredRuns(): boolean {
     return Boolean(
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `SELECT 1 FROM automation_runs WHERE state = 'deferred' LIMIT 1`,
         )
         .get(),
@@ -712,8 +695,7 @@ export class AutomationRepository {
     if (this.#failResetCreationRun(scope, run, now)) return true;
     const block = this.runAdmissionBlock(scope, run, now);
     if (!block) return false;
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `UPDATE automation_runs SET deferred_reason = ?, eligible_at = ?,
       initial_eligible_at = CASE WHEN deferred_reason IS NULL THEN coalesce(?, initial_eligible_at) ELSE initial_eligible_at END,
       suppressed_at = CASE WHEN ? IN ('snoozed','archived','project_removed') THEN coalesce(suppressed_at, ?) ELSE suppressed_at END,
@@ -741,8 +723,7 @@ export class AutomationRepository {
     run: AutomationRunRecord,
     now: number,
   ): AutomationRunRecord | undefined {
-    const resetTarget = this.database
-      .prepare(`
+    const resetTarget = prepareCached(this.database, `
         SELECT id FROM application_threads
         WHERE tenant_id = ? AND owner_principal_id = ? AND id IN (?, ?)
           AND backing_state IN ('creating', 'creation_unknown')
@@ -776,8 +757,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): AutomationRunRecord {
-    const changed = this.database
-      .prepare(
+    const changed = prepareCached(this.database,
         `UPDATE automation_runs SET state = 'claimed', claim_token = ?, lease_expires_at = ?,
       claim_attempt_count = claim_attempt_count + 1, eligible_at = NULL, updated_at = ?
       WHERE tenant_id = ? AND owner_principal_id = ? AND automation_id = ? AND id = ? AND state = 'deferred'`,
@@ -810,8 +790,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): void {
-    const advanced = this.database
-      .prepare(
+    const advanced = prepareCached(this.database,
         `UPDATE automation_definitions SET next_run_at = ?, last_scheduled_at = ?,
       revision = revision + 1, updated_at = ? WHERE tenant_id = ? AND owner_principal_id = ? AND id = ? AND revision = ? AND deleted_at IS NULL`,
       )
@@ -829,8 +808,7 @@ export class AutomationRepository {
         "conflict",
         "The automation changed during deferred schedule advancement.",
       );
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `UPDATE automation_runs SET coalesced_count = ?, suppression_pending = 0,
       updated_at = ? WHERE tenant_id = ? AND owner_principal_id = ? AND automation_id = ? AND id = ? AND state = 'deferred'`,
       )
@@ -850,8 +828,7 @@ export class AutomationRepository {
   ): AutomationDefinitionRecord {
     const id = input.id ?? randomUUID();
     const schedule = flattenSchedule(input.schedule);
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `
           INSERT INTO automation_definitions(
             tenant_id, owner_principal_id, id, anchor_thread_id, name, prompt,
@@ -898,8 +875,7 @@ export class AutomationRepository {
     scope: RequestScope,
     automationId: string,
   ): AutomationDefinitionRecord {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `
           SELECT ${definitionColumns}
           FROM automation_definitions
@@ -918,8 +894,7 @@ export class AutomationRepository {
     scope: RequestScope,
     runId: string,
   ): AutomationRunRecord | undefined {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `
           SELECT ${runColumns}
           FROM automation_runs
@@ -935,8 +910,7 @@ export class AutomationRepository {
     applicationThreadId: string,
     mutationId: string,
   ): AutomationRunRecord | undefined {
-    const rows = this.database
-      .prepare(
+    const rows = prepareCached(this.database,
         `
           SELECT ${runColumns}
           FROM automation_runs
@@ -1004,8 +978,7 @@ export class AutomationRepository {
       // Only a failure reopens a dismissed notice and needs the user; an
       // interrupted turn, however it was stopped, is neutral like a success.
       const newProblem = run.turnId === null && input.outcome === "failed";
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
             UPDATE automation_runs
             SET turn_id = ?, turn_outcome = ?, turn_settled_at = ?,
@@ -1043,8 +1016,7 @@ export class AutomationRepository {
    */
   settleRunTurnsFromCompletions(): AutomationRunRecord[] {
     return this.database.transaction(() => {
-      const settled = (this.database
-        .prepare(
+      const settled = (prepareCached(this.database,
           `
             UPDATE automation_runs AS run
             SET turn_id = observation.application_turn_id,
@@ -1077,7 +1049,7 @@ export class AutomationRepository {
       // Also reconcile already-settled history on upgrade or after a crash.
       // Returned runs make the existing startup observer publish removals.
       const now = Date.now();
-      const retired = this.database.prepare(`
+      const retired = prepareCached(this.database, `
         UPDATE automation_definitions AS definition
         SET enabled = 0, next_run_at = NULL, deleted_at = max(?, updated_at),
           updated_at = max(?, updated_at), revision = revision + 1
@@ -1121,7 +1093,7 @@ export class AutomationRepository {
     automationId: string,
     now: number,
   ): boolean {
-    return this.database.prepare(`
+    return prepareCached(this.database, `
       UPDATE automation_definitions AS definition
       SET enabled = 0, next_run_at = NULL, deleted_at = max(?, updated_at),
         updated_at = max(?, updated_at), revision = revision + 1
@@ -1142,8 +1114,7 @@ export class AutomationRepository {
   ): AutomationDefinitionRecord[] {
     assertPage(input.limit, input.offset ?? 0, 101);
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
             SELECT ${definitionColumns}
             FROM automation_definitions
@@ -1197,8 +1168,7 @@ export class AutomationRepository {
       }
       this.assertNoNonterminalRun(scope, automationId, true);
       const schedule = flattenSchedule(input.schedule);
-      const result = this.database
-        .prepare(
+      const result = prepareCached(this.database,
           `
           UPDATE automation_definitions
           SET
@@ -1269,8 +1239,7 @@ export class AutomationRepository {
         "automation_paused",
         input.now,
       );
-      const result = this.database
-        .prepare(
+      const result = prepareCached(this.database,
           `
           UPDATE automation_definitions
           SET enabled = 0, next_run_at = NULL, revision = revision + 1,
@@ -1299,8 +1268,7 @@ export class AutomationRepository {
     automationId: string,
     now: number,
   ): AutomationDefinitionRecord {
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `
           UPDATE automation_definitions
           SET enabled = 0, next_run_at = NULL, revision = revision + 1,
@@ -1376,8 +1344,7 @@ export class AutomationRepository {
   ): AutomationDefinitionRecord {
     return this.database.transaction(() => {
       this.assertNoNonterminalRun(scope, automationId);
-      const result = this.database
-        .prepare(
+      const result = prepareCached(this.database,
           `
             UPDATE automation_definitions
             SET enabled = 1, completed_at = NULL, next_run_at = ?,
@@ -1414,8 +1381,7 @@ export class AutomationRepository {
         input.now,
       );
       this.assertNoNonterminalRun(scope, automationId);
-      const result = this.database
-        .prepare(
+      const result = prepareCached(this.database,
           `
             UPDATE automation_definitions
             SET enabled = 0, next_run_at = NULL, deleted_at = ?,
@@ -1442,8 +1408,7 @@ export class AutomationRepository {
   listDueDefinitions(now: number, limit: number): AutomationDefinitionRecord[] {
     assertPage(limit, 0);
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
             SELECT ${definitionColumns}
             FROM automation_definitions
@@ -1488,8 +1453,7 @@ export class AutomationRepository {
   }
 
   getNearestDeadline(): number | null {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `
           SELECT min(deadline) AS deadline
           FROM (
@@ -1541,8 +1505,7 @@ export class AutomationRepository {
   listExpiredLeasedRuns(now: number, limit: number): AutomationRunRecord[] {
     assertPage(limit, 0);
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
           SELECT ${runColumns}
           FROM automation_runs
@@ -1561,8 +1524,7 @@ export class AutomationRepository {
   listNonterminalRuns(limit: number): AutomationRunRecord[] {
     assertPage(limit, 0);
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
           SELECT ${runColumns}
           FROM automation_runs
@@ -1579,8 +1541,7 @@ export class AutomationRepository {
 
   listQueueObservedRuns(): AutomationRunRecord[] {
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
           SELECT ${runColumns}
           FROM automation_runs
@@ -1633,8 +1594,7 @@ export class AutomationRepository {
         dispatchMutationId: input.dispatchMutationId,
         now: input.now,
       });
-      const advanced = this.database
-        .prepare(
+      const advanced = prepareCached(this.database,
           `
             UPDATE automation_definitions
             SET next_run_at = ?, last_scheduled_at = ?,
@@ -1715,8 +1675,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): AutomationRunRecord {
-    const result = this.database
-      .prepare(
+    const result = prepareCached(this.database,
         `
           UPDATE automation_runs
           SET claim_token = ?, lease_expires_at = ?,
@@ -1755,8 +1714,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): AutomationRunRecord {
-    const result = this.database
-      .prepare(
+    const result = prepareCached(this.database,
         `
           UPDATE automation_runs
           SET precheck_status = 'checking', precheck_started_at = ?,
@@ -1796,8 +1754,7 @@ export class AutomationRepository {
       readonly stdoutIncluded: boolean;
     },
   ): AutomationRunRecord {
-    const result = this.database
-      .prepare(
+    const result = prepareCached(this.database,
         `
           UPDATE automation_runs
           SET precheck_status = 'passed', precheck_finished_at = ?,
@@ -1846,8 +1803,7 @@ export class AutomationRepository {
     },
   ): AutomationRunRecord {
     return this.database.transaction(() => {
-      const result = this.database
-        .prepare(
+      const result = prepareCached(this.database,
           `
             UPDATE automation_runs
             SET precheck_status = ?, precheck_finished_at = ?,
@@ -1962,8 +1918,7 @@ export class AutomationRepository {
         input.state === "dispatching" &&
         current.occurrenceKind === "scheduled"
       ) {
-        const inventory = this.database
-          .prepare(
+        const inventory = prepareCached(this.database,
             `
               SELECT inventory_state AS inventoryState,
                 snoozed_until AS snoozedUntil
@@ -1997,8 +1952,7 @@ export class AutomationRepository {
       const promptSnapshot = input.retainPromptSnapshot
         ? current.promptSnapshot
         : null;
-      const updated = this.database
-        .prepare(
+      const updated = prepareCached(this.database,
           `
             UPDATE automation_runs
             SET state = ?, claim_token = ?, lease_expires_at = ?,
@@ -2070,8 +2024,7 @@ export class AutomationRepository {
             "Only a Date & time automation can become completed.",
           );
         }
-        const detached = this.database
-          .prepare(
+        const detached = prepareCached(this.database,
             `
               UPDATE automation_definitions
               SET enabled = 0, completed_at = ?, next_run_at = NULL,
@@ -2135,8 +2088,7 @@ export class AutomationRepository {
           );
         }
       }
-      const lineage = this.database
-        .prepare(
+      const lineage = prepareCached(this.database,
           `
             SELECT
               child.backend_instance_id AS childBackendInstanceId,
@@ -2177,8 +2129,7 @@ export class AutomationRepository {
             anchorBackendInstanceId: string;
           }
         | undefined;
-      const copied = this.database
-        .prepare(
+      const copied = prepareCached(this.database,
           `
         SELECT 1 FROM mutation_receipts AS receipt
         JOIN application_threads AS child ON child.tenant_id = receipt.tenant_id
@@ -2218,8 +2169,7 @@ export class AutomationRepository {
       if (current.childThreadId === input.childThreadId) {
         return current;
       }
-      const updated = this.database
-        .prepare(
+      const updated = prepareCached(this.database,
           `
             UPDATE automation_runs
             SET child_thread_id = ?, updated_at = ?
@@ -2252,8 +2202,7 @@ export class AutomationRepository {
     automationId: string,
     runId: string,
   ): AutomationRunRecord {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `
           SELECT ${runColumns}
           FROM automation_runs
@@ -2313,7 +2262,7 @@ export class AutomationRepository {
     const branches = RUN_FILTER_BRANCHES[input.filter ?? "all"];
     if (branches === null) {
       return (
-        this.database.prepare(page("")).all(...pageParameters) as RunRow[]
+        prepareCached(this.database, page("")).all(...pageParameters) as RunRow[]
       ).map(runFromRow);
     }
     // One ordered, limited branch per condition, each over its own index
@@ -2321,8 +2270,7 @@ export class AutomationRepository {
     // automation_runs_failed_turn_history for failed turns), keeps a page
     // bounded by its size, however sparse the matching runs are.
     return (
-      this.database
-        .prepare(
+      prepareCached(this.database,
           `
             ${branches.map((condition) => `SELECT * FROM (${page(condition)})`).join(" UNION ALL ")}
             ORDER BY createdAt DESC, id DESC
@@ -2335,8 +2283,7 @@ export class AutomationRepository {
 
   countRuns(scope: RequestScope, automationId: string): AutomationRunCounts {
     const parameters = [scope.tenantId, scope.principalId, automationId];
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `
           SELECT count(*) AS total,
             coalesce(sum(state IN ('failed', 'uncertain')), 0) + (
@@ -2376,8 +2323,7 @@ export class AutomationRepository {
       readonly now: number;
     },
   ): void {
-    this.database
-      .prepare(
+    prepareCached(this.database,
         `
           INSERT INTO automation_runs(
             tenant_id, owner_principal_id, automation_id, id,
@@ -2434,8 +2380,7 @@ export class AutomationRepository {
     automationId: string,
     occurrenceKey: string,
   ): AutomationRunRecord | undefined {
-    const row = this.database
-      .prepare(
+    const row = prepareCached(this.database,
         `
           SELECT ${runColumns}
           FROM automation_runs
@@ -2473,8 +2418,7 @@ export class AutomationRepository {
     automationId: string,
     allowDeferred = false,
   ): void {
-    const existing = this.database
-      .prepare(
+    const existing = prepareCached(this.database,
         `
           SELECT 1
           FROM automation_runs
@@ -2504,8 +2448,7 @@ export class AutomationRepository {
     scope: RequestScope,
     automationId: string,
   ): never {
-    const exists = this.database
-      .prepare(
+    const exists = prepareCached(this.database,
         `
           SELECT 1
           FROM automation_definitions

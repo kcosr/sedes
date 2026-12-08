@@ -6569,4 +6569,148 @@ describe("QueuedInputDispatcher", () => {
       fixture.database.close();
     }
   });
+
+  it("uses single-thread findActiveHead rather than scope-wide listActiveHeads during dispatch, scheduling, and observation", async () => {
+    const fixture = createFixture();
+    const [threadA, threadB] = fixture.threadIds;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    gateway.authoritativelySettled = false;
+    const now = { value: 2_000 };
+    const scheduler = new ManualScheduler();
+    const { dispatcher } = createDispatcher(repository, gateway, {
+      now,
+      scheduler,
+    });
+    try {
+      await dispatcher.recover(fixture.scope);
+      const listActiveHeads = vi.spyOn(repository, "listActiveHeads");
+      const findActiveHead = vi.spyOn(repository, "findActiveHead");
+
+      // Enqueue work on a sibling thread as well as the target thread.
+      await dispatcher.enqueue(fixture.scope, threadB, {
+        id: "other-thread-queued",
+        mutationId: "op-other-thread",
+        text: "sibling queued",
+        contextExcerpts: [],
+        attachmentIds: [],
+        taskReferences: [],
+        source: {
+          kind: "direct_input",
+          expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadB),
+          resolvedDeliveryMode: "queue",
+        },
+        now: now.value++,
+      });
+
+      await dispatcher.enqueue(fixture.scope, threadA, {
+        id: "target-queued",
+        mutationId: "op-target-thread",
+        text: "target queued",
+        contextExcerpts: [],
+        attachmentIds: [],
+        taskReferences: [],
+        source: {
+          kind: "direct_input",
+          expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadA),
+          resolvedDeliveryMode: "queue",
+        },
+        now: now.value++,
+      });
+
+      dispatcher.schedulePendingDispatch(fixture.scope, threadA);
+      gateway.authoritativelySettled = true;
+      await dispatcher.onAuthoritativeSettled(fixture.scope, threadA);
+
+      expect(repository.get(fixture.scope, threadA, "target-queued").state).toBe("accepted");
+      expect(repository.get(fixture.scope, threadB, "other-thread-queued").state).toBe("pending");
+      expect(findActiveHead).toHaveBeenCalled();
+      expect(listActiveHeads).not.toHaveBeenCalled();
+    } finally {
+      await dispatcher.close();
+      fixture.database.close();
+    }
+  });
+
+  it("preserves immediateSubmitOnly across findActiveHead and listActiveHeads and unblocks uncertain immediate submits on acceptance-only reconciliation", async () => {
+    const fixture = createFixture();
+    const [threadId] = fixture.threadIds;
+    const repository = new QueuedInputRepository(fixture.database);
+    const gateway = new FakeGateway();
+    const now = { value: 3_000 };
+    const { dispatcher } = createDispatcher(repository, gateway, { now });
+    try {
+      await dispatcher.recover(fixture.scope);
+      const immediate = repository.enqueue(fixture.scope, threadId, {
+        id: "immediate-uncertain",
+        mutationId: "op-immediate-uncertain",
+        text: "immediate send",
+        contextExcerpts: [],
+        attachmentIds: [],
+        taskReferences: [],
+        source: {
+          kind: "direct_input",
+          expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadId),
+          resolvedDeliveryMode: "submit",
+        },
+        now: now.value++,
+      }).item;
+      const claimed = fixture.database.transaction(() =>
+        repository.claimHead(fixture.scope, threadId, "anchor-1", now.value++, immediate.id),
+      )();
+      expect(claimed).toMatchObject({ id: immediate.id, state: "dispatching", immediateSubmitOnly: true });
+      repository.markUncertain(fixture.scope, threadId, immediate.id, {
+        diagnostic: "Timed out waiting for acceptance.",
+        now: now.value++,
+      });
+
+      const fromFind = repository.findActiveHead(fixture.scope, threadId);
+      const fromList = repository
+        .listActiveHeads(fixture.scope)
+        .find((candidate) => candidate.applicationThreadId === threadId);
+      expect(fromFind).toMatchObject({
+        id: immediate.id,
+        state: "uncertain",
+        immediateSubmitOnly: true,
+      });
+      expect(fromList).toEqual(fromFind);
+
+      // Enqueue a follow-up item behind the uncertain immediate-submit head.
+      const followUp = repository.enqueue(fixture.scope, threadId, {
+        id: "follow-up-after-immediate",
+        mutationId: "op-follow-up",
+        text: "follow up",
+        contextExcerpts: [],
+        attachmentIds: [],
+        taskReferences: [],
+        source: {
+          kind: "direct_input",
+          expectedThreadRevision: repository.getThreadRevision(fixture.scope, threadId),
+          resolvedDeliveryMode: "queue",
+        },
+        now: now.value++,
+      }).item;
+
+      // Acceptance-only reconciliation during #dispatchThread sees immediateSubmitOnly
+      // on a retryable not_accepted result, fails & auto-acknowledges it, and
+      // advances to the queued follow-up.
+      gateway.reconciliationByOperation.set(immediate.mutationId, {
+        status: "not_accepted",
+        retryable: true,
+      });
+      await dispatcher.onAuthoritativeSettled(fixture.scope, threadId);
+
+      expect(repository.get(fixture.scope, threadId, immediate.id)).toMatchObject({
+        state: "failed",
+        failureReason: "not_sent",
+        immediateSubmitOnly: true,
+      });
+      expect(repository.get(fixture.scope, threadId, immediate.id).failureAcknowledgedAt).not.toBeNull();
+      expect(repository.get(fixture.scope, threadId, followUp.id).state).toBe("accepted");
+      expect(gateway.submitted.map((entry) => entry.applicationOperationId)).toEqual([followUp.mutationId]);
+    } finally {
+      await dispatcher.close();
+      fixture.database.close();
+    }
+  });
 });

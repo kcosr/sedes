@@ -18,6 +18,7 @@ import {
 } from "../../domain/materialized-task-contexts.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
+import { prepareCached } from "../prepared-statements.js";
 import {
   parseStoredContextExcerpts,
   serializeContextExcerpts,
@@ -318,12 +319,12 @@ export class DeliveryInputSnapshotRepository {
         }
         return current;
       }
-      const thread = this.database
-        .prepare(
-          `
-            SELECT CASE WHEN i.inventory_state <> 'parked' THEN i.progress_park_revision END AS parkRevision
-            FROM application_threads AS t LEFT JOIN thread_principal_state AS i
-              ON i.tenant_id = t.tenant_id AND i.principal_id = t.owner_principal_id AND i.thread_id = t.id
+      const thread = prepareCached(
+        this.database,
+        `
+          SELECT CASE WHEN i.inventory_state <> 'parked' THEN i.progress_park_revision END AS parkRevision
+          FROM application_threads AS t LEFT JOIN thread_principal_state AS i
+            ON i.tenant_id = t.tenant_id AND i.principal_id = t.owner_principal_id AND i.thread_id = t.id
             WHERE t.tenant_id = ? AND t.owner_principal_id = ? AND t.id = ?
           `,
         )
@@ -334,12 +335,12 @@ export class DeliveryInputSnapshotRepository {
           "The application thread was not found.",
         );
       }
-      this.database
-        .prepare(
-          `
-            INSERT INTO delivery_input_snapshots(
-              tenant_id, owner_principal_id, application_thread_id,
-              application_operation_id, original_text, selected_skill_id,
+      prepareCached(
+        this.database,
+        `
+          INSERT INTO delivery_input_snapshots(
+            tenant_id, owner_principal_id, application_thread_id,
+            application_operation_id, original_text, selected_skill_id,
               context_excerpts_json, task_contexts_json, attachments_json,
               origin_json, fingerprint, created_at, root_submit_park_revision, has_thread_reference_body
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -372,12 +373,12 @@ export class DeliveryInputSnapshotRepository {
     threadId: string,
     operationId: string,
   ): DeliveryInputSnapshot | undefined {
-    const row = this.database
-      .prepare(
-        `
-          SELECT ${columns}
-          FROM delivery_input_snapshots
-          WHERE tenant_id = ? AND owner_principal_id = ?
+    const row = prepareCached(
+      this.database,
+      `
+        SELECT ${columns}
+        FROM delivery_input_snapshots
+        WHERE tenant_id = ? AND owner_principal_id = ?
             AND application_thread_id = ? AND application_operation_id = ?
         `,
       )
@@ -393,12 +394,12 @@ export class DeliveryInputSnapshotRepository {
     childThreadId: string,
   ): number {
     return this.database.transaction(() => {
-      const rows = this.database
-        .prepare(
-          `
-            SELECT ${columns}
-            FROM delivery_input_snapshots
-            WHERE tenant_id = ? AND owner_principal_id = ?
+      const rows = prepareCached(
+        this.database,
+        `
+          SELECT ${columns}
+          FROM delivery_input_snapshots
+          WHERE tenant_id = ? AND owner_principal_id = ?
               AND application_thread_id = ?
             ORDER BY created_at, application_operation_id
           `,
@@ -428,12 +429,12 @@ export class DeliveryInputSnapshotRepository {
 
   remove(scope: RequestScope, threadId: string, operationId: string): boolean {
     return (
-      this.database
-        .prepare(
-          `
-            DELETE FROM delivery_input_snapshots
-            WHERE tenant_id = ? AND owner_principal_id = ?
-              AND application_thread_id = ? AND application_operation_id = ?
+      prepareCached(
+        this.database,
+        `
+          DELETE FROM delivery_input_snapshots
+          WHERE tenant_id = ? AND owner_principal_id = ?
+            AND application_thread_id = ? AND application_operation_id = ?
           `,
         )
         .run(scope.tenantId, scope.principalId, threadId, operationId)

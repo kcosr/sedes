@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import type { ResponseVoiceFreshness } from "../../conversations/response-voice-freshness.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
+import { prepareCached } from "../prepared-statements.js";
 
 /** User-written input admission, independent of dispatch and runtime lifecycle. */
 export class UserInputRevisionRepository {
@@ -9,7 +10,7 @@ export class UserInputRevisionRepository {
 
   advance(scope: Pick<RequestScope, "tenantId" | "principalId">, threadId: string): void {
     if (!this.database.inTransaction) throw new Error("user_input_revision_requires_admission_transaction");
-    const result = this.database.prepare(`UPDATE application_threads
+    const result = prepareCached(this.database, `UPDATE application_threads
       SET user_input_revision = user_input_revision + 1
       WHERE tenant_id = ? AND owner_principal_id = ? AND id = ?
     `).run(scope.tenantId, scope.principalId, threadId);
@@ -18,7 +19,7 @@ export class UserInputRevisionRepository {
 
   capture(scope: Pick<RequestScope, "tenantId" | "principalId">, threadId: string,
     backendCorrelations: readonly string[]): ResponseVoiceFreshness {
-    const row = this.database.prepare(`SELECT thread.user_input_revision AS userInputRevision,
+    const row = prepareCached(this.database, `SELECT thread.user_input_revision AS userInputRevision,
       EXISTS (SELECT 1 FROM queued_inputs q
         WHERE q.tenant_id = thread.tenant_id AND q.owner_principal_id = thread.owner_principal_id
           AND q.application_thread_id = thread.id AND q.is_user_input = 1

@@ -1274,7 +1274,7 @@ export class QueuedInputDispatcher {
   recordObservedSubmission(scope: RequestScope, applicationThreadId: string, backendCorrelation: string): boolean {
     const queued = this.#repository.findByMutationId(scope, applicationThreadId, backendCorrelation);
     if (queued?.state === "uncertain" && queued.deliveryMode === "submit" &&
-        this.#repository.listActiveHeads(scope).some(head => head.applicationThreadId === applicationThreadId && head.id === queued.id)) {
+        this.#repository.findActiveHead(scope, applicationThreadId)?.id === queued.id) {
       this.#repository.markAccepted(scope, applicationThreadId, queued.id, {
         expectedState: "uncertain", acceptedAt: this.#clock.now(), backendCorrelation,
       });
@@ -1463,19 +1463,13 @@ export class QueuedInputDispatcher {
       this.#cancelRetryTimer(scope, applicationThreadId);
       return;
     }
-    let activeHead = this.#repository
-      .listActiveHeads(scope)
-      .find(
-        (candidate) => candidate.applicationThreadId === applicationThreadId,
-      );
+    let activeHead = this.#repository.findActiveHead(scope, applicationThreadId);
     if (activeHead?.state === "uncertain" && activeHead.deliveryMode === "submit") {
       // A late native acknowledgment/history entry can resolve a timed-out
       // ordinary send. This automatic check only recognizes acceptance; it
       // never turns missing evidence into permission to resend the input.
       await this.#reconcile(scope, activeHead, { acceptanceOnly: true });
-      activeHead = this.#repository.listActiveHeads(scope).find(
-        candidate => candidate.applicationThreadId === applicationThreadId,
-      );
+      activeHead = this.#repository.findActiveHead(scope, applicationThreadId);
       if (activeHead?.state === "uncertain") return;
     }
     if (activeHead?.state === "pending" && isResolvedSteer(activeHead)) {
@@ -1886,11 +1880,7 @@ export class QueuedInputDispatcher {
 
   #scheduleCurrentHead(scope: RequestScope, applicationThreadId: string): void {
     if (this.#closing || this.#closed) return;
-    const head = this.#repository
-      .listActiveHeads(scope)
-      .find(
-        (candidate) => candidate.applicationThreadId === applicationThreadId,
-      );
+    const head = this.#repository.findActiveHead(scope, applicationThreadId);
     const steerCandidate =
       head?.state === "retry_wait"
         ? undefined
@@ -2079,14 +2069,14 @@ export class QueuedInputDispatcher {
     applicationThreadId: string,
   ): void {
     if (this.#closing || this.#closed) return;
+    const activeHead = this.#repository.findActiveHead(
+      scope,
+      applicationThreadId,
+    );
     const pending =
-      this.#repository
-        .listActiveHeads(scope)
-        .find(
-          (candidate) =>
-            candidate.applicationThreadId === applicationThreadId &&
-            candidate.state === "pending",
-        ) ?? this.#steerCandidate(scope, applicationThreadId);
+      activeHead?.state === "pending"
+        ? activeHead
+        : this.#steerCandidate(scope, applicationThreadId);
     if (!pending) return;
     const key = threadKey(scope, applicationThreadId);
     // Replayed terminal evidence must not restart an already scheduled queue
@@ -2158,12 +2148,10 @@ export class QueuedInputDispatcher {
         () => {
           if (this.#closing || this.#closed) return;
           try {
-            const current = this.#repository
-              .listActiveHeads(scope)
-              .find(
-                (candidate) =>
-                  candidate.applicationThreadId === item.applicationThreadId,
-              );
+            const current = this.#repository.findActiveHead(
+              scope,
+              item.applicationThreadId,
+            );
             if (current?.state === "retry_wait") {
               this.#scheduleRetry(
                 scope,

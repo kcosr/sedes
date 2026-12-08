@@ -1622,15 +1622,27 @@ export class InventoryRepository {
         `,
       )
       .all(scope.tenantId, scope.principalId, threadId) as InventoryStashRow[];
+    if (rows.length === 0) return [];
+    if (rows.length === 1) {
+      const row = rows[0]!;
+      return [
+        hydrateStash(
+          row,
+          this.#attachments.descriptorsForOwner(scope, {
+            kind: "stash",
+            threadId,
+            stashId: row.id,
+          }),
+        ),
+      ];
+    }
+    const attachmentsByStash = this.#attachments.descriptorsForThreadStashes(
+      scope,
+      threadId,
+      rows.map(({ id }) => id),
+    );
     return rows.map((row) =>
-      hydrateStash(
-        row,
-        this.#attachments.descriptorsForOwner(scope, {
-          kind: "stash",
-          threadId,
-          stashId: row.id,
-        }),
-      ),
+      hydrateStash(row, attachmentsByStash.get(row.id) ?? []),
     );
   }
 
@@ -3578,8 +3590,11 @@ export class InventoryRepository {
   #assertArchiveRecoverySettled(scope: RequestScope, threadIds: readonly string[]): void {
     for (let offset = 0; offset < threadIds.length; offset += 500) {
       const page = threadIds.slice(offset, offset + 500);
-      const row = prepareCached(this.database, `SELECT 1 FROM thread_archive_obligations
-        WHERE tenant_id = ? AND principal_id = ? AND thread_id IN (${page.map(() => "?").join(", ")}) LIMIT 1`)
+      const row = this.database
+        .prepare(
+          `SELECT 1 FROM thread_archive_obligations
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id IN (${page.map(() => "?").join(", ")}) LIMIT 1`,
+        )
         .get(scope.tenantId, scope.principalId, ...page);
       if (row) throw new DomainError("invalid_transition", "Sedes still needs to verify agent work or output before archiving. Try archiving again.", true);
     }

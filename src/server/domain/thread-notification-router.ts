@@ -19,6 +19,7 @@ import type {
   NotificationRepository,
 } from "../db/repositories/notification-repository.js";
 import type { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
+import { prepareCached } from "../db/prepared-statements.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { TurnSummaryService } from "./turn-summary-service.js";
 import type { ProviderReplyRouting } from "./notification-service.js";
@@ -393,14 +394,13 @@ export class ThreadNotificationRouter {
           "invalid_transition",
           "The notification recipient is unavailable.",
         );
-      const count = this.input.queue.database
-        .prepare(
-          `SELECT count(*) AS n FROM queued_inputs
+      const count = prepareCached(
+        this.input.queue.database,
+        `SELECT count(*) AS n FROM queued_inputs
         WHERE tenant_id=? AND owner_principal_id=? AND application_thread_id=?
         AND state IN ('pending','retry_wait','dispatching','uncertain')
         AND json_extract(input_origin_json,'$.kind')='thread_notification'`,
-        )
-        .get(scope.tenantId, scope.principalId, recipientThreadId) as {
+      ).get(scope.tenantId, scope.principalId, recipientThreadId) as {
         n: number;
       };
       if (count.n >= (event.progress ? 8 : 16))

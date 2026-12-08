@@ -362,6 +362,20 @@ describe("LifecycleAutomationConversationGateway", () => {
 });
 
 describe("AutomationQueueRunObserver", () => {
+  it.each(["pending", "retry_wait", "dispatching"] as const)(
+    "short-circuits non-terminal %s queue transitions without querying automation runs",
+    (state) => {
+      const findRunByDispatchMutation = vi.fn();
+      const observer = new AutomationQueueRunObserver({
+        repository: { findRunByDispatchMutation } as never,
+        queue: { findByMutationId: vi.fn() },
+        publisher: { publishRun: vi.fn() } as never,
+      });
+      observer.observe(scope, "thread-1", queued(state));
+      expect(findRunByDispatchMutation).not.toHaveBeenCalled();
+    },
+  );
+
   it("retains explicit queue cancellation without turning it into delivery failure attention", () => {
     const run = { automationId: "automation-1", id: "run-1", occurrenceKind: "scheduled", state: "queued" };
     const updateRunState = vi.fn(() => ({ ...run, state: "cancelled" }));
