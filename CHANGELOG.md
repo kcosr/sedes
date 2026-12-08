@@ -193,7 +193,7 @@ User-facing changes are collected here before release. See the
   [active default-thread call](docs/operator/clients/voice.md#spoken-updates-from-agents).
   Sedes asks GPT-Live to relay the notice in its own words after the text
   reaches the call.
-  ([#232](https://github.com/kcosr/sedes/pull/232))
+  ([#232](https://github.com/kcosr/sedes/pull/232), [#234](https://github.com/kcosr/sedes/pull/234))
 
 - The Realtime Voice bar has separate start buttons on Android and Electron.
   Use the waveform for a GPT call with web search, or the handset for a call
