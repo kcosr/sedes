@@ -24,6 +24,7 @@ const CODEX_C2_OPERATION_IDS = new Set([
   "interrupt",
   "archive",
   "park",
+  "settle",
   "snooze",
   "acknowledge_attention",
   "recover_uncertain",
