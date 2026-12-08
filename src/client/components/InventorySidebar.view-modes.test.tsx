@@ -825,6 +825,23 @@ describe("InventorySidebar view modes", () => {
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
     }
     expect(store.mutateBulkInventory).toHaveBeenCalledTimes(actions.length);
+    fireEvent.pointerEnter(stack, { pointerType: "mouse" });
+    expect(await screen.findByTestId("thread-group-roster")).toBeVisible();
+  });
+
+  it("retains the reviewed member names when the visible stack changes", async () => {
+    const user = userEvent.setup();
+    seedViewPreferences({ groupBy: "none", stackBy: "group" });
+    const members = ["Alpha", "Beta", "Gamma"].map((name) => makeThread(name.toLowerCase(), name, { groupId }));
+    const { rerenderSidebar } = renderSidebar(members, { groups: [group] });
+    await user.click(within(screen.getByTestId("thread-group-stack")).getByRole("button", { name: "More actions for Design review" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Settle" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settle threads in Design review" });
+
+    rerenderSidebar(makeState(members.slice(0, 2), { groups: [group] }));
+    const affected = within(dialog).getByRole("list", { name: "Affected threads" });
+    expect(within(affected).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(affected).getByText("Gamma")).toBeVisible();
   });
 
   it("uses stack-only actions in the stack face context menu", async () => {
@@ -891,7 +908,8 @@ describe("InventorySidebar view modes", () => {
     expect(within(sheet).getByRole("button", { name: "Filter by Design review" })).toBeVisible();
     expect(screen.queryByTestId("thread-stack-context-menu")).toBeNull();
     await user.click(within(sheet).getByRole("button", { name: "More actions for Design review" }));
-    const menu = await screen.findByRole("menu");
+    const menu = await within(sheet).findByRole("menu");
+    expect(menu).toHaveAttribute("data-slot", "dropdown-menu-content");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Park", "Settle", "Rename group…", "Delete group…",
     ]);

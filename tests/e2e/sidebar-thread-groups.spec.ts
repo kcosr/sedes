@@ -341,6 +341,7 @@ async function transitionInventory(
         action,
         expectedRevision: thread.inventoryRevision,
         mutationId: randomUUID(),
+        ...(action === "park" ? { expectedStashedPromptCount: thread.stashedPromptCount } : {}),
         ...(action === "snooze"
           ? { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() }
           : {}),
@@ -760,7 +761,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(roster).toBeVisible();
 
   await roster
-    .getByRole("button", { name: "Manage group Focus cluster" })
+    .getByRole("button", { name: "More actions for Focus cluster", exact: true })
     .click();
   const renameGroupItem = page.getByRole("menuitem", {
     name: "Rename group…",
@@ -1023,9 +1024,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
       ),
     ).toHaveCount(1);
   }
-  await expect(
-    roster.getByRole("button", { name: /Manage group/u }),
-  ).toHaveCount(0);
+  await expect(roster.getByRole("button", { name: /^Filter by /u })).toBeVisible();
   await expect(projectStack).not.toContainText(/3 threads?/iu);
   await capture(page, testInfo, "sidebar-project-stack-desktop.png");
 

@@ -2636,7 +2636,13 @@ function ThreadStackItem({
   const [stackRequestLocked, setStackRequestLocked] = useState(false);
   const [stackActionError, setStackActionError] = useState("");
   const stackFaceLink = useRef<HTMLElement | null>(null);
+  // Menu focus and pointer events can still reach the roster during the
+  // same event that replaces it with the confirmation.
   const stackConfirmationOpen = useRef(false);
+  const showStackConfirmation = (next: boolean) => {
+    stackConfirmationOpen.current = next;
+    setStackActionOpen(next);
+  };
   const faceMoreOpen = useRef(false);
   const stackLongPressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -2823,12 +2829,11 @@ function ThreadStackItem({
     activeInteractions.current.clear();
     interactionOpen.current = false;
     confirmedMutation.current = prior?.request;
-    stackConfirmationOpen.current = true;
+    showStackConfirmation(true);
     setStackMenuOpen(false);
     setOpen(false);
     onDismissPeek();
     setStackAction(action);
-    setStackActionOpen(true);
     if (prior) {
       setStackImpact(prior.impact);
       setStackImpactLoading(false);
@@ -2865,8 +2870,7 @@ function ThreadStackItem({
       ? archives.submitStack(stackKey, stackImpact, request, selection.titles)
       : store.mutateBulkInventory(request);
     void sent.then((result) => {
-        stackConfirmationOpen.current = false;
-        setStackActionOpen(false);
+        showStackConfirmation(false);
         if (request.action === "archive" && leaveArchivedThread(result.changedThreadIds)) {
           onNavigate({ keepDrawerOpen: true });
         }
@@ -2962,7 +2966,9 @@ function ThreadStackItem({
         ) : (
           <DropdownMenu onOpenChange={onMenuOpenChange}>
             <DropdownMenuTrigger asChild>{moreButton}</DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{stateMenuItems(DropdownMenuItem)}</DropdownMenuContent>
+            <DropdownMenuContent align="end">
+              {stateMenuItems(DropdownMenuItem)}
+            </DropdownMenuContent>
           </DropdownMenu>
         )}
       </>
@@ -3147,8 +3153,7 @@ function ThreadStackItem({
         open={stackActionOpen}
         onOpenChange={(next) => {
           if (stackMutationPending && !next) return;
-          setStackActionOpen(next);
-          stackConfirmationOpen.current = next;
+          showStackConfirmation(next);
         }}
         label={stack.label}
         action={stackAction}
