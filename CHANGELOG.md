@@ -191,6 +191,7 @@ User-facing changes are collected here before release. See the
 
 - Grant **Send voice update** to let a thread agent announce a notice during
   your [active default-thread call](docs/operator/clients/voice.md#spoken-updates-from-agents).
+  ([#232](https://github.com/kcosr/sedes/pull/232))
 
 - The Realtime Voice bar has separate start buttons on Android and Electron.
   Use the waveform for a GPT call with web search, or the handset for a call
