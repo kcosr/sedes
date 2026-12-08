@@ -1263,6 +1263,7 @@ describe("thread force-reset repository", () => {
         now: 700,
       });
       expect(reset.affectedThreadIds).toEqual([current.childId]);
+      expect(reset.releasedThreadIds).toContain(current.rootId);
       // The child's tasks still move to the retained source.
       expect(reset.promotedTaskIds).toEqual([seeded.taskId, seeded.completedTaskId].sort());
       expect(new QueuedInputRepository(current.database).get(current.scope, current.rootId, seeded.queueId))

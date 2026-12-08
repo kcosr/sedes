@@ -470,6 +470,7 @@ const fixtureDatabase = databaseSnapshotFixture((maximumMigrationVersion: number
 });
 
 function fixture(input?: {
+  readonly scheduleSettleRefresh?: (scope: Fixture["scope"], threadId: string) => void;
   readonly maximumMigrationVersion?: number;
   readonly creationIdentity?:
     | typeof APPLICATION_ASSIGNED_CREATION_IDENTITY
@@ -581,6 +582,7 @@ function fixture(input?: {
   });
   let now = 1_000;
   const service = new ConversationLifecycleService({
+    scheduleSettleRefresh: input?.scheduleSettleRefresh,
     registry,
     targets,
     backendPersistence: new Map([[instance.id, backendPersistence]]),
@@ -1081,7 +1083,8 @@ describe("ConversationLifecycleService", () => {
   });
 
   it("cancels callbacks in the durable abort transition and repairs an aborted replay", async () => {
-    const current = fixture();
+    const scheduleSettleRefresh = vi.fn();
+    const current = fixture({ scheduleSettleRefresh });
     try {
       const source = await createDraft(
         current,
@@ -1194,6 +1197,7 @@ describe("ConversationLifecycleService", () => {
         ),
       ).resolves.toMatchObject({ status: "aborted" });
       expect(callback(repairCallbackId)).toMatchObject({ state: "cancelled" });
+      expect(scheduleSettleRefresh).toHaveBeenLastCalledWith(current.scope, source.applicationThreadId);
     } finally {
       await current.actors.close();
       current.database.close();
