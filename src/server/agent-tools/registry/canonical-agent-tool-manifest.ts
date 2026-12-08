@@ -84,7 +84,7 @@ export const CANONICAL_AGENT_TOOL_GROUPS = Object.freeze([
     description: "Inspect, read, create, and control Sedes threads.",
     order: 20,
   }),
-  Object.freeze({ id: "client" as const, label: "Client controls", description: "Control the current Sedes client, manage basic voice settings, and answer Realtime voice requests.", order: 30,
+  Object.freeze({ id: "client" as const, label: "Client controls", description: "Control the current Sedes client, manage basic voice settings, and send Realtime voice replies and updates.", order: 30,
   }),
   Object.freeze({
     id: "agents" as const,
@@ -470,6 +470,14 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
     environmentAuthority: { kind: "source_only" },
     description: "Send one plain-text answer for one or more delivered Realtime voice requests to their originating connected call. Use the exact request IDs from this thread, including when answering in a later turn after a notification. Group IDs only when the same answer addresses all of them. Leave the requests pending while you are still gathering the answer.",
     catalog: { groupId: "client", label: "Submit voice result", order: 80 },
+    effects: { application: "write", modelUsage: "agent_execution", external: "durable_side_effect" },
+  }),
+  "voice.send_update": threadOnlyManifestEntry({
+    id: "voice.send_update",
+    schemaVersion: 1,
+    environmentAuthority: { kind: "source_only" },
+    description: "Send a separate update the user asked to hear in their current default-thread Realtime call. A granted thread can send an update even when another thread handles the call's requests. Use the call's normal reply path for answers to pending requests. An accepted receipt confirms GPT-Live received the text. Playback is asynchronous. Treat an uncertain or cancelled send as final.",
+    catalog: { groupId: "client", label: "Send voice update", order: 90 },
     effects: { application: "write", modelUsage: "agent_execution", external: "durable_side_effect" },
   }),
   "agent.context": threadOnlyManifestEntry({

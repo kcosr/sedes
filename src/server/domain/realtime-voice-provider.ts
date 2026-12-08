@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import type { RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort } from "../../shared/protocol/application-preferences.js";
 
+type RealtimeVoiceNoticeReceipt = "accepted" | "rejected" | "unavailable" | "uncertain";
+
 export interface RealtimeVoiceProviderConnection {
   readonly answerSdp: string;
   send(event: Readonly<Record<string, unknown>>): void;
+  /** Acceptance confirms the append reached the session timeline. */
+  appendNotice(content: string, signal: AbortSignal): Promise<RealtimeVoiceNoticeReceipt>;
   /** True only after OpenAI confirms session finalization. */
   close(): Promise<boolean>;
 }
@@ -32,6 +36,8 @@ const CREATE_MILLISECONDS = 18_000;
 const ATTACH_MILLISECONDS = 5_000;
 const CLOSE_MILLISECONDS = 3_000;
 const PING_MILLISECONDS = 30_000;
+const NOTICE_RECEIPT_MILLISECONDS = 5_000;
+const MAX_PENDING_NOTICES = 8;
 const MAX_SDP_LENGTH = 96 * 1024;
 const MAX_CREATE_RESPONSE_BYTES = 256 * 1024;
 
@@ -67,6 +73,7 @@ function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: b
     agentToolReplies
       ? "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests."
       : "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
+    "Briefly share session-wide spoken updates with the caller at a natural pause. Delegate only the caller's requests.",
   ].join(" ");
 }
 
@@ -101,6 +108,9 @@ async function readCreateResponse(response: Response): Promise<unknown> {
 
 class OpenAiLiveSideband {
   readonly #socket: WebSocket;
+  readonly #noticeEventPrefix = `notice_${randomUUID()}_`;
+  readonly #pendingNotices = new Map<string, (receipt: RealtimeVoiceNoticeReceipt) => void>();
+  #noticeSequence = 0;
   #opened = false;
   #disposed = false;
   #finalized = false;
@@ -160,7 +170,32 @@ class OpenAiLiveSideband {
     this.#socket.send(JSON.stringify(event), (error) => { if (error) this.#lost(); });
   }
 
+  appendNotice(content: string, signal: AbortSignal): Promise<RealtimeVoiceNoticeReceipt> {
+    if (signal.aborted || this.#disposed || this.#disconnected || this.#finalized || this.#finishClose ||
+        this.#pendingNotices.size >= MAX_PENDING_NOTICES) return Promise.resolve("unavailable");
+    const eventId = `${this.#noticeEventPrefix}${++this.#noticeSequence}`;
+    return new Promise(resolve => {
+      const finish = (receipt: RealtimeVoiceNoticeReceipt) => {
+        if (!this.#pendingNotices.delete(eventId)) return;
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", cancelled);
+        resolve(receipt);
+      };
+      const cancelled = () => finish("uncertain");
+      const timeout = setTimeout(() => finish("uncertain"), NOTICE_RECEIPT_MILLISECONDS);
+      timeout.unref();
+      this.#pendingNotices.set(eventId, finish);
+      signal.addEventListener("abort", cancelled, { once: true });
+      try {
+        this.send({ type: "session.commentary.append", event_id: eventId, delegation_id: null, content });
+      } catch {
+        finish("unavailable");
+      }
+    });
+  }
+
   async close(): Promise<boolean> {
+    this.#finishPendingNotices();
     if (this.#finalized || this.#socket.readyState !== WebSocket.OPEN) {
       this.dispose();
       return this.#finalized;
@@ -185,6 +220,7 @@ class OpenAiLiveSideband {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#finishPendingNotices();
     clearInterval(this.#pingTimer);
     this.#socket.terminate();
   }
@@ -208,10 +244,20 @@ class OpenAiLiveSideband {
     if (event?.type === "session.closed") {
       this.#finalized = true;
       this.#lost();
+    } else if (event?.type === "session.commentary.appended") {
+      if (typeof event.client_event_id === "string") {
+        this.#pendingNotices.get(event.client_event_id)?.("accepted");
+      }
     } else if (event?.type === "error") {
+      const error = record(event.error);
+      const eventId = error?.client_event_id;
+      if (this.#isNoticeEventId(eventId)) {
+        this.#pendingNotices.get(eventId)?.("rejected");
+        return;
+      }
       // Closing can reject appends that were still waiting on the session timeline.
       if (!this.#finishClose) {
-        const code = record(event.error)?.code;
+        const code = error?.code;
         this.#lost(code === "responses_validation_failed" ? code : undefined);
       }
     } else if (event?.type === "session.input_transcript.delta" || event?.type === "session.output_transcript.delta" ||
@@ -221,8 +267,21 @@ class OpenAiLiveSideband {
     // Reflected audio and provider-hosted Responses results stay off the application event path.
   }
 
+  #isNoticeEventId(eventId: unknown): eventId is string {
+    if (typeof eventId !== "string" || !eventId.startsWith(this.#noticeEventPrefix)) return false;
+    // Recognize errors for completed or timed-out notices without retaining every issued ID.
+    const sequence = Number(eventId.slice(this.#noticeEventPrefix.length));
+    return Number.isSafeInteger(sequence) && sequence > 0 && sequence <= this.#noticeSequence &&
+      eventId === `${this.#noticeEventPrefix}${sequence}`;
+  }
+
+  #finishPendingNotices(): void {
+    for (const finish of this.#pendingNotices.values()) finish("uncertain");
+  }
+
   #lost(reason?: RealtimeVoiceDisconnectReason): void {
     clearInterval(this.#pingTimer);
+    this.#finishPendingNotices();
     if (this.#finishClose) this.#finishClose(this.#finalized);
     else if (this.#opened && !this.#disposed && !this.#disconnected) {
       this.#disconnected = true;
@@ -301,6 +360,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
         return {
           answerSdp,
           send: (event) => connected.send(event),
+          appendNotice: (content, appendSignal) => connected.appendNotice(content, appendSignal),
           close: () => closing ??= finishSession(apiKey, id, connected),
         };
       } catch (error) {

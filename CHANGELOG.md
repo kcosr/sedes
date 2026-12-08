@@ -189,6 +189,10 @@ User-facing changes are collected here before release. See the
   [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
   ([#220](https://github.com/kcosr/sedes/pull/220))
 
+- Grant **Send voice update** to let a thread agent announce a notice during
+  your [active default-thread call](docs/operator/clients/voice.md#spoken-updates-from-agents).
+  ([#232](https://github.com/kcosr/sedes/pull/232))
+
 - The Realtime Voice bar has separate start buttons on Android and Electron.
   Use the waveform for a GPT call with web search, or the handset for a call
   with the default thread. Voice settings offer GPT-6 Luna, GPT-6 Sol,

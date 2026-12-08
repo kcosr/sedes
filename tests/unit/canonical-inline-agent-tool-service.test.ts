@@ -168,7 +168,7 @@ describe("CanonicalInlineAgentToolService", () => {
     });
     expect(service.catalog("http", "thread_agent").map(({ id }) => id)).toEqual(
       ["agent.context", "thread.status", "client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn",
-        "voice.list_pending", "voice.submit_result"],
+        "voice.list_pending", "voice.submit_result", "voice.send_update"],
     );
     expect(
       service

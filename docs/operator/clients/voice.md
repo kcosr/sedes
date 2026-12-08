@@ -129,6 +129,22 @@ result that arrives during standby may wait for speech to wake the session.
 The thread still shows its work, progress, and approval controls. Accepted
 work can finish in the thread after the call ends.
 
+### Spoken updates from agents
+
+To hear a proactive notice, grant **Send voice update** under **Client
+controls** in the sending thread's **Agent tools**. For example, ask a build
+agent to tell you when the build finishes. Any thread with the grant can send
+to your current default-thread call on this server. The call's default thread
+still receives your spoken requests. Updates work with either reply mode,
+including when there are no pending requests.
+
+The agent can send an update after GPT-Live wakes and while inference remains
+active. After standby, the tool waits for GPT-Live to report a resume, even
+if the Voice bar already shows **Call active**. Speak to resume or turn
+**Standby** off for a future call. GPT-Live may paraphrase an update. Its
+receipt confirms it accepted the text into the call. A spoken update resets
+the inactivity timer when GPT-Live produces a transcript for it.
+
 ## Agent controls
 
 Enable the **Client controls** group in a thread's Agent tools settings to let

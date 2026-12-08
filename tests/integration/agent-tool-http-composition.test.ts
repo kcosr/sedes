@@ -560,7 +560,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
         "thread.set_group",
         "thread_group.create",
         "client.list", "client.end_interaction", "client.switch_thread", "client.settings.get", "client.settings.update", "client.replay_turn",
-        "voice.list_pending", "voice.submit_result",
+        "voice.list_pending", "voice.submit_result", "voice.send_update",
       ]);
       expect(providerTools.eligibleCatalog("cli").map(({ id }) => id)).toEqual(
         providerTools.eligibleCatalog("pi_sdk").map(({ id }) => id),

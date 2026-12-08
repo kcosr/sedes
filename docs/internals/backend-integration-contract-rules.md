@@ -4896,6 +4896,15 @@ thread in its connected Realtime call. Requests can be answered from later
 turns, including notification turns. Keep the same authorization across native
 and CLI presentations, including Grok's CLI surface.
 
+`voice.send_update` is a separate exact-ID grant for authenticated thread
+agents. It uses the same supported tool presentations and relay paths. It
+targets the principal's current default-thread call even when the sending
+thread differs from the call target. Keep it independent of reply tool
+prerequisites, pending requests, and turn-origin client authority. Pin the
+call at invocation and recheck its lifetime and inference readiness before
+sending. Treat provider acceptance as a receipt for the update and report
+uncertainty when the outcome is unknown after dispatch.
+
 ## Model policy is backend authorization
 
 Every backend instance owns exactly one installation-level `modelPolicy`.

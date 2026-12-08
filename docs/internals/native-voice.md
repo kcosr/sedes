@@ -103,6 +103,19 @@ application preferences. The server captures it with the model when it
 reserves a GPT call. An explicit choice is sent as
 `delegation.responses.reasoning.effort`. **Model default** omits the field.
 
+The opt-in [Send voice update](agent-tools.md#realtime-voice-updates) tool
+uses the default-thread call's existing sideband and media. The server sends
+`session.commentary.append` with `delegation_id: null` and correlates the
+provider's `session.commentary.appended` receipt using `client_event_id`.
+The notice needs a connected call and active inference. The server recognizes
+the initial wake from a resume event or a valid transcript and requires a
+resume event after an explicit pause, even if a transcript has already
+returned the Voice bar to **Call active**. Any fresh notice output transcript
+counts as call activity through the ordinary inactivity timer. Appending the
+notice and receiving its receipt leave the deadline in place. A notice's
+command rejection is scoped to that notice. Provider errors unrelated to
+notices follow the call's regular error handling.
+
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
 Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.

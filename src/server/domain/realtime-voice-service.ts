@@ -6,7 +6,8 @@ import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
 import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
 import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
-import type { RealtimeVoiceReplyTools } from "./realtime-voice-reply-tools-port.js";
+import { MAX_VOICE_RESULT_TEXT_LENGTH, type RealtimeVoiceReplyTools, type RealtimeVoiceUpdateResult } from "./realtime-voice-reply-tools-port.js";
+import { fitsRealtimeCommentary } from "./realtime-voice-result.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread } from "./realtime-voice-thread-port.js";
 import { RealtimeVoiceToolConversation } from "./realtime-voice-tool-conversation.js";
 
@@ -60,6 +61,7 @@ type Call = {
   readonly lifetime: AbortController;
   phase: "connecting" | "active" | "ending";
   standby: boolean;
+  inference: "waiting_for_speech" | "active" | "paused";
   deadline: number;
   lastLeaseDeadline: number;
   inactivityDeadline?: number;
@@ -154,7 +156,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       },
       standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
-      phase: "connecting", standby: false, deadline: performance.now() + SETUP_MILLISECONDS,
+      phase: "connecting", standby: false, inference: "waiting_for_speech", deadline: performance.now() + SETUP_MILLISECONDS,
       lastLeaseDeadline: 0, lifetime: new AbortController(),
     };
     const priorEnd = this.#callEnds.get(key);
@@ -236,6 +238,32 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     return conversation.submitResult(requestIds, text, signal);
   }
 
+  async sendVoiceUpdate(scope: RequestScope, text: string, signal: AbortSignal): Promise<RealtimeVoiceUpdateResult> {
+    signal.throwIfAborted();
+    if (!text.trim() || text.length > MAX_VOICE_RESULT_TEXT_LENGTH) {
+      throw new DomainError("bad_request", "Supply a brief, nonblank voice update.");
+    }
+    const key = scopeKey(scope);
+    const call = this.#calls.get(key);
+    if (!call || call.target.kind !== "thread" || this.#expire(call)) return { status: "noop", reason: "no_call" };
+    const provider = call.provider;
+    if (!provider || call.phase !== "active" || call.inference !== "active") return { status: "noop", reason: "not_ready" };
+
+    const fits = await fitsRealtimeCommentary(text);
+    signal.throwIfAborted();
+    // Tokenization can yield while the original call pauses or ends.
+    if (this.#calls.get(key) !== call || this.#expire(call)) return { status: "noop", reason: "no_call" };
+    if (call.inference !== "active") return { status: "noop", reason: "not_ready" };
+    if (!fits) throw new DomainError("bad_request", "Keep the voice update within 500 tokens.");
+
+    switch (await provider.appendNotice(text, AbortSignal.any([signal, call.lifetime.signal]))) {
+      case "accepted": return { status: "accepted" };
+      case "rejected": throw new DomainError("runtime_unavailable", "GPT-Live rejected the voice update.");
+      case "unavailable": throw new DomainError("runtime_unavailable", "The call is currently unable to receive a voice update.");
+      case "uncertain": throw new DomainError("operation_outcome_uncertain", "GPT-Live may have received the voice update. Avoid repeating it automatically.");
+    }
+  }
+
   #activeToolConversation(scope: RequestScope, threadId: string): RealtimeVoiceToolConversation | undefined {
     const call = this.#calls.get(scopeKey(scope));
     if (!call || call.target.kind !== "thread" || call.target.threadId !== threadId || call.phase !== "active" ||
@@ -278,6 +306,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         if (this.#expire(call)) return;
         if (event.type === "session.paused" || event.type === "session.resumed") {
           call.standby = event.type === "session.paused";
+          call.inference = call.standby ? "paused" : "active";
           return;
         }
         if (call.phase !== "active") return;
@@ -347,6 +376,9 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
       typeof endMs !== "number" || !Number.isSafeInteger(endMs) || endMs <= startMs ||
       endMs <= (call.transcriptEnds[type] ?? 0)) return;
     call.transcriptEnds[type] = endMs;
+    // A validated first transcript can confirm the initial wake. After an
+    // explicit pause, late transcript fragments can't confirm a new wake.
+    if (call.inference === "waiting_for_speech") call.inference = "active";
     call.conversation?.observeFreshTranscript();
     call.inactivityDeadline = performance.now() + call.inactivityMilliseconds;
     call.inactivityGraceUsed = false;
