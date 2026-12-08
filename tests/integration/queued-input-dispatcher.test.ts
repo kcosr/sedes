@@ -1679,8 +1679,11 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         operationId: "callback-operation-unavailable",
         callbackId,
       });
+      const scheduleSettleRefresh = vi.fn((scope: typeof fixture.scope, threadId: string) =>
+        callbacks.countRegisteredForThread(scope, threadId));
       const dispatcher = new ThreadCompletionCallbackDispatcher({
         callbacks,
+        scheduleSettleRefresh,
         inventory: new InventoryRepository(fixture.database),
         repository,
         gateway,
@@ -1702,6 +1705,10 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         resolvedDeliveryMode: "queue",
       });
       expect(gateway.calls).toEqual([]);
+      expect(scheduleSettleRefresh.mock.calls).toEqual([
+        [fixture.scope, callerThreadId], [fixture.scope, targetThreadId],
+      ]);
+      expect(scheduleSettleRefresh.mock.results.map(result => result.value)).toEqual([0, 0]);
       await dispatcher.close();
       await queue.close();
     } finally {

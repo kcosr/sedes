@@ -691,6 +691,7 @@ describe("thread force-reset repository", () => {
       });
       expect(committed).toMatchObject({
         resetBlockers: [{ kind: "completion_callback", count: 1 }],
+        releasedThreadIds: [current.childId, current.rootId].sort(),
       });
       expect(
         current.database

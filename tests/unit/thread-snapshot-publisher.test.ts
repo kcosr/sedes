@@ -1,3 +1,4 @@
+import { settleOperation, settlementCapabilityRevision } from "../../src/server/conversations/thread-settlement-capability.js";
 import { describe, expect, it, vi } from "vitest";
 import type {
   NormalizedThreadEvent,
@@ -178,10 +179,12 @@ function retainedPolicyFixture(initial: NormalizedThreadSnapshot) {
   const agentToolPolicy = vi.fn(async (_scope: unknown, _threadId: string) => initial.agentTools);
   const workspace = vi.fn((): NormalizedThreadSnapshot["workspace"] => initial.workspace);
   const replyViewPreference = vi.fn(() => initial.thread.replyViewPreference);
+  const settleAvailable = vi.fn((): boolean | undefined => undefined);
   const retainedOverlay = vi.fn(async (eventScope: unknown, threadId: string) => ({
     agentTools: await agentToolPolicy(eventScope, threadId),
     workspace: workspace(),
     replyViewPreference: replyViewPreference(),
+    settleAvailable: settleAvailable(),
   }));
   const acquire = vi.fn<() => { release(): void }>(() => {
     throw new Error("policy publication must not reopen the provider");
@@ -196,7 +199,7 @@ function retainedPolicyFixture(initial: NormalizedThreadSnapshot) {
       quiet: vi.fn(() => ({ hub, release })),
     } as never,
   );
-  return { hub, received, subscription, agentToolPolicy, workspace, replyViewPreference, acquire, release, publisher };
+  return { hub, received, subscription, agentToolPolicy, workspace, replyViewPreference, settleAvailable, acquire, release, publisher };
 }
 
 describe("ThreadSnapshotPublisher", () => {
@@ -478,6 +481,21 @@ describe("ThreadSnapshotPublisher", () => {
     expect(fixture.agentToolPolicy).not.toHaveBeenCalled();
     fixture.subscription.close();
     await fixture.publisher.close();
+  });
+
+  it("refreshes a retained automation anchor's Settle action without opening its provider", async () => {
+    const initial = snapshot();
+    initial.capabilities.revision = settlementCapabilityRevision(initial.capabilities.revision, false);
+    initial.capabilities.operations.push(settleOperation(false));
+    const fixture = retainedPolicyFixture(initial);
+    try {
+      fixture.settleAvailable.mockReturnValue(true);
+      await fixture.publisher.publish(scope, "thread-1");
+      expect(fixture.hub.snapshot?.capabilities.operations).toContainEqual(settleOperation(true));
+      expect(fixture.hub.snapshot?.capabilities.revision).not.toBe(initial.capabilities.revision);
+      expect(fixture.received.mock.calls.map(([message]) => message.event.type)).toEqual(["capabilities_changed"]);
+      expect(fixture.acquire).not.toHaveBeenCalled();
+    } finally { fixture.subscription.close(); await fixture.publisher.close(); }
   });
 
   it("refreshes dormant tool eligibility at the same saved revision without reopening the provider", async () => {

@@ -52,6 +52,7 @@ type ReadScopedTurnSummaries = (scope: RequestScope, threadId: string,
 export class ScopedThreadEventHubRegistry {
   readonly #hubs = new Map<string, ThreadEventHub>();
   readonly #maximumRetainedHubs: number;
+  readonly #pendingSettlementRefreshes = new Set<ThreadEventHub>();
   readonly #owners = new Map<ThreadEventHub, number>();
   #summaries?: ReadScopedTurnSummaries;
 
@@ -78,6 +79,17 @@ export class ScopedThreadEventHubRegistry {
 
   peek(scope: RequestScope, threadId: string): ThreadEventHub | undefined {
     return this.#hubs.get(scopedKey(scope, threadId));
+  }
+
+  /** Recheck only viewed threads, after the current transaction or group of notifications. */
+  scheduleSettleRefresh(scope: RequestScope, threadId: string, readAvailable: () => boolean): void {
+    const hub = this.peek(scope, threadId);
+    if (!hub?.subscriberCount || this.#pendingSettlementRefreshes.has(hub)) return;
+    this.#pendingSettlementRefreshes.add(hub);
+    void hub.serializeApplicationPublication(() => {
+      this.#pendingSettlementRefreshes.delete(hub);
+      hub.refreshSettlementAvailability(readAvailable);
+    }).catch(reportBackgroundError("Thread settlement availability publication"));
   }
 
   projectTurnSummaries(scope: RequestScope, threadId: string, ...args: Parameters<ScopedTurnSummaryProjection>): NormalizedThreadSnapshot["summariesByTurnId"] {
@@ -1250,7 +1262,8 @@ export class ThreadRuntimeCoordinator {
       // still establishing remotely is not loaded yet; its ready transition
       // will publish the accurate run state later.
       const runtime = entry.runtime;
-      if (!runtime || runtime.actor.closed || this.#detached.has(runtime)) {
+      if (!runtime || runtime.actor.closed || this.#detached.has(runtime) ||
+          (options?.presentation && runtime.actor.readOnly)) {
         return undefined;
       }
       const { runState, backgroundActivity } = runtime.actor.timeline;

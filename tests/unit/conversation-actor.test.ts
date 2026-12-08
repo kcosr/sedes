@@ -640,6 +640,37 @@ describe("passive archived history", () => {
     expect(reader.close).toHaveBeenCalledOnce();
   });
 
+  it("allows Settle with a passive transcript and fences it during establishment and maintenance", async () => {
+    const { manager, actorManager, input, reader, driver, environments } = historyFixture();
+    const blocked = () => actorManager.hasWorkPreventingSettle(scope, binding.applicationThreadId);
+    let releaseRead!: () => void;
+    const read = new Promise<void>(resolve => { releaseRead = resolve; });
+    vi.mocked(reader.readSnapshot).mockImplementationOnce(async () => {
+      await read;
+      return { snapshot: snapshot("running"), history: { operational: true } };
+    });
+    expect(blocked()).toBe(false);
+    const loading = manager.acquire(input);
+    expect(blocked()).toBe(true);
+    releaseRead();
+    const acquired = await loading;
+    try {
+      expect(acquired.actor.timeline.runState).toBe("running");
+      expect(blocked()).toBe(false);
+      expect(actorManager.currentTurnForParking(scope, binding.applicationThreadId)).toBeUndefined();
+      acquired.release();
+      const retiring = manager.runWithRuntimeRetired({
+        scope, applicationThreadId: binding.applicationThreadId,
+        disposition: { kind: "idle" }, detachCoordinatorRuntime: async () => undefined,
+        operation: async () => { expect(blocked()).toBe(true); },
+      });
+      await retiring;
+      expect(blocked()).toBe(false);
+      expect(driver.attach).not.toHaveBeenCalled();
+      expect(environments.acquireLease).not.toHaveBeenCalled();
+    } finally { acquired.release(); await manager.close(); }
+  });
+
   it("replaces retained history after restore and invalidates its generation", async () => {
     const { manager, input, reader, driver, environments } = historyFixture();
     const historical = await manager.acquire(input);

@@ -214,6 +214,11 @@ In-flight and attention counts remain separate: a sibling's activity or success
 must not hide another automation's unresolved problem. Finished-only aggregates
 produce no sidebar or header schedule glyph.
 
+The sidebar sets `settlementBlockedByAutomation` on a source thread while a
+delivery is claimed, dispatching, queued, running, or uncertain. Deferred
+deliveries, accepted fork runs, and past failure notices leave Settle available
+when the thread is otherwise quiet.
+
 The latest run follows history order, `created_at DESC, id DESC`. Attention is
 computed independently: an unresolved uncertain delivery takes priority;
 otherwise the latest decisive delivery failure needs attention until acknowledged

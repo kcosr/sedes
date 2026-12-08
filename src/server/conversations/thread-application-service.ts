@@ -7,7 +7,7 @@ import { threadPayloadTooLarge } from "../domain/errors.js";
 import { fitApplicationItemsToSnapshot } from "./application-publication-projection.js";
 import type { UsageService } from "../usage/usage-service.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
-import { canSettleThread, threadSettlementUnavailableReason } from "../../shared/thread-settlement.js";
+import { settleOperation, settlementCapabilityRevision } from "./thread-settlement-capability.js";
 import { createHash } from "node:crypto";
 import type { BackendCapabilityDocument } from "../../shared/protocol/backend.js";
 import type { BackendEffectiveSettings } from "../../shared/protocol/backend.js";
@@ -453,6 +453,13 @@ export class ThreadApplicationService {
     );
   }
 
+  #settleAvailability(scope: RequestScope, threadId: string, state: AuthorizedThreadApplicationState["thread"]["inventoryState"]): boolean | undefined {
+    if (state !== "active" && state !== "parked") return undefined;
+    // A passive transcript may end mid-turn. The scoped execution owner and
+    // durable obligations supply the same admission decision for every view.
+    return !this.#hasWorkPreventingSettle(scope, threadId);
+  }
+
   /**
    * Reads the application-owned fields that a dormant bound thread's open
    * stream keeps current without attaching or consulting the provider runtime.
@@ -464,11 +471,13 @@ export class ThreadApplicationService {
     readonly agentTools: NormalizedThreadAgentToolPolicy;
     readonly workspace: NormalizedThreadSnapshot["workspace"];
     readonly replyViewPreference?: NormalizedThreadSnapshot["thread"]["replyViewPreference"];
+    readonly settleAvailable?: boolean;
   }> {
     const { agentTools, workspace, thread } = await this.#authorize(scope, applicationThreadId);
     return {
       agentTools,
       workspace,
+      settleAvailable: this.#settleAvailability(scope, applicationThreadId, thread.inventoryState),
       ...(thread.replyViewPreference ? { replyViewPreference: thread.replyViewPreference } : {}),
     };
   }
@@ -675,15 +684,6 @@ export class ThreadApplicationService {
     const localRename = actionPersistence.persistLocalRename !== undefined;
     const historyOperational = this.#history?.operational(actor) === true;
     const parkUntilTurnEnd = actor !== undefined && this.#conversations.currentTurnForParking(scope, applicationThreadId) !== undefined;
-    const background = actor?.timeline.backgroundActivity;
-    const settleAvailable = canSettleThread({
-      ...inventory.thread,
-      runState,
-      queuedInputCount: queue.length,
-      pendingQuestionCount: interactions.length,
-      parkUntilTurnEnd: parkUntilTurnEnd || undefined,
-      backgroundWork: background?.state === "known" ? background : undefined,
-    }) && !recovery && !exclusivePendingSteer && !this.#hasWorkPreventingSettle(scope, applicationThreadId);
     const capabilities = composeCapabilities({
       inventory,
       queue,
@@ -692,7 +692,7 @@ export class ThreadApplicationService {
       archiveBackgroundWork: actor?.timeline.backgroundActivity?.state === "known" &&
         hasOutstandingBackgroundActivity(actor.timeline.backgroundActivity),
       parkUntilTurnEnd,
-      settleAvailable,
+      settleAvailable: this.#settleAvailability(scope, applicationThreadId, inventory.thread.inventoryState),
       retryPending,
       ...(actor?.timeline.activeTurnId
         ? { activeTurnId: actor.timeline.activeTurnId }
@@ -1036,7 +1036,7 @@ function composeCapabilities(input: {
   readonly actualRunState: ThreadRunState;
   readonly archiveBackgroundWork: boolean;
   readonly parkUntilTurnEnd: boolean;
-  readonly settleAvailable: boolean;
+  readonly settleAvailable?: boolean;
   readonly retryPending?: boolean;
   readonly activeTurnId?: string;
   readonly backendCapabilities: BackendCapabilityDocument;
@@ -1140,7 +1140,6 @@ function composeCapabilities(input: {
       | "discard_fork"
       | "archive"
       | "park"
-      | "settle"
       | "unsettle"
       | "acknowledge_attention",
     label: string,
@@ -1262,8 +1261,8 @@ function composeCapabilities(input: {
     ),
     ...(input.inventory.thread.inventoryState === "settled"
       ? [operation("unsettle", "Unsettle", true, "")]
-      : input.inventory.thread.inventoryState === "active" || input.inventory.thread.inventoryState === "parked"
-        ? [operation("settle", "Settle", input.settleAvailable, threadSettlementUnavailableReason)]
+      : input.settleAvailable !== undefined
+        ? [settleOperation(input.settleAvailable)]
         : []),
     {
       id: "snooze",
@@ -1481,7 +1480,9 @@ function composeCapabilities(input: {
     .digest("base64url")
     .slice(0, 40);
   return {
-    revision: `cap_${capabilityRevision}`,
+    revision: input.settleAvailable !== undefined
+      ? settlementCapabilityRevision(`cap_${capabilityRevision}`, input.settleAvailable)
+      : `cap_${capabilityRevision}`,
     backend: input.presentation.backend,
     interactionMode: input.presentation.interactionMode,
     runState: input.runState,

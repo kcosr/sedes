@@ -724,7 +724,7 @@ export function createThreadSetStateToolDefinition(
   const lifecycle = Type.String({
     enum: ["active", "parked", "settled", "snoozed"],
     maxLength: 7,
-    description: "Set settled to mark a quiet Active or Parked thread as finished. Set active to unpark, unsettle, or wake a thread.",
+    description: "Set settled to mark a quiet Active or Parked thread as finished. During your own turn you can settle another quiet thread or set your thread to parked. Set active to unpark, unsettle, or wake a thread.",
   });
   return {
     ...setStateManifest,
@@ -789,7 +789,7 @@ export function createThreadSetStateToolDefinition(
         name: "sedes_thread_set_state",
         label: "Set Sedes thread state",
         promptSnippet:
-          "Park, settle, snooze, or activate a Sedes thread. Parking your own thread from its current turn keeps it parked on success and returns it to Active on failure or interruption.",
+          "Park, settle, snooze, or activate a Sedes thread. During your own turn, you can settle another quiet thread. To set your own thread aside, park it. Success keeps it Parked and failure or interruption returns it to Active.",
       },
       mcp: { name: "sedes_thread_set_state" },
       http: { invocation: "inline" },

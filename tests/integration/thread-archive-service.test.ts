@@ -924,6 +924,35 @@ describe("thread family archive service", () => {
     }
   });
 
+  it.each([["settle", "settled"], ["unpark", "active"]] as const)(
+    "replaying a Park after %s publishes the current state and keeps progress speech enabled",
+    async (action, expectedState) => {
+      const current = fixture();
+      try {
+        const { inventory, scope, rootId } = current;
+        const onParked = vi.fn();
+        const publishMany = vi.fn();
+        const publications = new InventoryService(inventory, { onParked, publishMany, publishApplicationThread() {} });
+        const service = new ThreadArchiveService({ ...current.service.input, publications });
+        const park = { expectedRevision: 0, mutationId: "park-before-replay" };
+        await service.park(scope, rootId, park);
+        expect(onParked).toHaveBeenCalledExactlyOnceWith(scope, rootId);
+
+        const updated = await publications.transition(scope, rootId, {
+          expectedRevision: 1, mutationId: "supersede-original-park", change: { action },
+        }, 510);
+        expect(updated).toMatchObject({ inventoryState: expectedState, inventoryRevision: 2 });
+        publishMany.mockClear();
+        await service.park(scope, rootId, park);
+        expect(publishMany).toHaveBeenCalledExactlyOnceWith(scope, [updated]);
+        expect(onParked).toHaveBeenCalledTimes(1);
+        expect(inventory.getInventory(scope, rootId)).toEqual(updated);
+      } finally {
+        current.database.close();
+      }
+    },
+  );
+
   it("keeps isolated workspaces explicitly", async () => {
     const kept = fixture();
     try {

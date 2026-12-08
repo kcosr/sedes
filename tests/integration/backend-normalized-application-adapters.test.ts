@@ -1017,6 +1017,7 @@ describe("backend-normalized application adapters", () => {
       for (const query of captured) {
         const plan = current.database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.parameters) as { detail: string }[];
         expect(plan.map(row => row.detail)).toEqual(expect.arrayContaining([
+          expect.stringMatching(/SEARCH settlement_run USING INDEX automation_runs_anchor_state \(tenant_id=\? AND owner_principal_id=\? AND anchor_thread_id=\? AND state=\?\)/u),
           expect.stringMatching(/SEARCH queue USING (?:COVERING )?INDEX queued_inputs_application_summary \(tenant_id=\? AND owner_principal_id=\? AND application_thread_id=\?/u),
           expect.stringMatching(/SEARCH completion USING (?:COVERING )?INDEX submission_completion_application_summary \(tenant_id=\? AND owner_principal_id=\? AND application_thread_id=\?/u),
           expect.stringMatching(/SEARCH thread USING (?:COVERING )?INDEX \S+ \(tenant_id=\? AND (?:owner_principal_id=\? AND )?id=\?/u),

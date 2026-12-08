@@ -121,12 +121,18 @@ export class SourceScopedAgentToolService implements BackendAgentToolFacade {
       const source = this.#resolveSource(input.source, input.signal);
       let admitted = this.#admit(input, source);
       // A tool may wait for execution authority while its original turn ends.
-      // Bind this exception before that wait. Plain tool clients never enter here.
+      // Check the caller’s turn at admission. Plain tool clients never enter here.
       let selfParkTurnId: string | undefined;
       if (input.request.toolId === "thread.set_state") {
         const request = input.request.input as ThreadSetStateToolInput;
-        if (request.lifecycle === "parked" && (request.threadId ?? source.sourceThreadId) === source.sourceThreadId) {
-          selfParkTurnId = this.currentSourceTurn?.(source.scope, source.sourceThreadId);
+        const targetThreadId = request.threadId ?? source.sourceThreadId;
+        if (targetThreadId === source.sourceThreadId && (request.lifecycle === "parked" || request.lifecycle === "settled")) {
+          const sourceTurnId = this.currentSourceTurn?.(source.scope, source.sourceThreadId);
+          if (sourceTurnId && request.lifecycle === "settled") {
+            throw new CanonicalAgentToolRequestError("conflict",
+              "You are running in this thread. Finish your reply so the user can settle it after your turn, or use lifecycle parked to set it aside yourself.");
+          }
+          selfParkTurnId = sourceTurnId;
         }
       }
       let clientTurn: TrustedClientTurn | undefined;

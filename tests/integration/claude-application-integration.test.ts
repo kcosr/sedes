@@ -850,7 +850,8 @@ describe("Claude production application integration", () => {
 
       const queue = new QueuedInputRepository(database);
       const threads = new ThreadApplicationService({
-        hasWorkPreventingSettle: (eventScope, threadId) => inventory.hasWorkPreventingSettle(eventScope, threadId),
+        hasWorkPreventingSettle: (eventScope, threadId) => actors!.hasWorkPreventingSettle(eventScope, threadId) ||
+          inventory.hasWorkPreventingSettle(eventScope, threadId),
         usage,
         inventory: new DatabaseThreadApplicationInventoryReader({
           inventory,

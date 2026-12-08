@@ -1,3 +1,4 @@
+import { runBlocksArchiveOrSettleSql } from "./automation-read-sql.js";
 import { threadSettlementUnavailableReason } from "../../../shared/thread-settlement.js";
 import { restoreStashedComposerText } from "../../domain/stored-composer-text.js";
 import { hostExecutionPolicy } from "../../configuration-admin/configuration-execution-policy.js";
@@ -2801,8 +2802,7 @@ export class InventoryRepository {
          FROM automation_runs
          WHERE tenant_id = ? AND owner_principal_id = ?
            AND anchor_thread_id IN (${placeholders})
-           AND force_reset_at IS NULL
-           AND state IN ('claimed', 'dispatching', 'queued', 'running', 'uncertain')`,
+           AND ${runBlocksArchiveOrSettleSql("automation_runs")}`,
         "threadId",
       );
     }

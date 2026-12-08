@@ -820,7 +820,8 @@ describe("Codex production application integration", () => {
       });
       resources.defer("conversation actors", () => actors!.close());
       const threads = new ThreadApplicationService({
-        hasWorkPreventingSettle: (eventScope, threadId) => inventory.hasWorkPreventingSettle(eventScope, threadId),
+        hasWorkPreventingSettle: (eventScope, threadId) => actors!.hasWorkPreventingSettle(eventScope, threadId) ||
+          inventory.hasWorkPreventingSettle(eventScope, threadId),
         usage,
         inventory: new DatabaseThreadApplicationInventoryReader({
           inventory,

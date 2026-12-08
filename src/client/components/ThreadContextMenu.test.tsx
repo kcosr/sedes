@@ -1058,6 +1058,21 @@ describe("ThreadContextMenu content per thread state", () => {
     expect(store.getThreadArchiveImpact).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("uses the source automation delivery blocker (%s) for both sidebar Settle actions", async (blocked) => {
+    const thread = makeThread({
+      ...(blocked ? { settlementBlockedByAutomation: true } : {}),
+      automations: { ...makeThread().automations, totalCount: 1, inFlightCount: 1, attentionCount: 1 },
+      attention: { ...makeThread().attention, automationContext: "failed" },
+    });
+    const { state, store } = sidebarFixture(thread);
+    render(<InventorySidebar state={state} store={store} onNavigate={() => undefined} onOpenSettings={() => undefined} />);
+    const quick = screen.getByRole("button", { name: `Settle ${thread.title.text}` });
+    expect((quick as HTMLButtonElement).disabled).toBe(blocked);
+    const menu = await openMenu(screen.getByTestId("thread-row-link"));
+    const action = within(menu).getByRole("menuitem", { name: "Settle" });
+    expect(action.hasAttribute("data-disabled")).toBe(blocked);
+  });
+
   it("disables Settle for a thread still processing a turn", async () => {
     const menu = await openMenu(renderMenu(makeThread({ runState: "running" }), makeStore()));
     expect(within(menu).getByRole("menuitem", { name: "Settle" })).toHaveAttribute("data-disabled");

@@ -1370,6 +1370,7 @@ export async function startProductionApplication(
     });
     const lifecycleTargets = new DatabaseLifecycleTargetResolver(targets);
     const lifecycle = new ConversationLifecycleService({
+      scheduleSettleRefresh,
       environmentVariables,
       registry,
       targets: lifecycleTargets,
@@ -1393,6 +1394,7 @@ export async function startProductionApplication(
         runtimeModules.automationExecutionPolicy,
       );
     const forks = new ThreadForkService({
+      scheduleSettleRefresh,
       onThreadPlaybackRemoved: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
       toolPolicies: agentToolPolicies,
       principalToolClients: principalAgentToolClients,
@@ -1456,6 +1458,9 @@ export async function startProductionApplication(
     });
 
     const threadHubs = new ScopedThreadEventHubRegistry();
+    function scheduleSettleRefresh(eventScope: RequestScope, threadId: string): void {
+      threadHubs.scheduleSettleRefresh(eventScope, threadId, () => !inventory.hasWorkPreventingSettle(eventScope, threadId));
+    }
     const applicationHubs = new ScopedApplicationEventHubs();
     interactions = new InteractionBroker({
       onOpened(eventScope, interaction, requestIdentity) {
@@ -1632,6 +1637,9 @@ export async function startProductionApplication(
       gateway: queueGateway,
       onDurableQueueChanged: (eventScope, threadId) => notifications.checkEarlyReplyFreshness(eventScope, threadId),
       onDurableInputChanged: (eventScope, applicationThreadId, item) => {
+        if (item.initiatingAgentThreadId && (item.state === "cancelled" || item.state === "failed")) {
+          scheduleSettleRefresh(eventScope, item.initiatingAgentThreadId);
+        }
         automaticModelRetries?.onInputChanged(eventScope, applicationThreadId, item);
         observeAutomationQueue?.observe(eventScope, applicationThreadId, item);
       },
@@ -1692,6 +1700,7 @@ export async function startProductionApplication(
     gateway: queueGateway,
       dispatch: queueDispatcher,
       publish(eventScope, threadId, result, changedInventory) {
+        scheduleSettleRefresh(eventScope, threadId);
         if (changedInventory) {
           threadRuntimeFollowUp.defer(() => inventory.publishCommitted(eventScope, [changedInventory], changedInventory.stateChangedAt));
         } else {
@@ -1715,6 +1724,7 @@ export async function startProductionApplication(
     });
     const completionCallbackDispatcher = new ThreadCompletionCallbackDispatcher(
       {
+        scheduleSettleRefresh,
         callbacks: completionCallbacks,
         inventory: inventoryRepository,
         repository: queueRepository,

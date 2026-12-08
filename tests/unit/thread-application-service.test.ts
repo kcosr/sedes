@@ -525,7 +525,7 @@ describe("ThreadApplicationService", () => {
   it.each([
     { inventoryState: "active", runState: "idle", available: true },
     { inventoryState: "parked", runState: "idle", available: true },
-    { inventoryState: "active", runState: "running", available: false },
+    { inventoryState: "active", runState: "running", hasWorkPreventingSettle: true, available: false },
     { inventoryState: "parked", runState: "failed", hasWorkPreventingSettle: true, available: false },
   ] as const)("offers Settle from $inventoryState when $runState according to outstanding work", async row => {
     const state = inventory();
@@ -534,6 +534,33 @@ describe("ThreadApplicationService", () => {
     const snapshot = await service.snapshot(scope, "thread-1");
     expect(snapshot.capabilities.operations.find(operation => operation.id === "settle"))
       .toMatchObject({ label: { text: "Settle" }, available: row.available });
+  });
+
+  it("allows Settle on a restored passive transcript without granting provider mutation authority", async () => {
+    const { service } = createService({
+      runState: "running", includeInteraction: false, queue: [], hasWorkPreventingSettle: false,
+      recovery: { kind: "operation_uncertain", operationCategory: "other", diagnostic: { text: "Native restore is uncertain." },
+        submissionMayHaveBeenAccepted: false, recoverable: false },
+    });
+    const restored = await service.snapshot(scope, "thread-1");
+    expect(restored.capabilities.operations.find(operation => operation.id === "settle")?.available).toBe(true);
+    expect(restored.capabilities.operations.find(operation => operation.id === "compact")?.available).toBe(false);
+    expect(restored.recovery?.kind).toBe("operation_uncertain");
+  });
+
+  it("changes the capability revision when only a stored Settle blocker changes", async () => {
+    const options = { hasWorkPreventingSettle: false, includeInteraction: false, queue: [] };
+    const { service } = createService(options);
+    const initial = await service.snapshot(scope, "thread-1");
+    options.hasWorkPreventingSettle = true;
+    const blocked = await service.snapshot(scope, "thread-1");
+    expect(blocked.thread.threadRevision).toBe(initial.thread.threadRevision);
+    expect(blocked.thread.inventoryRevision).toBe(initial.thread.inventoryRevision);
+    expect(blocked.runState).toBe(initial.runState);
+    expect(blocked.capabilities.operations.find(operation => operation.id === "settle")?.available).toBe(false);
+    expect(blocked.capabilities.revision).not.toBe(initial.capabilities.revision);
+    options.hasWorkPreventingSettle = false;
+    expect((await service.snapshot(scope, "thread-1")).capabilities.revision).toBe(initial.capabilities.revision);
   });
 
   it("offers Unsettle even when new outstanding work would block Settle", async () => {
@@ -606,7 +633,7 @@ describe("ThreadApplicationService", () => {
       providerFeatureCapabilities: [mutableProviderFeature("test.preference")],
     };
     const ordinary = await createService(options).service.snapshot(scope, "thread-1");
-    const pending = await createService({ ...options, isAutomaticModelRetryPending: () => true })
+    const pending = await createService({ ...options, isAutomaticModelRetryPending: () => true, hasWorkPreventingSettle: true })
       .service.snapshot(scope, "thread-1");
     expect(pending.runState).toBe("starting");
     expect(pending.capabilities.settings).toEqual(ordinary.capabilities.settings);
@@ -680,7 +707,7 @@ describe("ThreadApplicationService", () => {
     const current = createService({ state, disconnected: true });
 
     await expect(current.service.retainedOverlay(scope, "thread-1"))
-      .resolves.toEqual({ agentTools: state.agentTools, workspace: state.workspace });
+      .resolves.toEqual({ agentTools: state.agentTools, workspace: state.workspace, settleAvailable: true });
 
     expect(current.getAuthorized).toHaveBeenCalledWith(scope, "thread-1");
     expect(current.capture).not.toHaveBeenCalled();

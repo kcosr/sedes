@@ -510,8 +510,10 @@ for backend title behavior.
 lifecycle to `parked`, `settled`, `snoozed`, or `active`. Omit `threadId` to target the
 calling thread or a Tool client's configured default. Snoozing requires a
 future ISO `until` and accepts an optional `reminder` up to 1,000 characters.
-Settle marks a quiet Active or Parked thread as finished. A Settled thread can
-go directly to Parked. Reading a Settled thread preserves its state, and new
+Settle marks a quiet Active or Parked thread as finished. A running agent can
+settle another quiet thread. If it tries to settle its own thread, Sedes returns
+a conflict. The agent can park its thread during the turn, or the user can
+settle it once the turn ends. A Settled thread can go directly to Parked. Reading a Settled thread preserves its state, and new
 accepted input returns it to Active. Set a Parked or Settled thread to
 `active` before snoozing it. The active transition unparks, unsettles, or
 wakes the thread according to its current lifecycle. A thread
