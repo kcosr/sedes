@@ -2984,6 +2984,7 @@ function ThreadStackItem({
         onPointerUp={cancelStackLongPress}
         onPointerCancel={cancelStackLongPress}
         onContextMenuCapture={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return;
           event.preventDefault();
           event.stopPropagation();
           openMobileRoster();
@@ -3014,7 +3015,16 @@ function ThreadStackItem({
         }}
       >
         <ContextMenuTrigger asChild>
-          <div style={{ display: "contents" }}>{children}</div>
+          <div
+            style={{ display: "contents" }}
+            onContextMenuCapture={(event) => {
+              // Portaled group dialogs share the face's React ancestry.
+              // Keep their native context menus outside the stack trigger.
+              if (!event.currentTarget.contains(event.target as Node)) event.stopPropagation();
+            }}
+          >
+            {children}
+          </div>
         </ContextMenuTrigger>
         <ContextMenuContent
           data-testid="thread-stack-context-menu"

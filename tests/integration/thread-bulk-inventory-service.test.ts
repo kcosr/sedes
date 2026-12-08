@@ -1,4 +1,5 @@
 import { DomainError } from "../../src/server/domain/errors.js";
+import { projectApiError } from "../../src/server/http/errors.js";
 import { describe, expect, it, vi } from "vitest";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import { databaseSnapshotFixture } from "../support/database-snapshot.js";
@@ -277,7 +278,7 @@ describe("thread bulk inventory service", () => {
     } finally { current.database.close(); }
   });
 
-  it("checks pending questions and live Settle blockers at commit before changing any member", async () => {
+  it("reports a changed Settle preview when live work or a question blocks the commit", async () => {
     const current = fixture();
     try {
       const { inventory, scope, service } = current;
@@ -289,15 +290,17 @@ describe("thread bulk inventory service", () => {
         expect(current.database.inTransaction).toBe(true);
         return id === second;
       });
-      await expect(service.transition(scope, request)).rejects.toMatchObject({ code: "invalid_transition" });
+      await expect(service.transition(scope, request)).rejects.toMatchObject({ code: "conflict" });
       current.hasRuntimeWorkPreventingSettle.mockReturnValue(false);
       current.questions.admit(scope, second, "awaiting-answer", {
         questions: [{ title: "Ready?", options: null }],
       }, 480);
+      await expect(service.transition(scope, request).catch(projectApiError)).resolves.toMatchObject({
+        status: 409, body: { error: { code: "conflict" } },
+      });
       await expect(service.impact(scope, { action: "settle", threadIds: [first, second] })).resolves.toMatchObject({
         available: false, blockers: { total: 1, items: [{ threadId: second, reason: "active" }] },
       });
-      await expect(service.transition(scope, request)).rejects.toMatchObject({ code: "invalid_transition" });
       for (const id of [first, second]) expect(inventory.getInventory(scope, id)).toMatchObject({ inventoryState: "active", inventoryRevision: 0 });
       expect(inventory.findBulkInventoryReplay(scope, request)).toBeUndefined();
       expect(current.publishCommitted).not.toHaveBeenCalled();

@@ -1088,6 +1088,9 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await capture(page, testInfo, "sidebar-thread-group-card-desktop.png");
   await expectNoPageOverflow(page);
 
+  // A two-member sheet is shorter than the anchored group menu. Its actions
+  // must still be visible and clickable above the sheet.
+  await transitionInventory(page, filteredId, "snooze");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/threads/${selectedId}`);
   await page.getByRole("button", { name: "Open thread navigation" }).click();
@@ -1099,7 +1102,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await mobileStack.click({ button: "right" });
   const sheet = page.getByTestId("thread-group-sheet");
   await expect(sheet).toBeVisible();
-  await expect(sheet.getByTestId("thread-group-member")).toHaveCount(3);
+  await expect(sheet.getByTestId("thread-group-member")).toHaveCount(2);
   const headerMore = sheet.getByRole("button", { name: "More actions for Focus cluster", exact: true });
   await expect(headerMore).toBeInViewport();
   await expect(sheet.getByRole("button", { name: "Filter by Focus cluster", exact: true })).toBeInViewport();
@@ -1119,8 +1122,8 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await capture(page, testInfo, "sidebar-thread-stack-actions-mobile.png");
   await page.getByRole("menuitem", { name: "Settle", exact: true }).click();
   const settleDialog = page.getByRole("dialog", { name: "Settle threads in Focus cluster" });
-  await expect(settleDialog).toContainText("Settle 3 threads.");
-  await expect(settleDialog.getByRole("list", { name: "Affected threads" }).getByRole("listitem")).toHaveCount(3);
+  await expect(settleDialog).toContainText("Settle 2 threads.");
+  await expect(settleDialog.getByRole("list", { name: "Affected threads" }).getByRole("listitem")).toHaveCount(2);
   await settleDialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(settleDialog).toBeHidden();
   await expect(sheet).toBeHidden();
@@ -1135,6 +1138,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
     new RegExp(`/threads/${mobileRepresentativeId!}$`),
   );
   await expect(drawer).toBeHidden();
+  await transitionInventory(page, filteredId, "wake");
 
   await page.getByRole("button", { name: "Open thread navigation" }).click();
   await expect(drawer).toBeVisible();

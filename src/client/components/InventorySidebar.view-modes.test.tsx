@@ -44,6 +44,7 @@ import {
 } from "../app/keyboard-shortcuts.js";
 import { setClickNamesToFilter } from "../app/settings.js";
 import { InventorySidebar } from "./InventorySidebar.js";
+import { ApiError } from "../api/ApiClient.js";
 import { futureTimeLabel } from "../lib/time.js";
 import {
   TASK_DRAG_MIME,
@@ -829,6 +830,29 @@ describe("InventorySidebar view modes", () => {
     expect(await screen.findByTestId("thread-group-roster")).toBeVisible();
   });
 
+  it("refreshes a Settle confirmation when work starts on a member before commit", async () => {
+    const user = userEvent.setup();
+    seedViewPreferences({ groupBy: "none", stackBy: "group" });
+    const members = ["Alpha", "Beta"].map((name) => makeThread(name.toLowerCase(), name, { groupId }));
+    const { store } = renderSidebar(members, { groups: [group] });
+    await user.click(within(screen.getByTestId("thread-group-stack")).getByRole("button", { name: "More actions for Design review" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Settle" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settle threads in Design review" });
+    const confirm = within(dialog).getByRole("button", { name: "Settle" });
+    const preview = await vi.mocked(store.getBulkInventoryImpact).mock.results[0]!.value;
+    vi.mocked(store.getBulkInventoryImpact).mockResolvedValueOnce({
+      ...preview,
+      blockers: { items: [{ threadId: members[1]!.id, reason: "active" }], total: 1, omitted: 0 },
+      available: false,
+    });
+    vi.mocked(store.mutateBulkInventory).mockRejectedValueOnce(new ApiError(409, "conflict", "The stack has new work.", false));
+
+    await user.click(confirm);
+    expect(await within(dialog).findByText("Beta has outstanding work.")).toBeVisible();
+    expect(confirm).toBeDisabled();
+    expect(store.mutateBulkInventory).toHaveBeenCalledTimes(1);
+  });
+
   it("retains the reviewed member names when the visible stack changes", async () => {
     const user = userEvent.setup();
     seedViewPreferences({ groupBy: "none", stackBy: "group" });
@@ -842,6 +866,30 @@ describe("InventorySidebar view modes", () => {
     const affected = within(dialog).getByRole("list", { name: "Affected threads" });
     expect(within(affected).getAllByRole("listitem")).toHaveLength(3);
     expect(within(affected).getByText("Gamma")).toBeVisible();
+  });
+
+  it("keeps native context menus in dialogs opened from the stack face", async () => {
+    const user = userEvent.setup();
+    seedViewPreferences({ groupBy: "none", stackBy: "group" });
+    renderSidebar([
+      makeThread("thread-alpha", "Alpha", { groupId }),
+      makeThread("thread-beta", "Beta", { groupId }),
+    ], { groups: [group] });
+
+    const stack = screen.getByTestId("thread-group-stack");
+    const more = within(stack).getByRole("button", { name: "More actions for Design review" });
+    for (const action of ["Rename", "Delete"]) {
+      await user.click(more);
+      await user.click(await screen.findByRole("menuitem", { name: `${action} group…` }));
+      const dialog = await screen.findByRole("dialog", { name: action === "Rename" ? "Rename group" : "Delete “Design review”?" });
+      const target = action === "Rename" ? within(dialog).getByRole("textbox", { name: "Group name" }) : dialog;
+      expect(fireEvent.contextMenu(target, { button: 2 })).toBe(true);
+      expect(screen.queryByTestId("thread-stack-context-menu")).toBeNull();
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    }
+
+    expect(fireEvent.contextMenu(within(stack).getByTestId("thread-row-link"), { button: 2 })).toBe(false);
+    expect(await screen.findByTestId("thread-stack-context-menu")).toBeVisible();
   });
 
   it("uses stack-only actions in the stack face context menu", async () => {

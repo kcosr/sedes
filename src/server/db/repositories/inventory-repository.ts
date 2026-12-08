@@ -2567,7 +2567,10 @@ export class InventoryRepository {
         affectedThreadIds.some(input.hasRuntimeWorkPreventingSettle) ||
         this.findThreadsWithWorkPreventingSettle(scope, affectedThreadIds).size > 0
       )) {
-        throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
+        throw new DomainError(
+          "conflict",
+          "At least one thread in this stack has outstanding work. Review the updated stack before settling it.",
+        );
       }
       if (
         (input.action === "park" || input.action === "archive") &&
