@@ -105,15 +105,19 @@ reserves a GPT call. An explicit choice is sent as
 
 The opt-in [Send voice update](agent-tools.md#realtime-voice-updates) tool
 uses the default-thread call's existing sideband and media. The server sends
-`session.commentary.append` with `delegation_id: null` and correlates the
-provider's `session.commentary.appended` receipt using `client_event_id`.
+the labeled notice text in `session.thinking.append`. After its matched receipt,
+the server rechecks call readiness and sends `session.instructions.append` with
+an application-owned instruction to relay that label in the model's own words.
+Both commands use `delegation_id: null` and distinct event IDs. The matching
+`client_event_id` and receipt type identify each step. Both steps share a
+five-second deadline, and the instruction's receipt completes the tool.
 The notice needs a connected call and active inference. The server recognizes
 the initial wake from a resume event or a valid transcript and requires a
 resume event after an explicit pause, even if a transcript has already
 returned the Voice bar to **Call active**. Any fresh notice output transcript
 counts as call activity through the ordinary inactivity timer. Appending the
-notice and receiving its receipt leave the deadline in place. A notice's
-command rejection is scoped to that notice. Provider errors unrelated to
+notice and receiving the receipts leave the inactivity deadline in place. A
+command rejection is scoped to its notice. Provider errors unrelated to
 notices follow the call's regular error handling.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and

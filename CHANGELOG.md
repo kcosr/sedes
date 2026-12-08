@@ -189,9 +189,11 @@ User-facing changes are collected here before release. See the
   [GPT-Live calls](docs/operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
   ([#220](https://github.com/kcosr/sedes/pull/220))
 
-- Grant **Send voice update** to let a thread agent announce a notice during
-  your [active default-thread call](docs/operator/clients/voice.md#spoken-updates-from-agents).
-  ([#232](https://github.com/kcosr/sedes/pull/232))
+- Grant **Send voice update** to let a thread agent send a notice during your
+  [active default-thread call](docs/operator/clients/voice.md#spoken-updates-from-agents).
+  Sedes asks GPT-Live to relay the notice in its own words after the text
+  reaches the call.
+  ([#232](https://github.com/kcosr/sedes/pull/232), [#234](https://github.com/kcosr/sedes/pull/234))
 
 - The Realtime Voice bar has separate start buttons on Android and Electron.
   Use the waveform for a GPT call with web search, or the handset for a call

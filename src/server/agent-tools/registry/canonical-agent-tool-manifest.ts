@@ -476,7 +476,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
     id: "voice.send_update",
     schemaVersion: 1,
     environmentAuthority: { kind: "source_only" },
-    description: "Send a separate update the user asked to hear in their current default-thread Realtime call. A granted thread can send an update even when another thread handles the call's requests. Use the call's normal reply path for answers to pending requests. An accepted receipt confirms GPT-Live received the text. Playback is asynchronous. Treat an uncertain or cancelled send as final.",
+    description: "Send a separate update the user asked to hear in their current default-thread Realtime call. A granted thread can send an update even when another thread handles the call's requests. Use the call's normal reply path for answers to pending requests. An accepted receipt confirms GPT-Live received the text and the instruction to speak it. Playback is asynchronous. Treat an uncertain or cancelled send as final.",
     catalog: { groupId: "client", label: "Send voice update", order: 90 },
     effects: { application: "write", modelUsage: "agent_execution", external: "durable_side_effect" },
   }),

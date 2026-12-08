@@ -5,7 +5,7 @@ import type { RealtimeVoiceEndReason, RealtimeVoiceEndResponse, RealtimeVoiceHea
 import type { RequestScope } from "../identity/identity-provider.js";
 import { DomainError } from "./errors.js";
 import { RealtimeVoiceConversation } from "./realtime-voice-conversation.js";
-import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
+import { createRealtimeVoiceNotice, type RealtimeVoiceProvider, type RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
 import { MAX_VOICE_RESULT_TEXT_LENGTH, type RealtimeVoiceReplyTools, type RealtimeVoiceUpdateResult } from "./realtime-voice-reply-tools-port.js";
 import { fitsRealtimeCommentary } from "./realtime-voice-result.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread } from "./realtime-voice-thread-port.js";
@@ -249,18 +249,21 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     const provider = call.provider;
     if (!provider || call.phase !== "active" || call.inference !== "active") return { status: "noop", reason: "not_ready" };
 
-    const fits = await fitsRealtimeCommentary(text);
+    const notice = createRealtimeVoiceNotice(text);
+    const fits = await fitsRealtimeCommentary(notice.context);
     signal.throwIfAborted();
     // Tokenization can yield while the original call pauses or ends.
     if (this.#calls.get(key) !== call || this.#expire(call)) return { status: "noop", reason: "no_call" };
     if (call.inference !== "active") return { status: "noop", reason: "not_ready" };
-    if (!fits) throw new DomainError("bad_request", "Keep the voice update within 500 tokens.");
+    if (!fits) throw new DomainError("bad_request", "Keep the voice update within 500 tokens including its Sedes label.");
 
-    switch (await provider.appendNotice(text, AbortSignal.any([signal, call.lifetime.signal]))) {
+    switch (await provider.appendNotice(notice, AbortSignal.any([signal, call.lifetime.signal]),
+      () => this.#calls.get(key) === call && !this.#expire(call) && call.inference === "active",
+    )) {
       case "accepted": return { status: "accepted" };
       case "rejected": throw new DomainError("runtime_unavailable", "GPT-Live rejected the voice update.");
-      case "unavailable": throw new DomainError("runtime_unavailable", "The call is currently unable to receive a voice update.");
-      case "uncertain": throw new DomainError("operation_outcome_uncertain", "GPT-Live may have received the voice update. Avoid repeating it automatically.");
+      case "unavailable": throw new DomainError("runtime_unavailable", "Could not ask GPT-Live to speak the voice update.");
+      case "uncertain": throw new DomainError("operation_outcome_uncertain", "GPT-Live may have received the request to speak the update. Avoid repeating it automatically.");
     }
   }
 
