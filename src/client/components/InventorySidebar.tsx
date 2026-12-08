@@ -2643,7 +2643,7 @@ function ThreadStackItem({
     stackConfirmationOpen.current = next;
     setStackActionOpen(next);
   };
-  const faceMoreOpen = useRef(false);
+  const [faceMoreOpen, setFaceMoreOpen] = useState(false);
   const stackLongPressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -2695,7 +2695,7 @@ function ThreadStackItem({
   };
   const openRoster = () => {
     cancelClose();
-    if (stackConfirmationOpen.current || stackMenuOpen || faceMoreOpen.current) return;
+    if (stackConfirmationOpen.current || stackMenuOpen || faceMoreOpen) return;
     setOpen(true);
   };
   const scheduleClose = (event?: React.SyntheticEvent<HTMLElement>) => {
@@ -2916,7 +2916,7 @@ function ThreadStackItem({
       if (header) {
         handleInteractionOpenChange("stack-header-more", next);
       } else {
-        faceMoreOpen.current = next;
+        setFaceMoreOpen(next);
         if (next) {
           cancelClose();
           setOpen(false);
@@ -2976,11 +2976,6 @@ function ThreadStackItem({
     );
   };
 
-  // Portaled menus and dialogs share the face's React ancestry. Let their
-  // handlers run, then stop their gestures before the stack trigger sees them.
-  const stopPortaledStackGesture = (event: React.SyntheticEvent<HTMLElement>) => {
-    if (!event.currentTarget.contains(event.target as Node)) event.stopPropagation();
-  };
   const wrapStackContextMenu = (children: React.ReactNode) =>
     mobile ? (
       <div
@@ -3020,16 +3015,8 @@ function ThreadStackItem({
           }
         }}
       >
-        <ContextMenuTrigger asChild>
-          <div style={{ display: "contents" }}>
-            <div
-              style={{ display: "contents" }}
-              onContextMenu={stopPortaledStackGesture}
-              onPointerDown={stopPortaledStackGesture}
-            >
-              {children}
-            </div>
-          </div>
+        <ContextMenuTrigger asChild disabled={faceMoreOpen}>
+          <div style={{ display: "contents" }}>{children}</div>
         </ContextMenuTrigger>
         <ContextMenuContent
           data-testid="thread-stack-context-menu"

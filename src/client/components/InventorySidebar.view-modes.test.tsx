@@ -881,7 +881,10 @@ describe("InventorySidebar view modes", () => {
     const more = within(stack).getByRole("button", { name: "More actions for Design review" });
     for (const action of ["Rename", "Delete"]) {
       await user.click(more);
-      await user.click(await screen.findByRole("menuitem", { name: `${action} group…` }));
+      const item = await screen.findByRole("menuitem", { name: `${action} group…` });
+      fireEvent.contextMenu(item, { button: 2 });
+      expect(screen.queryByTestId(stackMenu)).toBeNull();
+      await user.click(item);
       const dialog = await screen.findByRole("dialog", { name: action === "Rename" ? "Rename group" : "Delete “Design review”?" });
       const target = action === "Rename" ? within(dialog).getByRole("textbox", { name: "Group name" }) : dialog;
       const onContextMenu = vi.fn();
@@ -904,7 +907,9 @@ describe("InventorySidebar view modes", () => {
       expect(fireEvent.contextMenu(target, { button: 2 })).toBe(true);
       expect(onContextMenu).toHaveBeenCalledOnce();
       expect(screen.queryByTestId(stackMenu)).toBeNull();
-      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await user.click(target);
+      await user.click(screen.getByTestId("dialog-overlay"));
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
     }
 
     expect(fireEvent.contextMenu(within(stack).getByTestId("thread-row-link"), { button: 2 })).toBe(false);
