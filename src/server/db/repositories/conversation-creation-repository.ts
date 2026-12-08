@@ -26,7 +26,7 @@ import {
   serializeTaskReferences,
   taskReferencesFromContexts,
 } from "../composer-tasks-json.js";
-import { activateParkedThread } from "./parked-thread-activation.js";
+import { activateParkedOrSettledThread } from "./parked-or-settled-thread-activation.js";
 import { ThreadCompletionCallbackRepository } from "./thread-completion-callback-repository.js";
 
 type InitialRenameState = "not_sent" | "uncertain" | "accepted";
@@ -885,7 +885,7 @@ export class ConversationCreationRepository {
         now: input.acceptedAt,
       });
       if (accepted.creationKind === "first_input") {
-        activateParkedThread(
+        activateParkedOrSettledThread(
           this.database,
           scope,
           applicationThreadId,

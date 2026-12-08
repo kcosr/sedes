@@ -29,6 +29,7 @@ import {
   type ThreadAutomationSummaryRow,
 } from "./thread-automation-summary.js";
 
+import { runBlocksArchiveOrSettleSql } from "../db/repositories/automation-read-sql.js";
 import { threadAutomationTriggeredSql, threadAutomationChildProblemSql } from "./thread-automation-context.js";
 
 type SummaryRow = ThreadAutomationSummaryRow & {
@@ -66,6 +67,7 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly stashedPromptCount: number;
   readonly nonArchivedWorkpadCount: number;
   readonly pendingQuestionCount: number;
+  readonly settlementBlockedByAutomation: 0 | 1;
   readonly wake: 0 | 1;
   readonly automationContext: "triggered" | "failed" | null;
   readonly unseenCompletion: 0 | 1;
@@ -381,7 +383,14 @@ export class DatabaseApplicationThreadSummaryReader
           ),
           thread_automations AS (
             SELECT definition.anchor_thread_id AS thread_id,
-              ${threadAutomationAggregateColumns("definition")}
+              ${threadAutomationAggregateColumns("definition")},
+              EXISTS (
+                SELECT 1 FROM automation_runs AS settlement_run
+                WHERE settlement_run.tenant_id = definition.tenant_id
+                  AND settlement_run.owner_principal_id = definition.owner_principal_id
+                  AND settlement_run.anchor_thread_id = definition.anchor_thread_id
+                  AND ${runBlocksArchiveOrSettleSql("settlement_run")}
+              ) AS settlementBlockedByAutomation
             FROM target_definitions AS definition
             GROUP BY definition.anchor_thread_id
           ),
@@ -490,6 +499,7 @@ export class DatabaseApplicationThreadSummaryReader
             principal.state_changed_at AS stateChangedAt,
             principal.snoozed_until AS snoozedUntil,
             ${threadAutomationSummaryColumns("automations", "principal", "workspace")},
+            coalesce(automations.settlementBlockedByAutomation, 0) AS settlementBlockedByAutomation,
             coalesce(queue.queued_input_count, 0) AS queuedInputCount,
             coalesce(stash.stashed_prompt_count, 0) AS stashedPromptCount,
             coalesce(workpad.non_archived_workpad_count, 0) AS nonArchivedWorkpadCount,
@@ -616,6 +626,7 @@ export class DatabaseApplicationThreadSummaryReader
         ? {}
         : { snoozedUntil: iso(row.snoozedUntil) }),
       automations: projectThreadAutomationSummary(row),
+      ...(row.settlementBlockedByAutomation ? { settlementBlockedByAutomation: true as const } : {}),
       queuedInputCount: row.queuedInputCount,
       stashedPromptCount: row.stashedPromptCount,
       nonArchivedWorkpadCount: row.nonArchivedWorkpadCount,

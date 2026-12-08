@@ -1,5 +1,5 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
-import { canUseDefaultThread } from "../app/default-thread.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
 import { createThreadSearchMatcher, normalizeThreadSearchQuery, type SearchCatalog } from "../lineage/sidebar-search.js";
 
@@ -25,7 +25,7 @@ export function voiceDestinationChoices(
   const query = normalizeThreadSearchQuery(search);
   const matchesInventory = createThreadSearchMatcher(query, catalog);
   const matching = threads.filter(thread => {
-    if (!canUseDefaultThread(thread)) return false;
+    if (!isAvailableThreadDestination(thread)) return false;
     if (matchesInventory(thread)) return true;
     const location = locations?.get(thread.workspaceId);
     return [thread.title.text.trim() ? undefined : "Untitled thread", thread.backend.brand, location?.project, location?.environment]

@@ -679,7 +679,7 @@ describe("agent control tools through canonical adapters", () => {
       )
       .send({
         toolId: "thread.status",
-        schemaVersion: 8,
+        schemaVersion: 9,
         requestId: "status-parent",
         input: { threadId: targetThreadId },
       })

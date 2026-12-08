@@ -101,6 +101,47 @@ describe("automation dismissal projections", () => {
     completion: new SubmissionCompletionRepository(database),
   }).listByIds(scope, [threadId])[0]!;
 
+  it("blocks Settling the source during delivery and uncertainty, and releases it when deferred or resolved", () => {
+    const automation = definition("clone", true);
+    const inventory = new InventoryRepository(database);
+    const summaries = new DatabaseApplicationThreadSummaryReader({
+      inventory, queue: new QueuedInputRepository(database), completion: new SubmissionCompletionRepository(database),
+    });
+    const environmentId = inventory.getLocalEnvironment(scope).id;
+    const expectSourceBlocked = (blocked: boolean) => {
+      const snapshot = summaries.list(scope, environmentId).find((thread) => thread.id === sourceId)!;
+      const delta = summaries.listByIds(scope, [sourceId])[0]!;
+      expect(snapshot.settlementBlockedByAutomation === true).toBe(blocked);
+      expect(delta.settlementBlockedByAutomation).toBe(snapshot.settlementBlockedByAutomation);
+      expect(inventory.hasWorkPreventingSettle(scope, sourceId)).toBe(blocked);
+      expect(inventorySummary(childId).settlementBlockedByAutomation).toBeUndefined();
+    };
+
+    const claimed = repository.createManualRun(scope, automation.id, {
+      runId: randomUUID(), occurrenceKey: "manual:check", scheduledFor: 1_000, now: 1_000,
+      claimToken: "claim", leaseExpiresAt: 60_000, dispatchMutationId: randomUUID(),
+    }).run;
+    expectSourceBlocked(true);
+    repository.deferRun(scope, automation.id, claimed.id, {
+      expectedState: "claimed", claimToken: "claim", reason: "source_busy", eligibleAt: 2_000, now: 1_100,
+    });
+    expect(summary().inFlightCount).toBe(1);
+    expectSourceBlocked(false);
+    repository.reclaimDeferredRun(scope, automation.id, claimed.id, {
+      claimToken: "retry", leaseExpiresAt: 65_000, now: 2_000,
+    });
+    repository.updateRunState(scope, automation.id, claimed.id, {
+      expectedState: "claimed", state: "dispatching", claimToken: "retry", retainPromptSnapshot: true, now: 2_001,
+    });
+    expectSourceBlocked(true);
+    repository.updateRunState(scope, automation.id, claimed.id, {
+      expectedState: "dispatching", state: "uncertain", claimToken: "retry", retainPromptSnapshot: true, now: 2_002,
+    });
+    expectSourceBlocked(true);
+    repository.resolveUncertainRun(scope, automation.id, claimed.id, 2_100);
+    expectSourceBlocked(false);
+  });
+
   it.each(["same_thread", "clone"] as const)("resurfaces a dismissed %s notice after the agent turn fails", (mode) => {
     const automation = definition(mode);
     const run = deliver(automation);
@@ -121,6 +162,7 @@ describe("automation dismissal projections", () => {
     expect(contexts()).toEqual([expect.objectContaining({ runId: run.id, outcome: "failed" })]);
     expect(summary()).toMatchObject({ totalCount: 1, inFlightCount: 0, attentionCount: 1 });
     expect(inventorySummary(target).attention.automationContext).toBe("failed");
+    expect(inventorySummary(target).settlementBlockedByAutomation).toBeUndefined();
     expect(repository.attentionRun(scope, automation.id)?.id).toBe(run.id);
     expect(readThreadAutomationContexts(database, { ...scope, principalId: "other-principal" }, target)).toEqual([]);
 

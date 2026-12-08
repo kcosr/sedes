@@ -1,3 +1,4 @@
+import { isAvailableThreadDestination } from "./thread-destination.js";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import type { NativeVoiceStore } from "../voice/NativeVoiceStore.js";
@@ -10,9 +11,6 @@ import { sameSelectedFields, useApplicationStoreSelector } from "../stores/use-a
 
 export function defaultThreadStorageKey(scope: ConnectionScope): string {
   return `sedes.default-thread.v1:${connectionScopeKey(scope)}`;
-}
-export function canUseDefaultThread(thread: NormalizedApplicationThreadSummary): boolean {
-  return thread.available && (thread.inventoryState === "active" || thread.inventoryState === "parked");
 }
 interface DefaultThreadControls {
   readonly threadId: string | null;
@@ -153,7 +151,7 @@ function NativeDefaultThread({ native, children }: { native: NativeVoiceStore; c
     pending: state.pending || !state.native,
     error: state.error ?? null,
     async setThread(thread) {
-      if (thread && !canUseDefaultThread(thread)) throw new Error("This thread is unavailable.");
+      if (thread && !isAvailableThreadDestination(thread)) throw new Error("This thread is unavailable.");
       await native.update({ voiceThreadId: thread?.id ?? null, voiceThreadTitle: thread ? nativeThreadTitle(thread.title.text) : null });
     },
   }), [native, state]);
@@ -172,7 +170,7 @@ function LocalDefaultThread({ scope, children }: { scope: ConnectionScope; child
   }, [key]);
   const value = useMemo<DefaultThreadControls>(() => ({ threadId, pending: false, error,
     async setThread(thread) {
-      if (thread && !canUseDefaultThread(thread)) throw new Error("This thread is unavailable.");
+      if (thread && !isAvailableThreadDestination(thread)) throw new Error("This thread is unavailable.");
       try {
         if (thread) localStorage.setItem(key, thread.id); else localStorage.removeItem(key);
         setThreadId(thread?.id ?? null); setError(null);

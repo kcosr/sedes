@@ -3,7 +3,8 @@ import {
   ArchiveRestore,
   Bookmark,
   MessageCircleQuestion,
-  Check,
+  ArrowDownToDot,
+  CircleCheck,
   CircleHelp,
   CircleX,
   Box,
@@ -81,6 +82,7 @@ export type FlatRowGlyphKind =
   | "automation-finished"
   | "automation"
   | "parked"
+  | "settled"
   | "disconnected"
   | "idle";
 
@@ -125,6 +127,7 @@ export function flatRowGlyphKind(
   if (background && (background.commands > 0 || background.other > 0)) {
     return "background-commands";
   }
+  if (thread.inventoryState === "settled") return "settled";
   if (thread.backingState === "unbound") return "draft";
   if (thread.inventoryState === "snoozed") return "snoozed";
   if (thread.automations.inFlightCount > 0) return "automation-sending";
@@ -214,7 +217,9 @@ export function flatRowGlyphIcon(kind: FlatRowGlyphKind): React.ReactNode {
     case "automation":
       return <AutomationGlyph glyph="repeat" />;
     case "parked":
-      return <Check size={14} strokeWidth={2.2} />;
+      return <ArrowDownToDot size={14} strokeWidth={2} />;
+    case "settled":
+      return <CircleCheck size={14} strokeWidth={2} />;
     case "disconnected":
       return <span className="flat-row-idle-dot flat-row-idle-dot-hollow" />;
     case "idle":
@@ -239,6 +244,9 @@ export function flatRowTime(
   futureTimes: boolean,
   now = new Date(),
 ): FlatRowTime {
+  if (thread.inventoryState === "settled") {
+    return { label: shortRelativeTime(thread.stateChangedAt), future: false, overdue: false };
+  }
   if (futureTimes) {
     const at = futureRowTime(thread);
     if (at !== undefined) {
@@ -315,15 +323,14 @@ interface RowBadge {
 
 function buildBadges(
   thread: NormalizedApplicationThreadSummary,
-  parked: boolean,
   automation: AutomationHealth | undefined,
 ): RowBadge[] {
   const badges: RowBadge[] = [];
-  // Parked recession: additive status badges are suppressed. Durable fork,
+  // Parked rows suppress additive status badges. Durable fork,
   // task, and stash presence render separately in the row indicator group,
   // and the wake indicator lives there too, surviving parking until it is
   // acknowledged.
-  if (!parked) {
+  if (thread.inventoryState !== "parked") {
     const automationFailed =
       thread.attention.automationContext === "failed" ||
       automation?.kind === "failed";
@@ -460,7 +467,7 @@ export function FlatThreadRow({
   readonly selectAriaExpanded?: boolean;
   readonly selectAriaControls?: string;
 }): React.JSX.Element {
-  const parked = thread.inventoryState === "parked";
+  const quiet = thread.inventoryState === "parked" || thread.inventoryState === "settled";
   const unseen = thread.attention.unseenCompletion;
   const title = thread.title.text || "Untitled thread";
   const glyphKind = flatRowGlyphKind(thread, backgroundWorkCurrent);
@@ -474,13 +481,13 @@ export function FlatThreadRow({
     time.future && quickSwitchHint === undefined ? futureRowTime(thread) : undefined,
   ) : undefined;
 
-  const badges = buildBadges(thread, parked, threadAutomationHealth(thread, now));
+  const badges = buildBadges(thread, threadAutomationHealth(thread, now));
 
   const rootClass = [
     "flat-row",
     density === "card" ? "flat-row-card" : "flat-row-compact",
     selected ? "flat-row-selected" : "",
-    parked ? "flat-row-parked" : "",
+    quiet ? "flat-row-quiet" : "",
     unseen ? "flat-row-unseen" : "",
     density === "card" && groupLabel ? "flat-row-card-has-group" : "",
   ]

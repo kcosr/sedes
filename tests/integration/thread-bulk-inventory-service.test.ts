@@ -376,6 +376,9 @@ describe("thread bulk inventory service", () => {
         change: { action: "park" },
         now: 450,
       });
+      current.inventory.transitionInventory(current.scope, third, {
+        expectedRevision: 0, mutationId: "pre-settle-third", change: { action: "settle" }, now: 450,
+      });
       const task = current.tasks.create(current.scope, {
         title: "Stay with parked thread",
         scope: { kind: "thread", threadId: first },

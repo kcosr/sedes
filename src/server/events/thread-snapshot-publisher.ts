@@ -254,6 +254,8 @@ export class ThreadSnapshotPublisher {
                   )) {
                     quiet.hub.publish(event);
                   }
+                  const available = overlay.settleAvailable;
+                  if (available !== undefined) quiet.hub.refreshSettlementAvailability(() => available);
                 }
               });
             }

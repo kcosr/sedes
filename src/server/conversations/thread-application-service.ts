@@ -7,6 +7,7 @@ import { threadPayloadTooLarge } from "../domain/errors.js";
 import { fitApplicationItemsToSnapshot } from "./application-publication-projection.js";
 import type { UsageService } from "../usage/usage-service.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
+import { settleOperation, settlementCapabilityRevision } from "./thread-settlement-capability.js";
 import { createHash } from "node:crypto";
 import type { BackendCapabilityDocument } from "../../shared/protocol/backend.js";
 import type { BackendEffectiveSettings } from "../../shared/protocol/backend.js";
@@ -330,6 +331,7 @@ export class ThreadApplicationService {
   #readTurnSummaries?: ThreadTurnSummaryReader;
 
   readonly #usage: Pick<UsageService, "registerVisibleTurns">;
+  readonly #hasWorkPreventingSettle: (scope: RequestScope, threadId: string) => boolean;
   readonly #isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
   constructor(input: {
     readonly usage: Pick<UsageService, "registerVisibleTurns">;
@@ -348,6 +350,7 @@ export class ThreadApplicationService {
       "supports"
     >;
     readonly mutations?: ThreadApplicationMutationGateway;
+    readonly hasWorkPreventingSettle: (scope: RequestScope, threadId: string) => boolean;
     readonly isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
   }) {
     this.#usage = input.usage;
@@ -360,6 +363,7 @@ export class ThreadApplicationService {
     this.#actionPersistence = input.actionPersistence;
     this.#attachmentDelivery = input.attachmentDelivery;
     this.#mutations = input.mutations;
+    this.#hasWorkPreventingSettle = input.hasWorkPreventingSettle;
     this.#isAutomaticModelRetryPending = input.isAutomaticModelRetryPending;
   }
 
@@ -449,6 +453,13 @@ export class ThreadApplicationService {
     );
   }
 
+  #settleAvailability(scope: RequestScope, threadId: string, state: AuthorizedThreadApplicationState["thread"]["inventoryState"]): boolean | undefined {
+    if (state !== "active" && state !== "parked") return undefined;
+    // A passive transcript may end mid-turn. The scoped execution owner and
+    // durable obligations supply the same admission decision for every view.
+    return !this.#hasWorkPreventingSettle(scope, threadId);
+  }
+
   /**
    * Reads the application-owned fields that a dormant bound thread's open
    * stream keeps current without attaching or consulting the provider runtime.
@@ -460,11 +471,13 @@ export class ThreadApplicationService {
     readonly agentTools: NormalizedThreadAgentToolPolicy;
     readonly workspace: NormalizedThreadSnapshot["workspace"];
     readonly replyViewPreference?: NormalizedThreadSnapshot["thread"]["replyViewPreference"];
+    readonly settleAvailable?: boolean;
   }> {
     const { agentTools, workspace, thread } = await this.#authorize(scope, applicationThreadId);
     return {
       agentTools,
       workspace,
+      settleAvailable: this.#settleAvailability(scope, applicationThreadId, thread.inventoryState),
       ...(thread.replyViewPreference ? { replyViewPreference: thread.replyViewPreference } : {}),
     };
   }
@@ -670,6 +683,7 @@ export class ThreadApplicationService {
     }
     const localRename = actionPersistence.persistLocalRename !== undefined;
     const historyOperational = this.#history?.operational(actor) === true;
+    const parkUntilTurnEnd = actor !== undefined && this.#conversations.currentTurnForParking(scope, applicationThreadId) !== undefined;
     const capabilities = composeCapabilities({
       inventory,
       queue,
@@ -677,7 +691,8 @@ export class ThreadApplicationService {
       actualRunState,
       archiveBackgroundWork: actor?.timeline.backgroundActivity?.state === "known" &&
         hasOutstandingBackgroundActivity(actor.timeline.backgroundActivity),
-      parkUntilTurnEnd: actor !== undefined && this.#conversations.currentTurnForParking(scope, applicationThreadId) !== undefined,
+      parkUntilTurnEnd,
+      settleAvailable: this.#settleAvailability(scope, applicationThreadId, inventory.thread.inventoryState),
       retryPending,
       ...(actor?.timeline.activeTurnId
         ? { activeTurnId: actor.timeline.activeTurnId }
@@ -1021,6 +1036,7 @@ function composeCapabilities(input: {
   readonly actualRunState: ThreadRunState;
   readonly archiveBackgroundWork: boolean;
   readonly parkUntilTurnEnd: boolean;
+  readonly settleAvailable?: boolean;
   readonly retryPending?: boolean;
   readonly activeTurnId?: string;
   readonly backendCapabilities: BackendCapabilityDocument;
@@ -1124,8 +1140,8 @@ function composeCapabilities(input: {
       | "discard_fork"
       | "archive"
       | "park"
-      | "acknowledge_attention"
-,
+      | "unsettle"
+      | "acknowledge_attention",
     label: string,
     available: boolean,
     unavailable: string,
@@ -1243,6 +1259,11 @@ function composeCapabilities(input: {
       !archived && (!mutationBlocked || input.actualRunState === "running" || input.parkUntilTurnEnd),
       "Park requires an unarchived thread that is idle, running, or has a current turn.",
     ),
+    ...(input.inventory.thread.inventoryState === "settled"
+      ? [operation("unsettle", "Unsettle", true, "")]
+      : input.settleAvailable !== undefined
+        ? [settleOperation(input.settleAvailable)]
+        : []),
     {
       id: "snooze",
       label: { text: "Snooze" },
@@ -1459,7 +1480,9 @@ function composeCapabilities(input: {
     .digest("base64url")
     .slice(0, 40);
   return {
-    revision: `cap_${capabilityRevision}`,
+    revision: input.settleAvailable !== undefined
+      ? settlementCapabilityRevision(`cap_${capabilityRevision}`, input.settleAvailable)
+      : `cap_${capabilityRevision}`,
     backend: input.presentation.backend,
     interactionMode: input.presentation.interactionMode,
     runState: input.runState,

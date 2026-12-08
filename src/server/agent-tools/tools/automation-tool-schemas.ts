@@ -1,5 +1,6 @@
 import { MAXIMUM_AUTOMATION_NAME_LENGTH } from "../../../shared/protocol/automation.js";
 import { Type } from "typebox";
+import { threadInventoryStateSchema } from "../../../shared/protocol/domain.js";
 import {
   AGENT_TOOL_JSON_SCHEMA_DIALECT,
   normalizeCanonicalAgentToolSchema,
@@ -128,7 +129,7 @@ export const automationDefinitionToolOutputSchema =
             ),
             inventoryState: Type.String({
               maxLength: 8,
-              enum: ["active", "snoozed", "parked", "archived"],
+              enum: threadInventoryStateSchema.options,
             }),
             inventoryRevision: Type.Integer({
               minimum: 0,
@@ -190,7 +191,7 @@ export const automationDefinitionToolOutputSchema =
   );
 
 /**
- * The `automation.update@3` and `automation.set_state@3` output: the
+ * The `automation.update@4` and `automation.set_state@4` output: the
  * definition the change produced and whether that change retired it. A
  * retired one-time automation no longer exists.
  */

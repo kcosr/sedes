@@ -208,9 +208,10 @@ function threadInventoryStateInWords(
       ? `Snoozed · wakes ${futureTimeLabel(thread.snoozedUntil)}`
       : "Snoozed";
   }
-  if (thread.inventoryState === "parked") {
+  if (thread.inventoryState === "parked" || thread.inventoryState === "settled") {
+    const label = thread.inventoryState === "parked" ? "Parked" : "Settled";
     const relative = shortRelativeTime(thread.stateChangedAt);
-    return relative === "now" ? "Parked just now" : `Parked ${relative} ago`;
+    return relative === "now" ? `${label} just now` : `${label} ${relative} ago`;
   }
   return undefined;
 }
@@ -220,7 +221,11 @@ export function threadStateInWords(
   thread: NormalizedApplicationThreadSummary,
   backgroundWorkCurrent = true,
 ): string {
-  if (thread.runState === "failed") return "Failed";
+  if (thread.runState === "failed") {
+    return thread.inventoryState === "settled"
+      ? `Last turn failed · ${threadInventoryStateInWords(thread)}`
+      : "Failed";
+  }
   if (thread.backingState === "creation_unknown") return "Start failed";
   if (thread.runState === "waiting_for_input") return "Waiting for your input";
   if (thread.runState === "waiting_for_approval") {

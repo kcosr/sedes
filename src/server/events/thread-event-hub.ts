@@ -1,3 +1,4 @@
+import { settleOperation, settlementCapabilityRevision } from "../conversations/thread-settlement-capability.js";
 import { threadPayloadTooLarge } from "../domain/errors.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -190,6 +191,26 @@ export class ThreadEventHub {
     this.#summaryDirty = true;
     this.#checkpoint = undefined;
     for (const listener of this.#invalidationListeners) listener();
+  }
+
+  /** Refresh the inventory-only gate without treating retained native controls as newly authorized. */
+  refreshSettlementAvailability(readAvailable: () => boolean): void {
+    const snapshot = this.snapshot;
+    const generation = this.#projectionGeneration;
+    if (!snapshot || !generation || this.subscriberCount === 0) return;
+    const settle = snapshot.capabilities.operations.find(operation => operation.id === "settle");
+    if (!settle) return;
+    const available = readAvailable();
+    if (settle.available === available) return;
+    this.publish({
+      type: "capabilities_changed", generation, threadRevision: this.#capabilityThreadRevision,
+      capabilities: {
+        ...snapshot.capabilities, runState: this.#capabilityRunState,
+        revision: settlementCapabilityRevision(snapshot.capabilities.revision, available),
+        operations: snapshot.capabilities.operations.map(operation => operation === settle ? settleOperation(available) : operation),
+      },
+      providerFeatures: snapshot.providerFeatures,
+    });
   }
 
   publishSummaryChange(summary: TurnSummaryChange): void {

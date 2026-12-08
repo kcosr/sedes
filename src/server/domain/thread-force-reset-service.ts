@@ -180,6 +180,7 @@ export class ThreadForceResetService {
         ...new Set([
           ...committed.affectedThreadIds,
           ...committed.resetRunAnchorThreadIds,
+          ...committed.releasedThreadIds,
         ]),
       ]);
     } catch (error) {

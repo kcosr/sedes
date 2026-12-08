@@ -601,6 +601,18 @@ describe("built Sedes agent-tool CLI", () => {
         return inventory.getInventory(scope, threadId).inventoryState;
       };
       runningTurns.set(source.thread.id, "cli-caller-turn");
+      const settle = (caller: NodeJS.ProcessEnv, threadId?: string) => run([
+        "tool", "invoke", "thread.set_state", "--input-json",
+        JSON.stringify({ lifecycle: "settled", threadId }), "--json",
+      ], caller);
+      for (const threadId of [undefined, source.thread.id]) {
+        await expect(settle(baseEnvironment, threadId)).rejects.toMatchObject({
+          stderr: expect.stringContaining("Finish your reply so the user can settle it after your turn"),
+        });
+      }
+      expect(inventory.getInventory(scope, source.thread.id).inventoryState).toBe("active");
+      expect(JSON.parse((await settle(baseEnvironment, otherSource.thread.id)).stdout))
+        .toEqual({ threadId: otherSource.thread.id, lifecycle: "settled" });
       runningTurns.set(otherSource.thread.id, "cli-target-turn");
       await expect(run([
         "tool", "invoke", "thread.set_state", "--input-json",
@@ -627,6 +639,9 @@ describe("built Sedes agent-tool CLI", () => {
       onAcquire = undefined;
       expect(ended(source.thread.id, "completed")).toBe("active");
       runningTurns.clear();
+      expect(JSON.parse((await settle(principalEnvironment)).stdout))
+        .toEqual({ threadId: source.thread.id, lifecycle: "settled" });
+      await run(["tool", "invoke", "thread.set_state", "--input-json", '{"lifecycle":"active"}', "--json"], principalEnvironment);
 
       const described = JSON.parse(
         (
@@ -919,7 +934,7 @@ describe("built Sedes agent-tool CLI", () => {
       });
       const automationRequest = {
         toolId: "automation.create",
-        schemaVersion: 3,
+        schemaVersion: 4,
         requestId: "direct-http-automation-create",
         input: {
           name:"Review",initialState:"paused",mutationId:randomUUID(),misfirePolicy:null,
@@ -982,7 +997,7 @@ describe("built Sedes agent-tool CLI", () => {
           },
           body: JSON.stringify({
             toolId: "automation.get",
-            schemaVersion: 3,
+            schemaVersion: 4,
             requestId: "direct-http-automation-get",
             input: {automationId: automationRequest.input.mutationId},
           }),

@@ -145,6 +145,23 @@ describe("ThreadPeekCard detail beneath attention and background glyphs", () => 
       label: "Background command running · 1 queued",
     },
     {
+      name: "settlement after a failed turn",
+      overrides: {
+        inventoryState: "settled" as const, runState: "failed" as const,
+        stateChangedAt: "2026-09-27T11:55:00.000Z",
+      },
+      unseen: false,
+      glyph: "failed",
+      label: "Last turn failed · Settled 5m ago",
+    },
+    {
+      name: "recent settlement",
+      overrides: { inventoryState: "settled" as const, stateChangedAt: "2026-09-27T11:50:00.000Z" },
+      unseen: false,
+      glyph: "settled",
+      label: "Settled 10m ago",
+    },
+    {
       name: "parked completion",
       overrides: { inventoryState: "parked" as const, stateChangedAt: "2026-09-27T11:55:00.000Z" },
       unseen: true,

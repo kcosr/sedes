@@ -121,7 +121,7 @@ supported selection before new work. Only reviewed reasoning-effort variants
 appear in Sedes; arbitrary native variants are not treated as effort settings.
 
 OpenCode's native archived-session metadata does not change a thread's Sedes
-Active, Snoozed, Parked or Archived state. Sedes keeps its own thread state and
+Active, Snoozed, Parked, Settled or Archived state. Sedes keeps its own thread state and
 does not synchronize native OpenCode archival.
 
 An imported transcript without a native completion marker can still be archived

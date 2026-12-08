@@ -12,7 +12,7 @@ import { createThreadSearchMatcher } from "./sidebar-search.js";
  * Archived page.
  */
 export type SidebarBucket =
-  `project:${string}` | "automations" | "snoozed" | "parked";
+  `project:${string}` | "automations" | "snoozed" | "parked" | "settled";
 
 /** The Projects-view bucket of active, non-automation roots in a project. */
 export function sidebarProjectBucket(projectId: string): SidebarBucket {
@@ -364,6 +364,7 @@ function threadBucket(
         : sidebarProjectBucket(projectId ?? "");
     case "snoozed":
     case "parked":
+    case "settled":
       return thread.inventoryState;
     case "archived":
       throw new Error("Archived threads have no sidebar bucket.");

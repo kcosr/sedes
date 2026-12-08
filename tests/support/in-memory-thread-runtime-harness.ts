@@ -472,6 +472,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
     executionWorkspaces: directThreadExecutionWorkspaceReader,
   });
   const threads = new ThreadApplicationService({
+    hasWorkPreventingSettle: (eventScope, threadId) => inventory.hasWorkPreventingSettle(eventScope, threadId),
     isAutomaticModelRetryPending: options.isAutomaticModelRetryPending,
     usage,
     inventory: threadInventory,
@@ -541,7 +542,9 @@ export async function createInMemoryThreadRuntimeHarness(options: {
       );
     },
     publishApplicationThread,
-  }, undefined, undefined, pendingBlockingRequests(interactions, actors));
+  }, undefined, undefined, pendingBlockingRequests(interactions, actors),
+    (eventScope, threadId) => actors.hasWorkPreventingSettle(eventScope, threadId) ||
+      options.isAutomaticModelRetryPending?.(eventScope, threadId) === true);
   const mutations = new ThreadMutationGateway({
     bindings,
     actors,

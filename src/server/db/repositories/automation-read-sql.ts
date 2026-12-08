@@ -130,6 +130,11 @@ export function needsAttentionSql(definition: string): string {
   ))`;
 }
 
+/** Archiving or settling a source requires its in-progress and uncertain deliveries to resolve. */
+export function runBlocksArchiveOrSettleSql(run: string): string {
+  return `(${run}.force_reset_at IS NULL AND ${run}.state IN ('claimed', 'dispatching', 'queued', 'running', 'uncertain'))`;
+}
+
 /** Delivery admission only; accepted agent work has already released this slot. */
 export function pendingDeliverySql(definition: string): string {
   return `EXISTS (

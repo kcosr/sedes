@@ -251,6 +251,7 @@ export class ThreadForkService {
     readonly input: {
       readonly environmentVariables?: EnvironmentVariablesService;
       readonly database: Database.Database;
+      readonly scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
       readonly onThreadPlaybackRemoved?: (scope: RequestScope, threadId: string, revision: number) => void;
       readonly targets: Pick<DatabaseConversationTargetStore, "actor">;
       readonly actors: ConversationActorManager;
@@ -733,6 +734,7 @@ export class ThreadForkService {
       origin.boundaryKind === "provider_snapshot_at_acceptance"
         ? this.input.lineage.abortPreparedProviderSnapshotFork(scope, childThreadId, abortInput)
         : this.input.lineage.abortPreparedFork(scope, childThreadId, abortInput);
+    if (origin.sourceThreadId) this.input.scheduleSettleRefresh?.(scope, origin.sourceThreadId);
     if (aborted.removedPlaybackRevision !== undefined) {
       this.input.onThreadPlaybackRemoved?.(scope, aborted.reservedChildThreadId, aborted.removedPlaybackRevision);
     }
@@ -1336,6 +1338,7 @@ export class ThreadForkService {
                   sourceTurnCompletedAt: resolved.sourceTurnCompletedAt,
                 };
           const prepared = this.#prepare(input, captured);
+          this.input.scheduleSettleRefresh?.(input.scope, input.sourceThreadId);
           return this.#materialize(input, captured, prepared);
         },
       );
@@ -1834,6 +1837,7 @@ export class ThreadForkService {
                 attempt.applicationThreadId,
                 abortInput,
               );
+        this.input.scheduleSettleRefresh?.(input.scope, input.sourceThreadId);
         if (aborted.removedPlaybackRevision !== undefined) {
           this.input.onThreadPlaybackRemoved?.(input.scope, aborted.reservedChildThreadId, aborted.removedPlaybackRevision);
         }
@@ -2006,7 +2010,7 @@ export class ThreadForkService {
         "The fork is missing durable backend binding detail.",
       );
     }
-    this.input.database.transaction(() => {
+    const origin = this.input.database.transaction(() => {
       this.input.bindings.bindCreatedConversation(
         input.scope,
         attempt.applicationThreadId,
@@ -2021,7 +2025,7 @@ export class ThreadForkService {
         attempt.applicationThreadId,
         detail,
       );
-      this.input.lineage.commitOrigin(
+      const committed = this.input.lineage.commitOrigin(
         input.scope,
         attempt.applicationThreadId,
         input.mutationId,
@@ -2035,7 +2039,9 @@ export class ThreadForkService {
           { childThreadId: attempt.applicationThreadId, now: this.#now() },
         );
       }
+      return committed;
     })();
+    if (origin.sourceThreadId) this.input.scheduleSettleRefresh?.(input.scope, origin.sourceThreadId);
   }
 
   #persistence(

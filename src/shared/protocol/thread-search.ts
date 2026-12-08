@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { applicationTurnIdSchema, backendBrandSchema } from "./domain.js";
+import { applicationTurnIdSchema, backendBrandSchema, threadInventoryStateSchema } from "./domain.js";
 import { threadGroupIdSchema } from "./thread-groups.js";
 
 export const MAX_THREAD_SEARCH_QUERY_LENGTH = 240;
@@ -9,7 +9,6 @@ export const MAX_THREAD_SEARCH_LABEL_LENGTH = 512;
 const id = z.string().min(1).max(160);
 const label = z.string().max(MAX_THREAD_SEARCH_LABEL_LENGTH);
 const cursor = z.string().min(1).max(2048);
-export const threadSearchLifecycleSchema = z.enum(["active", "snoozed", "parked", "archived"]);
 
 export const threadSearchRequestSchema = z.strictObject({
   query: z.string().trim().min(1).max(MAX_THREAD_SEARCH_QUERY_LENGTH),
@@ -18,7 +17,7 @@ export const threadSearchRequestSchema = z.strictObject({
   workspaceId: id.optional(),
   projectId: id.optional(),
   groupId: threadGroupIdSchema.nullable().optional(),
-  lifecycle: threadSearchLifecycleSchema.optional(),
+  lifecycle: threadInventoryStateSchema.optional(),
   cursor: cursor.optional(),
   pageSize: z.number().int().min(1).max(MAX_THREAD_SEARCH_PAGE_SIZE).default(25),
 });
@@ -45,7 +44,7 @@ export const threadSearchResultThreadSchema = z.strictObject({
   targetLabel: label,
   backendBrand: backendBrandSchema,
   backendLabel: label,
-  lifecycle: threadSearchLifecycleSchema,
+  lifecycle: threadInventoryStateSchema,
   lastActivityAt: z.iso.datetime(),
 });
 

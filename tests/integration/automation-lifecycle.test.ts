@@ -1048,7 +1048,7 @@ describe("thread automation lifecycle", () => {
     expect(contexts()).toEqual([]);
   });
 
-  it("keeps a parked clone anchor parked when its one-shot succeeds", async () => {
+  it.each([["park", "parked"], ["settle", "settled"]] as const)("keeps the clone anchor after %s when its one-shot succeeds", async (action, expectedState) => {
     createEnabled(
       {
         prompt: "Clone once",
@@ -1067,7 +1067,7 @@ describe("thread automation lifecycle", () => {
     inventory.transitionInventory(scope, threadId, {
       expectedRevision: 0,
       mutationId: randomUUID(),
-      change: { action: "park" },
+      change: { action },
       now: 1_500,
     });
 
@@ -1087,7 +1087,7 @@ describe("thread automation lifecycle", () => {
     });
     expect(run.childThreadId).not.toBe(threadId);
     expect(inventory.getThread(scope, threadId).inventory).toMatchObject({
-      inventoryState: "parked",
+      inventoryState: expectedState,
     });
     expect(
       inventory.getThread(scope, run.childThreadId!).inventory,
@@ -1098,7 +1098,7 @@ describe("thread automation lifecycle", () => {
     });
   });
 
-  it("returns a parked clone anchor to Active when its one-shot fails", async () => {
+  it.each(["park", "settle"] as const)("reactivates the clone anchor after %s when its one-shot fails", async (action) => {
     createEnabled(
       {
         prompt: "Fail once",
@@ -1114,7 +1114,7 @@ describe("thread automation lifecycle", () => {
       1_000,
     );
     const definition = currentAutomation()!;
-    const parked = park(1_500);
+    const before = inventory.transitionInventory(scope, threadId, { expectedRevision: 0, mutationId: randomUUID(), change: { action }, now: 1_500 }).state;
     const generation = inventoryGeneration();
     invokeAutomation.mockRejectedValueOnce(new Error("Backend rejected work"));
     publishedThreads.length = 0;
@@ -1134,7 +1134,7 @@ describe("thread automation lifecycle", () => {
     });
     expect(inventory.getThread(scope, threadId).inventory).toMatchObject({
       inventoryState: "active",
-      inventoryRevision: parked.inventoryRevision + 1,
+      inventoryRevision: before.inventoryRevision + 1,
       stateChangedAt: 2_000,
     });
     // The anchor's activation advances inventory; run attention has its own revision.

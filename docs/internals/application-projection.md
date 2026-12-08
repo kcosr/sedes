@@ -49,7 +49,7 @@ invalidation maintain lowercase search text transactionally. Excerpts preserve
 the summary's original capitalization.
 
 Application snapshots and thread deltas do not carry global Active, Snoozed,
-Parked or Archived totals. Shelves and archive views retain their own scoped
+Parked, Settled or Archived totals. Shelves and archive views retain their own scoped
 counts, and thread summaries retain their descendant, group and automation
 counts. A single-thread publication never runs a global inventory aggregate.
 
@@ -214,6 +214,11 @@ In-flight and attention counts remain separate: a sibling's activity or success
 must not hide another automation's unresolved problem. Finished-only aggregates
 produce no sidebar or header schedule glyph.
 
+The sidebar sets `settlementBlockedByAutomation` on a source thread while a
+delivery is claimed, dispatching, queued, running, or uncertain. Deferred
+deliveries, accepted fork runs, and past failure notices leave Settle available
+when the thread is otherwise quiet.
+
 The latest run follows history order, `created_at DESC, id DESC`. Attention is
 computed independently: an unresolved uncertain delivery takes priority;
 otherwise the latest decisive delivery failure needs attention until acknowledged
@@ -221,7 +226,7 @@ or superseded by a later success from that same automation. Skips, cancellation,
 and manual uncertainty resolution do not count as successful delivery. A failed
 agent turn also needs attention without changing delivery state. An interrupted
 turn, whatever stopped it, is neutral: it never needs attention, marks the
-automation failed, or returns a parked anchor to Active.
+automation failed, or returns a parked or settled anchor to Active.
 
 Thread detail includes bounded `attention.automationContexts`, each with explicit
 automation, run, and source identity. Dismissal names the run and observed outcome,

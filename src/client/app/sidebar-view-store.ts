@@ -148,6 +148,10 @@ function parseShow(value: unknown): SidebarShowFilters {
       typeof raw.parked === "boolean"
         ? raw.parked
         : SIDEBAR_VIEW_DEFAULTS.show.parked,
+    settled:
+      typeof raw.settled === "boolean"
+        ? raw.settled
+        : SIDEBAR_VIEW_DEFAULTS.show.settled,
     drafts:
       typeof raw.drafts === "boolean"
         ? raw.drafts
@@ -172,11 +176,16 @@ function parsePreferences(raw: string): SidebarViewPreferences {
     return SIDEBAR_VIEW_DEFAULTS;
   }
   const blob = parsed as Record<string, unknown>;
-  if (blob.version === 2) {
+  if (blob.version === 2 || blob.version === 3) {
     const show = blob.show;
     if (typeof show === "object" && show !== null && !Array.isArray(show)) {
       const { settled, ...filters } = show as Record<string, unknown>;
-      blob.show = { ...filters, parked: settled };
+      // Version 2 used "settled" for what is now Parked.
+      blob.show = {
+        ...filters,
+        ...(blob.version === 2 ? { parked: settled } : {}),
+        settled: SIDEBAR_VIEW_DEFAULTS.show.settled,
+      };
     }
     blob.version = SIDEBAR_VIEW_DEFAULTS.version;
     try {
@@ -423,6 +432,7 @@ export function hasActiveSidebarFilters(
   const showActive =
     preferences.show.snoozed !== SIDEBAR_VIEW_DEFAULTS.show.snoozed ||
     preferences.show.parked !== SIDEBAR_VIEW_DEFAULTS.show.parked ||
+    preferences.show.settled !== SIDEBAR_VIEW_DEFAULTS.show.settled ||
     preferences.show.drafts !== SIDEBAR_VIEW_DEFAULTS.show.drafts;
   const pinnedOnlyActive =
     preferences.groupBy !== "project" &&

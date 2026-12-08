@@ -640,6 +640,37 @@ describe("passive archived history", () => {
     expect(reader.close).toHaveBeenCalledOnce();
   });
 
+  it("allows Settle with a passive transcript and fences it during establishment and maintenance", async () => {
+    const { manager, actorManager, input, reader, driver, environments } = historyFixture();
+    const blocked = () => actorManager.hasWorkPreventingSettle(scope, binding.applicationThreadId);
+    let releaseRead!: () => void;
+    const read = new Promise<void>(resolve => { releaseRead = resolve; });
+    vi.mocked(reader.readSnapshot).mockImplementationOnce(async () => {
+      await read;
+      return { snapshot: snapshot("running"), history: { operational: true } };
+    });
+    expect(blocked()).toBe(false);
+    const loading = manager.acquire(input);
+    expect(blocked()).toBe(true);
+    releaseRead();
+    const acquired = await loading;
+    try {
+      expect(acquired.actor.timeline.runState).toBe("running");
+      expect(blocked()).toBe(false);
+      expect(actorManager.currentTurnForParking(scope, binding.applicationThreadId)).toBeUndefined();
+      acquired.release();
+      const retiring = manager.runWithRuntimeRetired({
+        scope, applicationThreadId: binding.applicationThreadId,
+        disposition: { kind: "idle" }, detachCoordinatorRuntime: async () => undefined,
+        operation: async () => { expect(blocked()).toBe(true); },
+      });
+      await retiring;
+      expect(blocked()).toBe(false);
+      expect(driver.attach).not.toHaveBeenCalled();
+      expect(environments.acquireLease).not.toHaveBeenCalled();
+    } finally { acquired.release(); await manager.close(); }
+  });
+
   it("replaces retained history after restore and invalidates its generation", async () => {
     const { manager, input, reader, driver, environments } = historyFixture();
     const historical = await manager.acquire(input);
@@ -1298,14 +1329,18 @@ describe("ConversationActorManager", () => {
   });
 
   it("keeps idle-input conversations alive until authoritative background work clears", async () => {
-    const { manager, handle, driver } = fixture();
+    const { manager, actorManager, handle, driver } = fixture();
+    const settlementBlocked = () => actorManager.hasWorkPreventingSettle(scope, binding.applicationThreadId);
+    expect(settlementBlocked()).toBe(false);
     const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
     expect(acquired.actor.canEvict).toBe(true);
+    expect(settlementBlocked()).toBe(false);
     const activity = { state: "known" as const, agents: 1, commands: 0, other: 0 };
     handle.emit(0, { type: "background_activity_changed", activity }, 0);
     await acquired.actor.captureSnapshotState();
     expect(acquired.actor.timeline.runState).toBe("idle");
     expect(acquired.actor.authoritativelySettled).toBe(true);
+    expect(settlementBlocked()).toBe(true);
     expect(acquired.actor.canEvict).toBe(false);
     expect(await acquired.actor.closeIfIdle()).toBe(false);
     handle.emit(0, { type: "background_activity_changed", activity: { ...activity, agents: 0, state: "unknown" } }, 1);
@@ -1315,10 +1350,12 @@ describe("ConversationActorManager", () => {
     await acquired.actor.captureSnapshotState();
     handle.retirementBlocked = true;
     expect(acquired.actor.authoritativelySettled).toBe(true);
+    expect(settlementBlocked()).toBe(true);
     expect(acquired.actor.canEvict).toBe(false);
     expect(await acquired.actor.closeIfIdle()).toBe(false);
     handle.retirementBlocked = false;
     expect(acquired.actor.canEvict).toBe(true);
+    expect(settlementBlocked()).toBe(false);
     acquired.release();
     await manager.close();
   });

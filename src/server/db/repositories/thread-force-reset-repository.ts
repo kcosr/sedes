@@ -83,6 +83,8 @@ export type ThreadForceResetCommit = ThreadForceResetResult & {
    * although they are not themselves reset.
    */
   readonly resetRunAnchorThreadIds: readonly string[];
+  /** Callback endpoints and fork sources whose registered work the reset released. */
+  readonly releasedThreadIds: readonly string[];
   readonly replayed: boolean;
   readonly resetConversationRuntimes: readonly ThreadForceResetConversationRuntimeBlocker[];
 };
@@ -1061,11 +1063,27 @@ export class ThreadForceResetRepository {
       .all(scope.tenantId, scope.principalId, mutationId) as readonly {
       readonly threadId: string;
     }[];
+    const released = this.database.prepare(`
+      WITH cancelled AS (
+        SELECT caller_thread_id, target_thread_id FROM thread_completion_callbacks
+        WHERE tenant_id = @tenantId AND owner_principal_id = @principalId AND state = 'cancelled'
+          AND cancellation_mutation_id = @mutationId AND cancelled_at = @resetAt
+      )
+      SELECT caller_thread_id AS threadId FROM cancelled
+      UNION SELECT target_thread_id FROM cancelled
+      UNION SELECT origin.source_thread_id FROM thread_force_reset_abandoned_forks AS abandoned
+        JOIN thread_fork_origins AS origin ON origin.tenant_id = abandoned.tenant_id
+          AND origin.owner_principal_id = abandoned.principal_id AND origin.child_thread_id = abandoned.child_thread_id
+        WHERE abandoned.tenant_id = @tenantId AND abandoned.principal_id = @principalId
+          AND abandoned.reset_mutation_id = @mutationId AND origin.source_thread_id IS NOT NULL
+      ORDER BY threadId
+    `).all({ tenantId: scope.tenantId, principalId: scope.principalId, mutationId, resetAt: receipt.resetAt }) as { threadId: string }[];
     return {
       resetAt: receipt.resetAt,
       blockerFingerprint: receipt.blockerFingerprint,
       resetBlockers: [...parseSummaries(receipt.blockerSummaryJson)],
       affectedThreadIds: affectedThreadIds.map(({ threadId }) => threadId),
+      releasedThreadIds: released.map(({ threadId }) => threadId),
       promotedTaskIds: promotedTaskIds.map(({ taskId }) => taskId),
       resetRunAnchorThreadIds: resetRunAnchorThreadIds.map(
         ({ threadId }) => threadId,

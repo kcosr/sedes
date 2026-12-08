@@ -28,7 +28,7 @@ import type { ComposerTaskReference } from "../../../shared/protocol/tasks.js";
 import type { MaterializedTaskContext } from "../../domain/materialized-task-contexts.js";
 import { threadRenameFingerprint } from "./inventory-repository.js";
 import { ComposerAttachmentRepository } from "./composer-attachment-repository.js";
-import { activateParkedThread } from "./parked-thread-activation.js";
+import { activateParkedOrSettledThread } from "./parked-or-settled-thread-activation.js";
 import {
   assertMaterializedComposerBytes,
   materializeTaskReferences,
@@ -1944,7 +1944,7 @@ export class ConversationOperationRepository {
           )
           .run(now, now, scope.tenantId, scope.principalId, current.threadId);
       }
-      activateParkedThread(
+      activateParkedOrSettledThread(
         this.database,
         scope,
         current.threadId,

@@ -59,8 +59,8 @@ describe("durable thread search", () => {
   });
 
   it("combines literal details and summary hits across the full inventory", () => {
-    const f = fixture(4);
-    const [active, archived, parked, snoozed] = f.ids as [string, string, string, string];
+    const f = fixture(5);
+    const [active, archived, parked, snoozed, settled] = f.ids as [string, string, string, string, string];
     const rename = f.database.prepare("UPDATE application_threads SET title = ? WHERE id = ?");
     rename.run("Préflight proposal", active);
     rename.run("Préflight decision", archived);
@@ -73,26 +73,30 @@ describe("durable thread search", () => {
     inventory.run("archived", null, null, archived);
     inventory.run("parked", null, null, parked);
     inventory.run("snoozed", 500, 2_000, snoozed);
+    inventory.run("settled", null, null, settled);
     f.saveSummary(archived, "archive-turn", "Keep the PRÉFLIGHT changes.");
     f.saveSummary(parked, "parked-turn", "Next préflight work.");
+    f.saveSummary(settled, "settled-turn", "Merged the préflight change.");
     f.saveSummary(snoozed, "snoozed-turn", "préflight follow-up.");
     f.saveSummary(archived, "unrelated-turn", "Unrelated saved text.");
 
     const result = f.search({ query: "  PRÉFLIGHT  " });
     expect(result.items.map(({ thread, summary }) => [thread.id, thread.lifecycle, summary?.turnId])).toEqual([
+      [settled, "settled", "settled-turn"],
       [snoozed, "snoozed", "snoozed-turn"],
       [parked, "parked", "parked-turn"],
       [active, "active", undefined],
       [archived, "archived", "archive-turn"],
     ]);
+    expect(f.search({ query: "préflight", lifecycle: "settled" }).items.map(hit => hit.thread.id)).toEqual([settled]);
     const archiveHits = f.search({ query: "préflight", lifecycle: "archived", groupId: group.groupId });
     expect(archiveHits.items[0]?.summary).toEqual({
       turnId: "archive-turn", revision: 1,
       excerpt: { before: "Keep the ", match: "PRÉFLIGHT", after: " changes." },
     });
-    expect(f.search({ query: "préflight", groupId: null }).items.map(({ thread }) => thread.id)).toEqual([snoozed, parked, active]);
-    expect(f.search({ query: "Summary SQL fixture", projectId: f.workspace.projectId }).items).toHaveLength(4);
-    expect(f.search({ query: "Primary Pi", workspaceId: f.workspace.id, targetId: f.localTargetId }).items).toHaveLength(4);
+    expect(f.search({ query: "préflight", groupId: null }).items.map(({ thread }) => thread.id)).toEqual([settled, snoozed, parked, active]);
+    expect(f.search({ query: "Summary SQL fixture", projectId: f.workspace.projectId }).items).toHaveLength(5);
+    expect(f.search({ query: "Primary Pi", workspaceId: f.workspace.id, targetId: f.localTargetId }).items).toHaveLength(5);
     expect(f.search({ query: "Primary Pi", targetId: "different-target" }).items).toEqual([]);
     expect(f.search({ query: f.workspace.canonicalPath }).items).toEqual([]);
   });
