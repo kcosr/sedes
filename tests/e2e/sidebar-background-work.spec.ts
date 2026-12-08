@@ -185,6 +185,8 @@ test("sidebar prioritizes turns, unseen completion, subagents, and background co
 
 test("settled threads move directly to and from Parked and return to Active on a follow-up", async ({ page }, testInfo) => {
   await openSedesWorkspace(page, { preserveSidebarView: true });
+  const otherPath = await createDraftThread(page, "Work to resume");
+  const otherSelector = `[data-thread-id="${otherPath.split("/").at(-1)}"]`;
   const threadId = await createCodexThread(page, "Review the merged change");
   await fillAndPersistDraft(page, "Summarize the merged change", "Message Codex");
   await sendCurrentDraft(page);
@@ -197,8 +199,9 @@ test("settled threads move directly to and from Parked and return to Active on a
   const settledLink = settled.locator(rowSelector).getByTestId("thread-row-link");
   const headerAction = async (label: string) => {
     await page.getByRole("button", { name: "Thread actions", exact: true }).click();
-    await page.getByRole("menu", { name: "Thread actions", exact: true })
-      .getByRole("menuitem", { name: label, exact: true }).click();
+    const menu = page.getByRole("menu", { name: "Thread actions", exact: true });
+    await menu.getByRole("menuitem", { name: label, exact: true }).click();
+    await expect(menu).toBeHidden();
   };
 
   await headerAction("Settle");
@@ -219,9 +222,10 @@ test("settled threads move directly to and from Parked and return to Active on a
   await headerAction("Settle");
   await expect(settledLink).toBeVisible();
 
-  const otherPath = await createDraftThread(page, "Work to resume");
+  await sidebar.locator(otherSelector).getByTestId("thread-row-link").click();
+  await expect(page).toHaveURL(otherPath);
   await headerAction("Park");
-  const otherRow = parked.locator(`[data-thread-id="${otherPath.split("/").at(-1)}"]`);
+  const otherRow = parked.locator(otherSelector);
   await expect(otherRow).toBeVisible();
   const viewOptions = sidebar.getByTestId("view-options-trigger");
   const showSettled = page.getByRole("menuitemcheckbox", { name: "Settled", exact: true });

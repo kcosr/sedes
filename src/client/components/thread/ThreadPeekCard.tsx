@@ -221,7 +221,11 @@ export function threadStateInWords(
   thread: NormalizedApplicationThreadSummary,
   backgroundWorkCurrent = true,
 ): string {
-  if (thread.runState === "failed") return "Failed";
+  if (thread.runState === "failed") {
+    return thread.inventoryState === "settled"
+      ? `Last turn failed · ${threadInventoryStateInWords(thread)}`
+      : "Failed";
+  }
   if (thread.backingState === "creation_unknown") return "Start failed";
   if (thread.runState === "waiting_for_input") return "Waiting for your input";
   if (thread.runState === "waiting_for_approval") {
