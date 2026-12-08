@@ -1,6 +1,6 @@
 import { TurnSummaryRepository } from "../../src/server/db/repositories/turn-summary-repository.js";
 import { MAXIMUM_THREAD_INPUT_BYTES } from "../../src/shared/protocol/context-excerpts.js";
-import { MAXIMUM_DRAFT_REQUEST_BYTES } from "../../src/shared/protocol/api.js";
+import { MAXIMUM_DRAFT_REQUEST_BYTES, bulkInventoryImpactSchema } from "../../src/shared/protocol/api.js";
 import { ClientControlService } from "../../src/server/domain/client-control-service.js";
 import { AuthenticationAdmission } from "../../src/server/authentication/authentication-admission.js";
 import { AuthenticationRepository } from "../../src/server/authentication/authentication-repository.js";
@@ -1255,7 +1255,7 @@ async function fixture(
         })),
     },
     runtimes: threadRuntimes,
-    publications: inventory,
+    inventoryService: inventory,
     tasks: taskRepository,
     taskPublications: applicationSnapshots,
   });
@@ -6229,7 +6229,7 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
-  it("preflights and atomically parks an explicit visible stack", async () => {
+  it("previews and applies park, settle and unsettle to an explicit visible stack", async () => {
     const current = await fixture();
     try {
       const workspace = await current
@@ -6258,12 +6258,10 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).post("/api/thread-inventory/bulk-impact"))
         .send({ action: "park", threadIds })
         .expect(200);
+      const targets = threadIds.map((threadId) => ({ threadId, expectedRevision: 0 }));
       expect(impact.body).toMatchObject({
         action: "park",
-        targets: threadIds.map((threadId) => ({
-          threadId,
-          expectedRevision: 0,
-        })),
+        targets: targets.map((target) => ({ ...target, inventoryState: "active" })),
         targetCount: 2,
         affectedCount: 2,
         unchangedCount: 0,
@@ -6282,7 +6280,7 @@ describe("normalized HTTP application contract", () => {
         )
         .send({
           action: "park",
-          targets: impact.body.targets,
+          targets,
           expectedStashedPromptCount: 0,
           mutationId: randomUUID(),
         })
@@ -6299,7 +6297,7 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).post("/api/thread-inventory/bulk"))
         .send({
           action: "park",
-          targets: impact.body.targets,
+          targets,
           expectedStashedPromptCount: 0,
           mutationId: randomUUID(),
         })
@@ -6322,6 +6320,29 @@ describe("normalized HTTP application contract", () => {
             available: false,
           });
         });
+
+      // A separate manual decision leaves only the first thread eligible for bulk Settle.
+      await current.mutate(request(current.app).patch(`/api/threads/${threadIds[1]}/inventory`))
+        .send({ action: "settle", expectedRevision: 1, mutationId: randomUUID() }).expect(204);
+      for (const action of ["settle", "unsettle"] as const) {
+        const result = await current.mutate(request(current.app).post("/api/thread-inventory/bulk-impact"))
+          .send({ action, threadIds }).expect(200);
+        const preview = bulkInventoryImpactSchema.parse(result.body);
+        const settling = action === "settle";
+        expect(preview.targets.map(target => target.inventoryState)).toEqual(
+          settling ? ["parked", "settled"] : ["settled", "settled"],
+        );
+        expect(preview.affectedCount).toBe(settling ? 1 : 2);
+        const mutation = {
+          action, mutationId: randomUUID(),
+          targets: preview.targets.map(({ threadId, expectedRevision }) => ({ threadId, expectedRevision })),
+        };
+        await current.mutate(request(current.app).post("/api/thread-inventory/bulk"))
+          .send(mutation).expect(200)
+          .expect(({ body }) => expect(body.changedThreadIds).toEqual(settling ? [threadIds[0]] : threadIds));
+      }
+      expect(threadIds.map(id => current.repository.getInventory(current.owner, id).inventoryState))
+        .toEqual(["active", "active"]);
     } finally {
       current.close();
     }

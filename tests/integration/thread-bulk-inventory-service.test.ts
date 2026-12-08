@@ -126,6 +126,7 @@ function fixture(nativeArchive?: {
   const tasks = new TaskRepository(database);
   const runtimeStates = new Map<string, ThreadRunState>();
   const archiveLiveWork = new Set<string>();
+  const hasRuntimeWorkPreventingSettle = vi.fn((_scope: typeof scope, _threadId: string) => false);
   const publishCommitted = vi.fn(async () => undefined);
   const publishTaskChange = vi.fn(async () => undefined);
   const runWithRuntimeRetired = vi.fn(
@@ -196,7 +197,7 @@ function fixture(nativeArchive?: {
         runWithRuntimeRetired as unknown as ArchivedThreadRuntimeRetirement["runWithRuntimeRetired"],
       releaseProviderResidency: async () => undefined,
     },
-    publications: { publishCommitted },
+    inventoryService: { publishCommitted, hasRuntimeWorkPreventingSettle },
     nativeArchive,
     tasks,
     taskPublications: { publishTaskChange },
@@ -209,6 +210,7 @@ function fixture(nativeArchive?: {
     inventory,
     tasks,
     runtimeStates,
+    hasRuntimeWorkPreventingSettle,
     archiveLiveWork,
     publishCommitted,
     publishTaskChange,
@@ -224,6 +226,103 @@ function fixture(nativeArchive?: {
 }
 
 describe("thread bulk inventory service", () => {
+  it("settles only Active and Parked members and replays their original order with the current publication state", async () => {
+    const current = fixture();
+    try {
+      const { ids, inventory, scope, service } = current;
+      const [active, parked, settled, snoozed] = ids as [string, string, string, string];
+      inventory.transitionInventory(scope, parked, {
+        change: { action: "park" }, mutationId: "prepare-parked", expectedRevision: 0, now: 450,
+      });
+      inventory.transitionInventory(scope, settled, {
+        change: { action: "settle" }, mutationId: "prepare-settled", expectedRevision: 0, now: 450,
+      });
+      inventory.transitionInventory(scope, snoozed, {
+        change: { action: "snooze", snoozedUntil: 3_600_000 }, mutationId: "prepare-snoozed", expectedRevision: 0, now: 450,
+      });
+      const task = current.tasks.create(scope, {
+        title: "Verify later", scope: { kind: "thread", threadId: parked }, mutationId: "keep-settled-task", now: 450,
+      });
+      current.hasRuntimeWorkPreventingSettle.mockImplementation((_scope, id) => id === snoozed);
+      const order = [parked, snoozed, active, settled];
+      const impact = await service.impact(scope, { action: "settle", threadIds: order });
+      expect(impact).toMatchObject({
+        available: true, affectedCount: 2, unchangedCount: 2, blockers: { total: 0 }, openTasks: { total: 1 },
+        targets: [
+          { threadId: parked, inventoryState: "parked", expectedRevision: 1 },
+          { threadId: snoozed, inventoryState: "snoozed", expectedRevision: 1 },
+          { threadId: active, inventoryState: "active", expectedRevision: 0 },
+          { threadId: settled, inventoryState: "settled", expectedRevision: 1 },
+        ],
+      });
+      const request = { action: "settle" as const, targets: impact.targets, mutationId: "settle-reviewed-stack" };
+      await expect(service.transition(scope, request)).resolves.toEqual({ changedThreadIds: [parked, active] });
+      expect(current.tasks.get(scope, task.id)).toMatchObject({ threadId: parked, revision: 0, completedAt: null });
+      expect(inventory.getInventory(scope, snoozed)).toMatchObject({ inventoryState: "snoozed", inventoryRevision: 1, snoozedUntil: 3_600_000 });
+      expect(inventory.getInventory(scope, settled).inventoryRevision).toBe(1);
+
+      const reverse = await service.impact(scope, { action: "unsettle", threadIds: order });
+      expect(reverse).toMatchObject({ available: true, affectedCount: 3, unchangedCount: 1 });
+      // Unsettling stays available even when a runtime now has work.
+      current.hasRuntimeWorkPreventingSettle.mockReturnValue(true);
+      await expect(service.transition(scope, { action: "unsettle", targets: reverse.targets, mutationId: "unsettle-reviewed-stack" }))
+        .resolves.toEqual({ changedThreadIds: [parked, active, settled] });
+      await expect(service.transition(scope, { ...request, targets: [...request.targets].reverse() }))
+        .resolves.toEqual({ changedThreadIds: [parked, active] });
+      expect(current.publishCommitted).toHaveBeenLastCalledWith(scope, [
+        expect.objectContaining({ threadId: parked, inventoryState: "active", inventoryRevision: 3 }),
+        expect.objectContaining({ threadId: active, inventoryState: "active", inventoryRevision: 2 }),
+      ], 500);
+      expect(current.publishTaskChange).not.toHaveBeenCalled();
+    } finally { current.database.close(); }
+  });
+
+  it("checks pending questions and live Settle blockers at commit before changing any member", async () => {
+    const current = fixture();
+    try {
+      const { inventory, scope, service } = current;
+      const [first, second] = current.ids as [string, string];
+      const impact = await service.impact(scope, { action: "settle", threadIds: [first, second] });
+      expect(impact.available).toBe(true);
+      const request = { action: "settle" as const, targets: impact.targets, mutationId: "settle-blocked-stack" };
+      current.hasRuntimeWorkPreventingSettle.mockImplementation((_scope, id) => {
+        expect(current.database.inTransaction).toBe(true);
+        return id === second;
+      });
+      await expect(service.transition(scope, request)).rejects.toMatchObject({ code: "invalid_transition" });
+      current.hasRuntimeWorkPreventingSettle.mockReturnValue(false);
+      current.questions.admit(scope, second, "awaiting-answer", {
+        questions: [{ title: "Ready?", options: null }],
+      }, 480);
+      await expect(service.impact(scope, { action: "settle", threadIds: [first, second] })).resolves.toMatchObject({
+        available: false, blockers: { total: 1, items: [{ threadId: second, reason: "active" }] },
+      });
+      await expect(service.transition(scope, request)).rejects.toMatchObject({ code: "invalid_transition" });
+      for (const id of [first, second]) expect(inventory.getInventory(scope, id)).toMatchObject({ inventoryState: "active", inventoryRevision: 0 });
+      expect(inventory.findBulkInventoryReplay(scope, request)).toBeUndefined();
+      expect(current.publishCommitted).not.toHaveBeenCalled();
+    } finally { current.database.close(); }
+  });
+
+  it("keeps Settle and Unsettle receipt identities distinct from historical Park and Unpark hashes", async () => {
+    const current = fixture();
+    try {
+      const { scope, service } = current;
+      const ids = current.ids.slice(0, 2);
+      const park = await service.impact(scope, { action: "park", threadIds: ids });
+      // Older Park clients did not always supply a stash count in their receipt.
+      current.inventory.bulkInventoryTransition(scope, {
+        action: "park", targets: park.targets, mutationId: "original-bulk-park", blockedThreadIds: new Set(), now: 450,
+      });
+      await expect(service.transition(scope, { action: "settle", targets: park.targets, mutationId: "original-bulk-park" }))
+        .rejects.toThrow("reused for a different operation");
+      const unpark = await service.impact(scope, { action: "unpark", threadIds: ids });
+      await service.transition(scope, { action: "unpark", targets: unpark.targets, mutationId: "original-bulk-unpark" });
+      await expect(service.transition(scope, { action: "unsettle", targets: unpark.targets, mutationId: "original-bulk-unpark" }))
+        .rejects.toThrow("reused for a different operation");
+    } finally { current.database.close(); }
+  });
+
   it("holds every target fence through native synchronization and releases them before publication", async () => {
     const fenced = new Set<string>();
     const archive = vi.fn(async (_scope, threadIds: readonly string[]) => {

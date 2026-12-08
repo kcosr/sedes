@@ -335,13 +335,15 @@ occur.
 Bulk sidebar inventory changes are application-owned rather than provider
 side effects. The server derives tenant/principal scope, freezes revisioned
 targets during authoritative impact calculation, and rechecks runtime and
-durable blockers before commit. Park, unpark, or archive
-changes every eligible target, advances the principal inventory generation,
-and records one replay receipt in one SQLite
-transaction. A stale revision, changed confirmation count, invalid target, or
-single blocker aborts the complete database mutation; publications occur only
-after commit. Park and unpark leave Tasks attached to their threads and do not
-confirm or limit open Tasks; bulk archive alone can move or complete them.
+durable blockers before commit. The preview includes each target’s source
+inventory state so the confirmation can identify the affected threads. Each
+bulk mutation changes all matching targets, advances the principal inventory
+generation, and records one replay receipt in one SQLite transaction. A stale
+revision, changed confirmation count, invalid target, or single blocker aborts
+the complete database mutation. Publications occur after commit. Bulk settle
+uses the same runtime and durable work checks as
+single-thread settle. Tasks stay attached during park, unpark, settle, and
+unsettle. Bulk archive can move or complete them.
 All compiled backends share this path through the application. Bulk archive retains
 isolated execution workspaces because filesystem deletion cannot join the
 database transaction, and archived threads have no bulk-stack restore path.

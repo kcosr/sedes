@@ -29,8 +29,9 @@ import {
   setSidebarInventoryScope,
   setSidebarShowThreadDetailCards,
 } from "../app/sidebar-view-store.js";
-import type {
-  ApplicationClientState,
+import { bulkInventoryActionApplies, type BulkInventoryAction } from "../../shared/index.js";
+import {
+  type ApplicationClientState,
   ApplicationClientStore,
 } from "../stores/ApplicationClientStore.js";
 import {
@@ -384,45 +385,29 @@ function renderSidebar(
       archiveAll: { available: true },
     }),
     getBulkInventoryImpact: vi.fn(
-      async (
-        action: "park" | "unpark" | "archive",
-        threadIds: string[],
-      ) => ({
-        action,
-        targets: threadIds.map((threadId) => ({
-          threadId,
-          expectedRevision:
-            threads.find(({ id }) => id === threadId)?.inventoryRevision ?? 0,
-        })),
-        targetCount: threadIds.length,
-        affectedCount: threadIds.length,
-        pendingQuestionCount: 0,
-        unchangedCount: 0,
-        blockers: { items: [], total: 0, omitted: 0 },
-        openTasks: { snapshot: "a".repeat(64), items: [], total: 0, omitted: 0 },
-        stashedPromptCount: 0,
-        available: true,
-      }),
+      async (action: BulkInventoryAction, threadIds: string[]) => {
+        const targets = threadIds.map((threadId) => {
+          const thread = threads.find(({ id }) => id === threadId)!;
+          return { threadId, expectedRevision: thread.inventoryRevision, inventoryState: thread.inventoryState };
+        });
+        const affectedCount = targets.filter(({ inventoryState }) =>
+          bulkInventoryActionApplies(action, inventoryState),
+        ).length;
+        return {
+          action,
+          targets,
+          targetCount: targets.length,
+          affectedCount,
+          unchangedCount: targets.length - affectedCount,
+          pendingQuestionCount: 0,
+          blockers: { items: [], total: 0, omitted: 0 },
+          openTasks: { snapshot: "a".repeat(64), items: [], total: 0, omitted: 0 },
+          stashedPromptCount: 0,
+          available: affectedCount > 0,
+        };
+      },
     ),
-    createBulkInventoryMutationRequest: vi.fn(
-      (
-        impact: Awaited<
-          ReturnType<ApplicationClientStore["getBulkInventoryImpact"]>
-        >,
-      ) => ({
-        action: impact.action,
-        targets: impact.targets,
-        ...(impact.action === "unpark"
-          ? {}
-          : {
-              expectedStashedPromptCount: impact.stashedPromptCount,
-              ...(impact.action === "archive"
-                ? { expectedOpenTaskCount: impact.openTasks.total, expectedPendingQuestionCount: impact.pendingQuestionCount, expectedOpenTaskSnapshot: impact.openTasks.snapshot }
-                : {}),
-            }),
-        mutationId: "11111111-1111-4111-8111-111111111111",
-      }),
-    ),
+    createBulkInventoryMutationRequest: vi.fn(ApplicationClientStore.prototype.createBulkInventoryMutationRequest),
     mutateBulkInventory: vi.fn(
       async (
         request: Parameters<ApplicationClientStore["mutateBulkInventory"]>[0],
@@ -651,12 +636,12 @@ describe("InventorySidebar view modes", () => {
     expect(within(stack).queryByText(/2 threads?/i)).toBeNull();
     expect(
       within(stack).getByRole("button", {
-        name: "Park 2 threads in Design review",
+        name: "More actions for Design review",
       }),
     ).toBeInTheDocument();
     expect(
       within(stack).getByRole("button", {
-        name: "Archive 2 threads in Design review",
+        name: "Archive Design review stack",
       }),
     ).toBeInTheDocument();
     expect(
@@ -689,7 +674,7 @@ describe("InventorySidebar view modes", () => {
 
     await user.click(
       within(roster).getByRole("button", {
-        name: "Manage group Design review",
+        name: "More actions for Design review",
       }),
     );
     expect(
@@ -780,7 +765,7 @@ describe("InventorySidebar view modes", () => {
     );
     fireEvent.pointerEnter(screen.getByTestId("thread-group-stack"), { pointerType: "mouse" });
     const roster = await screen.findByTestId("thread-group-roster");
-    const manage = within(roster).getByRole("button", { name: "Manage group Design review" });
+    const manage = within(roster).getByRole("button", { name: "More actions for Design review" });
 
     await user.click(manage);
     await user.click(await screen.findByRole("menuitem", { name: "Rename group…" }));
@@ -817,36 +802,29 @@ describe("InventorySidebar view modes", () => {
       inventoryState: "parked",
       lastActivityAt: isoAtNoon(-1),
     });
-    const { store } = renderSidebar([active, parked], { groups: [group] });
+    const settled = makeThread("thread-settled", "Settled member", {
+      groupId,
+      inventoryState: "settled",
+      lastActivityAt: isoAtNoon(-2),
+    });
+    const { store } = renderSidebar([active, parked, settled], { groups: [group] });
     const stack = screen.getByTestId("thread-group-stack");
 
-    for (const [action, label, count] of [
-      ["park", "Park", 1],
-      ["unpark", "Unpark", 1],
-      ["archive", "Archive", 2],
-    ] as const) {
-      await user.click(
-        within(stack).getByRole("button", {
-          name: `${label} ${count} ${count === 1 ? "thread" : "threads"} in Design review`,
-        }),
-      );
-      const dialog = await screen.findByRole("dialog", {
-        name: `${label} threads in Design review`,
-      });
-      expect(store.getBulkInventoryImpact).toHaveBeenLastCalledWith(action, [
-        active.id,
-        parked.id,
-      ]);
-      expect(store.mutateBulkInventory).toHaveBeenCalledTimes(
-        action === "park" ? 0 : action === "unpark" ? 1 : 2,
-      );
+    const actions = ["Park", "Unpark", "Settle", "Unsettle", "Archive"];
+    for (const [index, label] of actions.entries()) {
+      if (label === "Archive") {
+        await user.click(within(stack).getByRole("button", { name: "Archive Design review stack" }));
+      } else {
+        await user.click(within(stack).getByRole("button", { name: "More actions for Design review" }));
+        await user.click(await screen.findByRole("menuitem", { name: label }));
+      }
+      const dialog = await screen.findByRole("dialog", { name: `${label} threads in Design review` });
+      expect(store.getBulkInventoryImpact).toHaveBeenLastCalledWith(label.toLowerCase(), [active.id, parked.id, settled.id]);
+      expect(store.mutateBulkInventory).toHaveBeenCalledTimes(index);
       await user.click(within(dialog).getByRole("button", { name: label }));
-      await waitFor(() =>
-        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-      );
+      await waitFor(() => expect(dialog).not.toBeInTheDocument());
     }
-
-    expect(store.mutateBulkInventory).toHaveBeenCalledTimes(3);
+    expect(store.mutateBulkInventory).toHaveBeenCalledTimes(actions.length);
   });
 
   it("uses stack-only actions in the stack face context menu", async () => {
@@ -865,13 +843,14 @@ describe("InventorySidebar view modes", () => {
       ),
     );
     const menu = await screen.findByTestId("thread-stack-context-menu");
-    expect(within(menu).getByText("Park stack")).toBeInTheDocument();
-    expect(within(menu).getByText("Unpark stack")).toBeInTheDocument();
-    expect(within(menu).getByText("Archive stack")).toBeInTheDocument();
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "View threads", "Park", "Unpark", "Settle", "Archive",
+    ]);
+    expect(menu).not.toHaveTextContent(/\d/u);
     expect(within(menu).queryByText("Rename")).toBeNull();
     expect(within(menu).queryByText("Snooze…")).toBeNull();
 
-    await user.click(within(menu).getByText("Archive stack"));
+    await user.click(within(menu).getByRole("menuitem", { name: "Archive" }));
     expect(
       await screen.findByRole("dialog", {
         name: "Archive threads in Design review",
@@ -884,6 +863,7 @@ describe("InventorySidebar view modes", () => {
   });
 
   it("opens the combined stack roster and actions sheet on mobile context gestures", async () => {
+    const user = userEvent.setup();
     seedViewPreferences({ groupBy: "none", stackBy: "group" });
     renderSidebar(
       [
@@ -907,22 +887,17 @@ describe("InventorySidebar view modes", () => {
       }),
     ).toBeVisible();
     expect(within(sheet).getAllByTestId("thread-group-member")).toHaveLength(2);
-    expect(
-      within(sheet).getByRole("button", {
-        name: "Park 2 threads in Design review",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      within(sheet).getByRole("button", {
-        name: "Unpark 0 threads in Design review",
-      }),
-    ).toBeDisabled();
-    expect(
-      within(sheet).getByRole("button", {
-        name: "Archive 2 threads in Design review",
-      }),
-    ).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: "Archive Design review stack" })).toBeVisible();
+    expect(within(sheet).getByRole("button", { name: "Filter by Design review" })).toBeVisible();
     expect(screen.queryByTestId("thread-stack-context-menu")).toBeNull();
+    await user.click(within(sheet).getByRole("button", { name: "More actions for Design review" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Park", "Settle", "Rename group…", "Delete group…",
+    ]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Settle" }));
+    expect(await screen.findByRole("dialog", { name: "Settle threads in Design review" })).toBeVisible();
+    expect(sheet).not.toBeInTheDocument();
   });
 
   it("opens the combined stack roster and actions sheet on mobile long-press", async () => {
@@ -1011,7 +986,8 @@ describe("InventorySidebar view modes", () => {
     expect(screen.getByText("Sedes")).toBeVisible();
   });
 
-  it("projects existing workspaces into project stacks without adding group controls", async () => {
+  it("scopes a project stack and offers state actions without group management", async () => {
+    const user = userEvent.setup();
     seedViewPreferences({ groupBy: "none", stackBy: "project" });
     const selected = makeThread("thread-project-selected", "Selected work", {
       lastActivityAt: isoAtNoon(-2),
@@ -1062,9 +1038,13 @@ describe("InventorySidebar view modes", () => {
     expect(within(roster).getAllByTestId("thread-group-member")).toHaveLength(
       2,
     );
-    expect(
-      within(roster).queryByRole("button", { name: /Manage group/u }),
-    ).toBeNull();
+    await user.click(within(roster).getByRole("button", { name: "More actions for Sedes" }));
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Park", "Settle"]);
+    await user.keyboard("{Escape}");
+    await user.click(within(roster).getByRole("button", { name: "Filter by Sedes" }));
+    expect(screen.queryByText("Console work")).toBeNull();
+    expect(screen.getByText("Recent work")).toBeVisible();
   });
 
   it("opens a stack roster after a task drag hovers over its face", async () => {

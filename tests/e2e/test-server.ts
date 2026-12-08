@@ -5306,7 +5306,7 @@ async function main(): Promise<void> {
     inventory: inventoryRepository,
     summaries: applicationThreadSummaries,
     runtimes,
-    publications: inventory,
+    inventoryService: inventory,
     tasks: taskRepository,
     taskPublications: applicationSnapshots,
   });

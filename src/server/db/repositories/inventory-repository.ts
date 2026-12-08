@@ -16,6 +16,7 @@ import { serializedUtf8Bytes } from "../../../shared/protocol/payload.js";
 import type { ComposerAttachmentDescriptor } from "../../../shared/protocol/composer-attachments.js";
 import type { ThreadReplyViewPreference } from "../../../shared/protocol/conversation.js";
 import {
+  bulkInventoryActionApplies,
   MAXIMUM_BULK_INVENTORY_TARGETS,
   type BulkInventoryAction,
   type BulkInventoryTarget,
@@ -691,10 +692,8 @@ function bulkInventoryFingerprint(input: {
     )
     .toSorted(([left], [right]) => left.localeCompare(right));
   return fingerprint([
-    "bulk_inventory_transition",
-    input.action === "archive"
-      ? input.action
-      : inventoryActionReceiptToken(input.action),
+    input.action === "settle" || input.action === "unsettle" ? "settled_bulk_inventory_transition" : "bulk_inventory_transition",
+    input.action === "park" || input.action === "unpark" ? inventoryActionReceiptToken(input.action) : input.action,
     canonicalTargets,
     ...(input.expectedPendingQuestionCount === undefined ? [] : [{ pendingQuestions: input.expectedPendingQuestionCount }]),
     ...(input.expectedStashedPromptCount === undefined
@@ -2478,7 +2477,6 @@ export class InventoryRepository {
   bulkInventoryTransition(
     scope: RequestScope,
     input: {
-      readonly action: BulkInventoryAction;
       readonly targets: readonly BulkInventoryTarget[];
       readonly mutationId: string;
       readonly blockedThreadIds: ReadonlySet<string>;
@@ -2499,7 +2497,10 @@ export class InventoryRepository {
       readonly applyOpenTasks?: (
         threadIds: readonly string[],
       ) => readonly string[];
-    },
+    } & (
+      | { readonly action: "settle"; readonly hasRuntimeWorkPreventingSettle: (threadId: string) => boolean }
+      | { readonly action: Exclude<BulkInventoryAction, "settle">; readonly hasRuntimeWorkPreventingSettle?: (threadId: string) => boolean }
+    ),
   ): {
     readonly states: readonly InventoryPrincipalStateRecord[];
     readonly changedThreadIds: readonly string[];
@@ -2550,20 +2551,9 @@ export class InventoryRepository {
         }
         return state;
       });
-      const affectedStates = currentStates.filter((state) => {
-        switch (input.action) {
-          case "park":
-            return (
-              state.inventoryState === "active" ||
-              state.inventoryState === "snoozed" ||
-              state.inventoryState === "settled"
-            );
-          case "unpark":
-            return state.inventoryState === "parked";
-          case "archive":
-            return true;
-        }
-      });
+      const affectedStates = currentStates.filter((state) =>
+        bulkInventoryActionApplies(input.action, state.inventoryState),
+      );
       const affectedThreadIds = affectedStates.map(({ threadId }) => threadId);
 
       if (affectedThreadIds.length === 0) {
@@ -2573,6 +2563,12 @@ export class InventoryRepository {
         );
       }
 
+      if (input.action === "settle" && (
+        affectedThreadIds.some(input.hasRuntimeWorkPreventingSettle) ||
+        this.findThreadsWithWorkPreventingSettle(scope, affectedThreadIds).size > 0
+      )) {
+        throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
+      }
       if (
         (input.action === "park" || input.action === "archive") &&
         affectedThreadIds.some((threadId) =>
@@ -2821,7 +2817,19 @@ export class InventoryRepository {
     return blocked;
   }
 
+  findThreadsWithWorkPreventingSettle(scope: RequestScope, threadIds: readonly string[]): ReadonlySet<string> {
+    const blocked = new Set(this.findArchiveDurablyBlockedThreadIds(scope, threadIds));
+    for (const threadId of threadIds) {
+      if (!blocked.has(threadId) && this.#hasUnfinishedTurnOrQuestion(scope, threadId)) blocked.add(threadId);
+    }
+    return blocked;
+  }
+
   hasWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
+    return this.#hasUnfinishedTurnOrQuestion(scope, threadId) || this.findArchiveDurablyBlockedThreadIds(scope, [threadId]).size > 0;
+  }
+
+  #hasUnfinishedTurnOrQuestion(scope: RequestScope, threadId: string): boolean {
     if (this.currentParkTurn?.(scope, threadId)) return true;
     const awaiting = prepareCached(this.database, `
       SELECT 1 FROM question_requests
@@ -2831,7 +2839,7 @@ export class InventoryRepository {
       WHERE tenant_id = @tenantId AND principal_id = @principalId AND thread_id = @threadId AND parked_until_turn_id IS NOT NULL
       LIMIT 1
     `).get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId });
-    return awaiting !== undefined || this.findArchiveDurablyBlockedThreadIds(scope, [threadId]).size > 0;
+    return awaiting !== undefined;
   }
 
   isThreadCreationForceReset(scope: RequestScope, threadId: string): boolean {

@@ -574,10 +574,12 @@ the complete mutation if any target changes or becomes unavailable. Do not
 reinterpret a browser collection as every member of a persistent Group,
 project, lineage family, or provider-native hierarchy.
 
-Park, unpark, archive, and similar inventory operations
+Park, unpark, settle, unsettle, archive, and similar inventory operations
 remain application-owned when their meaning is identical across providers. Perform
 an all-or-nothing principal-scoped database mutation with one replay receipt
-and publish only after commit. External execution-workspace deletion cannot be
+and publish only after commit. Bulk settle must apply the same runtime and
+durable work checks as the individual Settle action to every affected thread.
+External execution-workspace deletion cannot be
 included in that atomic boundary; bulk archive keeps those workspaces. This
 path is implemented uniformly for all compiled backends through shared
 application composition without native identifiers, provider-name branches, or

@@ -99,3 +99,28 @@
   padding-left: var(--space-4);
   list-style: disc;
 }
+
+.thread-stack-change-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.thread-stack-change-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-ui);
+}
+
+.thread-stack-state-change {
+  color: var(--muted-foreground);
+  font-size: var(--text-meta);
+  white-space: nowrap;
+}

@@ -1,6 +1,9 @@
-import { Archive, ArrowDownToDot, ArrowUpFromDot } from "lucide-react";
 import { useEffect, useState } from "react";
-import { MAXIMUM_BULK_INVENTORY_OPEN_TASKS } from "../../../shared/index.js";
+import {
+  MAXIMUM_BULK_INVENTORY_OPEN_TASKS,
+  bulkInventoryActionApplies,
+  bulkInventoryDestination,
+} from "../../../shared/index.js";
 import type {
   BulkInventoryAction,
   BulkInventoryImpact,
@@ -19,9 +22,57 @@ import {
 } from "@client/components/ui/dialog";
 import { ThreadTaskDisposition } from "./ThreadTaskDisposition.js";
 import {
+  inventoryActionIcon,
   inventoryActionLabel,
   inventoryActionProgress,
 } from "./inventory-action-labels.js";
+
+function threadName(id: string, titleFor: (id: string) => string | undefined): string {
+  const title = titleFor(id);
+  return title === undefined ? `Thread ${id}` : title || "Untitled thread";
+}
+
+const threadChangePreviewLimit = 6;
+
+const stateLabels = {
+  active: "Active",
+  parked: "Parked",
+  settled: "Settled",
+  snoozed: "Snoozed",
+  archived: "Archived",
+} as const;
+
+function AffectedThreads({ impact, threadTitleFor }: {
+  readonly impact: BulkInventoryImpact;
+  readonly threadTitleFor: (id: string) => string | undefined;
+}): React.JSX.Element | null {
+  const [expanded, setExpanded] = useState(false);
+  const targets = impact.targets.filter(({ inventoryState }) =>
+    bulkInventoryActionApplies(impact.action, inventoryState),
+  );
+  if (targets.length === 0) return null;
+  const remaining = targets.length - threadChangePreviewLimit;
+  const visible = expanded ? targets : targets.slice(0, threadChangePreviewLimit);
+  const destination = stateLabels[bulkInventoryDestination(impact.action)];
+  return (
+    <div>
+      {remaining > 0 && (
+        <Button type="button" variant="ghost" size="sm" aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show fewer threads" : `Show ${remaining} more ${remaining === 1 ? "thread" : "threads"}`}
+        </Button>
+      )}
+      <ul aria-label="Affected threads" className="thread-stack-change-list">
+        {visible.map(({ threadId, inventoryState }) => (
+          <li key={threadId}>
+            <span>{threadName(threadId, threadTitleFor)}</span>
+            <span className="thread-stack-state-change">{stateLabels[inventoryState]} → {destination}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function ThreadStackActionDialog({
   open,
@@ -67,6 +118,7 @@ export function ThreadStackActionDialog({
   const blockerCount = impact?.blockers.total ?? 0;
   const actionLabel = action ? inventoryActionLabel(action) : "Update";
   const actionPresent = action ? inventoryActionProgress(action) : "Updating";
+  const ActionIcon = action && inventoryActionIcon(action);
   const unavailable =
     !impact || !impact.available || affectedCount === 0 || blockerCount > 0;
 
@@ -90,10 +142,11 @@ export function ThreadStackActionDialog({
           <DialogDescription>
             {loading || !impact
               ? "Checking the current stack impact…"
-              : `${actionLabel} ${affectedCount} ${affectedCount === 1 ? "thread" : "threads"}.`}
+              : `${actionLabel} ${affectedCount} ${affectedCount === 1 ? "thread" : "threads"}. ${impact.unchangedCount} of ${impact.targetCount} unchanged.`}
           </DialogDescription>
         </DialogHeader>
         <DialogBody>
+          {impact && <AffectedThreads impact={impact} threadTitleFor={threadTitleFor} />}
           {impact && action === "archive" && impact.pendingQuestionCount > 0 ? (
             <DialogAlert
               tone="warning"
@@ -151,8 +204,8 @@ export function ThreadStackActionDialog({
               <ul className="thread-stack-blockers">
                 {impact.blockers.items.map((blocker) => (
                   <li key={blocker.threadId}>
-                    {threadTitleFor(blocker.threadId) ?? blocker.threadId}:{" "}
-                    {blocker.reason}
+                    {threadName(blocker.threadId, threadTitleFor)}{" "}
+                    {blocker.reason === "running" ? "is still running." : "has outstanding work."}
                   </li>
                 ))}
               </ul>
@@ -204,13 +257,7 @@ export function ThreadStackActionDialog({
               })
             }
           >
-            {action === "park" ? (
-              <ArrowDownToDot />
-            ) : action === "unpark" ? (
-              <ArrowUpFromDot />
-            ) : (
-              <Archive />
-            )}
+            {ActionIcon && <ActionIcon aria-hidden="true" />}
             {pending ? `${actionPresent}…` : actionLabel}
           </Button>
         </DialogFooter>

@@ -193,26 +193,28 @@ describe("direct archive checks", () => {
 describe("confirmed stack archives", () => {
   it("shares one pending request across remounts and rechecks its original members and choices after transport loss", async () => {
     const stackImpact: BulkInventoryImpact = {
-      action: "archive", targets: [{ threadId: "a", expectedRevision: 1 }], targetCount: 1,
+      action: "archive", targets: [{ threadId: "a", expectedRevision: 1, inventoryState: "active" }], targetCount: 1,
       affectedCount: 1, unchangedCount: 0, pendingQuestionCount: 2, stashedPromptCount: 0,
       blockers: { items: [], total: 0, omitted: 0 }, openTasks: impact.openTasks.root, available: true,
     };
     const request = {
-      action: "archive" as const, targets: stackImpact.targets, mutationId: crypto.randomUUID(),
+      action: "archive" as const, targets: [{ threadId: "a", expectedRevision: 1 }], mutationId: crypto.randomUUID(),
       expectedPendingQuestionCount: 2, expectedOpenTaskCount: 0, expectedStashedPromptCount: 0,
       expectedOpenTaskSnapshot: stackImpact.openTasks.snapshot,
     };
     const held = deferred<{ changedThreadIds: string[] }>();
     const mutateBulkInventory = vi.fn().mockReturnValueOnce(held.promise).mockResolvedValueOnce({ changedThreadIds: [] });
     const store = { mutateBulkInventory } as unknown as ApplicationClientStore;
-    const original = getThreadArchiveOperations(store).submitStack("stack", stackImpact, request);
+    const titles = new Map([["a", "Original thread"]]);
+    const original = getThreadArchiveOperations(store).submitStack("stack", stackImpact, request, titles);
     const remounted = getThreadArchiveOperations(store);
     const changed = { ...request, mutationId: crypto.randomUUID(), targets: [{ threadId: "b", expectedRevision: 5 }] };
-    expect(remounted.submitStack("stack", stackImpact, changed)).toBe(original);
+    expect(remounted.submitStack("stack", stackImpact, changed, new Map())).toBe(original);
     held.reject(new TypeError("Lost response"));
     await expect(original).rejects.toThrow("Lost response");
     expect(remounted.stack("stack")?.request).toBe(request);
-    expect(await remounted.submitStack("stack", stackImpact, changed)).toEqual({ changedThreadIds: [] });
+    expect(remounted.stack("stack")?.titles).toBe(titles);
+    expect(await remounted.submitStack("stack", stackImpact, changed, new Map())).toEqual({ changedThreadIds: [] });
     expect(mutateBulkInventory.mock.calls).toEqual([[request], [request]]);
     expect(remounted.stack("stack")).toBeUndefined();
   });

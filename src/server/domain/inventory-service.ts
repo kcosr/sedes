@@ -221,10 +221,10 @@ export class InventoryService {
   }
 
   hasWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
-    return this.#hasRuntimeWorkPreventingSettle(scope, threadId) || this.repository.hasWorkPreventingSettle(scope, threadId);
+    return this.hasRuntimeWorkPreventingSettle(scope, threadId) || this.repository.hasWorkPreventingSettle(scope, threadId);
   }
 
-  #hasRuntimeWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
+  hasRuntimeWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
     return this.interactions?.hasPendingForThread(scope, threadId) === true || this.runtimePreventsSettle?.(scope, threadId) === true;
   }
 
@@ -259,7 +259,7 @@ export class InventoryService {
       if (input.change.action === "snooze" && this.interactions?.hasPendingForThread(scope, applicationThreadId)) {
         throw new DomainError("invalid_transition", "The thread cannot be snoozed while an interaction awaits a response.");
       }
-      if (input.change.action === "settle" && this.#hasRuntimeWorkPreventingSettle(scope, applicationThreadId)) {
+      if (input.change.action === "settle" && this.hasRuntimeWorkPreventingSettle(scope, applicationThreadId)) {
         throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
       }
     };

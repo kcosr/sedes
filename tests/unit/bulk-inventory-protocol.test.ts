@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   MAXIMUM_BULK_INVENTORY_TARGETS,
   SEDES_CLIENT_PROTOCOL_VERSION,
+  bulkInventoryActionApplies,
+  bulkInventoryDestination,
   bulkInventoryImpactRequestSchema,
   bulkInventoryImpactSchema,
   bulkInventoryMutationRequestSchema,
   inventoryTransitionSchema,
+  threadInventoryStateSchema,
 } from "../../src/shared/index.js";
 
 const firstThreadId = "10000000-0000-4000-8000-000000000001";
@@ -13,7 +16,7 @@ const secondThreadId = "10000000-0000-4000-8000-000000000002";
 
 describe("bulk inventory protocol", () => {
   it("advances the browser protocol fence", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(209);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(210);
   });
 
   it.each(["park", "unpark", "settle", "unsettle"])(
@@ -30,9 +33,22 @@ describe("bulk inventory protocol", () => {
         targets: [firstThreadId, secondThreadId].map((threadId) => ({ threadId, expectedRevision: 0 })),
       };
       expect(inventoryTransitionSchema.parse(single)).toEqual(single);
-      expect(bulkInventoryMutationRequestSchema.safeParse(bulk).success).toBe(action === "park" || action === "unpark");
+      expect(bulkInventoryMutationRequestSchema.parse(bulk)).toEqual(bulk);
+      const previewTargets = bulk.targets.map((target) => ({ ...target, inventoryState: "parked" }));
+      expect(bulkInventoryMutationRequestSchema.safeParse({ ...bulk, targets: previewTargets }).success).toBe(false);
     },
   );
+
+  it.each([
+    ["park", "parked", ["active", "snoozed", "settled"]],
+    ["unpark", "active", ["parked"]],
+    ["settle", "settled", ["active", "parked"]],
+    ["unsettle", "active", ["settled"]],
+    ["archive", "archived", ["active", "snoozed", "parked", "settled"]],
+  ] as const)("applies %s to its eligible states with destination %s", (action, destination, eligible) => {
+    expect(threadInventoryStateSchema.options.filter((state) => bulkInventoryActionApplies(action, state))).toEqual(eligible);
+    expect(bulkInventoryDestination(action)).toBe(destination);
+  });
 
   it("accepts only strict, unique, bounded impact target sets", () => {
     expect(
@@ -151,8 +167,8 @@ describe("bulk inventory protocol", () => {
     const base = {
       action: "park" as const,
       targets: [
-        { threadId: firstThreadId, expectedRevision: 1 },
-        { threadId: secondThreadId, expectedRevision: 2 },
+        { threadId: firstThreadId, expectedRevision: 1, inventoryState: "settled" },
+        { threadId: secondThreadId, expectedRevision: 2, inventoryState: "parked" },
       ],
       targetCount: 2,
       pendingQuestionCount: 0,
@@ -173,6 +189,7 @@ describe("bulk inventory protocol", () => {
     expect(
       bulkInventoryImpactSchema.parse({
         ...base,
+        targets: base.targets.map((target) => ({ ...target, inventoryState: "parked" })),
         affectedCount: 0,
         unchangedCount: 2,
         available: false,
@@ -182,11 +199,14 @@ describe("bulk inventory protocol", () => {
       bulkInventoryImpactSchema.parse({
         ...base,
         action: "archive",
+        affectedCount: 2,
+        unchangedCount: 0,
         openTasks: { snapshot: "a".repeat(64), items: [], total: 10_001, omitted: 10_001 },
         available: false,
       }),
     ).toMatchObject({ available: false, openTasks: { total: 10_001 } });
-    for (const action of ["park", "unpark"]) {
+    expect(bulkInventoryImpactSchema.safeParse({ ...base, affectedCount: 2, unchangedCount: 0 }).success).toBe(false);
+    for (const action of ["park", "unpark", "settle", "unsettle"]) {
       expect(
         bulkInventoryImpactSchema.parse({
           ...base,

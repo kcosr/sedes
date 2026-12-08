@@ -348,18 +348,23 @@ with a long press or context click to show one bottom sheet containing both the
 visible member cards and the stack actions. Select a roster member to open that
 thread.
 
-The action location determines the action scope:
+Open the stack’s **More** menu (⋯) to change the state of its visible threads.
+The menu shows an action when at least one member is in a matching state.
 
-- **Park**, **Unpark**, and **Archive** on the stack face, its context menu,
-  or the mobile roster header apply to the stack.
-- Actions on a roster member apply only to that thread. Pin, Snooze, Rename,
-  Fork, and other thread-specific actions are available there rather than on
-  the stack face.
+| Stack action | Threads it moves |
+| --- | --- |
+| **Park** | Active, Snoozed, and Settled threads move to Parked. Parking a Snoozed thread clears its reminder. |
+| **Unpark** | Parked threads return to Active. |
+| **Settle** | Active and Parked threads move to Settled. Snoozed threads keep their reminders. |
+| **Unsettle** | Settled threads return to Active. |
 
-Every stack action requires confirmation. The preview states how many visible
-members the stack contains, how many will change, and whether stashes or active
-work need attention. Archive previews also show Tasks. A mixed stack can offer
-both Park and Unpark; members already in the requested state remain unchanged.
+For example, an all-Active stack offers **Park** and **Settle**. A stack with
+Active, Parked, and Settled members offers all four actions. Choose one to see
+which threads would change and how many would stay as they are. If an affected
+thread still has work that prevents settling, the confirmation identifies it.
+
+**Archive** has a separate stack button and a confirmation with Task choices.
+An action on an individual roster member applies only to that thread.
 
 The confirmed target is exactly the roster visible when confirmation begins,
 after Scope, search, visibility, organization, and sorting have been applied.

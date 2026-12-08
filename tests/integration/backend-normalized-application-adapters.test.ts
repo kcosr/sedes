@@ -700,7 +700,7 @@ describe("backend-normalized application adapters", () => {
           async runWithRuntimeRetired(_scope, _id, operation) { return operation(); },
           async releaseProviderResidency() {},
         },
-        publications: inventoryService, tasks: projection.tasks,
+        inventoryService: inventoryService, tasks: projection.tasks,
         taskPublications: boundary, now: () => 900,
       });
       const impact = await bulk.impact(current.scope, { action: "archive", threadIds: ids });
