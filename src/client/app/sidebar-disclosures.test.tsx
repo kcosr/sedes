@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useSidebarDisclosure, useSidebarDisclosures } from "./sidebar-disclosures.js";
+import { sidebarShelfDisclosureKey, useSidebarDisclosure, useSidebarDisclosures } from "./sidebar-disclosures.js";
 
 afterEach(() => {
   cleanup();
@@ -20,6 +20,16 @@ describe("sidebar disclosure storage", () => {
       expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ parked: false, snoozed: true });
     },
   );
+
+  it("restores the new Settled disclosure independently of the original Parked setting", () => {
+    const key = "sedes-sidebar-disclosures@1:shelves";
+    localStorage.setItem(key, JSON.stringify({ settled: false }));
+    const hook = renderHook(() => useSidebarDisclosure("shelves", sidebarShelfDisclosureKey("settled"), false));
+    act(() => hook.result.current[1](true));
+    hook.unmount();
+    const restored = renderHook(() => useSidebarDisclosures("shelves"));
+    expect(restored.result.current[0]).toEqual({ parked: false, "recently-settled": true });
+  });
 
   it("restores explicit choices and isolates categories and entity IDs", () => {
     const first = renderHook(() => useSidebarDisclosure("projects", "one", true));

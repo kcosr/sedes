@@ -1495,6 +1495,7 @@ export async function startProductionApplication(
       providers: presentationProviders,
     });
     const threads = new ThreadApplicationService({
+      hasWorkPreventingSettle: (eventScope, threadId) => inventory.hasWorkPreventingSettle(eventScope, threadId),
       isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       usage,
       inventory: threadInventory,
@@ -2007,6 +2008,8 @@ export async function startProductionApplication(
           }),
       },
       pendingBlockingRequests(interactions, actors),
+      (eventScope, threadId) => actors!.hasWorkPreventingSettle(eventScope, threadId) ||
+        automaticModelRetries?.isPending(eventScope, threadId) === true,
     );
     const turnBookmarks = new ConversationTurnBookmarkService(
       turnBookmarkRepository,

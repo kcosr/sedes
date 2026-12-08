@@ -256,13 +256,12 @@
   font-weight: 500;
 }
 
-/* Parked recession: muted title and project; additive status badges are
-   suppressed in the component while durable row indicators remain. */
-.flat-row-parked .flat-row-title {
+/* Parked and settled rows have a muted title and project. */
+.flat-row-quiet .flat-row-title {
   color: var(--muted-foreground);
 }
 
-.flat-row-parked .flat-row-project {
+.flat-row-quiet .flat-row-project {
   opacity: 0.55;
 }
 

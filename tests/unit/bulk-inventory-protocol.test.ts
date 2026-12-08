@@ -13,12 +13,12 @@ const secondThreadId = "10000000-0000-4000-8000-000000000002";
 
 describe("bulk inventory protocol", () => {
   it("advances the browser protocol fence", () => {
-    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(208);
+    expect(SEDES_CLIENT_PROTOCOL_VERSION).toBe(209);
   });
 
-  it.each([["park", "settle"], ["unpark", "unsettle"]] as const)(
-    "accepts %s and rejects the former %s action",
-    (action, formerAction) => {
+  it.each(["park", "unpark", "settle", "unsettle"])(
+    "accepts %s for single threads and publishes the supported bulk actions",
+    (action) => {
       const request = {
         action,
         mutationId: "20000000-0000-4000-8000-000000000001",
@@ -30,9 +30,7 @@ describe("bulk inventory protocol", () => {
         targets: [firstThreadId, secondThreadId].map((threadId) => ({ threadId, expectedRevision: 0 })),
       };
       expect(inventoryTransitionSchema.parse(single)).toEqual(single);
-      expect(inventoryTransitionSchema.safeParse({ ...single, action: formerAction }).success).toBe(false);
-      expect(bulkInventoryMutationRequestSchema.parse(bulk)).toEqual(bulk);
-      expect(bulkInventoryMutationRequestSchema.safeParse({ ...bulk, action: formerAction }).success).toBe(false);
+      expect(bulkInventoryMutationRequestSchema.safeParse(bulk).success).toBe(action === "park" || action === "unpark");
     },
   );
 

@@ -32,6 +32,7 @@ import type { ConnectionState } from "../../api/EventStreamTransport.js";
 import type {
   ApplicationClientState,
   ApplicationClientStore,
+  ThreadInventoryAction,
 } from "../../stores/ApplicationClientStore.js";
 import {
   sameSelectedFields,
@@ -53,6 +54,7 @@ import {
   Braces,
   ChartColumn,
   ChevronDown,
+  CircleCheck,
   CopyPlus,
   FolderInput,
   PanelTop,
@@ -63,6 +65,7 @@ import {
   Settings2,
   Shrink,
   Split,
+  Undo2,
   Wrench,
 } from "lucide-react";
 import { Button } from "@client/components/ui/button";
@@ -280,11 +283,8 @@ export const ThreadHeader = memo(function ThreadHeader({
   const titleTrigger = useRef<HTMLButtonElement>(null);
   const restoreTitleFocus = useRef(false);
   const afterActionsClose = useRef<(() => void) | undefined>(undefined);
-  const applicationActionsDisabled =
-    connection !== "connected" ||
-    !snapshot.thread.available ||
-    inventoryPending ||
-    actionPending;
+  const applicationActionPending = connection !== "connected" || inventoryPending || actionPending;
+  const applicationActionsDisabled = applicationActionPending || !snapshot.thread.available;
   const disabled = applicationActionsDisabled ||
     snapshot.runState === "disconnected" || snapshot.runState === "reconciling";
   // The short reason a row is disabled by the thread's state, not by its
@@ -314,6 +314,9 @@ export const ThreadHeader = memo(function ThreadHeader({
   const parkUntilTurnEnd = parkLabel === parkUntilDone.label;
   const parkDescription = useThreadParkDescription(parkUntilTurnEnd);
   const parkDisabled = applicationActionsDisabled || park?.available !== true;
+  const settleAction = snapshot.thread.inventoryState === "settled" ? "unsettle" : "settle";
+  const settle = snapshot.capabilities.operations.find(({ id }) => id === settleAction);
+  const settleDisabled = applicationActionPending || settle?.available !== true;
   const snooze = snapshot.capabilities.operations.find(
     ({ id }) => id === "snooze",
   );
@@ -468,12 +471,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   }, [active, renaming]);
 
   const mutateInventory = async (
-    action:
-      | "park"
-      | "unpark"
-      | "snooze"
-      | "wake"
-      | "restore",
+    action: ThreadInventoryAction,
     options?: {
       readonly snoozedUntil?: string;
       readonly wakeReminder?: string;
@@ -894,6 +892,21 @@ export const ThreadHeader = memo(function ThreadHeader({
                       {parkDisabled && (
                         <ReasonShortcut reason={disabled ? busyReason : "Unavailable"} />
                       )}
+                    </DropdownMenuItem>
+                  )}
+                  {settle && (
+                    <DropdownMenuItem
+                      disabled={settleDisabled}
+                      aria-label={settle.label.text}
+                      aria-description={settle.unavailableReason?.text}
+                      title={settle.unavailableReason?.text}
+                      onSelect={keepOpen(() =>
+                        void mutateInventory(settleAction).catch(() => undefined),
+                      )}
+                    >
+                      {settleAction === "unsettle" ? <Undo2 aria-hidden="true" /> : <CircleCheck aria-hidden="true" />}
+                      {settle.label.text}
+                      {settleDisabled && <ReasonShortcut reason={applicationActionPending ? busyReason : "Unavailable"} />}
                     </DropdownMenuItem>
                   )}
                   {snapshot.thread.inventoryState === "snoozed" ? (

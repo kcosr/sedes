@@ -603,6 +603,21 @@ describe("thread family archive service", () => {
     }
   });
 
+  it("changes a quiet admitted thread directly between Parked and Settled and back to Active", async () => {
+    const current = fixture();
+    try {
+      const { scope, rootId: threadId } = current;
+      const { service, mutation } = agentInventory(current);
+      for (const lifecycle of ["settled", "parked", "settled", "active"] as const) {
+        const result = await service.setState(scope, { lifecycle, ...mutation("thread.set_state", { lifecycle }) });
+        expect(result).toEqual({ threadId, lifecycle });
+        expect(current.inventory.getInventory(scope, threadId).inventoryState).toBe(lifecycle);
+      }
+    } finally {
+      current.database.close();
+    }
+  });
+
   it("sets the running caller's lifecycle with the existing single-thread Park and Snooze guards", async () => {
     const current = fixture();
     try {

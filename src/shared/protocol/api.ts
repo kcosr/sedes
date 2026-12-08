@@ -458,7 +458,7 @@ export const inventoryTransitionSchema = z.discriminatedUnion("action", [
     expectedOpenTaskSnapshot: openTaskSnapshotSchema.optional(),
   }),
   z.strictObject({
-    action: z.literal("unpark"),
+    action: z.enum(["unpark", "settle", "unsettle"]),
     expectedRevision: z.number().int().nonnegative(),
     mutationId: mutationIdSchema,
   }),

@@ -172,6 +172,7 @@ const concurrentTuiAndQuietPreference = (
 
 function createService(input?: {
   parkTurnId?: string;
+  hasWorkPreventingSettle?: boolean;
   isAutomaticModelRetryPending?: (eventScope: typeof scope, threadId: string) => boolean;
   state?: AuthorizedThreadApplicationState;
   disconnected?: boolean;
@@ -428,6 +429,7 @@ function createService(input?: {
   const readPresentation = vi.fn(presentation);
   const readCachedPresentation = vi.fn(async () => ({ ...await presentation(), inputTargetAvailable: true }));
   const service = new ThreadApplicationService({
+    hasWorkPreventingSettle: () => input?.hasWorkPreventingSettle ?? false,
     usage: { registerVisibleTurns: () => undefined },
     isAutomaticModelRetryPending: input?.isAutomaticModelRetryPending,
     inventory: { getAuthorized },
@@ -520,6 +522,29 @@ describe("ThreadApplicationService", () => {
       .toMatchObject({ label: { text: label }, available });
   });
 
+  it.each([
+    { inventoryState: "active", runState: "idle", available: true },
+    { inventoryState: "parked", runState: "idle", available: true },
+    { inventoryState: "active", runState: "running", available: false },
+    { inventoryState: "parked", runState: "failed", hasWorkPreventingSettle: true, available: false },
+  ] as const)("offers Settle from $inventoryState when $runState according to outstanding work", async row => {
+    const state = inventory();
+    state.thread.inventoryState = row.inventoryState;
+    const { service } = createService({ ...row, state, includeInteraction: false, queue: [] });
+    const snapshot = await service.snapshot(scope, "thread-1");
+    expect(snapshot.capabilities.operations.find(operation => operation.id === "settle"))
+      .toMatchObject({ label: { text: "Settle" }, available: row.available });
+  });
+
+  it("offers Unsettle even when new outstanding work would block Settle", async () => {
+    const state = inventory();
+    state.thread.inventoryState = "settled";
+    const { service } = createService({ state, runState: "running", hasWorkPreventingSettle: true });
+    const snapshot = await service.snapshot(scope, "thread-1");
+    expect(snapshot.capabilities.operations.find(operation => operation.id === "unsettle"))
+      .toMatchObject({ label: { text: "Unsettle" }, available: true });
+  });
+
   it("restores failed run state and removes Stop through an authoritative replacement after retry cancellation", async () => {
     let pending = true;
     const current = createService({ runState: "failed", includeInteraction: false, isAutomaticModelRetryPending: () => pending });
@@ -592,8 +617,10 @@ describe("ThreadApplicationService", () => {
     for (const id of ["archive", "park", "snooze", "compact", "attach_automation"] as const) {
       expect(pending.capabilities.operations.find(operation => operation.id === id)?.available).toBe(true);
     }
-    expect(pending.capabilities.operations.filter(operation => operation.id !== "interrupt"))
-      .toEqual(ordinary.capabilities.operations.filter(operation => operation.id !== "interrupt"));
+    expect(ordinary.capabilities.operations.find(operation => operation.id === "settle")?.available).toBe(true);
+    expect(pending.capabilities.operations.find(operation => operation.id === "settle")?.available).toBe(false);
+    expect(pending.capabilities.operations.filter(operation => operation.id !== "interrupt" && operation.id !== "settle"))
+      .toEqual(ordinary.capabilities.operations.filter(operation => operation.id !== "interrupt" && operation.id !== "settle"));
 
     const starting = await createService({ ...options, runState: "starting" }).service.snapshot(scope, "thread-1");
     expect(starting.capabilities.settings.find(setting => setting.id === "model")?.available).toBe(false);

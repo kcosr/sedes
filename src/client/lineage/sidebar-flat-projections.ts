@@ -43,26 +43,26 @@ export function projectSidebarFlatGroups(
   }
   const ordinary = visible.filter((thread) => !thread.pinned);
   const pinnedGroup = projectPinned(pinned, modePreferences);
-  switch (mode) {
-    case "time": {
-      const { rest, parked } = partitionParked(ordinary);
-      return [
-        ...pinnedGroup,
-        ...projectTimeline(rest, modePreferences, now),
-        ...projectParked(parked, modePreferences),
-      ];
-    }
-    case "state":
-      return [...pinnedGroup, ...projectState(ordinary, modePreferences)];
-    case "none": {
-      const { rest, parked } = partitionParked(ordinary);
-      return [
-        ...pinnedGroup,
-        ...projectAll(rest, modePreferences),
-        ...projectParked(parked, modePreferences),
-      ];
-    }
+  if (mode === "state") {
+    return [...pinnedGroup, ...projectState(ordinary, modePreferences)];
   }
+  const rest: NormalizedApplicationThreadSummary[] = [];
+  const parked: NormalizedApplicationThreadSummary[] = [];
+  const settled: NormalizedApplicationThreadSummary[] = [];
+  for (const thread of ordinary) {
+    if (thread.inventoryState === "parked") parked.push(thread);
+    else if (thread.inventoryState === "settled") settled.push(thread);
+    else rest.push(thread);
+  }
+  const workingGroups = mode === "time"
+    ? projectTimeline(rest, modePreferences, now)
+    : projectAll(rest, modePreferences);
+  return [
+    ...pinnedGroup,
+    ...workingGroups,
+    ...projectInventoryShelf("parked", parked, compareBySortAxis(modePreferences)),
+    ...projectInventoryShelf("settled", settled, compareBySettlement),
+  ];
 }
 
 function projectPinned(
@@ -81,47 +81,35 @@ function projectPinned(
   ];
 }
 
-/**
- * Timeline and Flat list place unpinned parked threads below the working
- * set. State already has its own Parked bucket, including precedence that
- * can keep a parked thread in Needs attention, so it is left alone.
- */
-function partitionParked(
-  threads: readonly NormalizedApplicationThreadSummary[],
-): {
-  readonly rest: readonly NormalizedApplicationThreadSummary[];
-  readonly parked: readonly NormalizedApplicationThreadSummary[];
-} {
-  const rest: NormalizedApplicationThreadSummary[] = [];
-  const parked: NormalizedApplicationThreadSummary[] = [];
-  for (const thread of threads) {
-    if (thread.inventoryState === "parked") parked.push(thread);
-    else rest.push(thread);
-  }
-  return { rest, parked };
-}
-
-function projectParked(
-  threads: readonly NormalizedApplicationThreadSummary[],
-  preferences: SidebarModePreferences,
+function projectInventoryShelf(
+  key: "parked" | "settled",
+  threads: NormalizedApplicationThreadSummary[],
+  compare: ThreadComparator,
 ): SidebarFlatGroup[] {
   if (threads.length === 0) return [];
-  return [
-    {
-      // The key names the section's saved disclosure; it keeps the stored
-      // inventory state's name.
-      key: "parked",
-      label: "Parked",
-      kind: "parked",
-      futureTimes: false,
-      threads: [...threads].sort(compareBySortAxis(preferences)),
-    },
-  ];
+  return [{
+    key,
+    label: key === "parked" ? "Parked" : "Settled",
+    kind: key,
+    futureTimes: false,
+    threads: threads.sort(compare),
+  }];
+}
+
+/** Completion review always orders the most recently settled threads first. */
+export function compareBySettlement(
+  left: NormalizedApplicationThreadSummary,
+  right: NormalizedApplicationThreadSummary,
+): number {
+  return (
+    parseTimestamp(right.stateChangedAt) - parseTimestamp(left.stateChangedAt) ||
+    left.id.localeCompare(right.id)
+  );
 }
 
 /**
  * The global Show filters, applied before any grouping: archived threads stay
- * on their own page; snoozed, parked, and unbound drafts are opt-out.
+ * on their own page; snoozed, parked, settled, and unbound drafts are opt-out.
  */
 export function filterSidebarThreads(
   threads: readonly NormalizedApplicationThreadSummary[],
@@ -131,6 +119,7 @@ export function filterSidebarThreads(
     if (thread.inventoryState === "archived") return false;
     if (!show.snoozed && thread.inventoryState === "snoozed") return false;
     if (!show.parked && thread.inventoryState === "parked") return false;
+    if (!show.settled && thread.inventoryState === "settled") return false;
     if (!show.drafts && thread.backingState === "unbound") return false;
     return true;
   });
@@ -225,7 +214,7 @@ export function resolveTimeBucket(
 }
 
 export type SidebarStateBucketKey =
-  "needs-attention" | "running" | "scheduled" | "snoozed" | "parked" | "idle";
+  "needs-attention" | "running" | "scheduled" | "snoozed" | "parked" | "settled" | "idle";
 
 /**
  * State-mode bucket by precedence; first match wins, each thread once. The
@@ -237,10 +226,15 @@ export function resolveStateBucket(
   thread: NormalizedApplicationThreadSummary,
 ): SidebarStateBucketKey {
   if (
-    thread.runState === "failed" ||
     thread.runState === "waiting_for_input" ||
     thread.runState === "waiting_for_approval" ||
-    thread.pendingQuestionCount > 0 ||
+    thread.pendingQuestionCount > 0
+  ) return "needs-attention";
+  const running = ACTIVE_RUN_STATES.has(thread.runState);
+  // The user may settle a failed or unread turn. Its indicators stay on the row.
+  if (thread.inventoryState === "settled") return running ? "running" : "settled";
+  if (
+    thread.runState === "failed" ||
     thread.attention.unseenCompletion ||
     thread.attention.queueFailure ||
     thread.attention.wake ||
@@ -249,7 +243,7 @@ export function resolveStateBucket(
   ) {
     return "needs-attention";
   }
-  if (ACTIVE_RUN_STATES.has(thread.runState)) return "running";
+  if (running) return "running";
   if (thread.inventoryState === "snoozed") return "snoozed";
   if (thread.inventoryState === "parked") return "parked";
   if (
@@ -273,6 +267,7 @@ const STATE_BUCKETS: readonly {
   { key: "idle", label: "Idle", futureTimes: false },
   { key: "snoozed", label: "Snoozed", futureTimes: true },
   { key: "parked", label: "Parked", futureTimes: false },
+  { key: "settled", label: "Settled", futureTimes: false },
 ];
 
 function projectTimeline(
@@ -356,12 +351,15 @@ function projectState(
   for (const bucket of STATE_BUCKETS) {
     const bucketThreads = members.get(bucket.key);
     if (!bucketThreads || bucketThreads.length === 0) continue;
+    const bucketCompare = bucket.key === "settled"
+      ? compareBySettlement
+      : bucket.futureTimes ? compareByWake : compare;
     groups.push({
       key: bucket.key,
       label: bucket.label,
       kind: "state",
       futureTimes: bucket.futureTimes,
-      threads: bucketThreads.sort(bucket.futureTimes ? compareByWake : compare),
+      threads: bucketThreads.sort(bucketCompare),
     });
   }
   return groups;

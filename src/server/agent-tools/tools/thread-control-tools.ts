@@ -722,9 +722,9 @@ export function createThreadSetStateToolDefinition(
   services: AgentThreadControlToolServices,
 ): AgentToolDefinition<ThreadSetStateToolInput, AgentThreadSetStateResult> {
   const lifecycle = Type.String({
-    enum: ["active", "parked", "snoozed"],
+    enum: ["active", "parked", "settled", "snoozed"],
     maxLength: 7,
-    description: "Set active to unpark or wake a thread.",
+    description: "Set settled to mark a quiet Active or Parked thread as finished. Set active to unpark, unsettle, or wake a thread.",
   });
   return {
     ...setStateManifest,
@@ -789,7 +789,7 @@ export function createThreadSetStateToolDefinition(
         name: "sedes_thread_set_state",
         label: "Set Sedes thread state",
         promptSnippet:
-          "Park, snooze, or activate a Sedes thread. Parking your own thread from its current turn keeps it parked on success and returns it to Active on failure or interruption.",
+          "Park, settle, snooze, or activate a Sedes thread. Parking your own thread from its current turn keeps it parked on success and returns it to Active on failure or interruption.",
       },
       mcp: { name: "sedes_thread_set_state" },
       http: { invocation: "inline" },

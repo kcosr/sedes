@@ -6204,6 +6204,31 @@ describe("normalized HTTP application contract", () => {
     }
   });
 
+  it("settles and reopens a thread through the revision-checked inventory route", async () => {
+    const current = await fixture();
+    try {
+      const workspace = await current.mutate(request(current.app).post("/api/workspaces/open"))
+        .send({ environmentId: current.environmentId, path: current.workspacePath, project: { kind: "new", name: "workspace" } })
+        .expect(201);
+      const thread = await current.mutate(request(current.app).post("/api/threads"))
+        .send({ workspaceId: workspace.body.id, configuration: { kind: "custom", targetId: current.profile.id },
+          executionWorkspace: { kind: "direct" }, title: "Merge completed" })
+        .expect(201);
+      const threadId = thread.body.threadId;
+      const patch = () => current.mutate(request(current.app).patch(`/api/threads/${threadId}/inventory`));
+      const settle = { action: "settle", expectedRevision: 0, mutationId: randomUUID() };
+      await patch().set("X-Test-Foreign-Principal", "yes").send(settle).expect(404);
+      await patch().send(settle).expect(204);
+      await patch().send(settle).expect(204);
+      expect(current.repository.getInventory(current.owner, threadId)).toMatchObject({ inventoryState: "settled", inventoryRevision: 1 });
+      await patch().send({ action: "unsettle", expectedRevision: 0, mutationId: randomUUID() }).expect(409);
+      await patch().send({ action: "unsettle", expectedRevision: 1, mutationId: randomUUID() }).expect(204);
+      expect(current.repository.getInventory(current.owner, threadId)).toMatchObject({ inventoryState: "active", inventoryRevision: 2 });
+    } finally {
+      current.close();
+    }
+  });
+
   it("preflights and atomically parks an explicit visible stack", async () => {
     const current = await fixture();
     try {

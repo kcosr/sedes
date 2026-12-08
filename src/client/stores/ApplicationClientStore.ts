@@ -49,6 +49,8 @@ type ThreadConfigurationCopyAttempt = {
   pending?: Promise<CreateThreadResult>;
 };
 
+export type ThreadInventoryAction = Exclude<InventoryTransitionRequest["action"], "archive" | "archive_family">;
+
 export interface ApplicationClientState {
   readonly status: "loading" | "ready" | "error";
   readonly error?: string;
@@ -325,12 +327,7 @@ export class ApplicationClientStore {
 
   async mutateInventory(
     thread: Pick<NormalizedApplicationThreadSummary, "id" | "inventoryRevision">,
-    action:
-      | "park"
-      | "unpark"
-      | "snooze"
-      | "wake"
-      | "restore",
+    action: ThreadInventoryAction,
     options?: {
       readonly snoozedUntil?: string;
       readonly wakeReminder?: string;
@@ -988,7 +985,8 @@ const INVENTORY_STATE_ORDER = {
   active: 0,
   snoozed: 1,
   parked: 2,
-  archived: 3,
+  settled: 3,
+  archived: 4,
 } as const satisfies Record<
   NormalizedApplicationThreadSummary["inventoryState"],
   number

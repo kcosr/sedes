@@ -33,6 +33,24 @@ const artifactUrls = Object.freeze(
 );
 const historicalArtifactHashes: Readonly<Record<string, string>> =
   Object.freeze({
+    "thread.status.v8.json":
+      "7b83cf68d75a0e8f6316e3e0a1d1cb926f902c9a75eaf69a91c89b0c9ce700a4",
+    "thread.list.v12.json":
+      "812f3ef6ab59049f5b5d3c877d651a7d13ab624f72112975d747436a67216c21",
+    "thread.search_summaries.v1.json":
+      "de9d19ab1fa10f92573b180b539de7ec4ed78fa24594725a32f9cf718bcb837a",
+    "thread.set_state.v1.json":
+      "363434c7e56b8e5a3d311ce14acc1955399ca1ef9bf391ab73ee8e0f5232ca3d",
+    "automation.list.v2.json":
+      "68be7353a8183e25b4afeaab8d56c3769e6080d55e21aaee94ab4b453a5cb20f",
+    "automation.get.v3.json":
+      "ca532c5172f2c410245ce604f37d68ae1d0c3cc642fa4f6b629dcaf94c5dcbf9",
+    "automation.create.v3.json":
+      "973f570e82d3f550c6c93c0eaac3c934c0177a73a149b88403c3694e3816e782",
+    "automation.update.v3.json":
+      "1668d8c98989df34d9a5c0ae3b9a4193b1559f4e81ad165f8b9dbee1af64adcf",
+    "automation.set_state.v3.json":
+      "50cec86d7d5aa6d865c7be6ed5fda0a1042d475b72b39702fc52a63471621534",
     "thread.messages.v5.json":
       "5dae8cd480de85c410ccf9405d442559a25145d097db34ad4e11c3bdf3c159df",
     "thread.send.v3.json":

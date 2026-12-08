@@ -1,11 +1,12 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { archiveImpactChanged, getThreadArchiveOperations, leaveArchivedThread } from "../operations/thread-archive.js";
 import { useThreadRename, ThreadRenameEditor } from "../operations/thread-rename.js";
 import { openThreadRoute } from "../workspace-panels/thread-panel-navigation.js";
 import { House } from "lucide-react";
-import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
+import { useDefaultThread } from "../app/default-thread.js";
 import "../app/default-thread.css";
 import { SearchableSelect } from "./ui/searchable-select.js";
-import { useSidebarDisclosure, useSidebarDisclosures } from "../app/sidebar-disclosures.js";
+import { sidebarShelfDisclosureKey, useSidebarDisclosure, useSidebarDisclosures } from "../app/sidebar-disclosures.js";
 import * as Collapsible from "@radix-ui/react-collapsible";
 import {
   createContext,
@@ -107,7 +108,7 @@ import {
   ArrowUpWideNarrow,
   Box,
   Bookmark,
-  Check,
+  CircleCheck,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -174,6 +175,7 @@ import {
   type SidebarLineageNode,
 } from "../lineage/sidebar-lineage.js";
 import {
+  compareBySettlement,
   isUpcomingThread,
   projectSidebarFlatGroups,
   sidebarWakeTimestamp,
@@ -186,10 +188,8 @@ import {
 import { createThreadSearchMatcher } from "../lineage/sidebar-search.js";
 import { ForkProvenanceButton } from "./lineage/ForkProvenanceButton.js";
 import { useArchiveThreadAction } from "./thread/ArchiveChoicesDialog.js";
-import {
-  ParkImpactDialog,
-  parkNeedsConfirmation,
-} from "./thread/ParkImpactDialog.js";
+import { ParkImpactDialog } from "./thread/ParkImpactDialog.js";
+import { ThreadRowInventoryActions } from "./thread/ThreadRowInventoryActions.js";
 import { inventoryActionLabel } from "./thread/inventory-action-labels.js";
 import { SnoozeDialog } from "./thread/SnoozeDialog.js";
 import { BackendBrandIcon } from "./brand-icons.js";
@@ -496,7 +496,7 @@ export function InventorySidebar({
   const threadSearchQuery = state.search.trim();
   const defaultThreadId = defaultThread?.threadId;
   const defaultSummary = state.snapshot?.threads.find(thread => thread.id === defaultThreadId) ?? defaultThread?.thread;
-  const usableDefault = defaultSummary && canUseDefaultThread(defaultSummary) ? defaultSummary : undefined;
+  const usableDefault = defaultSummary && isAvailableThreadDestination(defaultSummary) ? defaultSummary : undefined;
   const displayedDefaultId = usableDefault?.id;
   const snapshot = useMemo(() => state.snapshot && displayedDefaultId
     ? { ...state.snapshot, threads: state.snapshot.threads.filter((thread) => thread.id !== displayedDefaultId) }
@@ -657,7 +657,10 @@ export function InventorySidebar({
     viewPreferences,
   ]);
   const groupBy = viewPreferences.groupBy;
-  const modePreferences = resolveModePreferences(viewPreferences, groupBy);
+  const modePreferences = useMemo(
+    () => resolveModePreferences(viewPreferences, groupBy),
+    [viewPreferences, groupBy],
+  );
   const flatModePreferences =
     groupBy === "project"
       ? undefined
@@ -801,18 +804,19 @@ export function InventorySidebar({
   const keepShownThread = (thread: NormalizedApplicationThreadSummary) =>
     (viewPreferences.show.snoozed || thread.inventoryState !== "snoozed") &&
     (viewPreferences.show.parked || thread.inventoryState !== "parked") &&
+    (viewPreferences.show.settled || thread.inventoryState !== "settled") &&
     (viewPreferences.show.drafts || thread.backingState !== "unbound");
   /**
-   * The project view honors the global Show filters too: snoozed, parked,
+   * The project view honors the global Show filters too: snoozed, parked, settled,
    * and draft threads are removed before lineage derivation
    * (deriveSidebarLineage otherwise re-adds every snapshot thread when search
-   * is empty), and the Snoozed and Parked shelves disappear entirely while
+   * is empty), and the corresponding shelves disappear entirely while
    * their filters are off.
    */
   const projection = useMemo(() => {
     if (!scopedSnapshot || groupBy !== "project") return undefined;
     const { show } = viewPreferences;
-    const filtered = !show.snoozed || !show.parked || !show.drafts;
+    const filtered = !show.snoozed || !show.parked || !show.settled || !show.drafts;
     return deriveSidebarLineage({
       snapshot: filtered
         ? {
@@ -964,6 +968,15 @@ export function InventorySidebar({
       scopedRepresentedThreads,
     ],
   );
+  const projectShelves = useMemo(() => {
+    const compare = compareProjectRoots(modePreferences);
+    return [
+      { key: "automations", label: "Automations", visible: true, compare },
+      { key: "snoozed", label: "Snoozed", visible: viewPreferences.show.snoozed, compare: compareSnoozedRoots },
+      { key: "parked", label: "Parked", visible: viewPreferences.show.parked, compare },
+      { key: "settled", label: "Settled", visible: viewPreferences.show.settled, compare: compareSettledRoots },
+    ] as const;
+  }, [modePreferences, viewPreferences.show]);
   const projectOrganizationGroups = useMemo<readonly SidebarFlatGroup[]>(() => {
     if (groupBy !== "project" || !projection) return [];
     const groups: SidebarFlatGroup[] = [];
@@ -990,27 +1003,7 @@ export function InventorySidebar({
         threads,
       });
     }
-    const shelves = [
-      {
-        key: "automations",
-        label: "Automations",
-        visible: true,
-        compare: compareProjectRoots(modePreferences),
-      },
-      {
-        key: "snoozed",
-        label: "Snoozed",
-        visible: viewPreferences.show.snoozed,
-        compare: compareSnoozedRoots,
-      },
-      {
-        key: "parked",
-        label: "Parked",
-        visible: viewPreferences.show.parked,
-        compare: compareProjectRoots(modePreferences),
-      },
-    ] as const;
-    for (const shelf of shelves) {
+    for (const shelf of projectShelves) {
       if (!shelf.visible) continue;
       const threads = flattenProjectNodes(
         sortProjectNodes(
@@ -1036,8 +1029,7 @@ export function InventorySidebar({
     projectLocations,
     projection,
     scope.projectOptions,
-    viewPreferences.show.parked,
-    viewPreferences.show.snoozed,
+    projectShelves,
   ]);
   const stackedProjectGroups = useMemo(
     () =>
@@ -1524,20 +1516,13 @@ export function InventorySidebar({
     ({ inventoryState, automations }) =>
       inventoryState === "active" && automations.totalCount > 0,
   );
-  const snoozed = shownThreads.filter(
-    ({ inventoryState }) => inventoryState === "snoozed",
-  );
-  const scopedInventoryThreads = scopedSnapshot?.threads ?? [];
-  const scopedAutomationCount = scopedInventoryThreads.filter(
-    ({ inventoryState, automations }) =>
-      inventoryState === "active" && automations.totalCount > 0,
-  ).length;
-  const scopedSnoozedCount = scopedInventoryThreads.filter(
-    ({ inventoryState }) => inventoryState === "snoozed",
-  ).length;
-  const scopedParkedCount = scopedInventoryThreads.filter(
-    ({ inventoryState }) => inventoryState === "parked",
-  ).length;
+  const shelfCounts = { automations: 0, snoozed: 0, parked: 0, settled: 0 };
+  for (const thread of scopedSnapshot?.threads ?? []) {
+    if (thread.inventoryState === "active" && thread.automations.totalCount > 0) shelfCounts.automations++;
+    else if (thread.inventoryState === "snoozed" || thread.inventoryState === "parked" || thread.inventoryState === "settled") {
+      shelfCounts[thread.inventoryState]++;
+    }
+  }
   return (
     <SidebarBackgroundWorkCurrentContext.Provider
       value={state.authoritative && state.connection === "connected"}
@@ -2185,95 +2170,27 @@ export function InventorySidebar({
                     </small>
                   </div>
                 ))}
-              {effectiveStackBy === "none" && (
-                <>
-                  <Shelf
-                    title="Automations"
-                    count={scopedAutomationCount}
-                    nodes={sortProjectNodes(
-                      projection?.rootsByBucket.get("automations") ?? [],
-                      compareProjectRoots(modePreferences),
-                    )}
-                    state={state}
-                    selectedThreadId={selectedThreadId}
-                    onSelectThread={onSelectThread}
-                    onNavigate={onNavigate}
-                    kind="automations"
-                    store={store}
-                    threadRegistry={threadRegistry}
-                    showBackendBrand={viewPreferences.showBackendIcons}
-                    locationLabelFor={shelfLocationLabelFor}
-                    taskSummaryFor={(threadId) =>
-                      taskSummaryByThreadId.get(threadId)
-                    }
-                    archiveDescendantCountFor={(threadId) =>
-                      globalLineageFamilyCounts.get(threadId) ?? 0
-                    }
-                    descendantPagingFor={descendantPagingFor}
-                    environmentTintStyleForWorkspace={
-                      environmentTintStyleForWorkspace
-                    }
-                  />
-                  {viewPreferences.show.snoozed && (
-                    <Shelf
-                      title="Snoozed"
-                      count={scopedSnoozedCount}
-                      nodes={sortProjectNodes(
-                        projection?.rootsByBucket.get("snoozed") ?? [],
-                        compareSnoozedRoots,
-                      )}
-                      state={state}
-                      selectedThreadId={selectedThreadId}
-                      onSelectThread={onSelectThread}
-                      onNavigate={onNavigate}
-                      kind="snoozed"
-                      store={store}
-                      threadRegistry={threadRegistry}
-                      showBackendBrand={viewPreferences.showBackendIcons}
-                      locationLabelFor={shelfLocationLabelFor}
-                      taskSummaryFor={(threadId) =>
-                        taskSummaryByThreadId.get(threadId)
-                      }
-                      archiveDescendantCountFor={(threadId) =>
-                        globalLineageFamilyCounts.get(threadId) ?? 0
-                      }
-                      descendantPagingFor={descendantPagingFor}
-                      environmentTintStyleForWorkspace={
-                        environmentTintStyleForWorkspace
-                      }
-                    />
-                  )}
-                  {viewPreferences.show.parked && (
-                    <Shelf
-                      title="Parked"
-                      count={scopedParkedCount}
-                      nodes={sortProjectNodes(
-                        projection?.rootsByBucket.get("parked") ?? [],
-                        compareProjectRoots(modePreferences),
-                      )}
-                      state={state}
-                      selectedThreadId={selectedThreadId}
-                      onSelectThread={onSelectThread}
-                      onNavigate={onNavigate}
-                      kind="parked"
-                      store={store}
-                      threadRegistry={threadRegistry}
-                      showBackendBrand={viewPreferences.showBackendIcons}
-                      locationLabelFor={shelfLocationLabelFor}
-                      taskSummaryFor={(threadId) =>
-                        taskSummaryByThreadId.get(threadId)
-                      }
-                      archiveDescendantCountFor={(threadId) =>
-                        globalLineageFamilyCounts.get(threadId) ?? 0
-                      }
-                      descendantPagingFor={descendantPagingFor}
-                      environmentTintStyleForWorkspace={
-                        environmentTintStyleForWorkspace
-                      }
-                    />
-                  )}
-                </>
-              )}
+              {effectiveStackBy === "none" && projectShelves.map((shelf) => shelf.visible && (
+                <Shelf
+                  key={shelf.key}
+                  title={shelf.label}
+                  count={shelfCounts[shelf.key]}
+                  nodes={sortProjectNodes(projection?.rootsByBucket.get(shelf.key) ?? [], shelf.compare)}
+                  state={state}
+                  selectedThreadId={selectedThreadId}
+                  onSelectThread={onSelectThread}
+                  onNavigate={onNavigate}
+                  kind={shelf.key}
+                  store={store}
+                  threadRegistry={threadRegistry}
+                  showBackendBrand={viewPreferences.showBackendIcons}
+                  locationLabelFor={shelfLocationLabelFor}
+                  taskSummaryFor={(threadId) => taskSummaryByThreadId.get(threadId)}
+                  archiveDescendantCountFor={(threadId) => globalLineageFamilyCounts.get(threadId) ?? 0}
+                  descendantPagingFor={descendantPagingFor}
+                  environmentTintStyleForWorkspace={environmentTintStyleForWorkspace}
+                />
+              ))}
             </>
           )}
         </nav>
@@ -2604,7 +2521,7 @@ function Shelf({
   selectedThreadId?: string;
   onSelectThread?: SelectThread;
   onNavigate: (options?: { readonly keepDrawerOpen?: boolean }) => void;
-  kind: "automations" | "snoozed" | "parked";
+  kind: "automations" | "snoozed" | "parked" | "settled";
   store: ApplicationClientStore;
   threadRegistry?: ThreadStoreRegistry;
   showBackendBrand: boolean;
@@ -2616,7 +2533,7 @@ function Shelf({
   descendantPagingFor: (threadId: string) => FlatDescendantPaging;
   environmentTintStyleForWorkspace: EnvironmentTintStyleForWorkspace;
 }): React.JSX.Element {
-  const [open, setOpen] = useSidebarDisclosure("shelves", kind, true);
+  const [open, setOpen] = useSidebarDisclosure("shelves", sidebarShelfDisclosureKey(kind), kind !== "settled" || Boolean(state.search.trim()));
   return (
     <Collapsible.Root
       className={`inventory-shelf ${kind}`}
@@ -2659,9 +2576,7 @@ function Shelf({
           <p className="shelf-empty">
             {kind === "automations"
               ? "No automations."
-              : kind === "snoozed"
-                ? "Nothing snoozed."
-                : "Nothing parked."}
+              : `Nothing ${kind}.`}
           </p>
         )}
       </Collapsible.Content>
@@ -3475,7 +3390,8 @@ function FlatGroupList({
   return (
     <>
       {groups.map((group) => {
-        const open = !(collapsed[group.key] ?? false);
+        const disclosureKey = sidebarShelfDisclosureKey(group.key);
+        const open = !(collapsed[disclosureKey] ?? (group.key === "settled" && !searchActive));
         const visibleCap =
           group.kind === "pinned"
             ? Number.POSITIVE_INFINITY
@@ -3620,7 +3536,7 @@ function FlatGroupList({
             data-testid="flat-group"
             data-group={group.key}
             open={open}
-            onOpenChange={(next) => onToggleGroup(group.key, next)}
+            onOpenChange={(next) => onToggleGroup(disclosureKey, next)}
           >
             <Collapsible.Trigger className="shelf-trigger">
               <span>
@@ -3777,12 +3693,6 @@ function FlatRowItemContent(
     restoreRowFocus.current = false;
     rowLink.current?.focus();
   }, [renaming]);
-  const quickAction =
-    thread.inventoryState === "snoozed"
-      ? ("wake" as const)
-      : thread.inventoryState === "parked"
-        ? ("unpark" as const)
-        : ("park" as const);
   const renameGlyphKind = flatRowGlyphKind(thread, backgroundWorkCurrent);
   const renameGlyphVisible = renameGlyphKind !== "idle";
   // Archive directly when there is nothing to choose; otherwise the choices
@@ -3806,52 +3716,21 @@ function FlatRowItemContent(
     setActionError("");
     archiveAction.start();
   };
-  const runQuickAction = (action: "wake" | "park" | "unpark") => {
-    if (actionPending.current) return;
-    setActionError("");
-    actionPending.current = true;
-    setPendingAction("quick");
-    const mutation =
-      action === "park"
-        ? store.getThreadArchiveImpact(thread.id).then((impact) => {
-            if (parkNeedsConfirmation(impact)) {
-              setParkImpact(impact);
-              setParkChoicesOpen(true);
-              return;
-            }
-            return store.mutateInventory(thread, action, {
-              expectedStashedPromptCount: 0,
-            });
-          })
-        : store.mutateInventory(thread, action);
-    void mutation
-      .catch((error: unknown) => setActionError(messageFrom(error)))
-      .finally(() => {
-        actionPending.current = false;
-        setPendingAction(undefined);
-      });
-  };
   const actions = (
     <>
-      {quickAction && (
-        <button
-          type="button"
-          className={`thread-quick-action ${quickAction === "wake" ? "" : "thread-quick-action-icon"}`}
-          aria-label={`${inventoryActionLabel(quickAction, thread.parkUntilTurnEnd)} ${thread.title.text}`}
-          title={inventoryActionLabel(quickAction, thread.parkUntilTurnEnd)}
-          disabled={pendingAction !== undefined}
-          onClick={() => runQuickAction(quickAction)}
-        >
-          {quickAction === "wake" ? (
-            "Wake"
-          ) : quickAction === "park" ? (
-            <ArrowDownToDot size={15} strokeWidth={1.8} />
-          ) : (
-            <ArrowUpFromDot size={15} strokeWidth={1.8} />
-          )}
-        </button>
-      )}
-      {thread.inventoryState !== "snoozed" && (
+      <ThreadRowInventoryActions
+        thread={thread}
+        store={store}
+        pending={pendingAction !== undefined}
+        pendingRef={actionPending}
+        onPendingChange={(pending) => setPendingAction(pending ? "quick" : undefined)}
+        onError={setActionError}
+        onConfirmPark={(impact) => {
+          setParkImpact(impact);
+          setParkChoicesOpen(true);
+        }}
+      />
+      {thread.inventoryState === "active" && (
         <button
           type="button"
           className="thread-quick-action thread-quick-action-icon"
@@ -4131,7 +4010,7 @@ function LineageRows({
   }) => void;
   readonly grouped: boolean;
   readonly compact?: boolean;
-  readonly kind?: "automations" | "snoozed" | "parked";
+  readonly kind?: "automations" | "snoozed" | "parked" | "settled";
   readonly showBackendBrand: boolean;
   readonly locationLabelFor: (
     thread: NormalizedApplicationThreadSummary,
@@ -4209,7 +4088,7 @@ function LineageRow({
   }) => void;
   readonly grouped: boolean;
   readonly compact: boolean;
-  readonly kind?: "automations" | "snoozed" | "parked";
+  readonly kind?: "automations" | "snoozed" | "parked" | "settled";
   readonly showBackendBrand: boolean;
   readonly locationLabelFor: (
     thread: NormalizedApplicationThreadSummary,
@@ -4253,12 +4132,6 @@ function LineageRow({
   const visibleChildren = showAll[node.thread.id]
     ? node.children
     : node.children.slice(0, 20);
-  const quickAction =
-    kind === "snoozed"
-      ? ("wake" as const)
-      : node.thread.inventoryState === "parked"
-        ? ("unpark" as const)
-        : ("park" as const);
   const tintStyle = environmentTintStyleForWorkspace(node.thread.workspaceId);
 
   return (
@@ -4318,13 +4191,6 @@ function LineageRow({
           showBackendBrand={showBackendBrand}
           locationLabel={locationLabelFor(node.thread)}
           taskSummary={taskSummaryFor(node.thread.id)}
-          quickAction={quickAction}
-          onQuickAction={
-            quickAction
-              ? async (candidate, options) =>
-                  store.mutateInventory(candidate, quickAction, options)
-              : undefined
-          }
           origin={node.origin}
           showForkProvenance={node.depth === 0}
           sourceTitle={sourceTitle}
@@ -4442,8 +4308,6 @@ function ThreadRow({
   kind,
   showBackendBrand,
   locationLabel,
-  quickAction,
-  onQuickAction,
   origin,
   showForkProvenance,
   sourceTitle,
@@ -4462,14 +4326,9 @@ function ThreadRow({
   onSelectThread?: SelectThread;
   onNavigate: (options?: { readonly keepDrawerOpen?: boolean }) => void;
   compact?: boolean;
-  kind?: "automations" | "snoozed" | "parked";
+  kind?: "automations" | "snoozed" | "parked" | "settled";
   showBackendBrand: boolean;
   locationLabel?: string;
-  quickAction?: "wake" | "park" | "unpark";
-  onQuickAction?: (
-    thread: NormalizedApplicationThreadSummary,
-    options?: { readonly expectedStashedPromptCount?: number },
-  ) => Promise<void>;
   origin?: NormalizedThreadForkOrigin;
   showForkProvenance: boolean;
   sourceTitle?: string;
@@ -4546,15 +4405,17 @@ function ThreadRow({
   // An automation's meta is its next run, else its scheduling status word;
   // a failed or unknown outcome is the row's attention chip.
   const metaLabel =
-    thread.inventoryState === "snoozed" && thread.snoozedUntil
-      ? snoozeLabel(thread.snoozedUntil)
-      : automation?.nextRunAt
-        ? futureTimeLabel(automation.nextRunAt)
-        : automation
-          ? automation.enabledCount > 0
-            ? "Active"
-            : automation.pausedCount > 0 ? "Paused" : "Finished"
-          : shortRelativeTime(thread.lastActivityAt);
+    thread.inventoryState === "settled"
+      ? shortRelativeTime(thread.stateChangedAt)
+      : thread.inventoryState === "snoozed" && thread.snoozedUntil
+        ? snoozeLabel(thread.snoozedUntil)
+        : automation?.nextRunAt
+          ? futureTimeLabel(automation.nextRunAt)
+          : automation
+            ? automation.enabledCount > 0
+              ? "Active"
+              : automation.pausedCount > 0 ? "Paused" : "Finished"
+            : shortRelativeTime(thread.lastActivityAt);
   const glyph = (
     <span className="row-glyph">
       {showsRunIndicator ? (
@@ -4586,8 +4447,10 @@ function ThreadRow({
         >
           {flatRowGlyphIcon(glyphKind)}
         </span>
+      ) : kind === "settled" ? (
+        <CircleCheck size={13} strokeWidth={2} aria-label="Settled" />
       ) : kind === "parked" ? (
-        <Check size={13} strokeWidth={2.2} />
+        <ArrowDownToDot size={13} strokeWidth={2} aria-label="Parked" />
       ) : kind === "snoozed" ? (
         <Clock size={13} strokeWidth={2} />
       ) : kind === "automations" && automationState ? (
@@ -4845,53 +4708,19 @@ function ThreadRow({
             </span>
           </div>
           <div className="thread-row-actions">
-            {quickAction && (
-              <button
-                type="button"
-                className={`thread-quick-action ${quickAction === "wake" ? "" : "thread-quick-action-icon"}`}
-                aria-label={`${inventoryActionLabel(quickAction, thread.parkUntilTurnEnd)} ${thread.title.text}`}
-                title={inventoryActionLabel(quickAction, thread.parkUntilTurnEnd)}
-                onClick={() => {
-                  if (!onQuickAction || inventoryActionPending.current) return;
-                  inventoryActionPending.current = true;
-                  setPendingInventoryAction("quick");
-                  setQuickActionError("");
-                  const mutation =
-                    quickAction === "park"
-                      ? store
-                          .getThreadArchiveImpact(thread.id)
-                          .then((impact) => {
-                            if (parkNeedsConfirmation(impact)) {
-                              setParkImpact(impact);
-                              setParkChoicesOpen(true);
-                              return;
-                            }
-                            return onQuickAction(thread, {
-                              expectedStashedPromptCount: 0,
-                            });
-                          })
-                      : onQuickAction(thread);
-                  void mutation
-                    .catch((error: unknown) =>
-                      setQuickActionError(messageFrom(error)),
-                    )
-                    .finally(() => {
-                      inventoryActionPending.current = false;
-                      setPendingInventoryAction(undefined);
-                    });
-                }}
-                disabled={pendingInventoryAction !== undefined}
-              >
-                {quickAction === "wake" ? (
-                  "Wake"
-                ) : quickAction === "park" ? (
-                  <ArrowDownToDot size={15} strokeWidth={1.8} />
-                ) : (
-                  <ArrowUpFromDot size={15} strokeWidth={1.8} />
-                )}
-              </button>
-            )}
-            {thread.inventoryState !== "snoozed" && (
+            <ThreadRowInventoryActions
+              thread={thread}
+              store={store}
+              pending={pendingInventoryAction !== undefined}
+              pendingRef={inventoryActionPending}
+              onPendingChange={(pending) => setPendingInventoryAction(pending ? "quick" : undefined)}
+              onError={setQuickActionError}
+              onConfirmPark={(impact) => {
+                setParkImpact(impact);
+                setParkChoicesOpen(true);
+              }}
+            />
+            {thread.inventoryState === "active" && (
               <button
                 type="button"
                 className="thread-quick-action thread-quick-action-icon"
@@ -5256,6 +5085,10 @@ function flattenProjectNodes(
 function parseTimestamp(value: string): number {
   const parsed = Date.parse(value);
   return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function compareSettledRoots(left: SidebarLineageNode, right: SidebarLineageNode): number {
+  return compareBySettlement(left.thread, right.thread);
 }
 
 /**

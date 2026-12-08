@@ -488,6 +488,12 @@ export class ConversationActorManager {
     await entry.actor.refreshApplicationPublications();
   }
 
+  /** Check the scoped owner without attaching a dormant conversation. */
+  hasWorkPreventingSettle(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string): boolean {
+    if (this.isInputRuntimeDormant(scope, threadId)) return false;
+    return this.#observableExecutionEntry(scope, threadId)?.actor?.hasWorkPreventingSettle ?? true;
+  }
+
   /** The normalized turn ID survives projection replacement and process restart. */
   currentTurnForParking(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string): string | undefined {
     return this.#observableExecutionEntry(scope, threadId)?.actor?.currentTurnForParking();

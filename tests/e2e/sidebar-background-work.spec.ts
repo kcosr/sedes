@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { createCodexThread } from "./automatic-model-retry-helpers.js";
 import { expect, test } from "./fixtures.js";
-import { capture, createDraftThread, expectNoPageOverflow, openSedesWorkspace, selectCustomNewThreadTarget } from "./helpers.js";
+import { capture, createDraftThread, expectNoPageOverflow, fillAndPersistDraft, openSedesWorkspace, selectCustomNewThreadTarget, sendCurrentDraft } from "./helpers.js";
 import { normalizedApplicationSnapshotSchema, taskMutationResultSchema } from "../../src/shared/index.js";
 
 test("sidebar open-task filter shares menu and toolbar state across views and live task updates", async ({ page }, testInfo) => {
@@ -180,6 +181,68 @@ test("sidebar prioritizes turns, unseen completion, subagents, and background co
   await advance("empty");
   await expect(glyph).toHaveAttribute("aria-hidden", "true");
   await expect(page.getByTestId("background-activity-status")).toHaveCount(0);
+});
+
+test("settled threads move directly to and from Parked and return to Active on a follow-up", async ({ page }, testInfo) => {
+  await openSedesWorkspace(page, { preserveSidebarView: true });
+  const threadId = await createCodexThread(page, "Review the merged change");
+  await fillAndPersistDraft(page, "Summarize the merged change", "Message Codex");
+  await sendCurrentDraft(page);
+  await expect(page.locator('.conversation-turn[data-turn-status="completed"]')).toHaveCount(1);
+
+  const sidebar = page.getByTestId("desktop-sidebar");
+  const rowSelector = `[data-thread-id="${threadId}"]`;
+  const settled = sidebar.locator('[data-testid="flat-group"][data-group="settled"]');
+  const parked = sidebar.locator('[data-testid="flat-group"][data-group="parked"]');
+  const settledLink = settled.locator(rowSelector).getByTestId("thread-row-link");
+  const headerAction = async (label: string) => {
+    await page.getByRole("button", { name: "Thread actions", exact: true }).click();
+    await page.getByRole("menu", { name: "Thread actions", exact: true })
+      .getByRole("menuitem", { name: label, exact: true }).click();
+  };
+
+  await headerAction("Settle");
+  const shelfToggle = settled.getByRole("button", { name: /^Settled · /u });
+  await expect(shelfToggle).toHaveAttribute("aria-expanded", "false");
+  await shelfToggle.click();
+  await expect(settledLink).toBeVisible();
+  await headerAction("Park");
+  const parkedLink = parked.locator(rowSelector).getByTestId("thread-row-link");
+  await parkedLink.click({ button: "right" });
+  const rowMenu = page.getByTestId("thread-context-menu");
+  await expect(rowMenu.getByRole("menuitem", { name: "Unpark", exact: true })).toBeEnabled();
+  await rowMenu.getByRole("menuitem", { name: "Settle", exact: true }).click();
+  await expect(settledLink).toBeVisible();
+  await headerAction("Unsettle");
+  const activeRow = sidebar.locator('[data-testid="flat-group"][data-group="today"]').locator(rowSelector);
+  await expect(activeRow).toBeVisible();
+  await headerAction("Settle");
+  await expect(settledLink).toBeVisible();
+
+  const otherPath = await createDraftThread(page, "Work to resume");
+  await headerAction("Park");
+  const otherRow = parked.locator(`[data-thread-id="${otherPath.split("/").at(-1)}"]`);
+  await expect(otherRow).toBeVisible();
+  const viewOptions = sidebar.getByTestId("view-options-trigger");
+  const showSettled = page.getByRole("menuitemcheckbox", { name: "Settled", exact: true });
+  await viewOptions.click();
+  await showSettled.click();
+  await page.keyboard.press("Escape");
+  await expect(settled).toBeHidden();
+  await expect(otherRow).toBeVisible();
+  await viewOptions.click();
+  await showSettled.click();
+  await page.keyboard.press("Escape");
+  await settledLink.click();
+  await expect(page).toHaveURL(`/threads/${threadId}`);
+  await expect(page.locator('.conversation-turn[data-turn-status="completed"]')).toHaveCount(1);
+  await expect(settledLink).toBeVisible();
+  await capture(page, testInfo, "sidebar-settled-and-parked.png");
+
+  await fillAndPersistDraft(page, "How can I verify this change?", "Message Codex");
+  await sendCurrentDraft(page);
+  await expect(activeRow).toBeVisible();
+  await expect(settledLink).toBeHidden();
 });
 
 test("scheduled and snoozed cards show their deadline once on desktop and mobile", async ({ page }, testInfo) => {

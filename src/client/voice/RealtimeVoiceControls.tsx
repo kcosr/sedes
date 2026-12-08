@@ -1,7 +1,8 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { Mic, MicOff, Phone } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
-import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
+import { useDefaultThread } from "../app/default-thread.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeRealtimeVoiceTarget, NativeVoiceState } from "./native-voice-plugin.js";
 
@@ -42,7 +43,7 @@ export function useRealtimeVoiceView(
   const selectedId = settings.voiceThreadId;
   const matchingSelection = selection?.threadId === selectedId ? selection : null;
   const thread = matchingSelection?.thread ?? threads.find(thread => thread.id === selectedId);
-  const usable = thread && canUseDefaultThread(thread);
+  const usable = thread && isAvailableThreadDestination(thread);
   const target = {
     threadId: usable ? selectedId : null,
     title: thread ? thread.title.text.trim() || "Untitled thread" : settings.voiceThreadTitle,

@@ -7,6 +7,7 @@ import { threadPayloadTooLarge } from "../domain/errors.js";
 import { fitApplicationItemsToSnapshot } from "./application-publication-projection.js";
 import type { UsageService } from "../usage/usage-service.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
+import { canSettleThread, threadSettlementUnavailableReason } from "../../shared/thread-settlement.js";
 import { createHash } from "node:crypto";
 import type { BackendCapabilityDocument } from "../../shared/protocol/backend.js";
 import type { BackendEffectiveSettings } from "../../shared/protocol/backend.js";
@@ -330,6 +331,7 @@ export class ThreadApplicationService {
   #readTurnSummaries?: ThreadTurnSummaryReader;
 
   readonly #usage: Pick<UsageService, "registerVisibleTurns">;
+  readonly #hasWorkPreventingSettle: (scope: RequestScope, threadId: string) => boolean;
   readonly #isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
   constructor(input: {
     readonly usage: Pick<UsageService, "registerVisibleTurns">;
@@ -348,6 +350,7 @@ export class ThreadApplicationService {
       "supports"
     >;
     readonly mutations?: ThreadApplicationMutationGateway;
+    readonly hasWorkPreventingSettle: (scope: RequestScope, threadId: string) => boolean;
     readonly isAutomaticModelRetryPending?: (scope: RequestScope, applicationThreadId: string) => boolean;
   }) {
     this.#usage = input.usage;
@@ -360,6 +363,7 @@ export class ThreadApplicationService {
     this.#actionPersistence = input.actionPersistence;
     this.#attachmentDelivery = input.attachmentDelivery;
     this.#mutations = input.mutations;
+    this.#hasWorkPreventingSettle = input.hasWorkPreventingSettle;
     this.#isAutomaticModelRetryPending = input.isAutomaticModelRetryPending;
   }
 
@@ -670,6 +674,16 @@ export class ThreadApplicationService {
     }
     const localRename = actionPersistence.persistLocalRename !== undefined;
     const historyOperational = this.#history?.operational(actor) === true;
+    const parkUntilTurnEnd = actor !== undefined && this.#conversations.currentTurnForParking(scope, applicationThreadId) !== undefined;
+    const background = actor?.timeline.backgroundActivity;
+    const settleAvailable = canSettleThread({
+      ...inventory.thread,
+      runState,
+      queuedInputCount: queue.length,
+      pendingQuestionCount: interactions.length,
+      parkUntilTurnEnd: parkUntilTurnEnd || undefined,
+      backgroundWork: background?.state === "known" ? background : undefined,
+    }) && !recovery && !exclusivePendingSteer && !this.#hasWorkPreventingSettle(scope, applicationThreadId);
     const capabilities = composeCapabilities({
       inventory,
       queue,
@@ -677,7 +691,8 @@ export class ThreadApplicationService {
       actualRunState,
       archiveBackgroundWork: actor?.timeline.backgroundActivity?.state === "known" &&
         hasOutstandingBackgroundActivity(actor.timeline.backgroundActivity),
-      parkUntilTurnEnd: actor !== undefined && this.#conversations.currentTurnForParking(scope, applicationThreadId) !== undefined,
+      parkUntilTurnEnd,
+      settleAvailable,
       retryPending,
       ...(actor?.timeline.activeTurnId
         ? { activeTurnId: actor.timeline.activeTurnId }
@@ -1021,6 +1036,7 @@ function composeCapabilities(input: {
   readonly actualRunState: ThreadRunState;
   readonly archiveBackgroundWork: boolean;
   readonly parkUntilTurnEnd: boolean;
+  readonly settleAvailable: boolean;
   readonly retryPending?: boolean;
   readonly activeTurnId?: string;
   readonly backendCapabilities: BackendCapabilityDocument;
@@ -1124,8 +1140,9 @@ function composeCapabilities(input: {
       | "discard_fork"
       | "archive"
       | "park"
-      | "acknowledge_attention"
-,
+      | "settle"
+      | "unsettle"
+      | "acknowledge_attention",
     label: string,
     available: boolean,
     unavailable: string,
@@ -1243,6 +1260,11 @@ function composeCapabilities(input: {
       !archived && (!mutationBlocked || input.actualRunState === "running" || input.parkUntilTurnEnd),
       "Park requires an unarchived thread that is idle, running, or has a current turn.",
     ),
+    ...(input.inventory.thread.inventoryState === "settled"
+      ? [operation("unsettle", "Unsettle", true, "")]
+      : input.inventory.thread.inventoryState === "active" || input.inventory.thread.inventoryState === "parked"
+        ? [operation("settle", "Settle", input.settleAvailable, threadSettlementUnavailableReason)]
+        : []),
     {
       id: "snooze",
       label: { text: "Snooze" },

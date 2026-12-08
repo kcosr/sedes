@@ -1312,6 +1312,13 @@ export class ConversationActor {
     return undefined;
   }
 
+  /** Synchronous inventory admission must see an accepted input even before its first turn event. */
+  get hasWorkPreventingSettle(): boolean {
+    const state = this.#snapshotState;
+    return !this.authoritativelySettled || !state || this.#projectionAuthority(state) !== "current" ||
+      this.#handle.retirementBlocked === true || this.archiveHasLiveWork || this.currentTurnForParking() !== undefined;
+  }
+
   currentTurnForParking(): string | undefined {
     const state = this.#snapshotState;
     if (!state) return undefined;

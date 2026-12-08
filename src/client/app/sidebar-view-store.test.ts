@@ -114,7 +114,7 @@ describe("sidebar view preferences read path", () => {
       stackBy: "none",
       lastAltGroupBy: "state",
       modes: { time: { density: "card" } },
-      show: { snoozed: false, parked: false, drafts: true },
+      show: { snoozed: false, parked: false, settled: true, drafts: true },
       groupForks: true,
       showBackendIcons: true,
       showThreadDetailCards: false,
@@ -660,24 +660,36 @@ describe("sidebar view preference mutations", () => {
       version: SIDEBAR_VIEW_DEFAULTS.version,
       groupBy: "state",
       showThreadDetailCards: true,
-      show: { snoozed: false, parked: false, drafts: true },
+      show: { snoozed: false, parked: false, settled: true, drafts: true },
     };
     expect(getSidebarViewPreferences()).toMatchObject(migrated);
     expect(readBlob()).toMatchObject(migrated);
-    expect(readBlob()).not.toHaveProperty("show.settled");
+    expect(readBlob()).toHaveProperty("show.settled", true);
 
     setSidebarShowFilter("parked", true);
     invalidateSnapshot();
-    expect(getSidebarViewPreferences().show).toEqual({ snoozed: false, parked: true, drafts: true });
+    expect(getSidebarViewPreferences().show).toEqual({ snoozed: false, parked: true, settled: true, drafts: true });
   });
 
-  it("ignores the old Show parked key in the current version", () => {
+  it("defaults Settled independently of the saved Parked filter on upgrade", () => {
+    localStorage.setItem(SIDEBAR_VIEW_STORAGE_KEY, JSON.stringify({
+      version: 3, show: { parked: false },
+    }));
+    invalidateSnapshot();
+    expect(getSidebarViewPreferences().show).toMatchObject({ parked: false, settled: true });
+    setSidebarShowFilter("settled", false);
+    setSidebarShowFilter("parked", true);
+    invalidateSnapshot();
+    expect(getSidebarViewPreferences().show).toMatchObject({ parked: true, settled: false });
+  });
+
+  it("applies a saved Settled filter independently of Parked", () => {
     localStorage.setItem(SIDEBAR_VIEW_STORAGE_KEY, JSON.stringify({
       version: SIDEBAR_VIEW_DEFAULTS.version,
       show: { settled: false },
     }));
     invalidateSnapshot();
-    expect(getSidebarViewPreferences().show.parked).toBe(true);
+    expect(getSidebarViewPreferences().show).toMatchObject({ parked: true, settled: false });
   });
 
   it("setSidebarShowFilter updates one filter and keeps the others", () => {
@@ -685,6 +697,7 @@ describe("sidebar view preference mutations", () => {
     expect(getSidebarViewPreferences().show).toEqual({
       snoozed: true,
       parked: false,
+      settled: true,
       drafts: true,
     });
   });

@@ -3398,7 +3398,7 @@ describe("InventorySidebar view modes", () => {
         groupBy,
         hasOpenTasks: true,
         groupFilterId: "group-1",
-        show: { snoozed: false, parked: false, drafts: false },
+        show: { snoozed: false, parked: false, settled: true, drafts: false },
         modes: groupBy === "project" ? {} : { [groupBy]: { pinnedOnly: true } },
       });
       const matching = { pinned: true, groupId: "group-1" };
@@ -4653,7 +4653,7 @@ describe("InventorySidebar view modes", () => {
     );
   });
 
-  it("places Park, Snooze, then Pin in project and flat hover actions", async () => {
+  it("places Park, Settle, Snooze, then Pin in project and flat hover actions", async () => {
     const user = userEvent.setup();
     const thread = makeThread("hover-actions-1", "Hover actions");
     renderSidebar([thread]);
@@ -4664,11 +4664,10 @@ describe("InventorySidebar view modes", () => {
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label"));
       const parkIndex = labels.indexOf("Park Hover actions");
-      const snoozeIndex = labels.indexOf("Snooze Hover actions");
-      const pinIndex = labels.indexOf("Pin Hover actions");
-      expect(parkIndex).not.toBe(-1);
-      expect(snoozeIndex).toBe(parkIndex + 1);
-      expect(pinIndex).toBe(snoozeIndex + 1);
+      expect(parkIndex).toBeGreaterThanOrEqual(0);
+      expect(labels.slice(parkIndex, parkIndex + 4)).toEqual([
+        "Park Hover actions", "Settle Hover actions", "Snooze Hover actions", "Pin Hover actions",
+      ]);
     };
 
     const projectRow = document.querySelector<HTMLElement>(
@@ -4735,9 +4734,39 @@ describe("InventorySidebar view modes", () => {
     expect(store.mutateInventory).not.toHaveBeenCalled();
   });
 
+  it("keeps recent settlements on a collapsed Projects shelf ordered by settlement time", async () => {
+    const user = userEvent.setup();
+    seedViewPreferences({ modes: { project: { sortBy: "alpha", direction: "asc" } } });
+    renderSidebar([
+      makeThread("first", "A change", {
+        inventoryState: "settled", stateChangedAt: isoAtNoon(-2), lastActivityAt: isoAtNoon(0),
+      }),
+      makeThread("latest", "Z change", {
+        inventoryState: "settled", stateChangedAt: isoAtNoon(-1), lastActivityAt: isoAtNoon(-4),
+      }),
+    ]);
+    const shelf = document.querySelector<HTMLElement>('[data-shelf="settled"]')!;
+    const heading = within(shelf).getByRole("button", { name: "Settled · 2" });
+    expect(heading).toHaveAttribute("aria-expanded", "false");
+    await user.click(heading);
+    expect([...shelf.querySelectorAll("[data-thread-id]")].map(node => node.getAttribute("data-thread-id")))
+      .toEqual(["latest", "first"]);
+  });
+
+  it("keeps an active fork reachable when its settled parent is hidden", () => {
+    seedViewPreferences({ show: { ...SIDEBAR_VIEW_DEFAULTS.show, settled: false } });
+    renderSidebar([
+      makeThread("parent", "Completed merge", { inventoryState: "settled" }),
+      makeThread("child", "Active investigation"),
+    ], { forkOrigins: [forkOrigin("child", "parent")], lineagePlacements: [nestedPlacement("child")] });
+    expect(screen.getByText("Active investigation")).toBeVisible();
+    expect(document.querySelector('[data-shelf="settled"]')).toBeNull();
+    expect(document.querySelector('[data-thread-id="parent"]')).toBeNull();
+  });
+
   it("hides the Parked shelf and parked roots in project view when Show parked is off", () => {
     seedViewPreferences({
-      show: { snoozed: true, parked: false, drafts: true },
+      show: { snoozed: true, parked: false, settled: true, drafts: true },
     });
     renderSidebar([
       makeThread("active-1", "Active thread"),
@@ -4756,7 +4785,7 @@ describe("InventorySidebar view modes", () => {
 
   it("hides the Snoozed shelf and snoozed roots in project view when Show snoozed is off", () => {
     seedViewPreferences({
-      show: { snoozed: false, parked: true, drafts: true },
+      show: { snoozed: false, parked: true, settled: true, drafts: true },
     });
     renderSidebar([
       makeThread("active-1", "Active thread"),
@@ -4946,7 +4975,7 @@ describe("InventorySidebar view modes", () => {
 
   it("shows the empty state when the Show filters hide the only draft", () => {
     seedViewPreferences({
-      show: { snoozed: true, parked: true, drafts: false },
+      show: { snoozed: true, parked: true, settled: true, drafts: false },
     });
     renderSidebar([
       makeThread("draft-1", "Draft idea", { backingState: "unbound" }),

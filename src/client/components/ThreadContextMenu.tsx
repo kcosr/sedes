@@ -1,6 +1,7 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { ThreadPlaybackMenu } from "../voice/ThreadPlaybackMenu.js";
 import { leaveArchivedThread } from "../operations/thread-archive.js";
-import { canUseDefaultThread, useDefaultThread } from "../app/default-thread.js";
+import { useDefaultThread } from "../app/default-thread.js";
 import { runThreadCreation, runThreadFork } from "../operations/thread-creation.js";
 import { useEffect, useRef, useState } from "react";
 import type {
@@ -16,7 +17,7 @@ import {
   automationsPath,
   navigate,
 } from "../app/router.js";
-import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
+import type { ApplicationClientStore, ThreadInventoryAction } from "../stores/ApplicationClientStore.js";
 import type {
   ThreadClientState,
   ThreadClientStore,
@@ -36,6 +37,7 @@ import {
   ArchiveRestore,
   ArrowDownToDot,
   ArrowUpFromDot,
+  CircleCheck,
   Copy,
   CopyPlus,
   CornerUpLeft,
@@ -51,6 +53,7 @@ import {
   RotateCcw,
   Server,
   Split,
+  Undo2,
 } from "lucide-react";
 import { SnoozeDialog } from "./thread/SnoozeDialog.js";
 import {
@@ -70,6 +73,7 @@ import {
 import { ExecutionWorkspaceMenu } from "./thread/ExecutionWorkspaceMenu.js";
 import { ThreadReplyViewMenu } from "./thread/ThreadReplyViewMenu.js";
 import { contextMenuParts } from "./thread/menu-parts.js";
+import { canSettleThread, threadSettlementUnavailableReason } from "../../shared/thread-settlement.js";
 import { threadParkAction } from "../../shared/thread-parking.js";
 import { useThreadParkDescription } from "./thread/inventory-action-labels.js";
 import {
@@ -93,8 +97,7 @@ import {
   ContextMenuTrigger,
 } from "@client/components/ui/context-menu";
 
-type InventoryContextAction =
-  "park" | "unpark" | "wake" | "archive" | "restore";
+type InventoryContextAction = Exclude<ThreadInventoryAction, "snooze"> | "archive";
 
 // Match the 240ms dialog exit motion before installing a sibling modal root.
 const SHEET_DIALOG_HANDOFF_DELAY_MS = 260;
@@ -420,6 +423,7 @@ export function ThreadContextMenu({
   const archived = thread.inventoryState === "archived";
   const parkAction = threadParkAction(thread.parkUntilTurnEnd === true);
   const parkDescription = useThreadParkDescription(parkAction.untilDone);
+  const settleAvailable = menuContentMounted && canSettleThread(thread);
   const latestFork = latestTurnForkDecision(forkState);
   const forkUnavailableDescriptionId = `sidebar-fork-unavailable-${thread.id}`;
 
@@ -617,7 +621,7 @@ export function ThreadContextMenu({
           {thread.pinned ? "Unpin" : "Pin"}
         </ContextMenuItem>
       )}
-      {defaultThread && (defaultThread.threadId === thread.id || canUseDefaultThread(thread)) && (
+      {defaultThread && (defaultThread.threadId === thread.id || isAvailableThreadDestination(thread)) && (
         <ContextMenuItem disabled={defaultThread.pending} onSelect={() => {
           setActionError("");
           void defaultThread.setThread(defaultThread.threadId === thread.id ? null : thread)
@@ -703,12 +707,28 @@ export function ThreadContextMenu({
           </span>
         </ContextMenuItem>
       )}
+      {thread.inventoryState === "settled" ? (
+        <ContextMenuItem onSelect={() => mutate("unsettle")}>
+          <Undo2 aria-hidden="true" />
+          Unsettle
+        </ContextMenuItem>
+      ) : thread.inventoryState !== "snoozed" && (
+        <ContextMenuItem
+          disabled={!settleAvailable}
+          title={settleAvailable ? undefined : threadSettlementUnavailableReason}
+          aria-description={settleAvailable ? undefined : threadSettlementUnavailableReason}
+          onSelect={() => mutate("settle")}
+        >
+          <CircleCheck aria-hidden="true" />
+          Settle
+        </ContextMenuItem>
+      )}
       {thread.inventoryState === "snoozed" ? (
         <ContextMenuItem onSelect={() => mutate("wake")}>
           <AlarmClockOff aria-hidden="true" />
           Wake now
         </ContextMenuItem>
-      ) : (
+      ) : thread.inventoryState === "active" && (
         <ContextMenuItem onSelect={() => afterSheet(() => setSnoozeOpen(true))}>
           <AlarmClock aria-hidden="true" />
           Snooze…

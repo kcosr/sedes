@@ -111,6 +111,7 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: true,
         parked: true,
+        settled: true,
         drafts: true,
       }).map(({ id }) => id),
     ).toEqual(["a"]);
@@ -126,6 +127,7 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: true,
         parked: true,
+        settled: true,
         drafts: true,
       }),
     ).toHaveLength(2);
@@ -133,6 +135,7 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: true,
         parked: false,
+        settled: true,
         drafts: true,
       }).map(({ id }) => id),
     ).toEqual(["a"]);
@@ -144,6 +147,7 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: true,
         parked: true,
+        settled: true,
         drafts: true,
       }),
     ).toHaveLength(2);
@@ -151,11 +155,12 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: true,
         parked: true,
+        settled: true,
         drafts: false,
       }).map(({ id }) => id),
     ).toEqual(["a"]);
     const groups = project("none", threads, {
-      show: { snoozed: true, parked: true, drafts: false },
+      show: { snoozed: true, parked: true, settled: true, drafts: false },
     });
     expect(groups.flatMap(idsOf)).toEqual(["a"]);
   });
@@ -166,6 +171,7 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: true,
         parked: true,
+        settled: true,
         drafts: true,
       }),
     ).toHaveLength(2);
@@ -173,6 +179,7 @@ describe("filterSidebarThreads", () => {
       filterSidebarThreads(threads, {
         snoozed: false,
         parked: true,
+        settled: true,
         drafts: true,
       }).map(({ id }) => id),
     ).toEqual(["a"]);
@@ -208,7 +215,7 @@ describe("pinned projection", () => {
       ],
       {
         modes: { state: { pinnedOnly: true } },
-        show: { snoozed: true, parked: false, drafts: true },
+        show: { snoozed: true, parked: false, settled: true, drafts: true },
       },
     );
     expect(keysOf(groups)).toEqual(["pinned"]);
@@ -353,6 +360,37 @@ describe("timeline Upcoming membership", () => {
         }),
       ),
     ).toBeUndefined();
+  });
+});
+
+it("keeps settled threads with earlier failures and unread outcomes in Settled while exposing live work", () => {
+  const settled = thread("completed", { inventoryState: "settled" });
+  expect(resolveStateBucket({ ...settled, runState: "failed" })).toBe("settled");
+  const attention = { ...settled.attention, unseenCompletion: true, wake: true, queueFailure: true };
+  expect(resolveStateBucket({ ...settled, attention })).toBe("settled");
+  expect(resolveStateBucket({ ...settled, attention, runState: "running" })).toBe("running");
+  expect(resolveStateBucket({ ...settled, pendingQuestionCount: 1 })).toBe("needs-attention");
+  expect(resolveStateBucket({ ...settled, runState: "waiting_for_approval" })).toBe("needs-attention");
+});
+
+describe.each(["time", "none", "state"] as const)("%s Settled shelf", (mode) => {
+  const threads = [
+    thread("earlier", { inventoryState: "settled", stateChangedAt: at(2026, 7, 10), lastActivityAt: at(2026, 7, 12) }),
+    thread("later", { inventoryState: "settled", stateChangedAt: at(2026, 7, 11), lastActivityAt: at(2026, 7, 9) }),
+    thread("pinned", { inventoryState: "settled", pinned: true }),
+    thread("parked", { inventoryState: "parked" }),
+  ];
+
+  it("shows the latest settlement first and keeps pinned threads discoverable", () => {
+    const groups = project(mode, threads, { modes: { [mode]: { sortBy: "alpha", direction: "asc" } } });
+    expect(idsOf(groupFor(groups, "settled"))).toEqual(["later", "earlier"]);
+    expect(idsOf(groupFor(groups, "pinned"))).toEqual(["pinned"]);
+    expect(idsOf(groupFor(groups, "parked"))).toEqual(["parked"]);
+  });
+
+  it("hides settled threads independently of parked and pinned", () => {
+    const groups = project(mode, threads, { show: { ...SIDEBAR_VIEW_DEFAULTS.show, settled: false } });
+    expect(groups.flatMap(idsOf)).toEqual(["parked"]);
   });
 });
 

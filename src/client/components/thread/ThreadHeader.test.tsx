@@ -83,6 +83,7 @@ function makeSnapshot({
   brand,
   backingState = "bound",
   runState = "idle",
+  inventoryState = "active",
   park = { label: "Park", available: true },
   available = true,
   environmentKind = "ssh",
@@ -96,6 +97,7 @@ function makeSnapshot({
   readonly available?: boolean;
   readonly environmentKind?: "local" | "ssh";
   readonly park?: HeaderParkCapability;
+  readonly inventoryState?: "active" | "parked" | "settled";
   readonly runState?:
     "idle" | "running" | "failed" | "reconciling" | "disconnected";
 } = {}): NormalizedThreadSnapshot {
@@ -119,7 +121,7 @@ function makeSnapshot({
       workspaceId: "workspace-1",
       title: { text: "Header thread" },
       backingState,
-      inventoryState: "active",
+      inventoryState,
       inventoryRevision: 1,
       threadRevision: 1,
       runState,
@@ -172,6 +174,9 @@ function makeSnapshot({
       runState,
       operations: [
         { id: "park", label: { text: park.label }, available: park.available },
+        inventoryState === "settled"
+          ? { id: "unsettle", label: { text: "Unsettle" }, available: true }
+          : { id: "settle", label: { text: "Settle" }, available: runState === "idle" },
         ...(renameAvailable
           ? [{ id: "rename", label: { text: "Rename" }, available: true }]
           : []),
@@ -420,6 +425,7 @@ function renderHeader({
   connection = "connected",
   brand,
   runState = "idle",
+  inventoryState = "active",
   park,
   withPanelControls = false,
   available = true,
@@ -447,6 +453,7 @@ function renderHeader({
   readonly withPanelControls?: boolean | "phone";
   readonly available?: boolean;
   readonly park?: HeaderParkCapability;
+  readonly inventoryState?: "active" | "parked" | "settled";
   readonly runState?:
     "idle" | "running" | "failed" | "reconciling" | "disconnected";
 } = {}) {
@@ -475,6 +482,7 @@ function renderHeader({
         brand,
         backingState,
         runState,
+        inventoryState,
         park,
         available,
         environmentKind,
@@ -1383,6 +1391,7 @@ describe("ThreadHeader action menu", () => {
 
     const park = labels.indexOf("Park");
     const snooze = labels.indexOf("Snooze…");
+    expect(labels[park + 1]).toBe("Settle");
     const create = labels.indexOf("New with same settings");
     const fork = labels.indexOf("Fork");
     const archive = labels.indexOf("Archive");
@@ -1417,6 +1426,19 @@ describe("ThreadHeader action menu", () => {
     const forkAction = within(menu).getByRole("menuitem", { name: "Fork" });
     expect(forkAction).toHaveAttribute("data-disabled");
     expect(forkAction).toHaveTextContent("Unavailable");
+  });
+
+  it.each([
+    ["parked", "Unpark", "Settle", "settle"],
+    ["settled", "Park", "Unsettle", "unsettle"],
+  ] as const)("offers the two independent actions for a %s thread", async (inventoryState, parkLabel, settleLabel, action) => {
+    const { applicationStore } = renderHeader({ inventoryState });
+    const menu = await openThreadActions();
+    const park = within(menu).getByRole("menuitem", { name: parkLabel });
+    const settle = within(menu).getByRole("menuitem", { name: settleLabel });
+    expect(park.nextElementSibling).toBe(settle);
+    await userEvent.click(settle);
+    expect(applicationStore.mutateInventory).toHaveBeenCalledWith(expect.objectContaining({ inventoryState }), action, undefined);
   });
 
   it.each([

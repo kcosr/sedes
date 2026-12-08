@@ -2111,13 +2111,13 @@ describe("inactive schema-10 repositories", () => {
     }
   });
 
-  it("activates a parked bound thread when composer input enters the durable queue", () => {
+  it.each([["park", "parked"], ["settle", "settled"]] as const)("reactivates after %s when composer input enters the durable queue", (action, expectedState) => {
     const fixture = createFixture();
     try {
       bindDiscovered(fixture);
       const inventory = new InventoryRepository(fixture.database);
       const queue = new QueuedInputRepository(fixture.database);
-      const parked = inventory.transitionInventory(
+      const before = inventory.transitionInventory(
         fixture.scope,
         fixture.threadId,
         {
@@ -2126,11 +2126,11 @@ describe("inactive schema-10 repositories", () => {
             fixture.threadId,
           ).inventoryRevision,
           mutationId: "park-before-submit",
-          change: { action: "park" },
+          change: { action },
           now: 510,
         },
       );
-      expect(parked.state.inventoryState).toBe("parked");
+      expect(before.state.inventoryState).toBe(expectedState);
 
       const queued = queue.enqueue(fixture.scope, fixture.threadId, {
         id: "parked-submit",
@@ -2152,13 +2152,16 @@ describe("inactive schema-10 repositories", () => {
       const active = inventory.getInventory(fixture.scope, fixture.threadId);
       expect(active).toMatchObject({
         inventoryState: "active",
-        inventoryRevision: parked.state.inventoryRevision + 1,
+        inventoryRevision: before.state.inventoryRevision + 1,
         stateChangedAt: 520,
       });
 
       // Provider dispatch may still be waiting; queue admission is the durable
       // Sedes acceptance boundary that consumed the composer input.
       expect(queued.item.state).toBe("pending");
+      expect(() => inventory.transitionInventory(fixture.scope, fixture.threadId, {
+        change: { action: "settle" }, expectedRevision: active.inventoryRevision, mutationId: randomUUID(), now: 525,
+      })).toThrow(/outstanding work/);
       expect(
         queue.claimHead(
           fixture.scope,
@@ -2178,7 +2181,7 @@ describe("inactive schema-10 repositories", () => {
         {
           expectedRevision: active.inventoryRevision,
           mutationId: "park-after-submit",
-          change: { action: "park" },
+          change: { action },
           now: 550,
         },
       );
@@ -2203,7 +2206,7 @@ describe("inactive schema-10 repositories", () => {
       expect(
         inventory.getInventory(fixture.scope, fixture.threadId),
       ).toMatchObject({
-        inventoryState: "parked",
+        inventoryState: expectedState,
         inventoryRevision: settledAgain.state.inventoryRevision,
         stateChangedAt: 550,
       });

@@ -58,7 +58,7 @@ function isAffected(
   switch (action) {
     case "park":
       return (
-        state.inventoryState === "active" || state.inventoryState === "snoozed"
+        state.inventoryState === "active" || state.inventoryState === "snoozed" || state.inventoryState === "settled"
       );
     case "unpark":
       return state.inventoryState === "parked";

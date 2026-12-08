@@ -11,7 +11,7 @@ export function useThreadParkDescription(parkUntilTurnEnd: boolean): string | un
 
 /** Labels for the inventory actions a row or stack offers. */
 export function inventoryActionLabel(
-  action: BulkInventoryAction | "wake",
+  action: BulkInventoryAction | "wake" | "settle" | "unsettle",
   parkUntilTurnEnd = false,
 ): string {
   switch (action) {
@@ -23,6 +23,10 @@ export function inventoryActionLabel(
       return "Archive";
     case "wake":
       return "Wake";
+    case "settle":
+      return "Settle";
+    case "unsettle":
+      return "Unsettle";
   }
 }
 

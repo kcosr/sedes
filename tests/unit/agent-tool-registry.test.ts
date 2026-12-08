@@ -541,6 +541,10 @@ describe("AgentToolRegistry", () => {
         "thread.list.v10.json",
         "thread.list.v11.json",
         "thread.status.v7.json",
+        "thread.status.v8.json",
+        "thread.list.v12.json",
+        "thread.set_state.v1.json",
+        "thread.search_summaries.v1.json",
         "removed.tool.v1.json",
         "legacy.json",
         "README.json.tmp",
@@ -575,14 +579,14 @@ describe("AgentToolRegistry", () => {
     expect(registry.resolveAdapterName("cli", "thread.status").id).toBe(
       "thread.status",
     );
-    expect(registry.artifact("thread.status", 8)).toMatchObject({
+    expect(registry.artifact("thread.status", 9)).toMatchObject({
       deployment: { eligible: true },
       adapters: {
         http: { invocation: "inline" },
         cli: { command: "thread.status" },
       },
     });
-    expect(() => registry.get("thread.status", 7)).toThrow();
+    expect(() => registry.get("thread.status", 8)).toThrow();
   });
 
   it("names every MCP presentation like its Pi native tool", () => {
@@ -595,7 +599,7 @@ describe("AgentToolRegistry", () => {
     expect(
       registry.resolveAdapterName("mcp", "sedes_thread_status").id,
     ).toBe("thread.status");
-    expect(registry.artifact("thread.status", 8)).toMatchObject({
+    expect(registry.artifact("thread.status", 9)).toMatchObject({
       exposure: { adapters: ["cli", "http", "mcp", "pi_rpc", "pi_sdk"] },
       adapters: { mcp: { name: "sedes_thread_status" } },
       execution: { adapterWaitCeilingMilliseconds: { mcp: 30_000 } },

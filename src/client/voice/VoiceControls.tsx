@@ -1,3 +1,4 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ArrowUp, AudioLines, ChevronDown, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
@@ -87,7 +88,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const composerMode = useSyncExternalStore(store.subscribeSubmissionComposers, () =>
     store.submissionComposerMode(threadId) ?? viewedThread?.deliveryPreference?.mode ?? (viewedThread ? "steer" : "queue"));
   const threadTitle = nativeThreadTitle(viewedThread?.title.text ?? "");
-  const viewedThreadAvailable = viewedThread?.available && (viewedThread.inventoryState === "active" || viewedThread.inventoryState === "parked");
+  const viewedThreadAvailable = viewedThread && isAvailableThreadDestination(viewedThread);
   const targetThisThreadLabel = `Target this thread: ${threadTitle ?? "Untitled thread"}`;
   // Native visibility reconciliation can clear the foreground without a document visibility event.
   // A successful settings write (including Resume) or session readiness change re-sends the current context.

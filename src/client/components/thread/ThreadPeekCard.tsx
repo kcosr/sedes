@@ -208,9 +208,10 @@ function threadInventoryStateInWords(
       ? `Snoozed · wakes ${futureTimeLabel(thread.snoozedUntil)}`
       : "Snoozed";
   }
-  if (thread.inventoryState === "parked") {
+  if (thread.inventoryState === "parked" || thread.inventoryState === "settled") {
+    const label = thread.inventoryState === "parked" ? "Parked" : "Settled";
     const relative = shortRelativeTime(thread.stateChangedAt);
-    return relative === "now" ? "Parked just now" : `Parked ${relative} ago`;
+    return relative === "now" ? `${label} just now` : `${label} ${relative} ago`;
   }
   return undefined;
 }

@@ -1,3 +1,4 @@
+import { isAvailableThreadDestination } from "../../app/thread-destination.js";
 import { initialThreadDeliveryPreference } from "../../../shared/protocol/conversation.js";
 import { useState } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../../shared/protocol/application.js";
@@ -21,7 +22,7 @@ export function NotificationRecipientField({ applicationStore, selectedId, disab
     const environment = snapshot?.environments.find(e => e.id === workspace?.environmentId)?.label.text;
     return [project, environment, (thread.deliveryPreference ?? initialThreadDeliveryPreference).mode === "steer" ? "Steer" : "Queue"].filter(Boolean).join(" · ");
   };
-  const available = current?.available && (current.inventoryState === "active" || current.inventoryState === "parked");
+  const available = current && isAvailableThreadDestination(current);
   const title = current?.title.text || (selectedId ? "Unavailable thread" : "Choose thread");
   const threads = snapshot?.threads ?? [];
   return <>

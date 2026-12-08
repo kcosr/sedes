@@ -345,7 +345,7 @@ describe("deriveSidebarLineage", () => {
     expect(result.nodesById.get("automated-source")?.aggregate.failed).toBe(1);
   });
 
-  it.each(["snoozed", "parked", "archived"] as const)(
+  it.each(["snoozed", "parked", "settled", "archived"] as const)(
     "keeps an active descendant reachable when its source is %s",
     (inventoryState) => {
       const threads = [

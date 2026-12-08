@@ -373,7 +373,7 @@ describe("projectArchivedThreads scope", () => {
   it("ignores the sidebar Show toggles and pinned-only", () => {
     const projection = project(snap, {
       preferences: {
-        show: { snoozed: false, parked: false, drafts: false },
+        show: { snoozed: false, parked: false, settled: true, drafts: false },
         modes: { time: { pinnedOnly: true } },
       },
     });

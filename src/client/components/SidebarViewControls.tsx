@@ -73,6 +73,7 @@ const SHOW_FILTERS: ReadonlyArray<{
 }> = [
   { key: "snoozed", label: "Snoozed" },
   { key: "parked", label: "Parked" },
+  { key: "settled", label: "Settled" },
   { key: "drafts", label: "Drafts" },
 ];
 
@@ -158,6 +159,7 @@ export function SidebarViewControls({
     preferences.hasOpenTasks ||
     !show.snoozed ||
     !show.parked ||
+    !show.settled ||
     !show.drafts ||
     stackBy !== "none" ||
     !preferences.showBackendIcons;

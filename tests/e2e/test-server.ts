@@ -4907,6 +4907,7 @@ async function main(): Promise<void> {
     ]),
   });
   const threads = new ThreadApplicationService({
+    hasWorkPreventingSettle: (eventScope, threadId) => inventory.hasWorkPreventingSettle(eventScope, threadId),
     isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       usage,
     inventory: threadInventory,
@@ -5275,6 +5276,8 @@ async function main(): Promise<void> {
         runtimes.runWithRuntimeRetired(eventScope, threadId, operation),
     },
     pendingBlockingRequests(interactions, actors),
+    (eventScope, threadId) => actors.hasWorkPreventingSettle(eventScope, threadId) ||
+      automaticModelRetries?.isPending(eventScope, threadId) === true,
   );
   const tasks = new TaskService(taskRepository, applicationSnapshots);
   const workpads = new WorkpadService(new WorkpadRepository(database), applicationSnapshots);

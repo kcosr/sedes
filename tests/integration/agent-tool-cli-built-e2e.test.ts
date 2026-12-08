@@ -919,7 +919,7 @@ describe("built Sedes agent-tool CLI", () => {
       });
       const automationRequest = {
         toolId: "automation.create",
-        schemaVersion: 3,
+        schemaVersion: 4,
         requestId: "direct-http-automation-create",
         input: {
           name:"Review",initialState:"paused",mutationId:randomUUID(),misfirePolicy:null,
@@ -982,7 +982,7 @@ describe("built Sedes agent-tool CLI", () => {
           },
           body: JSON.stringify({
             toolId: "automation.get",
-            schemaVersion: 3,
+            schemaVersion: 4,
             requestId: "direct-http-automation-get",
             input: {automationId: automationRequest.input.mutationId},
           }),

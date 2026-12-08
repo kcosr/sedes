@@ -49,7 +49,7 @@ export interface AgentThreadRestoreResult {
 
 export interface ThreadSetStateToolInput {
   readonly threadId?: string;
-  readonly lifecycle: "active" | "parked" | "snoozed";
+  readonly lifecycle: "active" | "parked" | "settled" | "snoozed";
   readonly until?: string;
   readonly reminder?: string;
 }
@@ -221,17 +221,13 @@ export class AgentThreadInventoryControlService {
       await this.input.archives.park(scope, threadId, { ...mutation, selfParkTurnId: input.selfParkTurnId });
       return { threadId, lifecycle };
     }
-    const state = await this.input.transitions.transition(
-      scope,
-      threadId,
-      {
-        ...mutation,
-        change: snooze ?? {
-          action: current.inventoryState === "snoozed" ? "wake" : "unpark",
-        },
-      },
-      now,
-    );
+    let change: InventoryTransition;
+    if (snooze) change = snooze;
+    else if (lifecycle === "settled") change = { action: "settle" };
+    else if (current.inventoryState === "settled") change = { action: "unsettle" };
+    else change = { action: current.inventoryState === "snoozed" ? "wake" : "unpark" };
+
+    const state = await this.input.transitions.transition(scope, threadId, { ...mutation, change }, now);
     return { threadId, lifecycle, ...projectAgentThreadSnooze(state) };
   }
 
