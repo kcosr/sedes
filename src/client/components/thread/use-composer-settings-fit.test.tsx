@@ -22,27 +22,39 @@ beforeEach(() => {
       actions: 36,
     };
     const layout = this.closest<HTMLElement>("[data-settings-layout]")?.dataset.settingsLayout;
-    return widths[layout ?? "full"]!;
+    const width = widths[layout ?? "full"]!;
+    return this.matches('[data-settings-measuring][data-options-layout="inline"]') ? width + 140 : width;
   });
 });
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function Composer({ width, toolAccess = false }: { width: number; toolAccess?: boolean }) {
-  const { footerRef } = useComposerSettingsFit();
+function Composer({ width, toolAccess = false, skillDisabled = false }: {
+  width: number;
+  toolAccess?: boolean;
+  skillDisabled?: boolean;
+}) {
+  const { footerRef, optionsLayout } = useComposerSettingsFit();
   const [busy, setBusy] = useState(false);
   return (
-    <div ref={footerRef} data-testid="footer" data-available-width={width - (busy ? 50 : 0)}>
-      <div className="composer-tools">
-        <span data-setting-id="model"><button>Model</button></span>
-        <span data-setting-id="thinking_level"><button>Reasoning</button></span>
-        {toolAccess && <span data-setting-id="tool_access"><button>Tool access</button></span>}
+    <>
+      {optionsLayout !== "inline" && <button aria-controls="test-options">Composer options</button>}
+      <div ref={footerRef} data-testid="footer" data-options-layout={optionsLayout} data-available-width={width - (busy ? 50 : 0)}>
+        <div className="composer-options-actions" id="test-options">
+          <button className="skill-button" disabled={skillDisabled}>Choose skill</button>
+        </div>
+        <div className="composer-options-settings" />
+        <div className="composer-tools">
+          <span data-setting-id="model"><button>Model</button></span>
+          <span data-setting-id="thinking_level"><button>Reasoning</button></span>
+          {toolAccess && <span data-setting-id="tool_access"><button>Tool access</button></span>}
+        </div>
+        <div className="send-group">
+          <button onClick={() => setBusy(!busy)}>{busy ? "Stop" : "Send"}</button>
+          {busy && <button>Queue</button>}
+        </div>
       </div>
-      <div className="send-group">
-        <button onClick={() => setBusy(!busy)}>{busy ? "Stop" : "Send"}</button>
-        {busy && <button>Queue</button>}
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -59,6 +71,37 @@ it("drops reasoning text, reasoning, and model in order and restores them as spa
     expect(footer).toHaveAttribute("data-settings-layout", layout);
   }
   expect(footer).not.toHaveAttribute("data-settings-measuring");
+});
+
+it("reveals compact options after resizing an active control and resets when the row fits again", () => {
+  const view = render(<Composer width={410} />);
+  const footer = screen.getByTestId("footer");
+  expect(footer).toHaveAttribute("data-options-layout", "inline");
+  const skill = screen.getByRole("button", { name: "Choose skill" });
+  skill.focus();
+  view.rerender(<Composer width={270} />);
+  fireEvent(window, new Event("resize"));
+  expect(footer).toHaveAttribute("data-options-layout", "compact-revealed");
+  expect(skill).toHaveFocus();
+  screen.getByRole("button", { name: "Send" }).focus();
+  fireEvent(window, new Event("resize"));
+  expect(footer).toHaveAttribute("data-options-layout", "compact-revealed");
+  view.rerender(<Composer width={410} />);
+  fireEvent(window, new Event("resize"));
+  expect(footer).toHaveAttribute("data-options-layout", "inline");
+  view.rerender(<Composer width={270} />);
+  fireEvent(window, new Event("resize"));
+  expect(footer).toHaveAttribute("data-options-layout", "compact");
+});
+
+it("hands disclosure focus to an enabled control when Skills is unavailable", () => {
+  const view = render(<Composer width={270} skillDisabled />);
+  const model = screen.getByRole("button", { name: "Model" });
+  vi.spyOn(model, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+  screen.getByRole("button", { name: "Composer options" }).focus();
+  view.rerender(<Composer width={410} skillDisabled />);
+  fireEvent(window, new Event("resize"));
+  expect(model).toHaveFocus();
 });
 
 it("refits when the delivery controls change", async () => {

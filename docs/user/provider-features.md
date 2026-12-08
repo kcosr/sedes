@@ -456,8 +456,8 @@ resume after synchronization.
 ### Goal
 
 Goal stores one bounded objective with a provider-observed status such as
-active, paused, blocked, limited, or complete. Open Goal from **Composer options** to create,
-pause, resume, clear, or inspect it. Goal is provider state, not a Sedes Task or
+active, paused, blocked, limited, or complete. Open Goal next to Skills or in
+**Composer options** to create, pause, resume, clear, or inspect it. Goal is provider state, not a Sedes Task or
 automation.
 
 Paused and blocked goals offer **Resume**. Limited and complete goals continue

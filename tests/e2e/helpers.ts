@@ -242,6 +242,9 @@ export async function expectNoPageOverflow(page: Page): Promise<void> {
 
 export async function openComposerOptions(page: Page): Promise<void> {
   const tab = page.getByRole("button", { name: "Composer options", exact: true });
+  const skills = page.getByRole("button", { name: "Choose skill", exact: true });
+  await expect(tab.or(skills).first()).toBeVisible();
+  if (!(await tab.isVisible())) return;
   if (await tab.getAttribute("aria-expanded") === "false") await tab.click();
   await expect(tab).toHaveAttribute("aria-expanded", "true");
 }

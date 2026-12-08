@@ -8245,6 +8245,10 @@ tr.diff-hunk td {
   padding-right: 12px;
 }
 
+.composer-prompt-rail:empty {
+  display: none;
+}
+
 .composer-prompt-trigger {
   display: inline-flex;
   flex: 0 0 auto;
@@ -8800,17 +8804,6 @@ tr.diff-hunk td {
   box-shadow: var(--elevation-2);
 }
 
-.composer-options-row:not([hidden]) {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  margin-inline: 8px;
-  border-bottom: 1px solid var(--border);
-  container: composer-options / inline-size;
-}
-
 .composer-options-actions,
 .composer-options-settings {
   display: flex;
@@ -8824,10 +8817,11 @@ tr.diff-hunk td {
 }
 
 .composer-options-settings {
+  flex: 1 1 0;
   justify-content: flex-end;
 }
 
-.composer-options-row :is(.composer-reply-view, .composer-delivery-mode) {
+.composer-options-settings :is(.composer-reply-view, .composer-delivery-mode) {
   display: inline-flex;
   min-height: var(--control-md);
   min-width: 0;
@@ -8841,12 +8835,12 @@ tr.diff-hunk td {
   white-space: nowrap;
 }
 
-.composer-options-row :is(.composer-reply-view, .composer-delivery-mode):is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+.composer-options-settings :is(.composer-reply-view, .composer-delivery-mode):is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
   background: var(--accent);
   color: var(--foreground);
 }
 
-.composer-options-row :is(.composer-reply-view, .composer-delivery-mode):disabled {
+.composer-options-settings :is(.composer-reply-view, .composer-delivery-mode):disabled {
   opacity: 0.5;
 }
 
@@ -8856,18 +8850,52 @@ tr.diff-hunk td {
 
 /* At narrow panel widths Reply view remains available in Thread actions. */
 @container composer-options (max-width: 15rem) {
-  .composer-reply-view:not(:focus):not([data-state="open"]) {
+  .composer-footer:not([data-options-layout="inline"]) .composer-reply-view:not(:focus, [data-state="open"]) {
     display: none;
   }
 }
 
 .composer-footer {
+  --composer-send-size: 40px;
+  --composer-stop-gap: 7px;
   display: flex;
+  flex-wrap: wrap;
   min-height: 52px;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  column-gap: 2px;
   padding: 4px 8px 8px 8px;
+  container: composer-options / inline-size;
+}
+
+.composer-footer[data-options-layout="compact"]:not([data-options-expanded], [data-settings-measuring])
+  :is(.composer-options-actions, .composer-options-settings, .composer-options-divider) {
+  display: none;
+}
+
+.composer-footer:not([data-options-layout="inline"], [data-settings-measuring])
+  :is(.composer-options-actions, .composer-options-settings) {
+  min-height: 41px;
+  margin-block-start: -4px;
+}
+
+.composer-options-divider {
+  flex: 0 0 100%;
+  border-top: 1px solid var(--border);
+  margin-block-end: 4px;
+}
+
+.composer-footer[data-options-layout="inline"],
+.composer-footer[data-settings-measuring] {
+  flex-wrap: nowrap;
+}
+
+.composer-footer[data-options-layout="inline"] :is(.composer-options-settings, .composer-tools) {
+  flex: none;
+}
+
+.composer-footer[data-options-layout="inline"] .composer-options-settings:empty,
+.composer-footer[data-settings-measuring] .composer-options-divider {
+  display: none;
 }
 
 /* Reserve the quota line's 2px height beneath the actions when it is shown. */
@@ -8886,8 +8914,8 @@ tr.diff-hunk td {
 }
 
 .composer-footer .send-button {
-  width: 40px;
-  height: 40px;
+  width: var(--composer-send-size);
+  height: var(--composer-send-size);
 }
 
 .composer-options-actions :is(.skill-button, .composer-prompt-toolbar,
@@ -8920,7 +8948,7 @@ tr.diff-hunk td {
 .composer-tools {
   display: flex;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
@@ -8937,25 +8965,29 @@ tr.diff-hunk td {
   display: none;
 }
 
+/* Exclude the disclosed row from the width check for the compact footer. */
+.composer-footer[data-settings-measuring]:not([data-options-layout="inline"])
+  :is(.composer-options-actions, .composer-options-settings) {
+  position: absolute;
+  inset-inline-start: 0;
+  inline-size: 0;
+  overflow: clip;
+}
+
 .composer-footer[data-settings-measuring] .composer-tools {
   flex-wrap: nowrap;
 }
 
-.composer-footer[data-settings-measuring]
-  :is([data-setting-id="model"], [data-setting-id="thinking_level"]) > button {
+.composer-footer[data-settings-measuring] .thread-setting-pill > button {
   flex-shrink: 0;
   max-width: none;
 }
 
-.composer-footer[data-settings-overflow]:not([data-settings-measuring]) {
-  flex-wrap: wrap;
-}
-
 .composer-footer[data-settings-overflow]:not([data-settings-measuring]) .send-group {
-  max-width: 100%;
+  flex-basis: 100%;
   flex-wrap: wrap;
   justify-content: flex-end;
-  margin-inline-start: auto;
+  padding-inline-start: 0;
 }
 
 .send-group {
@@ -8963,9 +8995,20 @@ tr.diff-hunk td {
   flex: 0 0 auto;
   align-items: center;
   gap: 5px;
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
 }
 
-.send-group > .send-button + .send-button.stop,
+.send-group > .send-button + .send-button.stop {
+  margin-inline-start: var(--composer-stop-gap);
+}
+
+/* Include room for a follow-up Send button in the one-row fit during a run. */
+.composer-footer[data-options-layout="inline"][data-settings-measuring] .send-group[data-reserve-send]::before {
+  flex: 0 0 calc(var(--composer-send-size) + var(--composer-stop-gap));
+  content: "";
+}
+
 .tui-dock .send-group > .send-button:last-child {
   margin-left: 7px;
 }
@@ -9326,14 +9369,9 @@ tr.diff-hunk td {
   overflow-wrap: anywhere;
 }
 
-/* The skill picker (ui/popover) reads as a near-full-width companion to
-   the input: its anchor sits 9px inside the composer card, and the far
-   edge keeps the same inset. */
+/* Both composer pickers anchor to an inset spanning the available card. */
 .skill-popover {
-  width: min(
-    calc(var(--measure) - 18px),
-    calc(100vw - clamp(14px, 4vw, 48px) - clamp(14px, 4vw, 48px) - 18px)
-  );
+  width: min(var(--radix-popover-trigger-width), var(--radix-popover-content-available-width));
 }
 
 /* ── Interaction (approval) card: docked between transcript and composer.
@@ -10908,10 +10946,6 @@ tr.diff-hunk td {
     --composer-inline-inset: 9px;
     padding: 0 var(--composer-inline-inset)
       calc(9px + env(safe-area-inset-bottom));
-  }
-
-  .skill-popover {
-    width: calc(100vw - 36px);
   }
 
   .interaction-prompt-options {
