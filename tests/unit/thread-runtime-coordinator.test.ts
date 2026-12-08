@@ -335,6 +335,18 @@ describe("ThreadRuntimeCoordinator", () => {
     } finally { acquired.release(); await coordinator.close(); }
   });
 
+  it("keeps a passive reader's historical run state out of the live inventory", async () => {
+    const history = resettableActor({ generation: "history", runState: "running", canEvict: true });
+    Object.defineProperty(history.actor, "readOnly", { value: true });
+    const target = (id: string) => ({ ...runtimeTarget(id), access: "history" as const });
+    const { coordinator } = resetCoordinator([history.actor], 60_000, target);
+    const acquired = await coordinator.acquire(scope, "history-thread");
+    try {
+      expect(await coordinator.captureLoadedState(scope, "history-thread")).toEqual({ runState: "running" });
+      expect(await coordinator.captureLoadedState(scope, "history-thread", { presentation: true })).toBeUndefined();
+    } finally { acquired.release(); await coordinator.close(); }
+  });
+
   it("retires a history runtime that finishes establishment concurrently with restore", async () => {
     const threadId = "restore-during-establishment";
     const history = resettableActor({ generation: "history", canEvict: true });

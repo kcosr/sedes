@@ -341,7 +341,7 @@ describe("SidebarViewControls", () => {
 
     // ...and any Show filter turned off dirties it too.
     renderControls({
-      show: { snoozed: true, parked: false, drafts: true },
+      show: { snoozed: true, parked: false, settled: true, drafts: true },
     });
     expect(screen.getByTestId("view-options-dirty-dot")).toBeInTheDocument();
   });

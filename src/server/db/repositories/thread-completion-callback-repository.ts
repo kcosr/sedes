@@ -428,7 +428,7 @@ export class ThreadCompletionCallbackRepository {
       readonly reason: string;
       readonly cancellationMutationId: string;
     },
-  ): number {
+  ): readonly Pick<ThreadCompletionCallbackRecord, "callerThreadId" | "targetThreadId">[] {
     assertTimestamp(input.cancelledAt, "The callback cancellation timestamp");
     this.#assertCancellationInput(input.reason, input.cancellationMutationId);
     return prepareCached(this.database,
@@ -439,9 +439,10 @@ export class ThreadCompletionCallbackRepository {
           WHERE tenant_id = ? AND owner_principal_id = ?
             AND state = 'registered'
             AND (caller_thread_id = ? OR target_thread_id = ?)
+          RETURNING caller_thread_id AS callerThreadId, target_thread_id AS targetThreadId
         `,
       )
-      .run(
+      .all(
         input.cancelledAt,
         input.reason,
         input.cancellationMutationId,
@@ -449,7 +450,7 @@ export class ThreadCompletionCallbackRepository {
         scope.principalId,
         threadId,
         threadId,
-      ).changes;
+      ) as Pick<ThreadCompletionCallbackRecord, "callerThreadId" | "targetThreadId">[];
   }
 
   cancelRegistered(

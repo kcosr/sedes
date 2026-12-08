@@ -363,7 +363,10 @@ export class ThreadArchiveService {
                 now,
               ),
     });
-    await this.input.publications.publishCommitted(scope, [result.state], now);
+    // A retry may follow an Unpark, Settle or accepted input. Only the current
+    // inventory should drive publication and Park's progress-speech behavior.
+    const published = result.replayed ? this.input.inventory.getInventory(scope, threadId) : result.state;
+    await this.input.publications.publishCommitted(scope, [published], now);
     for (const movedTaskId of result.movedTaskIds) {
       await this.input.taskPublications.publishTaskChange(scope, movedTaskId);
     }

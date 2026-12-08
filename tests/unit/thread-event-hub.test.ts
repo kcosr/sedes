@@ -1,3 +1,4 @@
+import { settleOperation, settlementCapabilityRevision } from "../../src/server/conversations/thread-settlement-capability.js";
 import { normalizedThreadSnapshot as snapshot } from "../support/normalized-thread-snapshot.js";
 import { turnSummaryReserveBytes } from "../../src/server/conversations/turn-summary-budget.js";
 import { describe, expect, it, vi } from "vitest";
@@ -1278,6 +1279,44 @@ describe("ThreadEventHub", () => {
     expect(hub.currentCheckpoint()).toMatchObject({ projectionGeneration: "projection-2", notices: [] });
     expect(checkpoint.notices).toHaveLength(100);
     subscriber.close();
+  });
+
+  it("coalesces Settle changes for open viewers and preserves the authority of retained controls", async () => {
+    const scope = { tenantId: "tenant", principalId: "principal" };
+    const registry = new ScopedThreadEventHubRegistry();
+    const hub = registry.thread(scope, "viewed");
+    const initial = replacement("generation");
+    initial.snapshot.capabilities.operations.push(settleOperation(true));
+    initial.snapshot.capabilities.revision = settlementCapabilityRevision("cap_base", true);
+    hub.publish(initial);
+    hub.publish({ type: "run_state", generation: "generation", state: "running" });
+    hub.publish({ type: "queue_changed", generation: "generation", threadRevision: 5, items: [] });
+    const readAvailable = vi.fn(() => false);
+    const listener = vi.fn();
+    const subscriber = hub.subscribe(listener, hub.currentCheckpoint()!.eventId);
+    try {
+      registry.scheduleSettleRefresh(scope, "dormant", readAvailable);
+      registry.scheduleSettleRefresh(scope, "viewed", readAvailable);
+      registry.scheduleSettleRefresh(scope, "viewed", readAvailable);
+      await hub.serializeApplicationPublication(() => undefined);
+      expect(registry.peek(scope, "dormant")).toBeUndefined();
+      expect(readAvailable).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(hub.currentCheckpoint()).toMatchObject({
+        capabilityThreadRevision: 0, capabilityRunState: "idle",
+        snapshot: { thread: { threadRevision: 5 }, runState: "running",
+          capabilities: { revision: settlementCapabilityRevision("cap_base", false), operations: expect.arrayContaining([settleOperation(false)]) } },
+      });
+      readAvailable.mockReturnValue(true);
+      registry.scheduleSettleRefresh(scope, "viewed", readAvailable);
+      await hub.serializeApplicationPublication(() => undefined);
+      expect(hub.snapshot!.capabilities.revision).toBe(initial.snapshot.capabilities.revision);
+      expect(hub.snapshot!.capabilities.operations).toEqual(initial.snapshot.capabilities.operations);
+      registry.scheduleSettleRefresh(scope, "viewed", readAvailable);
+      subscriber.close();
+      await hub.serializeApplicationPublication(() => undefined);
+      expect(readAvailable).toHaveBeenCalledTimes(2);
+    } finally { subscriber.close(); }
   });
 
   it("retains provider capability authority separately from current display state and queue revision", () => {

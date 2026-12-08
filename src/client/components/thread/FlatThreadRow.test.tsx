@@ -229,6 +229,14 @@ describe("flatRowGlyphKind ladder", () => {
     );
   });
 
+  it("retains the failed-turn and failed-queue indicators on a settled row", () => {
+    const base = makeThread({ inventoryState: "settled", runState: "failed" });
+    render(<FlatThreadRow thread={{ ...base, attention: { ...base.attention, queueFailure: true } }}
+      showBackendBrand={false} density="compact" />);
+    expect(screen.getByRole("img", { name: "Failed" })).toBeVisible();
+    expect(screen.getByLabelText("Queued input failed")).toBeVisible();
+  });
+
   it("an automation's glyph follows its health: Repeat, CirclePause or the sending spinner", () => {
     const cases = [
       [makeAutomation(), "automation", "Automation", "lucide-repeat"],
@@ -602,7 +610,7 @@ describe("parked recession", () => {
       />,
     );
     expect(container.querySelector(".flat-row")).toHaveClass(
-      "flat-row-parked",
+      "flat-row-quiet",
     );
     expect(chipsOf(container)).toEqual([]);
     expect(indicatorsOf(container)).toEqual(["wake", "fork"]);

@@ -35,6 +35,7 @@ export interface SidebarModePreferencesByGroup {
 export interface SidebarShowFilters {
   readonly snoozed: boolean;
   readonly parked: boolean;
+  readonly settled: boolean;
   readonly drafts: boolean;
 }
 
@@ -44,7 +45,7 @@ export interface SidebarProjectFilterPublication {
 }
 
 export interface SidebarViewPreferences {
-  readonly version: 3;
+  readonly version: 4;
   /** Viewer-local execution-environment scope; `null` means all. */
   readonly environmentFilterId: string | null;
   /** Viewer-local exact execution-target scope; `null` means all. */
@@ -125,7 +126,7 @@ export const SIDEBAR_MODE_DEFAULTS: SidebarModePreferencesByGroup = {
 };
 
 export const SIDEBAR_VIEW_DEFAULTS: SidebarViewPreferences = {
-  version: 3,
+  version: 4,
   environmentFilterId: null,
   targetFilterId: null,
   projectFilterId: null,
@@ -138,7 +139,7 @@ export const SIDEBAR_VIEW_DEFAULTS: SidebarViewPreferences = {
   stackBy: "none",
   lastAltGroupBy: "time",
   modes: {},
-  show: { snoozed: true, parked: true, drafts: true },
+  show: { snoozed: true, parked: true, settled: true, drafts: true },
   groupForks: true,
   showBackendIcons: true,
   showThreadDetailCards: false,
@@ -170,7 +171,7 @@ export function sidebarEffectiveTimestamp(
 
 /** Output of the flat (time / state / none) projectors. */
 export type SidebarFlatGroupKind =
-  "pinned" | "upcoming" | "time" | "state" | "parked" | "all";
+  "pinned" | "upcoming" | "time" | "state" | "parked" | "settled" | "all";
 
 export interface SidebarFlatGroup {
   readonly key: string;

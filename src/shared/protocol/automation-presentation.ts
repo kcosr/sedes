@@ -6,6 +6,7 @@ import {
   applicationTurnIdSchema,
   automationRunStateSchema,
   automationTurnOutcomeSchema,
+  threadInventoryStateSchema,
 } from "./domain.js";
 import {
   automationPrecheckSchema,
@@ -58,7 +59,7 @@ export const automationSourceSchema = z.strictObject({
       "reconciling",
     ])
     .optional(),
-  inventoryState: z.enum(["active", "snoozed", "parked", "archived"]),
+  inventoryState: threadInventoryStateSchema,
   inventoryRevision: z.number().int().nonnegative(),
   snoozedUntil: z.iso.datetime().optional(),
 });

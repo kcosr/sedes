@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { threadInventoryStateSchema } from "../../../shared/protocol/domain.js";
 import { DomainError } from "../../domain/errors.js";
 import type { AgentToolDefinition } from "../contracts/agent-tool-contracts.js";
 import {
@@ -46,7 +47,7 @@ export const threadStatusToolContract = {
         }),
         lifecycle: Type.String({
           maxLength: 8,
-          enum: ["active", "snoozed", "parked", "archived"],
+          enum: threadInventoryStateSchema.options,
           description: "Thread inventory state.",
         }),
         ...threadSnoozeOutputProperties,

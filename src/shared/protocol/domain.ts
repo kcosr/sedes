@@ -7,6 +7,7 @@ const opaqueIdPattern = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 export const opaqueIdSchema = z.string().min(1).max(128).regex(opaqueIdPattern);
 export const threadIdSchema = z.uuid();
+export const threadInventoryStateSchema = z.enum(["active", "snoozed", "parked", "settled", "archived"]);
 export const workspaceIdSchema = z.uuid();
 export const projectIdSchema = z.uuid();
 export const environmentIdSchema = z.uuid();

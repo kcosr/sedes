@@ -38,7 +38,7 @@ import {
   serializeTaskReferences,
   taskReferencesFromContexts,
 } from "../composer-tasks-json.js";
-import { activateParkedThread } from "./parked-thread-activation.js";
+import { activateParkedOrSettledThread } from "./parked-or-settled-thread-activation.js";
 import type { DeliveryInputOrigin, RealtimeVoiceInputOrigin } from "../../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../../shared/protocol/payload.js";
 import { ThreadCompletionCallbackRepository } from "./thread-completion-callback-repository.js";
@@ -962,7 +962,7 @@ export class QueuedInputRepository {
           );
         }
       }
-      activateParkedThread(
+      activateParkedOrSettledThread(
         this.database,
         scope,
         applicationThreadId,

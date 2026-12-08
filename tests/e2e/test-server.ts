@@ -4806,6 +4806,7 @@ async function main(): Promise<void> {
   });
   const environmentVariables = new EnvironmentVariablesService(database, configurationFixture.repository);
   const lifecycle = new ConversationLifecycleService({
+    scheduleSettleRefresh,
     environmentVariables,
     registry,
     targets: lifecycleTargets,
@@ -4827,6 +4828,7 @@ async function main(): Promise<void> {
   const agentToolPolicyDependencies = threadAgentToolPolicyReaderDependencies(database);
   const policySets = new ToolPolicyService(new ToolPolicyRepository(database), configurationFixture.repository, agentToolPolicyDependencies.agentToolCatalog, backendId => savedAgentAdapters.findByBackendInstanceId(backendId)?.typeId);
   const forks = new ThreadForkService({
+    scheduleSettleRefresh,
     onThreadPlaybackRemoved: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
     toolPolicies: agentToolPolicyDependencies.agentTools,
     principalToolClients: new PrincipalAgentToolClientRepository(database, createPrincipalAgentToolClientEligibility()),
@@ -4850,6 +4852,9 @@ async function main(): Promise<void> {
     lineageCursorSigningKey: Buffer.alloc(32, 7),
   });
   const threadHubs = new ScopedThreadEventHubRegistry();
+  function scheduleSettleRefresh(eventScope: RequestScope, threadId: string): void {
+    threadHubs.scheduleSettleRefresh(eventScope, threadId, () => !inventory.hasWorkPreventingSettle(eventScope, threadId));
+  }
   const applicationHubs = new ScopedApplicationEventHubs();
   const interactions = new InteractionBroker({
     onOpened(eventScope, interaction, requestIdentity) {
@@ -4907,6 +4912,7 @@ async function main(): Promise<void> {
     ]),
   });
   const threads = new ThreadApplicationService({
+    hasWorkPreventingSettle: (eventScope, threadId) => inventory.hasWorkPreventingSettle(eventScope, threadId),
     isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,
       usage,
     inventory: threadInventory,
@@ -4980,6 +4986,9 @@ async function main(): Promise<void> {
     gateway: queueGateway,
     onDurableQueueChanged: (eventScope, threadId) => notifications.checkEarlyReplyFreshness(eventScope, threadId),
     onDurableInputChanged: (eventScope, applicationThreadId, item) => {
+      if (item.initiatingAgentThreadId && (item.state === "cancelled" || item.state === "failed")) {
+        scheduleSettleRefresh(eventScope, item.initiatingAgentThreadId);
+      }
       observeAutomationQueue?.observe(eventScope, applicationThreadId, item);
       automaticModelRetries?.onInputChanged(eventScope, applicationThreadId, item);
     },
@@ -5042,6 +5051,7 @@ async function main(): Promise<void> {
     gateway: queueGateway,
     dispatch: queue,
     publish(eventScope, threadId, result, changedInventory) {
+      scheduleSettleRefresh(eventScope, threadId);
       if (changedInventory) {
         authoritativeCompletionFollowUp.defer(() => inventory.publishCommitted(eventScope, [changedInventory], changedInventory.stateChangedAt));
       } else {
@@ -5064,6 +5074,7 @@ async function main(): Promise<void> {
     },
   });
   const completionCallbackDispatcher = new ThreadCompletionCallbackDispatcher({
+    scheduleSettleRefresh,
     callbacks: completionCallbacks,
     inventory: inventoryRepository,
     repository: queueRepository,
@@ -5275,6 +5286,8 @@ async function main(): Promise<void> {
         runtimes.runWithRuntimeRetired(eventScope, threadId, operation),
     },
     pendingBlockingRequests(interactions, actors),
+    (eventScope, threadId) => actors.hasWorkPreventingSettle(eventScope, threadId) ||
+      automaticModelRetries?.isPending(eventScope, threadId) === true,
   );
   const tasks = new TaskService(taskRepository, applicationSnapshots);
   const workpads = new WorkpadService(new WorkpadRepository(database), applicationSnapshots);

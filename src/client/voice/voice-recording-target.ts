@@ -1,3 +1,4 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 
@@ -11,8 +12,7 @@ export interface VoiceRecordingTarget {
 export function voiceRecordingTarget(threads: readonly NormalizedApplicationThreadSummary[], native: NativeVoiceState, visibleThreadId: string | null): VoiceRecordingTarget | undefined {
   const { settings, nextRecordingTarget, retainedVoiceTarget } = native;
   const available = (id: string | null, source: VoiceRecordingTarget["source"]): VoiceRecordingTarget | undefined => {
-    const thread = threads.find(thread => thread.id === id && thread.available &&
-      (thread.inventoryState === "active" || thread.inventoryState === "parked"));
+    const thread = threads.find(thread => thread.id === id && isAvailableThreadDestination(thread));
     return thread ? { threadId: thread.id, threadTitle: thread.title.text, source } : undefined;
   };
   if (nextRecordingTarget) return available(nextRecordingTarget.threadId, "explicit");

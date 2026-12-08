@@ -17,12 +17,12 @@ Open **View options** and choose one layout:
 | --- | --- |
 | **Projects** | Browsing by project, with optional fork-family nesting |
 | **Timeline** | Seeing recent activity and future snooze or automation deadlines |
-| **State** | Separating attention, running, scheduled, idle, snoozed, and parked work |
+| **State** | Separating attention, running, scheduled, idle, snoozed, parked, and settled work |
 | **Flat list** | A compact working set without time or state headings |
 
 Each view remembers its own sort. Timeline, State, and Flat list also remember
 their own density and **Pinned only** choices. Visibility controls for
-draft, snoozed, and parked threads apply across views. Collapsed sections,
+draft, snoozed, parked, and settled threads apply across views. Collapsed sections,
 projects and fork families are saved locally on this client and restored
 when you reopen the sidebar or reload the app. Explicitly collapsed projects
 stay collapsed even when they contain the current thread.
@@ -39,9 +39,10 @@ while active. Tasks assigned to a project or Global do not make threads match
 this filter.
 
 State puts each thread in the first group that applies: **Needs attention**,
-**Running**, **Snoozed**, **Parked**, **Scheduled**, then **Idle**. A snoozed
-or parked thread with an automation therefore stays under Snoozed or Parked
-rather than Scheduled.
+**Running**, **Snoozed**, **Parked**, **Settled**, **Scheduled**, then **Idle**.
+When you explicitly settle a quiet thread, a previous failure or unread completion
+can still show on its row while the thread appears under Settled. A thread you
+set aside can still have an enabled automation.
 
 An unacknowledged completion, shown by the blue completion indicator, counts
 as Needs attention. Opening the thread acknowledges it; the thread then moves
@@ -248,7 +249,7 @@ Type in the sidebar's **Search threads** field to filter its list. Select
 **Search all threads** below the field or press Enter to search with the same
 text in the workbench.
 Search matches thread titles, location and backend labels, and saved turn
-summaries. It covers active, snoozed, parked, and archived threads across your
+summaries. It covers active, snoozed, parked, settled, and archived threads across your
 projects, including forks outside the loaded sidebar. Use **Current scope** to
 apply the sidebar's Scope, or narrow by project or state in the results.
 
@@ -273,13 +274,13 @@ its own pair of threads.
 
 Pin or unpin a thread with its row action, context menu, or the pin toggle in
 the chat header immediately left of Bookmarks. The header toggle is blue when
-pinned. Pinning is independent of Active, Snoozed, Parked, and Archived state.
+pinned. Pinning is independent of Active, Snoozed, Parked, Settled, and Archived state.
 
 - Timeline, State, and Flat list extract matching pinned threads into a
   collapsible **Pinned** section, without duplicating them elsewhere.
 - Projects keeps its workspace tree and shows the pin on the ordinary row.
 - **Pinned only** limits the selected projection to pinned threads.
-- A pin survives snooze, park, wake, archive, and restore.
+- A pin survives snooze, park, settle, wake, archive, and restore.
 
 Pin state follows you across clients. The selected view, Pinned-only setting,
 and whether the Pinned section is expanded are local browser preferences.
@@ -319,7 +320,7 @@ delete the selected Group. Deleting a populated Group requires confirmation
 and leaves its threads ungrouped; it does not delete or archive them. Empty
 Groups remain available until explicitly deleted.
 
-Group membership survives snooze, park, and archive. Card-density rows show
+Group membership survives snooze, park, settle, and archive. Card-density rows show
 the Group as a quick-filter badge; compact rows omit the badge.
 
 An agent with `thread_group.list` can look up your Groups by name, including
@@ -424,12 +425,27 @@ Park never pauses an automation; snooze the thread to skip runs. Open Tasks
 remain unchanged and attached to their threads, without a task-handling prompt.
 Stashes also remain attached, with a warning before parking.
 
-Agents with the `thread.set_state` grant can park, unpark, snooze, or wake
+Agents with the `thread.set_state` grant can park, unpark, settle, unsettle, snooze, or wake
 their own thread or another thread within their tool scope. When an agent
 parks its own thread from the turn that is running, success keeps it Parked.
 Failure or interruption brings it back to Active. Parking another running
 thread, or parking one from an external Tool client, uses **Park until done**.
 See [Sedes tools](provider-features.md#let-an-agent-use-sedes-tools).
+
+## Settle finished work
+
+Choose **Settle** when you consider the work finished and want to find the
+conversation again, for example after merging a change. You can settle a quiet
+Active or Parked thread. Choose **Park** to move it directly from Settled to
+Parked, or **Unsettle** to return it to Active.
+
+The collapsible **Settled** section shows the most recently settled threads
+first. **View options** has separate visibility controls for Parked and Settled.
+Reading a settled thread keeps it in place. Sending a follow-up brings it back
+to Active. Its Tasks, stashed prompts, and enabled automations stay attached.
+An automation that delivers another prompt into the same thread brings it
+back to Active. A successful run in a fork can leave the source Settled.
+A new request for your input or an automation failure also brings it back.
 
 ## Archive finished work
 

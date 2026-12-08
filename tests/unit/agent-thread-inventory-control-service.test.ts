@@ -58,7 +58,7 @@ function thread(
 }
 
 describe("AgentThreadInventoryControlService", () => {
-  it("rechecks the target's admitted workspace before changing lifecycle", async () => {
+  it.each(["parked", "settled"] as const)("rechecks the target's admitted workspace before setting %s", async (lifecycle) => {
     const getInventory = vi.fn();
     const park = vi.fn();
     const transition = vi.fn();
@@ -75,7 +75,7 @@ describe("AgentThreadInventoryControlService", () => {
     });
 
     await expect(service.setState(scope, {
-      lifecycle: "parked",
+      lifecycle,
       mutationId: "mutation-moved-thread",
       environmentAuthority,
     })).rejects.toMatchObject({ code: "permission_denied" });

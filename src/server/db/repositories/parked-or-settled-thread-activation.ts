@@ -4,12 +4,12 @@ import type { RequestScope } from "../../identity/identity-provider.js";
 import { prepareCached } from "../prepared-statements.js";
 
 /**
- * Returns a parked thread to Active when input is accepted, its captured
- * turn ends, a new user request opens, or an anchored automation fails or becomes uncertain.
+ * Returns a Parked or Settled thread to Active on fresh work or attention.
+ * A confirmed end of a turn captured by Park can also reactivate that Park.
  * Callers verify the triggering fact inside the same transaction so replay
- * cannot undo a later manual Park.
+ * cannot undo a later manual state change.
  */
-export function activateParkedThread(
+export function activateParkedOrSettledThread(
   database: Database.Database,
   scope: RequestScope,
   applicationThreadId: string,
@@ -23,14 +23,9 @@ export function activateParkedThread(
         inventory_revision = inventory_revision + 1,
         state_changed_at = ?
       WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-        AND inventory_state = 'parked'
+        AND inventory_state IN ('parked', 'settled')
     `,
-  ).run(
-      activatedAt,
-      scope.tenantId,
-      scope.principalId,
-      applicationThreadId,
-    );
+  ).run(activatedAt, scope.tenantId, scope.principalId, applicationThreadId);
   if (changed.changes === 0) return false;
   if (changed.changes !== 1) {
     throw new DomainError(

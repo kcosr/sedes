@@ -495,6 +495,24 @@ describe("QuestionRequestService", () => {
     expect(onOpened).toHaveBeenCalledTimes(2);
   });
 
+  it("reactivates a Settled thread only for a new question and permits settling after resolution", () => {
+    const { scope, threadId, service, inventory } = serviceFixture();
+    const settle = (revision: number) => inventory.transitionInventory(scope, threadId, {
+      expectedRevision: revision, mutationId: `settle-${revision}`, change: { action: "settle" }, now: Date.now(),
+    });
+    settle(0);
+    service.observe(scope, threadId, "first", payload);
+    expect(inventory.getInventory(scope, threadId)).toMatchObject({ inventoryState: "active", inventoryRevision: 2 });
+    expect(() => settle(2)).toThrow(/outstanding work/);
+    const request = service.list(scope, threadId).requests[0]!;
+    service.dismiss(scope, threadId, request.id, { revision: request.revision });
+    const settled = settle(2).state;
+    service.observe(scope, threadId, "first", payload);
+    expect(inventory.getInventory(scope, threadId)).toEqual(settled);
+    service.observe(scope, threadId, "second", payload);
+    expect(inventory.getInventory(scope, threadId)).toMatchObject({ inventoryState: "active", inventoryRevision: 4 });
+  });
+
   it("rolls back question admission when waking fails and lets a retry admit it", () => {
     const { scope, threadId, service, inventory, publish, onOpened } = serviceFixture();
     vi.spyOn(inventory, "wakeForUserRequest").mockImplementationOnce(() => {

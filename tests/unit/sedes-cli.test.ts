@@ -651,7 +651,7 @@ describe("Sedes CLI", () => {
           return json({ csrfToken: "csrf" });
         expect(JSON.parse(String(init?.body))).toMatchObject({
           toolId: "thread.status",
-          schemaVersion: 8,
+          schemaVersion: 9,
           input: { threadId: targetThreadId },
         });
         return json({

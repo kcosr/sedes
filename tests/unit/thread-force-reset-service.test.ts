@@ -18,6 +18,7 @@ function committed() {
     resetBlockers: [{ kind: "conversation_operation" as const, count: 1 }],
     affectedThreadIds: ["thread-1"],
     promotedTaskIds: [],
+    releasedThreadIds: [],
     resetRunAnchorThreadIds: [],
     replayed: false,
     resetConversationRuntimes: [],
@@ -179,6 +180,7 @@ describe("ThreadForceResetService", () => {
         resetBlockers: [{ kind: "pending_interaction" as const, count: 1 }],
         affectedThreadIds: ["thread-1"],
         promotedTaskIds: [],
+        releasedThreadIds: [],
         resetRunAnchorThreadIds: [],
         replayed: false,
         resetConversationRuntimes: [],
@@ -313,6 +315,7 @@ describe("ThreadForceResetService", () => {
         forceReset: vi.fn(() => ({
           ...committed(),
           affectedThreadIds: ["clone-child"],
+          releasedThreadIds: ["callback-caller", "fork-source", "clone-child"],
           resetRunAnchorThreadIds: ["anchor", "clone-child"],
         })),
       } as never,
@@ -330,6 +333,8 @@ describe("ThreadForceResetService", () => {
     expect(scheduleThreadPublications).toHaveBeenCalledExactlyOnceWith(scope, [
       "clone-child",
       "anchor",
+      "callback-caller",
+      "fork-source",
     ]);
   });
 

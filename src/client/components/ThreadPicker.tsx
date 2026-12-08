@@ -1,3 +1,4 @@
+import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { Check, X } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
@@ -43,7 +44,7 @@ type ThreadPickerProps = {
 
 function basicChoices({ threads, pinned }: BasicThreadList, search: string): ThreadChoice[] {
   const query = search.trim().toLocaleLowerCase();
-  const matching = threads.filter(thread => thread.available && (thread.inventoryState === "active" || thread.inventoryState === "parked") &&
+  const matching = threads.filter(thread => isAvailableThreadDestination(thread) &&
     thread.title.text.toLocaleLowerCase().includes(query));
   const first = matching.find(thread => thread.id === pinned?.threadId);
   const ordered = first ? [first, ...matching.filter(thread => thread !== first)] : matching;

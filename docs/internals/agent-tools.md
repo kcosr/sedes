@@ -409,11 +409,11 @@ Automation recovery stays under user control: acknowledging failures and marking
 uncertain runs as failed are available in the UI and authenticated management
 API, but have no agent-tool operation. This applies to all compiled backends
 across all supported tool presentations.
-`automation.update@3` and `automation.set_state@3` report `retired: true` when
+`automation.update@4` and `automation.set_state@4` report `retired: true` when
 the change retired a finished one-time reminder, so the definition they return
 has left the collection; a replay of the same mutation returns the same result.
 
-`thread.status@8` and each `thread.list@12` item include the current
+`thread.status@9` and each `thread.list@13` item include the current
 principal's `pinned` flag and `group`. The latter is either `{ id, name }`
 or `null` for an ungrouped thread. On `thread.list`, omit `groupId` to search
 across Groups, pass `null` to find only ungrouped threads, or pass a Group
@@ -437,7 +437,7 @@ environment and follow `nextCursor` with the same query. The shared projection
 applies to Pi SDK, native Pi, Codex, Claude, Grok, OpenCode, and Antigravity
 through their admitted tool presentations.
 
-`thread.search_summaries@1` is a separate **Threads** read grant in every
+`thread.search_summaries@2` is a separate **Threads** read grant in every
 admitted tool presentation. It matches a case-insensitive literal substring in
 current saved turn summaries. Results contain the thread and turn IDs, the
 summary revision, and a bounded excerpt split into `before`, `match`, and
@@ -450,9 +450,10 @@ environment authority before each page and rejects a cursor from a different
 authority context.
 
 Along with `agent.context@5`, the thread reads distinguish native `pi_native`
-from embedded `pi` in the backend field. Thread reads and `automation.list@2`,
-`automation.get@3`, `automation.create@3`, `automation.update@3`, and
-`automation.set_state@3` report parked inventory as `parked`.
+from embedded `pi` in the backend field. Thread reads distinguish `parked`
+from `settled`. The same states are available on the source thread returned by
+`automation.list@3`, `automation.get@4`, `automation.create@4`,
+`automation.update@4`, and `automation.set_state@4`.
 For snoozed threads, `thread.status` and `thread.list` also return
 `snoozedUntil` as an ISO timestamp and `wakeReminder` as text or null. Use
 `lifecycle: "snoozed"` on `thread.list` to find scheduled reminders. Add
@@ -505,12 +506,17 @@ target, and title to reconcile the original request. A replay of an accepted
 rename preserves subsequent edits. See [thread renaming](../user/conversations.md#rename-a-thread)
 for backend title behavior.
 
-`thread.set_state@1` (`sedes_thread_set_state`) changes an admitted thread's
-lifecycle to `parked`, `snoozed`, or `active`. Omit `threadId` to target the
+`thread.set_state@2` (`sedes_thread_set_state`) changes an admitted thread's
+lifecycle to `parked`, `settled`, `snoozed`, or `active`. Omit `threadId` to target the
 calling thread or a Tool client's configured default. Snoozing requires a
 future ISO `until` and accepts an optional `reminder` up to 1,000 characters.
-Set a parked thread to `active` before snoozing it. The active transition
-unparks or wakes the thread according to its current lifecycle. A thread
+Settle marks a quiet Active or Parked thread as finished. A running agent can
+settle another quiet thread. If it tries to settle its own thread, Sedes returns
+a conflict. The agent can park its thread during the turn, or the user can
+settle it once the turn ends. A Settled thread can go directly to Parked. Reading a Settled thread preserves its state, and new
+accepted input returns it to Active. Set a Parked or Settled thread to
+`active` before snoozing it. The active transition unparks, unsettles, or
+wakes the thread according to its current lifecycle. A thread
 already in the requested state keeps its current state and
 snooze details. Parking through the tool or its CLI command, `sedes thread
 set-state`, mutes automatic progress speech. A target with a turn in progress returns to
@@ -518,7 +524,7 @@ Active on confirmed completion, failure, or interruption of that turn, including
 learned during recovery. When Sedes verifies that the calling agent is
 parking its own thread from that exact turn, success keeps the thread Parked.
 Failure or interruption still returns it to Active. New approval or input
-requests, including nonblocking questions, wake both parked and snoozed threads
+requests, including nonblocking questions, wake parked, settled, and snoozed threads
 even when the agent parked its own thread. Tool clients follow the ordinary
 running-thread behavior even when targeting their default thread.
 Running and queued work, Tasks, and stashes stay attached. Use `thread.restore`

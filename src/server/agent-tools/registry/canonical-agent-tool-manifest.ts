@@ -543,7 +543,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.status": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.status",
-    schemaVersion: 8,
+    schemaVersion: 9,
     description:
       "Returns a Sedes thread's lifecycle, activity, pin state, Group membership, snooze details, and any unacknowledged completion or wake.",
     catalog: { groupId: "threads", label: "Thread status", order: 10 },
@@ -552,7 +552,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.list": manifestEntry({
     environmentAuthority: { kind: "scoped_query", resource: "thread" },
     id: "thread.list",
-    schemaVersion: 12,
+    schemaVersion: 13,
     description:
       "Searches admitted Sedes threads with lifecycle, activity, pin state, Group membership, snooze details, and any unacknowledged completion or wake. Use hasUnseenUpdate to filter by pending updates. Filter by groupId, or use null for ungrouped threads. Defaults to the caller's configured environment with newest activity first.",
     catalog: { groupId: "threads", label: "List threads", order: 20 },
@@ -561,7 +561,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.search_summaries": manifestEntry({
     environmentAuthority: { kind: "scoped_query", resource: "thread" },
     id: "thread.search_summaries",
-    schemaVersion: 1,
+    schemaVersion: 2,
     description:
       "Searches current saved turn summaries in admitted Sedes threads. Returns a matching excerpt and its thread, turn, and summary revision. Defaults to the caller's configured environment and includes all admitted thread states.",
     catalog: { groupId: "threads", label: "Search thread summaries", order: 25 },
@@ -663,9 +663,9 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       defaultToSource: true,
     },
     id: "thread.set_state",
-    schemaVersion: 1,
+    schemaVersion: 2,
     description:
-      "Parks, unparks, snoozes, or wakes one Sedes thread. Omit threadId to target the calling thread or the Tool client's configured default. Parking mutes progress speech. If the thread has a turn in progress, it returns to Active when that turn ends. If an agent parks its own thread from that same turn, success keeps it parked and failure or interruption returns it to Active. New approval or input requests, including nonblocking questions, wake parked and snoozed threads even after an agent self-park. Parking keeps Tasks and stashes attached. Set a parked thread to active before snoozing it. A thread already in the requested lifecycle keeps its current settings. Use thread.restore for archived threads.",
+      "Sets an admitted Sedes thread to active, parked, settled, or snoozed. Settle marks quiet Active or Parked work as finished. During your own turn, you can park your thread or settle another quiet thread. The user can settle your thread after your turn. Park also accepts Settled threads. Sending a follow-up returns either to Active. Omit threadId to target the calling thread or the Tool client's configured default. Parking mutes progress speech. If the thread has a turn in progress, it returns to Active when that turn ends. If an agent parks its own thread from that same turn, success keeps it parked and failure or interruption returns it to Active. New approval or input requests, including nonblocking questions, wake parked, settled, and snoozed threads even after an agent self-park. Parking keeps Tasks and stashes attached. Set a parked or settled thread to active before snoozing it. A thread already in the requested lifecycle keeps its current settings. Use thread.restore for archived threads.",
     catalog: { groupId: "threads", label: "Set thread state", order: 85 },
     effects: { application: "write", modelUsage: "none", external: "none" },
   }),
@@ -868,7 +868,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       resource: "automation",
     },
     id: "automation.get",
-    schemaVersion: 3,
+    schemaVersion: 4,
     description:
       "Returns the named automation selected by automationId and its upcoming occurrences.",
     catalog: {
@@ -900,7 +900,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       defaultToSource: true,
     },
     id: "automation.create",
-    schemaVersion: 3,
+    schemaVersion: 4,
     description:
       "Creates a named independent automation in its requested initial state. Reuse mutationId for a retry; enabled state schedules model execution.",
     catalog: {
@@ -916,7 +916,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       resource: "automation",
     },
     id: "automation.update",
-    schemaVersion: 3,
+    schemaVersion: 4,
     description:
       "Revision-checks schedule, pre-check, prompt, and run-mode changes that govern future automated executions; omitted fields are preserved and a null pre-check clears it. retired is true when the change retired a finished one-time automation, which then no longer exists.",
     catalog: {
@@ -932,7 +932,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       resource: "automation",
     },
     id: "automation.set_state",
-    schemaVersion: 3,
+    schemaVersion: 4,
     description:
       "Enables or pauses an automation using its revision. Enabling schedules future model execution. retired is true when pausing retired a finished one-time automation, which then no longer exists.",
     catalog: {
@@ -969,7 +969,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       defaultToSource: true,
     },
     id: "automation.list",
-    schemaVersion: 2,
+    schemaVersion: 3,
     description:
       "Lists independent automations on the requested thread, defaulting to the current thread. Follow nextCursor until null.",
     catalog: {

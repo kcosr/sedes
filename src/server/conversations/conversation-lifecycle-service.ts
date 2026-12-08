@@ -181,6 +181,7 @@ type InFlightAttemptOperation = {
 };
 
 export class ConversationLifecycleService {
+  readonly #scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
   readonly #registry: AgentBackendRegistry;
   readonly #targets: ConversationLifecycleTargetResolver;
   readonly #backendPersistence: ReadonlyMap<
@@ -217,6 +218,7 @@ export class ConversationLifecycleService {
     readonly completion: SubmissionCompletionRepository;
     readonly actors: ConversationActorManager;
     readonly attachmentDelivery?: ComposerAttachmentDeliveryService;
+    readonly scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
     readonly now?: () => number;
     readonly id?: () => string;
   }) {
@@ -232,6 +234,7 @@ export class ConversationLifecycleService {
         "Conversation lifecycle repositories must share one database connection.",
       );
     }
+    this.#scheduleSettleRefresh = input.scheduleSettleRefresh;
     this.#environmentVariables = input.environmentVariables;
     this.#registry = input.registry;
     this.#targets = input.targets;
@@ -697,6 +700,11 @@ export class ConversationLifecycleService {
     });
     this.#inFlightFirstSends.set(key, operation);
     return operation;
+  }
+
+  #abortedResult(scope: RequestScope, attempt: ConversationCreationAttemptRecord): LifecycleAbortedResult {
+    if (attempt.initiatingAgentThreadId) this.#scheduleSettleRefresh?.(scope, attempt.initiatingAgentThreadId);
+    return { status: "aborted", attempt };
   }
 
   startAgentControlFirstSend(
@@ -1238,7 +1246,7 @@ export class ConversationLifecycleService {
         attempt.attemptId,
         this.#now(),
       );
-      return { status: "aborted", attempt };
+      return this.#abortedResult(scope, attempt);
     }
   }
 
@@ -1832,7 +1840,7 @@ export class ConversationLifecycleService {
           now: this.#now(),
         },
       );
-      return { status: "aborted", attempt: aborted };
+      return this.#abortedResult(scope, aborted);
     }
     let started;
     try {
@@ -1971,7 +1979,7 @@ export class ConversationLifecycleService {
             now: this.#now(),
           },
         );
-        return { status: "aborted", attempt: aborted };
+        return this.#abortedResult(scope, aborted);
       }
       if (expected === "recovery_required") {
         return {

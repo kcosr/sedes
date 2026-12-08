@@ -488,15 +488,32 @@ export class ConversationActorManager {
     await entry.actor.refreshApplicationPublications();
   }
 
+  /** Check the scoped owner without attaching a dormant conversation. */
+  hasWorkPreventingSettle(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string): boolean {
+    if (this.isInputRuntimeDormant(scope, threadId)) return false;
+    const entry = this.#observableEntry(scope, threadId);
+    if (entry?.access === "history") {
+      // A passive reader owns no provider work, even if its transcript ends mid-turn.
+      const actor = entry.actor;
+      return !entry.established || !actor?.canEvict || actor.replacementRequired || actor.projectionRecoveryRequired;
+    }
+    return entry?.actor?.hasWorkPreventingSettle ?? true;
+  }
+
   /** The normalized turn ID survives projection replacement and process restart. */
   currentTurnForParking(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string): string | undefined {
     return this.#observableExecutionEntry(scope, threadId)?.actor?.currentTurnForParking();
   }
 
   #observableExecutionEntry(scope: Pick<ExecutionScope, "tenantId" | "principalId">, applicationThreadId: string): ActorEntry | undefined {
+    const entry = this.#observableEntry(scope, applicationThreadId);
+    return entry?.access === "execution" ? entry : undefined;
+  }
+
+  #observableEntry(scope: Pick<ExecutionScope, "tenantId" | "principalId">, applicationThreadId: string): ActorEntry | undefined {
     const key = scopedActorKey(scope, applicationThreadId);
     const entry = this.#entries.get(key);
-    if (this.#closing || this.#maintenance.has(key) || !entry || entry.access !== "execution" ||
+    if (this.#closing || this.#maintenance.has(key) || !entry ||
         entry.eviction || entry.poisoned || entry.controlEnded || entry.control?.lifetime.aborted ||
         entry.creationAbort.signal.aborted) return undefined;
     return entry;

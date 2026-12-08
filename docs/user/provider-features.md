@@ -181,8 +181,10 @@ can inherit named policy sets through Account → Environment → Backend → Ag
 [Tool policy sets](tool-policies.md) for defaults, templates, shared resources,
 and upgrade behavior.
 
-Grant `thread.set_state` to let an agent park, unpark, snooze, or wake a thread
+Grant `thread.set_state` to let an agent park, unpark, settle, unsettle, snooze, or wake a thread
 within its tool scope. With no target, the tool uses the agent's own thread.
+An agent can settle another quiet thread. To settle its own thread, wait for
+the agent’s turn to finish and choose **Settle**.
 An agent can park its own thread from the current turn to keep it Parked on
 success. Failure or interruption returns it to Active. Parking another running
 thread brings it back when that turn ends. A snooze takes a future wake time

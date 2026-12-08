@@ -98,6 +98,7 @@ function makeThread(
     threadRevision: 4,
     runState: "idle",
     queuedInputCount: 0,
+    pendingQuestionCount: 0,
     terminalSummary: { runningCount: 0, retainedCount: 0 },
     available: true,
     lastActivityAt: "2026-07-30T15:00:00.000Z",
@@ -1041,14 +1042,40 @@ describe("ThreadContextMenu content per thread state", () => {
     expect(within(menu).getByText("Archive")).toBeInTheDocument();
   });
 
-  it("swaps park for unpark on a parked thread", async () => {
-    const trigger = renderMenu(
-      makeThread({ inventoryState: "parked" }),
-      makeStore(),
-    );
-    const menu = await openMenu(trigger);
-    expect(within(menu).getByText("Unpark")).toBeInTheDocument();
-    expect(within(menu).queryByText("Park")).toBeNull();
+  it.each([
+    ["active", "Park", "Settle", "settle"],
+    ["parked", "Unpark", "Settle", "settle"],
+    ["settled", "Park", "Unsettle", "unsettle"],
+  ] as const)("offers adjacent park and settle actions for a %s thread", async (inventoryState, parkLabel, settleLabel, action) => {
+    const thread = makeThread({ inventoryState });
+    const store = makeStore();
+    const menu = await openMenu(renderMenu(thread, store));
+    const park = within(menu).getByRole("menuitem", { name: parkLabel });
+    const settle = within(menu).getByRole("menuitem", { name: settleLabel });
+    expect(park.nextElementSibling).toBe(settle);
+    await userEvent.click(settle);
+    expect(store.mutateInventory).toHaveBeenCalledWith(thread, action);
+    expect(store.getThreadArchiveImpact).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("uses the source automation delivery blocker (%s) for both sidebar Settle actions", async (blocked) => {
+    const thread = makeThread({
+      ...(blocked ? { settlementBlockedByAutomation: true } : {}),
+      automations: { ...makeThread().automations, totalCount: 1, inFlightCount: 1, attentionCount: 1 },
+      attention: { ...makeThread().attention, automationContext: "failed" },
+    });
+    const { state, store } = sidebarFixture(thread);
+    render(<InventorySidebar state={state} store={store} onNavigate={() => undefined} onOpenSettings={() => undefined} />);
+    const quick = screen.getByRole("button", { name: `Settle ${thread.title.text}` });
+    expect((quick as HTMLButtonElement).disabled).toBe(blocked);
+    const menu = await openMenu(screen.getByTestId("thread-row-link"));
+    const action = within(menu).getByRole("menuitem", { name: "Settle" });
+    expect(action.hasAttribute("data-disabled")).toBe(blocked);
+  });
+
+  it("disables Settle for a thread still processing a turn", async () => {
+    const menu = await openMenu(renderMenu(makeThread({ runState: "running" }), makeStore()));
+    expect(within(menu).getByRole("menuitem", { name: "Settle" })).toHaveAttribute("data-disabled");
   });
 
   it("opens the thread collection when it already has automations", async () => {
@@ -1285,6 +1312,7 @@ describe("ThreadContextMenu content per thread state", () => {
       "Reply view",
       "|",
       "Park",
+      "Settle",
       "Snooze…",
       "Automations…",
       "|",
@@ -2974,6 +3002,25 @@ describe("sidebar row archive control", () => {
     expect(store.archiveThreads).toHaveBeenCalledTimes(1);
     resolveMutation();
     await waitFor(() => expect(archive).not.toBeDisabled());
+  });
+
+  it.each([
+    ["project", "settled", "Park", "Unsettle", "unsettle"],
+    ["time", "parked", "Unpark", "Settle", "settle"],
+  ] as const)("shows the %s row's settle action beside park", async (groupBy, inventoryState, parkLabel, settleLabel, action) => {
+    localStorage.setItem(SIDEBAR_VIEW_STORAGE_KEY, JSON.stringify({ ...SIDEBAR_VIEW_DEFAULTS, groupBy }));
+    window.dispatchEvent(new StorageEvent("storage", { key: SIDEBAR_VIEW_STORAGE_KEY }));
+    const thread = makeThread({ inventoryState });
+    const { state, store } = sidebarFixture(thread);
+    render(<InventorySidebar state={state} store={store} onNavigate={() => undefined} onOpenSettings={() => undefined} />);
+    if (inventoryState === "settled") {
+      await userEvent.click(screen.getByRole("button", { name: /^Settled · 1$/ }));
+    }
+    const park = screen.getByRole("button", { name: `${parkLabel} ${thread.title.text}` });
+    const settle = screen.getByRole("button", { name: `${settleLabel} ${thread.title.text}` });
+    expect(park.nextElementSibling).toBe(settle);
+    await userEvent.click(settle);
+    expect(store.mutateInventory).toHaveBeenCalledWith(thread, action);
   });
 
   it("serializes quick and archive lifecycle actions for one row", async () => {

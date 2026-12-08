@@ -51,6 +51,7 @@ export class ThreadCompletionCallbackDispatcher {
   readonly #now: () => number;
   readonly #retryScheduler: QueueDispatchScheduler;
   readonly #retryDelayMilliseconds: number;
+  readonly #scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
   readonly #onRetryError: (error: unknown) => void;
   readonly #scopeTails = new Map<string, Promise<void>>();
   readonly #retryTimers = new Map<string, unknown>();
@@ -65,6 +66,7 @@ export class ThreadCompletionCallbackDispatcher {
     readonly now?: () => number;
     readonly retryScheduler?: QueueDispatchScheduler;
     readonly retryDelayMilliseconds?: number;
+    readonly scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
     readonly onRetryError?: (error: unknown) => void;
   }) {
     if (
@@ -81,6 +83,7 @@ export class ThreadCompletionCallbackDispatcher {
     this.#now = input.now ?? Date.now;
     this.#retryScheduler = input.retryScheduler ?? retryScheduler;
     this.#retryDelayMilliseconds = input.retryDelayMilliseconds ?? 1_000;
+    this.#scheduleSettleRefresh = input.scheduleSettleRefresh;
     this.#onRetryError = input.onRetryError ?? (() => undefined);
     if (
       !Number.isSafeInteger(this.#retryDelayMilliseconds) ||
@@ -152,6 +155,13 @@ export class ThreadCompletionCallbackDispatcher {
           continue;
         }
         permanentFailures.push(error);
+      } finally {
+        // Queue admission can commit before a publication or dispatch fails.
+        // A rolled-back admission retains the registered callback and its blockers.
+        if (this.#scheduleSettleRefresh && this.#callbacks.find(scope, ready.callback.id)?.state === "materialized") {
+          this.#scheduleSettleRefresh(scope, ready.callback.callerThreadId);
+          this.#scheduleSettleRefresh(scope, ready.callback.targetThreadId);
+        }
       }
     }
     if (permanentFailures.length > 0) {
@@ -193,7 +203,7 @@ export class ThreadCompletionCallbackDispatcher {
       ready.callback.callerThreadId,
     );
     if (caller.inventory.inventoryState === "archived") {
-      this.#callbacks.cancelRegisteredForThread(
+      const cancelled = this.#callbacks.cancelRegisteredForThread(
         scope,
         ready.callback.callerThreadId,
         {
@@ -202,6 +212,10 @@ export class ThreadCompletionCallbackDispatcher {
           cancellationMutationId: ready.callback.id,
         },
       );
+      for (const { callerThreadId, targetThreadId } of cancelled) {
+        this.#scheduleSettleRefresh?.(scope, callerThreadId);
+        this.#scheduleSettleRefresh?.(scope, targetThreadId);
+      }
       return undefined;
     }
     // Snooze is principal intent. Leave the obligation registered so a later

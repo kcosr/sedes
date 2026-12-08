@@ -40,6 +40,11 @@ function read(category: string): DisclosureState {
   }
 }
 
+/** The old "settled" disclosure migrates to Parked. Give completed work its own saved choice. */
+export function sidebarShelfDisclosureKey(shelf: string): string {
+  return shelf === "settled" ? "recently-settled" : shelf;
+}
+
 /** Client-local presentation only; entity keys use canonical project/thread/group IDs. */
 export function useSidebarDisclosures(
   category: string,

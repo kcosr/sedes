@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import { threadInventoryStateSchema } from "../../../shared/protocol/domain.js";
 import type { ToolPolicySelection } from "../../../shared/protocol/tool-policies.js";
 import type { AgentToolPresentation } from "../../../shared/protocol/conversation.js";
 import { z } from "zod";
@@ -7,7 +8,6 @@ import { createThreadTitleSchema } from "../../../shared/protocol/api.js";
 import {
   MAX_THREAD_SEARCH_PAGE_SIZE,
   MAX_THREAD_SEARCH_QUERY_LENGTH,
-  threadSearchLifecycleSchema,
 } from "../../../shared/protocol/thread-search.js";
 import type { AgentToolDefinition } from "../contracts/agent-tool-contracts.js";
 import {
@@ -155,7 +155,7 @@ const threadItemSchema = Type.Object(
       maxLength: 32,
     }),
     lifecycle: Type.String({
-      enum: ["active", "snoozed", "parked", "archived"],
+      enum: threadInventoryStateSchema.options,
       maxLength: 8,
       description: "Thread inventory state.",
     }),
@@ -253,7 +253,7 @@ export function createThreadListToolDefinition(
           })),
           lifecycle: Type.Optional(
             Type.String({
-              enum: ["active", "snoozed", "parked", "archived"],
+              enum: threadInventoryStateSchema.options,
               maxLength: 8,
               description: "Thread inventory state to match.",
             }),
@@ -358,7 +358,7 @@ export function createThreadSearchSummariesToolDefinition(
   const resultId = Type.String({ minLength: 1, maxLength: 160 });
   const label = Type.String({ maxLength: 512 });
   const location = Type.Object({ id: resultId, label }, { additionalProperties: false, maxProperties: 2 });
-  const lifecycle = Type.String({ enum: threadSearchLifecycleSchema.options, maxLength: 8 });
+  const lifecycle = Type.String({ enum: threadInventoryStateSchema.options, maxLength: 8 });
   return {
     ...threadSearchSummariesManifest,
     inputSchema: normalizeCanonicalAgentToolSchema(Type.Object({

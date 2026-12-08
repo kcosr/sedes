@@ -1,3 +1,4 @@
+import { settledThreadInventoryMigration } from "./migrations/200-settled-thread-inventory.js";
 import { antigravityToolPermissionsMigration } from "./migrations/199-antigravity-tool-permissions.js";
 import { realtimeResponsesSettingsMigration } from "./migrations/198-realtime-responses-settings.js";
 import { realtimeResponsesModelMigration } from "./migrations/197-realtime-responses-model.js";
@@ -413,6 +414,7 @@ export const backendNormalizedMigrations = [
   realtimeResponsesModelMigration,
   realtimeResponsesSettingsMigration,
   antigravityToolPermissionsMigration,
+  settledThreadInventoryMigration,
 ] as const;
 
 export type DatabaseMigration = {

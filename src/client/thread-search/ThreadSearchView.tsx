@@ -29,8 +29,9 @@ const lifecycleLabels = {
   active: "Active",
   snoozed: "Snoozed",
   parked: "Parked",
+  settled: "Settled",
   archived: "Archived",
-} as const;
+} as const satisfies Record<ThreadSearchResultThread["lifecycle"], string>;
 
 const SEARCH_DELAY_MS = 200;
 

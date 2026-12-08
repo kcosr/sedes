@@ -1,3 +1,4 @@
+import { threadSettlementUnavailableReason } from "../../shared/thread-settlement.js";
 import { restoreStashedComposerText } from "./stored-composer-text.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import type { UpdateThreadReplyViewPreferenceRequest } from "../../shared/protocol/api.js";
@@ -111,6 +112,7 @@ export class InventoryService {
     ) => void,
     readonly restoreMaintenance?: InventoryRestoreMaintenance,
     readonly interactions?: Pick<InteractionBroker, "hasPendingForThread">,
+    readonly runtimePreventsSettle?: (scope: RequestScope, threadId: string) => boolean,
   ) {
     this.#publisher = publisher;
   }
@@ -218,6 +220,14 @@ export class InventoryService {
     });
   }
 
+  hasWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
+    return this.#hasRuntimeWorkPreventingSettle(scope, threadId) || this.repository.hasWorkPreventingSettle(scope, threadId);
+  }
+
+  #hasRuntimeWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
+    return this.interactions?.hasPendingForThread(scope, threadId) === true || this.runtimePreventsSettle?.(scope, threadId) === true;
+  }
+
   async transition(
     scope: RequestScope,
     applicationThreadId: string,
@@ -245,18 +255,16 @@ export class InventoryService {
         "Wake reminder",
       );
     }
-    const assertSnoozeAllowed = input.change.action === "snooze"
-      ? () => {
-          if (this.interactions?.hasPendingForThread(scope, applicationThreadId)) {
-            throw new DomainError(
-              "invalid_transition",
-              "The thread cannot be snoozed while an interaction awaits a response.",
-            );
-          }
-        }
-      : undefined;
+    const assertRuntimeAllowsChange = () => {
+      if (input.change.action === "snooze" && this.interactions?.hasPendingForThread(scope, applicationThreadId)) {
+        throw new DomainError("invalid_transition", "The thread cannot be snoozed while an interaction awaits a response.");
+      }
+      if (input.change.action === "settle" && this.#hasRuntimeWorkPreventingSettle(scope, applicationThreadId)) {
+        throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
+      }
+    };
     const transition = async () => this.repository.transitionInventory(
-      scope, applicationThreadId, { ...input, now, assertSnoozeAllowed },
+      scope, applicationThreadId, { ...input, now, assertRuntimeAllowsChange },
     );
     // A successful restore can be retried after execution has started. Only
     // an actual archived-to-active transition needs to retire a runtime;
@@ -267,7 +275,10 @@ export class InventoryService {
     const result = needsRestoreMaintenance && this.restoreMaintenance
       ? await this.restoreMaintenance.run(scope, applicationThreadId, transition)
       : await transition();
-    await this.publishCommitted(scope, [result.state], now);
+    // The receipt answers the original mutation. Observers need the current
+    // state if a follow-up or manual decision superseded it before this retry.
+    const published = result.replayed ? this.repository.getInventory(scope, applicationThreadId) : result.state;
+    await this.publishCommitted(scope, [published], now);
     return result.state;
   }
 

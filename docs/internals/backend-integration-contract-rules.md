@@ -134,18 +134,23 @@ absence of a live writer can establish that the model loop stopped. Recovery bac
 thread and rechecks when the connection or session owner changes.
 
 A newly opened blocking interaction or a newly created nonblocking question
-request returns its principal’s Parked or Snoozed thread to Active. This also
+request returns its principal’s Parked, Settled, or Snoozed thread to Active. This also
 applies when the agent parked its own thread. Apply the change once per request
 identity, independently of notification settings or browser presence. Drivers whose
 response routing ID can change on reconnect or recur for a new request must
 supply a distinct, replay-stable request identity. Replaying
-a pending request or hydrating question history must respect a later Park or
+a pending request or hydrating question history must respect a later Park, Settle, or
 Snooze. Ordinary assistant text and progress carry no request identity.
 
 Shared speech policy uses normalized item identity and live-progress
 provenance. It applies to Codex early and ordinary
 progress and to ordinary Pi SDK, Claude, and OpenCode progress. Native Pi,
 Grok, and Antigravity do not publish provisional progress speech.
+
+Settled records the principal's explicit completion decision. Across all compiled
+backends, accepting a new prompt into that thread returns it to Active. Viewing
+history or observing an old turn finish preserves the decision. Only Park
+captures a turn for reactivation when that turn ends.
 
 Client protocol 181 uses `parked` in normalized thread inventory and `park` and
 `unpark` for inventory actions. All compiled backends use the same

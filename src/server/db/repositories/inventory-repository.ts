@@ -1,3 +1,5 @@
+import { runBlocksArchiveOrSettleSql } from "./automation-read-sql.js";
+import { threadSettlementUnavailableReason } from "../../../shared/thread-settlement.js";
 import { restoreStashedComposerText } from "../../domain/stored-composer-text.js";
 import { hostExecutionPolicy } from "../../configuration-admin/configuration-execution-policy.js";
 import { canonicalLocalWorkspaceRoots } from "../../execution/local-workspace-roots.js";
@@ -5,7 +7,7 @@ import { workspaceRootGrant } from "../../execution/workspace-root-grant.js";
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { prepareCached } from "../prepared-statements.js";
-import { activateParkedThread } from "./parked-thread-activation.js";
+import { activateParkedOrSettledThread } from "./parked-or-settled-thread-activation.js";
 import { MAXIMUM_PROJECT_NAME_LENGTH } from "../../../shared/protocol/domain.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
@@ -35,7 +37,7 @@ import {
 
 export type ParkedTurnOutcome = "completed" | "failed" | "interrupted" | "owner_stopped";
 
-export type InventoryState = "active" | "snoozed" | "parked" | "archived";
+export type InventoryState = "active" | "snoozed" | "parked" | "settled" | "archived";
 export const inventoryWakeReasons = [
   "manual", "deadline", "completion", "failure", "needs-input", "activity",
 ] as const;
@@ -354,6 +356,8 @@ export type InventoryThreadAggregate = {
 export type InventoryTransition =
   | { readonly action: "park" }
   | { readonly action: "unpark" }
+  | { readonly action: "settle" }
+  | { readonly action: "unsettle" }
   | {
       readonly action: "snooze";
       readonly snoozedUntil: number;
@@ -1948,7 +1952,7 @@ export class InventoryRepository {
       readonly mutationId: string;
       readonly change: InventoryTransition;
       readonly now: number;
-      readonly assertSnoozeAllowed?: () => void;
+      readonly assertRuntimeAllowsChange?: () => void;
     },
   ): {
     readonly state: InventoryPrincipalStateRecord;
@@ -1956,7 +1960,9 @@ export class InventoryRepository {
   } {
     const { change } = input;
     const requestFingerprint = fingerprint([
-      "inventory_transition",
+      // Park and Unpark retain the historical Settle and Unsettle fingerprints.
+      // The new lifecycle must never replay a different operation with the same ID.
+      change.action === "settle" || change.action === "unsettle" ? "settled_inventory_transition" : "inventory_transition",
       threadId,
       input.expectedRevision,
       change.action === "park" || change.action === "unpark"
@@ -1989,7 +1995,10 @@ export class InventoryRepository {
       this.#assertTransitionNotBlocked(scope, threadId, input.change);
       const next = this.#nextInventory(current, input.change, input.now);
       if (next !== current) {
-        if (change.action === "snooze") input.assertSnoozeAllowed?.();
+        input.assertRuntimeAllowsChange?.();
+        if (change.action === "settle" && this.hasWorkPreventingSettle(scope, threadId)) {
+          throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
+        }
         this.#writeInventory(next);
         this.#bumpGeneration(scope);
       }
@@ -2546,7 +2555,8 @@ export class InventoryRepository {
           case "park":
             return (
               state.inventoryState === "active" ||
-              state.inventoryState === "snoozed"
+              state.inventoryState === "snoozed" ||
+              state.inventoryState === "settled"
             );
           case "unpark":
             return state.inventoryState === "parked";
@@ -2702,9 +2712,13 @@ export class InventoryRepository {
       const page = threadIds.slice(offset, offset + 100);
       if (page.length === 0) continue;
       const placeholders = page.map(() => "?").join(",");
+      // Detail snapshots check the same single-thread queries repeatedly. Keep
+      // that shape prepared without filling the cache with arbitrary batch sizes.
+      const prepare = (sql: string) => page.length === 1
+        ? prepareCached(this.database, sql)
+        : this.database.prepare(sql);
       const add = (sql: string, id: string): void => {
-        const rows = this.database
-          .prepare(sql)
+        const rows = prepare(sql)
           .all(scope.tenantId, scope.principalId, ...page) as readonly Record<
           string,
           string
@@ -2731,8 +2745,7 @@ export class InventoryRepository {
            )`,
         "threadId",
       );
-      const callbackRows = this.database
-        .prepare(
+      const callbackRows = prepare(
           `SELECT caller_thread_id AS callerThreadId,
              target_thread_id AS targetThreadId
            FROM thread_completion_callbacks
@@ -2801,12 +2814,24 @@ export class InventoryRepository {
          FROM automation_runs
          WHERE tenant_id = ? AND owner_principal_id = ?
            AND anchor_thread_id IN (${placeholders})
-           AND force_reset_at IS NULL
-           AND state IN ('claimed', 'dispatching', 'queued', 'running', 'uncertain')`,
+           AND ${runBlocksArchiveOrSettleSql("automation_runs")}`,
         "threadId",
       );
     }
     return blocked;
+  }
+
+  hasWorkPreventingSettle(scope: RequestScope, threadId: string): boolean {
+    if (this.currentParkTurn?.(scope, threadId)) return true;
+    const awaiting = prepareCached(this.database, `
+      SELECT 1 FROM question_requests
+      WHERE tenant_id = @tenantId AND principal_id = @principalId AND thread_id = @threadId AND payload_json IS NOT NULL
+      UNION ALL
+      SELECT 1 FROM thread_principal_state
+      WHERE tenant_id = @tenantId AND principal_id = @principalId AND thread_id = @threadId AND parked_until_turn_id IS NOT NULL
+      LIMIT 1
+    `).get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId });
+    return awaiting !== undefined || this.findArchiveDurablyBlockedThreadIds(scope, [threadId]).size > 0;
   }
 
   isThreadCreationForceReset(scope: RequestScope, threadId: string): boolean {
@@ -2894,7 +2919,7 @@ export class InventoryRepository {
         `).run(scope.tenantId, scope.principalId, threadId);
         return undefined;
       }
-      activateParkedThread(this.database, scope, threadId, now);
+      activateParkedOrSettledThread(this.database, scope, threadId, now);
       return this.getInventory(scope, threadId);
     })();
   }
@@ -2919,8 +2944,8 @@ export class InventoryRepository {
     scope: RequestScope, threadId: string, now: number,
   ): InventoryPrincipalStateRecord | undefined {
     const current = this.getInventory(scope, threadId);
-    if (current.inventoryState === "parked") {
-      activateParkedThread(this.database, scope, threadId, now);
+    if (current.inventoryState === "parked" || current.inventoryState === "settled") {
+      activateParkedOrSettledThread(this.database, scope, threadId, now);
       return this.getInventory(scope, threadId);
     }
     if (current.inventoryState === "snoozed") return this.#wakeSnoozed(scope, current, "needs-input", now);
@@ -3289,11 +3314,12 @@ export class InventoryRepository {
         if (current.inventoryState === "parked") return current;
         if (
           current.inventoryState !== "active" &&
-          current.inventoryState !== "snoozed"
+          current.inventoryState !== "snoozed" &&
+          current.inventoryState !== "settled"
         ) {
           throw new DomainError(
             "invalid_transition",
-            "Only an Active or Snoozed thread can be parked.",
+            "Only an Active, Snoozed, or Settled thread can be parked.",
           );
         }
         return {
@@ -3306,6 +3332,25 @@ export class InventoryRepository {
           wakeAcknowledgedAt: null,
           wakeReminderText: null,
         };
+      case "settle":
+        if (current.inventoryState === "settled") return current;
+        if (current.inventoryState !== "active" && current.inventoryState !== "parked") {
+          throw new DomainError("invalid_transition", "Only an Active or Parked thread can be settled.");
+        }
+        return {
+          ...base,
+          inventoryState: "settled",
+          wokeAt: null,
+          wakeReason: null,
+          wakeAcknowledgedAt: null,
+          wakeReminderText: null,
+        };
+      case "unsettle":
+        if (current.inventoryState === "active") return current;
+        if (current.inventoryState !== "settled") {
+          throw new DomainError("invalid_transition", "Only a Settled thread can be unsettled.");
+        }
+        return { ...base, inventoryState: "active" };
       case "unpark":
         if (current.inventoryState === "active") return current;
         if (current.inventoryState !== "parked") {

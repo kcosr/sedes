@@ -150,6 +150,8 @@ provider turn is running.
 - **Parked**: out of the working set. New input, including an automation
   prompt, or a new request for your answer or approval returns it to Active.
   **Park until done** also brings it back when the selected turn ends.
+- **Settled** records that you consider the work finished. You can revisit
+  the conversation, and sending a follow-up returns it to Active.
 - **Archived**: removed from the normal sidebar and unable to accept new input
   until restored.
 

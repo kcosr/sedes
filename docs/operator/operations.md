@@ -668,6 +668,11 @@ contain a structured composer body. This preserves inline mention positions
 through a retry or conversation fork. Existing snapshot fingerprints remain
 valid.
 
+Migration 200 adds Settled to thread inventory. Existing threads retain their
+state, including threads previously renamed from Settled to Parked by migration
+172. Upgrade the server and browser or packaged clients together for client
+protocol 209. See [Settle finished work](../user/organize-work.md#settle-finished-work).
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

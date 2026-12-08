@@ -550,6 +550,10 @@ when its prompt is delivered. A **Fork** run starts its result thread while the
 source can remain parked. A failed or unknown delivery brings attention to its
 source; skipped work leaves it parked.
 
+Settling the source also keeps its schedules enabled. A prompt delivered into
+that thread, a failed turn, or a failed or uncertain delivery brings it back
+to Active. A successful fork or a skipped run leaves the source Settled.
+
 Snooze and archive apply to all automations attached to the source. One-time
 reminders wait through snooze; recurring schedules apply their missed-run policy.
 An archived source or removed project suspends future work until restored.

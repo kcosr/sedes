@@ -347,7 +347,10 @@ function fixture(withEnvironmentVariables = false) {
   const environmentVariables = withEnvironmentVariables ? new EnvironmentVariablesService(database, new ConfigurationRepository(database)) : undefined;
   const toolPolicies = threadAgentToolPolicyRepository(database);
   const onThreadPlaybackRemoved = vi.fn();
+  const scheduleSettleRefresh = vi.fn((eventScope: typeof scope, threadId: string) =>
+    inventory.hasWorkPreventingSettle(eventScope, threadId));
   const service = new ThreadForkService({
+    scheduleSettleRefresh,
     onThreadPlaybackRemoved,
     environmentVariables,
     database,
@@ -484,6 +487,7 @@ function fixture(withEnvironmentVariables = false) {
     lineage,
     inventory,
     service,
+    scheduleSettleRefresh,
     environmentVariables,
     manual,
     latestSnapshot,
@@ -1386,6 +1390,7 @@ describe("ThreadForkService", () => {
         current.service.forkManual(current.manual("archive-race-fork")),
       ).rejects.toMatchObject({ code: "invalid_transition" });
       expect(current.branchConversation).not.toHaveBeenCalled();
+      expect(current.scheduleSettleRefresh).not.toHaveBeenCalled();
       expect(
         current.database
           .prepare("SELECT count(*) AS count FROM application_threads")
@@ -1562,6 +1567,10 @@ describe("ThreadForkService", () => {
       });
       expect(current.branchConversation).toHaveBeenCalledOnce();
       expect(current.publishAuthoritativeReplacement).toHaveBeenCalledTimes(2);
+      expect(current.scheduleSettleRefresh.mock.calls).toEqual([
+        [current.scope, current.source.id], [current.scope, current.source.id],
+      ]);
+      expect(current.scheduleSettleRefresh.mock.results.map(result => result.value)).toEqual([true, false]);
     } finally {
       current.database.close();
     }
@@ -2118,6 +2127,7 @@ describe("ThreadForkService", () => {
       await expect(current.service.forkManual(request)).resolves.toEqual(discarded);
       await expect(current.service.discardActive(current.scope, stuck.childThreadId)).rejects.toMatchObject({ code: "not_found" });
       expect(current.service.input.onThreadPlaybackRemoved).toHaveBeenCalledOnce();
+      expect(current.scheduleSettleRefresh.mock.results.map(result => result.value)).toEqual([true, false]);
     } finally {
       stderr.mockRestore();
       current.database.close();

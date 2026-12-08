@@ -43,6 +43,7 @@ import {
 import {
   applicationTurnIdSchema,
   backendBrandSchema,
+  threadInventoryStateSchema,
 } from "./domain.js";
 import { automationNameSchema, threadAutomationsSummarySchema } from "./automation.js";
 import {
@@ -699,6 +700,8 @@ const noParameterOperationIds = [
   "discard_fork",
   "archive",
   "park",
+  "settle",
+  "unsettle",
   "acknowledge_attention",
 ] as const;
 export const threadOperationDescriptorSchema = z.discriminatedUnion("id", [
@@ -1403,7 +1406,7 @@ export const normalizedThreadSummarySchema = z.strictObject({
     brand: backendBrandSchema,
   }),
   backingState: z.enum(["unbound", "creating", "bound", "creation_unknown"]),
-  inventoryState: z.enum(["active", "snoozed", "parked", "archived"]),
+  inventoryState: threadInventoryStateSchema,
   inventoryRevision: z.number().int().nonnegative(),
   threadRevision: z.number().int().nonnegative(),
   runState: threadRunStateSchema,

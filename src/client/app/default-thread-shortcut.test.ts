@@ -24,10 +24,10 @@ describe("default thread shortcut", () => {
     expect(openDefaultThread({ resolving: false })).toBe(true);
     expect(navigate).toHaveBeenCalledExactlyOnceWith("/settings/general");
   });
-  it("opens a parked default thread", () => {
-    const thread = { id: "parked", available: true, inventoryState: "parked" } as NormalizedApplicationThreadSummary;
+  it.each(["parked", "settled"] as const)("opens a %s default thread", (inventoryState) => {
+    const thread = { id: "target", available: true, inventoryState } as NormalizedApplicationThreadSummary;
     expect(openDefaultThread({ thread })).toBe(true);
-    expect(openThreadRoute).toHaveBeenCalledExactlyOnceWith("parked");
+    expect(openThreadRoute).toHaveBeenCalledExactlyOnceWith("target");
     expect(navigate).not.toHaveBeenCalled();
   });
   it.each([
