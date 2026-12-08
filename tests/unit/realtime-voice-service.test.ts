@@ -43,8 +43,9 @@ function fixture(options?: {
 }) {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
   const send = vi.fn<RealtimeVoiceProviderConnection["send"]>();
+  const appendNotice = vi.fn<RealtimeVoiceProviderConnection["appendNotice"]>().mockResolvedValue("accepted");
   const close = vi.fn(options?.close ?? (async () => true));
-  const connection = { send, close, answerSdp: "answer" };
+  const connection = { send, appendNotice, close, answerSdp: "answer" };
   const start = vi.fn<RealtimeVoiceProvider["start"]>(async () => options?.prepare ?? connection);
   const submit = vi.fn<RealtimeVoiceThread["submit"]>(options?.submit ?? (async () => ({ status: "completed", text: "Done." })));
   const checkTarget = vi.fn<RealtimeVoiceThread["checkTarget"]>(options?.validate ?? (async () => undefined));
@@ -62,7 +63,7 @@ function fixture(options?: {
       remaining -= interval;
     }
   };
-  return { service, send, close, connection, start, checkTarget, submit, untrack, trackOwner, event, readPreferences, elapseConnected };
+  return { service, send, appendNotice, close, connection, start, checkTarget, submit, untrack, trackOwner, event, readPreferences, elapseConnected };
 }
 
 afterEach(() => { vi.useRealTimers(); });
@@ -349,6 +350,133 @@ describe("Realtime voice call authority", () => {
   });
 });
 
+describe("Realtime voice updates", () => {
+  const notice = "The build passed.";
+  const signal = () => new AbortController().signal;
+
+  it.each(["automatic", "agent_tool"] as const)("sends an update with zero pending requests in %s reply mode", async replyMode => {
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>();
+    const f = fixture({
+      readPreferences: () => preferences(5, "latest_utterance", replyMode),
+      agentReplies: { unavailableReason: () => null, thread: { admit, readDelivery: () => "pending" } },
+    });
+    await f.service.start(scope, request);
+    f.event({ type: "session.resumed" });
+    await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "noop", reason: "not_ready" });
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+
+    for (const otherScope of [{ ...scope, principalId: "other" }, { ...scope, tenantId: "other" }]) {
+      await expect(f.service.sendVoiceUpdate(otherScope, notice, signal())).resolves.toEqual({ status: "noop", reason: "no_call" });
+    }
+    await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "accepted" });
+    expect(f.appendNotice).toHaveBeenCalledExactlyOnceWith(notice, expect.any(AbortSignal));
+    expect(f.service.listPendingVoiceRequests(scope, threadId)).toEqual({ requests: [] });
+    expect(admit).not.toHaveBeenCalled();
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("requires a default-thread call for the caller's scope", async () => {
+    const f = fixture();
+    await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "noop", reason: "no_call" });
+    await f.service.start(scope, responsesRequest);
+    f.service.heartbeat(scope, responsesRequest.clientId, responsesRequest.callId, true);
+    f.event({ type: "session.resumed" });
+    await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "noop", reason: "no_call" });
+    expect(f.appendNotice).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("requires first speech and renewed inference after a provider pause", async () => {
+    const f = fixture();
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    const update = () => f.service.sendVoiceUpdate(scope, notice, signal());
+
+    f.event(transcript("invalid", "Hello", 1_500, 1_200));
+    await expect(update()).resolves.toEqual({ status: "noop", reason: "not_ready" });
+    f.event(transcript("valid", "Hello", 1_200, 1_500));
+    await expect(update()).resolves.toEqual({ status: "accepted" });
+
+    const preparing = update();
+    f.event({ type: "session.paused" });
+    await expect(preparing).resolves.toEqual({ status: "noop", reason: "not_ready" });
+    f.event({ ...transcript("late", "Yes?", 1_600, 1_800), type: "session.output_transcript.delta" });
+    expect(f.service.heartbeat(scope, request.clientId, request.callId, true).standby).toBe(false);
+    await expect(update()).resolves.toEqual({ status: "noop", reason: "not_ready" });
+    f.event({ type: "session.resumed" });
+    await expect(update()).resolves.toEqual({ status: "accepted" });
+    expect(f.appendNotice).toHaveBeenCalledTimes(2);
+    await f.service.close();
+  });
+
+  it("does not carry a notice into another call when the original ends during preparation", async () => {
+    const f = fixture();
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event({ type: "session.resumed" });
+
+    const preparing = f.service.sendVoiceUpdate(scope, notice, signal());
+    f.service.end(scope, request.clientId, request.callId);
+    await settle();
+    const replacement = { ...request, callId: "replacement", clientId: "tablet" };
+    await f.service.start(scope, replacement);
+    f.service.heartbeat(scope, replacement.clientId, replacement.callId, true);
+    f.start.mock.calls[1]![0].onEvent({ type: "session.resumed" });
+
+    await expect(preparing).resolves.toEqual({ status: "noop", reason: "no_call" });
+    expect(f.appendNotice).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("marks an already dispatched update uncertain on hangup", async () => {
+    const f = fixture();
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event({ type: "session.resumed" });
+    f.appendNotice.mockImplementationOnce((_content, sendSignal) => new Promise(resolve => {
+      sendSignal.addEventListener("abort", () => resolve("uncertain"), { once: true });
+    }));
+
+    const pending = f.service.sendVoiceUpdate(scope, notice, signal());
+    const outcome = expect(pending).rejects.toMatchObject({ code: "operation_outcome_uncertain", retryable: false });
+    await settle();
+    expect(f.appendNotice).toHaveBeenCalledOnce();
+    f.service.end(scope, request.clientId, request.callId);
+    await outcome;
+    await f.service.close();
+  });
+
+  it("accepts complete updates within 500 tokens and rejects longer updates before sending", async () => {
+    const f = fixture();
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    f.event({ type: "session.resumed" });
+    const atLimit = "word" + " word".repeat(499);
+    const encoding = get_encoding("o200k_base");
+    try { expect(encoding.encode_ordinary(atLimit)).toHaveLength(500); }
+    finally { encoding.free(); }
+    await expect(f.service.sendVoiceUpdate(scope, `${atLimit} more`, signal())).rejects.toMatchObject({ code: "bad_request" });
+    await expect(f.service.sendVoiceUpdate(scope, atLimit, signal())).resolves.toEqual({ status: "accepted" });
+    expect(f.appendNotice).toHaveBeenCalledExactlyOnceWith(atLimit, expect.any(AbortSignal));
+    await f.service.close();
+  });
+
+  it.each([false, true])("uses normal inactivity timing for an accepted update with spoken transcript %s", async spoken => {
+    const f = fixture({ readPreferences: () => preferences(1) });
+    await f.service.start(scope, request);
+    f.event({ type: "session.resumed" });
+    await f.elapseConnected(55_000);
+    await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "accepted" });
+    if (spoken) {
+      f.event({ ...transcript("notice", notice, 55_100, 55_500), type: "session.output_transcript.delta" });
+    }
+    await f.elapseConnected(6_000);
+    expect(f.close).toHaveBeenCalledTimes(spoken ? 0 : 1);
+    await f.service.close();
+  });
+});
+
 describe("Realtime agent tool replies", () => {
   it("snapshots reply mode and checks the voice tool grant only for a call in tool mode", async () => {
     const thread: RealtimeVoiceToolThread = { admit: vi.fn(), readDelivery: vi.fn() };
@@ -448,6 +576,10 @@ describe("Realtime agent tool replies", () => {
     expect(f.service.listPendingVoiceRequests({ ...scope, principalId: "other" }, threadId)).toEqual({ requests: [] });
     await expect(f.service.submitVoiceResult(scope, "other-thread", requestIds, "Both passed.")).rejects.toMatchObject({ code: "not_found" });
 
+    await expect(f.service.sendVoiceUpdate(scope, "The deployment started.", new AbortController().signal)).resolves.toEqual({
+      status: "accepted",
+    });
+    expect(f.service.listPendingVoiceRequests(scope, threadId).requests.map(({ requestId }) => requestId)).toEqual(requestIds);
     f.event({ type: "session.paused" });
     await expect(f.service.submitVoiceResult(scope, threadId, requestIds, "Both passed.")).resolves.toEqual({ status: "submitted" });
     expect(f.send.mock.calls.flatMap(([event]) => event.type === "session.commentary.append" ? [event.content] : [])).toEqual(["Both passed."]);

@@ -701,6 +701,25 @@ waiting on another thread and answer the voice requests from a later
 notification. Repeating an already submitted ID set with the same answer
 returns the same receipt. Ending the call expires its pending requests.
 
+### Realtime voice updates
+
+**Send voice update** is an independent **Client controls** grant. A thread
+with the grant can call `voice.send_update` with `{text}` to send a concise,
+verified notice of up to 500 tokens. The server resolves the caller's tenant
+and principal from its authenticated thread and selects that principal's
+current default-thread call. This works from the default thread and from
+other granted threads, including a later notification turn, in either reply
+mode. The call is fixed for the lifetime of the invocation.
+
+- `{result: {status: "accepted"}}` confirms GPT-Live accepted the update into
+  the session timeline. GPT-Live may paraphrase the text for speech.
+- `{result: {status: "noop", reason: "no_call"}}` means the caller had no eligible
+  thread call. `not_ready` means the call was connecting or waiting for
+  inference to start or resume. Neither queues an update for another call.
+- A missing receipt after a possible send yields `uncertain_outcome`. A
+  cancelled wait can also leave a send in progress. Avoid repeating either
+  automatically since the caller may already have heard the notice.
+
 ### Research web search
 
 `research.web_search` is provider-neutral. Its local Codex CLI provider uses

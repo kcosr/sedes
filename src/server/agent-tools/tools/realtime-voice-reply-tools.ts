@@ -58,9 +58,17 @@ const submitInput = closedObject({
   }),
 });
 
+const updateInput = closedObject({
+  text: Type.String({
+    minLength: 1,
+    maxLength: MAX_VOICE_RESULT_TEXT_LENGTH,
+    description: "One nonblank plain-text notice, up to 500 tokens.",
+  }),
+});
+
 const availableAdapters: readonly AgentToolAdapter[] = ["pi_sdk", "pi_rpc", "mcp", "http", "cli"];
 
-function toolContract(id: "voice.list_pending" | "voice.submit_result") {
+function toolContract(id: "voice.list_pending" | "voice.submit_result" | "voice.send_update") {
   const manifest = CANONICAL_AGENT_TOOL_MANIFEST[id];
   const name = nativeAgentToolName(id);
   return {
@@ -81,7 +89,7 @@ function voiceToolCaller(context: TrustedToolInvocationContext, service?: Realti
     throw new CanonicalAgentToolRequestError("not_found", "The requested tool is unavailable.");
   }
   if (!service) {
-    throw new CanonicalAgentToolRequestError("unavailable", "Realtime voice replies are unavailable.");
+    throw new CanonicalAgentToolRequestError("unavailable", "Realtime voice tools are unavailable.");
   }
   context.abortSignal.throwIfAborted();
   return {
@@ -144,5 +152,51 @@ export function createRealtimeVoiceReplyToolDefinitions(service?: RealtimeVoiceR
       }
     },
   };
-  return [list, submit];
+  const update: AgentToolDefinition<Static<typeof updateInput>> = {
+    ...toolContract("voice.send_update"),
+    inputSchema: rootSchema(updateInput),
+    outputSchema: rootSchema(closedObject({
+      result: Type.Union([
+        closedObject({ status: Type.String({ enum: ["accepted"], maxLength: "accepted".length }) }),
+        closedObject({
+          status: Type.String({ enum: ["noop"], maxLength: "noop".length }),
+          reason: Type.String({ enum: ["no_call", "not_ready"], maxLength: "not_ready".length }),
+        }),
+      ]),
+    })),
+    execution: {
+      form: "inline",
+      adapterWaitCeilingMilliseconds: sharedAdapters,
+      supportsCancellation: true,
+      idempotency: "not_applicable",
+      progress: "none",
+      maximumInputBytes: 128 * 1024,
+      maximumOutputBytes: 1024,
+      concurrencyClass: "realtime_voice_update",
+      uncertainExternalOutcome: true,
+    },
+    async execute({ text }, context) {
+      const caller = voiceToolCaller(context, service);
+      if (!text.trim() || text.length > MAX_VOICE_RESULT_TEXT_LENGTH) {
+        throw new CanonicalAgentToolRequestError("invalid_input", "Supply a nonblank voice update within the text limit.");
+      }
+      try {
+        const result = await caller.service.sendVoiceUpdate(caller.scope, text, context.abortSignal);
+        return { result };
+      } catch (cause) {
+        if (cause instanceof DomainError) {
+          switch (cause.code) {
+            case "bad_request":
+              throw new CanonicalAgentToolRequestError("invalid_input", cause.message);
+            case "runtime_unavailable":
+              throw new CanonicalAgentToolRequestError("unavailable", cause.message, cause.retryable);
+            case "operation_outcome_uncertain":
+              throw new CanonicalAgentToolRequestError("uncertain_outcome", cause.message);
+          }
+        }
+        throw cause;
+      }
+    },
+  };
+  return [list, submit, update];
 }

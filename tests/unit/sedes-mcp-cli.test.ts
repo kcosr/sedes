@@ -148,6 +148,7 @@ describe("sedes mcp command", () => {
     ).toEqual([
       "sedes_agent_context", "sedes_thread_status", "sedes_client_list", "sedes_client_end_interaction", "sedes_client_switch_thread",
       "sedes_client_settings_get", "sedes_client_settings_update", "sedes_client_replay_turn", "sedes_voice_list_pending", "sedes_voice_submit_result",
+      "sedes_voice_send_update",
     ]);
     expect(called).toMatchObject({
       id: 3,

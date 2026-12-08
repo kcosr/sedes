@@ -7,6 +7,7 @@ type FakeSocket = {
   messages: Record<string, unknown>[];
   open(): void;
   receive(event: Record<string, unknown>): void;
+  terminate(): void;
 };
 const sockets = vi.hoisted(() => [] as FakeSocket[]);
 
@@ -62,11 +63,13 @@ const previousAgentToolPrompt = [
   "Handle greetings and requests to repeat unclear speech in the call. Ask the caller to use End call when they want to hang up.",
   "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
+
+const voiceUpdatePrompt = "Briefly share session-wide spoken updates with the caller at a natural pause. Delegate only the caller's requests.";
 const automaticDelegation = {
   type: "client", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false,
 } as const;
 
-afterEach(() => { sockets.length = 0; vi.unstubAllGlobals(); });
+afterEach(() => { sockets.length = 0; vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("OpenAI Live server transport", () => {
   it.each([60, 25, null])("exchanges SDP with standby %s, server-only credentials, and confirmed finalization", async standbySeconds => {
@@ -140,8 +143,9 @@ describe("OpenAI Live server transport", () => {
     const { session: configured } = JSON.parse(String(fetch.mock.calls[0]![1]!.body));
     const instructions: string = configured.instructions;
     if (expectedPrompt !== null) {
-      expect(instructions).toBe(expectedPrompt);
+      expect(instructions).toBe(`${expectedPrompt} ${voiceUpdatePrompt}`);
     } else {
+      expect(instructions).toContain(voiceUpdatePrompt);
       expect(instructions).toContain("Handle greetings and requests to repeat unclear speech in the call.");
       expect(instructions).not.toContain("Delegate every substantive question");
       expect(instructions).toContain("Answer casual conversation and simple self-contained questions directly");
@@ -257,5 +261,107 @@ describe("OpenAI Live server transport", () => {
     const finishing = session.close();
     client.receive({ type: "session.closed" });
     await expect(finishing).resolves.toBe(true);
+  });
+});
+
+describe("OpenAI Live proactive notice receipts", () => {
+  async function connect() {
+    vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => providerResponse()));
+    const onEvent = vi.fn(), onDisconnect = vi.fn();
+    const start = createOpenAiLiveProvider("server-key").start({
+      offerSdp: "offer", delegation: automaticDelegation, standbySeconds: 60,
+      signal: new AbortController().signal, onEvent, onDisconnect,
+    });
+    const socket = await waitForSocket();
+    socket.open();
+    return { socket, session: await start, onEvent, onDisconnect };
+  }
+
+  it("appends session-wide commentary and confirms each notice only on its matching receipt", async () => {
+    const { socket, session, onEvent } = await connect();
+    const signal = new AbortController().signal;
+    const first = session.appendNotice("First notice", signal);
+    const second = session.appendNotice("Second notice", signal);
+    const [firstEvent, secondEvent] = socket.messages;
+    expect(socket.messages).toEqual([
+      { type: "session.commentary.append", event_id: expect.any(String), delegation_id: null, content: "First notice" },
+      { type: "session.commentary.append", event_id: expect.any(String), delegation_id: null, content: "Second notice" },
+    ]);
+    expect(firstEvent!.event_id).not.toBe(secondEvent!.event_id);
+
+    const firstSettled = vi.fn();
+    void first.then(firstSettled);
+    socket.receive({ type: "session.commentary.appended", event_id: firstEvent!.event_id, client_event_id: "unknown" });
+    socket.receive({ type: "session.commentary.appended", client_event_id: secondEvent!.event_id });
+    await expect(second).resolves.toBe("accepted");
+    expect(firstSettled).not.toHaveBeenCalled();
+    socket.receive({ type: "session.commentary.appended", client_event_id: firstEvent!.event_id });
+    await expect(first).resolves.toBe("accepted");
+    expect(onEvent).not.toHaveBeenCalled();
+
+    const closing = session.close();
+    socket.receive({ type: "session.closed" });
+    await expect(closing).resolves.toBe(true);
+  });
+
+  it("treats a correlated notice error as a command rejection and preserves other error handling", async () => {
+    const { socket, session, onDisconnect } = await connect();
+    const notice = session.appendNotice("Build complete", new AbortController().signal);
+    socket.receive({ type: "error", error: { client_event_id: socket.messages[0]!.event_id } });
+    await expect(notice).resolves.toBe("rejected");
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    const reply = { type: "session.commentary.append", event_id: "reply", delegation_id: "request", content: "Delegated result" };
+    session.send(reply);
+    expect(socket.messages[1]).toEqual(reply);
+    socket.receive({ type: "error", error: { client_event_id: reply.event_id } });
+    expect(onDisconnect).toHaveBeenCalledOnce();
+
+    const closing = session.close();
+    socket.receive({ type: "session.closed" });
+    await expect(closing).resolves.toBe(true);
+  });
+
+  it("reports a missing receipt as uncertain and ignores a late notice error", async () => {
+    vi.useFakeTimers();
+    const { socket, session, onDisconnect } = await connect();
+    const signal = new AbortController().signal;
+    const first = session.appendNotice("Notice without a receipt", signal);
+    const firstId = socket.messages[0]!.event_id;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(first).resolves.toBe("uncertain");
+
+    const second = session.appendNotice("Later notice", signal);
+    socket.receive({ type: "error", error: { client_event_id: firstId } });
+    socket.receive({ type: "session.commentary.appended", client_event_id: socket.messages[1]!.event_id });
+    await expect(second).resolves.toBe("accepted");
+    expect(onDisconnect).not.toHaveBeenCalled();
+    expect(socket.messages).toHaveLength(2);
+
+    const closing = session.close();
+    await expect(session.appendNotice("Call ending", signal)).resolves.toBe("unavailable");
+    socket.receive({ type: "session.closed" });
+    await expect(closing).resolves.toBe(true);
+  });
+
+  it("bounds notice waits and settles sent notices on cancellation and disconnect", async () => {
+    const { socket, session, onDisconnect } = await connect();
+    await expect(session.appendNotice("Cancelled before send", AbortSignal.abort())).resolves.toBe("unavailable");
+    expect(socket.messages).toHaveLength(0);
+
+    const controller = new AbortController();
+    const notices = Array.from({ length: 8 }, () => session.appendNotice("Notice", controller.signal));
+    const signal = new AbortController().signal;
+    await expect(session.appendNotice("Over capacity", signal)).resolves.toBe("unavailable");
+    expect(socket.messages).toHaveLength(8);
+
+    controller.abort();
+    await expect(Promise.all(notices)).resolves.toEqual(Array(8).fill("uncertain"));
+    const last = session.appendNotice("Notice before disconnect", signal);
+    expect(socket.messages).toHaveLength(9);
+    socket.terminate();
+    await expect(last).resolves.toBe("uncertain");
+    expect(onDisconnect).toHaveBeenCalledOnce();
+    await expect(session.appendNotice("Disconnected call", signal)).resolves.toBe("unavailable");
   });
 });

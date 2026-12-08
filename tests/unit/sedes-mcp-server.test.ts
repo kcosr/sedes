@@ -206,6 +206,7 @@ describe("sedes mcp server", () => {
       "sedes_client_list", "sedes_client_end_interaction", "sedes_client_switch_thread", "sedes_client_settings_get", "sedes_client_settings_update", "sedes_client_replay_turn",
       "sedes_voice_list_pending",
       "sedes_voice_submit_result",
+      "sedes_voice_send_update",
       "sedes_saved_agent_delete",
       "sedes_task_create",
       "sedes_research_web_search",
@@ -237,6 +238,9 @@ describe("sedes mcp server", () => {
     ).toMatchObject({ readOnlyHint: true, openWorldHint: false });
     expect(
       tools.find(({ name }) => name === "sedes_voice_submit_result")!.annotations,
+    ).toMatchObject({ readOnlyHint: false, openWorldHint: true });
+    expect(
+      tools.find(({ name }) => name === "sedes_voice_send_update")!.annotations,
     ).toMatchObject({ readOnlyHint: false, openWorldHint: true });
     await mcp.close();
   });
