@@ -2636,7 +2636,7 @@ function ThreadStackItem({
   const [stackRequestLocked, setStackRequestLocked] = useState(false);
   const [stackActionError, setStackActionError] = useState("");
   const stackFaceLink = useRef<HTMLElement | null>(null);
-  const stackSurfaceInteractionOpen = useRef(false);
+  const stackConfirmationOpen = useRef(false);
   const faceMoreOpen = useRef(false);
   const stackLongPressTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -2663,7 +2663,7 @@ function ThreadStackItem({
   const interactionOpen = useRef(false);
   const activeInteractions = useRef(new Set<string>());
   const handleOpenChange = (next: boolean) => {
-    if (!next && interactionOpen.current) return;
+    if ((next && stackConfirmationOpen.current) || (!next && interactionOpen.current)) return;
     setOpen(next);
   };
   const closeTimer = useRef<number | undefined>(undefined);
@@ -2689,7 +2689,7 @@ function ThreadStackItem({
   };
   const openRoster = () => {
     cancelClose();
-    if (stackSurfaceInteractionOpen.current || faceMoreOpen.current) return;
+    if (stackConfirmationOpen.current || stackMenuOpen || faceMoreOpen.current) return;
     setOpen(true);
   };
   const scheduleClose = (event?: React.SyntheticEvent<HTMLElement>) => {
@@ -2705,6 +2705,7 @@ function ThreadStackItem({
     }, 140);
   };
   const handleInteractionOpenChange = (key: string, next: boolean) => {
+    if (stackConfirmationOpen.current) return;
     if (next) activeInteractions.current.add(key);
     else activeInteractions.current.delete(key);
     const anyOpen = activeInteractions.current.size > 0;
@@ -2724,7 +2725,7 @@ function ThreadStackItem({
   };
   const openMobileRoster = () => {
     cancelStackLongPress();
-    stackSurfaceInteractionOpen.current = false;
+    if (stackConfirmationOpen.current) return;
     setStackMenuOpen(false);
     cancelClose();
     setAutoFocusMembers(false);
@@ -2822,7 +2823,7 @@ function ThreadStackItem({
     activeInteractions.current.clear();
     interactionOpen.current = false;
     confirmedMutation.current = prior?.request;
-    stackSurfaceInteractionOpen.current = true;
+    stackConfirmationOpen.current = true;
     setStackMenuOpen(false);
     setOpen(false);
     onDismissPeek();
@@ -2840,8 +2841,7 @@ function ThreadStackItem({
   const openRosterFromMenu = () => {
     setAutoFocusMembers(true);
     window.setTimeout(() => {
-      stackSurfaceInteractionOpen.current = false;
-      openRoster();
+      if (!stackConfirmationOpen.current) setOpen(true);
     }, 0);
   };
   const reloadStackImpact = () => {
@@ -2865,6 +2865,7 @@ function ThreadStackItem({
       ? archives.submitStack(stackKey, stackImpact, request, selection.titles)
       : store.mutateBulkInventory(request);
     void sent.then((result) => {
+        stackConfirmationOpen.current = false;
         setStackActionOpen(false);
         if (request.action === "archive" && leaveArchivedThread(result.changedThreadIds)) {
           onNavigate({ keepDrawerOpen: true });
@@ -2998,7 +2999,6 @@ function ThreadStackItem({
       <ContextMenu
         open={stackMenuOpen}
         onOpenChange={(next) => {
-          stackSurfaceInteractionOpen.current = next;
           setStackMenuOpen(next);
           if (next) {
             cancelClose();
@@ -3148,7 +3148,7 @@ function ThreadStackItem({
         onOpenChange={(next) => {
           if (stackMutationPending && !next) return;
           setStackActionOpen(next);
-          stackSurfaceInteractionOpen.current = next || stackMenuOpen;
+          stackConfirmationOpen.current = next;
         }}
         label={stack.label}
         action={stackAction}
