@@ -141,9 +141,10 @@ including when there are no pending requests.
 The agent can send an update after GPT-Live wakes and while inference remains
 active. After standby, the tool waits for GPT-Live to report a resume, even
 if the Voice bar already shows **Call active**. Speak to resume or turn
-**Standby** off for a future call. GPT-Live may paraphrase an update. Its
-receipt confirms it accepted the text into the call. A spoken update resets
-the inactivity timer when GPT-Live produces a transcript for it.
+**Standby** off for a future call. Sedes asks GPT-Live to relay each notice in
+its own words. The tool's receipt confirms GPT-Live accepted the text and the
+speech instruction. A spoken update resets the inactivity timer when GPT-Live
+produces a transcript for it.
 
 ## Agent controls
 

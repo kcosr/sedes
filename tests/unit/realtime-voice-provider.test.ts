@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createOpenAiLiveProvider } from "../../src/server/domain/realtime-voice-provider.js";
+import { createOpenAiLiveProvider, createRealtimeVoiceNotice } from "../../src/server/domain/realtime-voice-provider.js";
 
 type FakeSocket = {
   url: string;
@@ -64,7 +64,7 @@ const previousAgentToolPrompt = [
   "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests.",
 ].join(" ");
 
-const voiceUpdatePrompt = "Briefly share session-wide spoken updates with the caller at a natural pause. Delegate only the caller's requests.";
+const voiceUpdatePrompt = "Wait for the application's instruction before announcing a Sedes voice update. Delegate only the caller's requests.";
 const automaticDelegation = {
   type: "client", replyMode: "automatic", answerCasualQuestions: false, acknowledgeHandoffs: false,
 } as const;
@@ -274,28 +274,54 @@ describe("OpenAI Live proactive notice receipts", () => {
     });
     const socket = await waitForSocket();
     socket.open();
-    return { socket, session: await start, onEvent, onDisconnect };
+    const session = await start;
+    const append = (text: string, signal: AbortSignal, canSpeak = () => true) =>
+      session.appendNotice(createRealtimeVoiceNotice(text), signal, canSpeak);
+    return { socket, session, append, onEvent, onDisconnect };
   }
 
-  it("appends session-wide commentary and confirms each notice only on its matching receipt", async () => {
+  it("requests speech only after matching context receipts and correlates concurrent notices separately", async () => {
     const { socket, session, onEvent } = await connect();
     const signal = new AbortController().signal;
-    const first = session.appendNotice("First notice", signal);
-    const second = session.appendNotice("Second notice", signal);
-    const [firstEvent, secondEvent] = socket.messages;
+    const firstNotice = createRealtimeVoiceNotice("First notice");
+    const secondNotice = createRealtimeVoiceNotice("Second notice\nA distinct fact from the sender.");
+    const first = session.appendNotice(firstNotice, signal, () => true);
+    const second = session.appendNotice(secondNotice, signal, () => true);
+    const [firstContext, secondContext] = socket.messages;
     expect(socket.messages).toEqual([
-      { type: "session.commentary.append", event_id: expect.any(String), delegation_id: null, content: "First notice" },
-      { type: "session.commentary.append", event_id: expect.any(String), delegation_id: null, content: "Second notice" },
+      { type: "session.thinking.append", event_id: expect.any(String), delegation_id: null, content: `${firstNotice.label}\nFirst notice` },
+      { type: "session.thinking.append", event_id: expect.any(String), delegation_id: null,
+        content: `${secondNotice.label}\nSecond notice\nA distinct fact from the sender.` },
     ]);
-    expect(firstEvent!.event_id).not.toBe(secondEvent!.event_id);
+    expect(firstNotice.label).not.toBe(secondNotice.label);
+    expect(firstContext!.event_id).not.toBe(secondContext!.event_id);
 
-    const firstSettled = vi.fn();
+    const firstSettled = vi.fn(), secondSettled = vi.fn();
     void first.then(firstSettled);
-    socket.receive({ type: "session.commentary.appended", event_id: firstEvent!.event_id, client_event_id: "unknown" });
-    socket.receive({ type: "session.commentary.appended", client_event_id: secondEvent!.event_id });
+    void second.then(secondSettled);
+    socket.receive({ type: "session.thinking.appended", event_id: firstContext!.event_id, client_event_id: "unknown" });
+    socket.receive({ type: "session.instructions.appended", client_event_id: secondContext!.event_id });
+    await Promise.resolve();
+    expect(socket.messages).toHaveLength(2);
+
+    socket.receive({ type: "session.thinking.appended", client_event_id: secondContext!.event_id });
+    await Promise.resolve();
+    const secondInstruction = socket.messages[2]!;
+    expect(secondInstruction).toEqual({
+      type: "session.instructions.append", event_id: expect.any(String), delegation_id: null,
+      content: `Immediately share ${secondNotice.label} with the caller in your own words. Keep the important facts, say it once, then listen.`,
+    });
+    expect(secondInstruction.event_id).not.toBe(secondContext!.event_id);
+    socket.receive({ type: "session.thinking.appended", client_event_id: secondInstruction.event_id });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(secondSettled).not.toHaveBeenCalled();
+    socket.receive({ type: "session.instructions.appended", client_event_id: secondInstruction.event_id });
     await expect(second).resolves.toBe("accepted");
     expect(firstSettled).not.toHaveBeenCalled();
-    socket.receive({ type: "session.commentary.appended", client_event_id: firstEvent!.event_id });
+    socket.receive({ type: "session.thinking.appended", client_event_id: firstContext!.event_id });
+    await Promise.resolve();
+    expect(socket.messages[3]!.content).toContain(firstNotice.label);
+    socket.receive({ type: "session.instructions.appended", client_event_id: socket.messages[3]!.event_id });
     await expect(first).resolves.toBe("accepted");
     expect(onEvent).not.toHaveBeenCalled();
 
@@ -304,16 +330,22 @@ describe("OpenAI Live proactive notice receipts", () => {
     await expect(closing).resolves.toBe(true);
   });
 
-  it("treats a correlated notice error as a command rejection and preserves other error handling", async () => {
-    const { socket, session, onDisconnect } = await connect();
-    const notice = session.appendNotice("Build complete", new AbortController().signal);
-    socket.receive({ type: "error", error: { client_event_id: socket.messages[0]!.event_id } });
+  it.each(["thinking", "instructions"])("scopes a correlated %s rejection to the notice", async step => {
+    const { socket, session, append, onDisconnect } = await connect();
+    const notice = append("Build complete", new AbortController().signal);
+    if (step === "instructions") {
+      socket.receive({ type: "session.thinking.appended", client_event_id: socket.messages[0]!.event_id });
+      await Promise.resolve();
+    }
+    const sentCount = step === "thinking" ? 1 : 2;
+    socket.receive({ type: "error", error: { client_event_id: socket.messages[sentCount - 1]!.event_id } });
     await expect(notice).resolves.toBe("rejected");
+    expect(socket.messages).toHaveLength(sentCount);
     expect(onDisconnect).not.toHaveBeenCalled();
 
     const reply = { type: "session.commentary.append", event_id: "reply", delegation_id: "request", content: "Delegated result" };
     session.send(reply);
-    expect(socket.messages[1]).toEqual(reply);
+    expect(socket.messages[sentCount]).toEqual(reply);
     socket.receive({ type: "error", error: { client_event_id: reply.event_id } });
     expect(onDisconnect).toHaveBeenCalledOnce();
 
@@ -322,46 +354,106 @@ describe("OpenAI Live proactive notice receipts", () => {
     await expect(closing).resolves.toBe(true);
   });
 
-  it("reports a missing receipt as uncertain and ignores a late notice error", async () => {
+  it("reports a missing context receipt as unavailable and ignores late notice events", async () => {
     vi.useFakeTimers();
-    const { socket, session, onDisconnect } = await connect();
+    const { socket, session, append, onDisconnect } = await connect();
     const signal = new AbortController().signal;
-    const first = session.appendNotice("Notice without a receipt", signal);
+    const first = append("Notice without a receipt", signal);
     const firstId = socket.messages[0]!.event_id;
     await vi.advanceTimersByTimeAsync(5_000);
-    await expect(first).resolves.toBe("uncertain");
+    await expect(first).resolves.toBe("unavailable");
 
-    const second = session.appendNotice("Later notice", signal);
+    const second = append("Later notice", signal);
     socket.receive({ type: "error", error: { client_event_id: firstId } });
-    socket.receive({ type: "session.commentary.appended", client_event_id: socket.messages[1]!.event_id });
+    socket.receive({ type: "session.thinking.appended", client_event_id: firstId });
+    socket.receive({ type: "session.thinking.appended", client_event_id: socket.messages[1]!.event_id });
+    await Promise.resolve();
+    socket.receive({ type: "session.instructions.appended", client_event_id: socket.messages[2]!.event_id });
     await expect(second).resolves.toBe("accepted");
     expect(onDisconnect).not.toHaveBeenCalled();
-    expect(socket.messages).toHaveLength(2);
+    expect(socket.messages).toHaveLength(3);
 
     const closing = session.close();
-    await expect(session.appendNotice("Call ending", signal)).resolves.toBe("unavailable");
+    await expect(append("Call ending", signal)).resolves.toBe("unavailable");
     socket.receive({ type: "session.closed" });
     await expect(closing).resolves.toBe(true);
   });
 
-  it("bounds notice waits and settles sent notices on cancellation and disconnect", async () => {
-    const { socket, session, onDisconnect } = await connect();
-    await expect(session.appendNotice("Cancelled before send", AbortSignal.abort())).resolves.toBe("unavailable");
+  it("shares one receipt deadline across context and speech instruction", async () => {
+    vi.useFakeTimers();
+    const { socket, session, append, onDisconnect } = await connect();
+    const notice = append("Build complete", new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(4_000);
+    socket.receive({ type: "session.thinking.appended", client_event_id: socket.messages[0]!.event_id });
+    await Promise.resolve();
+    const instruction = socket.messages[1]!;
+    expect(instruction.type).toBe("session.instructions.append");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(notice).resolves.toBe("uncertain");
+    socket.receive({ type: "error", error: { client_event_id: instruction.event_id } });
+    expect(onDisconnect).not.toHaveBeenCalled();
+    const closing = session.close();
+    socket.receive({ type: "session.closed" });
+    await expect(closing).resolves.toBe(true);
+  });
+
+  it.each(["paused", "cancelled"])("skips the speech request if %s between appends", async reason => {
+    const { socket, session, append } = await connect();
+    const controller = new AbortController();
+    const canSpeak = vi.fn(() => true);
+    const notice = append("Build complete", controller.signal, canSpeak);
+    socket.receive({ type: "session.thinking.appended", client_event_id: socket.messages[0]!.event_id });
+    if (reason === "paused") canSpeak.mockReturnValue(false);
+    else controller.abort();
+    await expect(notice).resolves.toBe("unavailable");
+    expect(socket.messages).toHaveLength(1);
+    const closing = session.close();
+    socket.receive({ type: "session.closed" });
+    await expect(closing).resolves.toBe(true);
+  });
+
+  it("bounds notice waits and settles unscheduled speech on cancellation and disconnect", async () => {
+    const { socket, append, onDisconnect } = await connect();
+    await expect(append("Cancelled before send", AbortSignal.abort())).resolves.toBe("unavailable");
     expect(socket.messages).toHaveLength(0);
 
     const controller = new AbortController();
-    const notices = Array.from({ length: 8 }, () => session.appendNotice("Notice", controller.signal));
+    const notices = Array.from({ length: 8 }, () => append("Notice", controller.signal));
     const signal = new AbortController().signal;
-    await expect(session.appendNotice("Over capacity", signal)).resolves.toBe("unavailable");
+    await expect(append("Over capacity", signal)).resolves.toBe("unavailable");
     expect(socket.messages).toHaveLength(8);
 
     controller.abort();
-    await expect(Promise.all(notices)).resolves.toEqual(Array(8).fill("uncertain"));
-    const last = session.appendNotice("Notice before disconnect", signal);
+    await expect(Promise.all(notices)).resolves.toEqual(Array(8).fill("unavailable"));
+    const last = append("Notice before disconnect", signal);
     expect(socket.messages).toHaveLength(9);
     socket.terminate();
-    await expect(last).resolves.toBe("uncertain");
+    await expect(last).resolves.toBe("unavailable");
     expect(onDisconnect).toHaveBeenCalledOnce();
-    await expect(session.appendNotice("Disconnected call", signal)).resolves.toBe("unavailable");
+    await expect(append("Disconnected call", signal)).resolves.toBe("unavailable");
+  });
+
+  it.each(["cancelled", "closed", "disconnected"])("settles a speech request as uncertain when %s before its receipt", async reason => {
+    const { socket, session, append, onDisconnect } = await connect();
+    const controller = new AbortController();
+    const notice = append("Build complete", controller.signal);
+    socket.receive({ type: "session.thinking.appended", client_event_id: socket.messages[0]!.event_id });
+    await Promise.resolve();
+    expect(socket.messages[1]!.type).toBe("session.instructions.append");
+
+    if (reason === "cancelled") controller.abort();
+    if (reason === "disconnected") socket.terminate();
+    if (reason === "closed") {
+      const closing = session.close();
+      socket.receive({ type: "session.closed" });
+      await expect(closing).resolves.toBe(true);
+    }
+    await expect(notice).resolves.toBe("uncertain");
+    expect(onDisconnect).toHaveBeenCalledTimes(reason === "disconnected" ? 1 : 0);
+    if (reason === "cancelled") {
+      const closing = session.close();
+      socket.receive({ type: "session.closed" });
+      await expect(closing).resolves.toBe(true);
+    }
   });
 });

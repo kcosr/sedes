@@ -4902,7 +4902,9 @@ targets the principal's current default-thread call even when the sending
 thread differs from the call target. Keep it independent of reply tool
 prerequisites, pending requests, and turn-origin client authority. Pin the
 call at invocation and recheck its lifetime and inference readiness before
-sending. Treat provider acceptance as a receipt for the update and report
+sending the notice and before requesting speech. Keep the sender's text in
+context and have the server issue the speech instruction for the matching
+notice. Treat acceptance of that instruction as the tool receipt and report
 uncertainty when the outcome is unknown after dispatch.
 
 ## Model policy is backend authorization

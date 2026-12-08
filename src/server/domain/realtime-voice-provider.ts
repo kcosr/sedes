@@ -1,14 +1,28 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import type { RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort } from "../../shared/protocol/application-preferences.js";
 
 type RealtimeVoiceNoticeReceipt = "accepted" | "rejected" | "unavailable" | "uncertain";
+type NoticeAppendKind = "thinking" | "instructions";
+type RealtimeVoiceNotice = { readonly label: string; readonly context: string };
+type PendingNoticeAppend = {
+  readonly receiptType: `session.${NoticeAppendKind}.appended`;
+  readonly finish: (receipt: RealtimeVoiceNoticeReceipt) => void;
+};
+
+export function createRealtimeVoiceNotice(text: string): RealtimeVoiceNotice {
+  // The tokenizer groups decimal digits in threes. A fixed-width ID keeps
+  // the label's token cost consistent across notices.
+  const id = randomBytes(8).readBigUInt64BE().toString().padStart(21, "0");
+  const label = `Sedes voice update ${id}`;
+  return { label, context: `${label}\n${text}` };
+}
 
 export interface RealtimeVoiceProviderConnection {
   readonly answerSdp: string;
   send(event: Readonly<Record<string, unknown>>): void;
-  /** Acceptance confirms the append reached the session timeline. */
-  appendNotice(content: string, signal: AbortSignal): Promise<RealtimeVoiceNoticeReceipt>;
+  /** Acceptance confirms the speech instruction reached the session timeline. */
+  appendNotice(notice: RealtimeVoiceNotice, signal: AbortSignal, canSpeak: () => boolean): Promise<RealtimeVoiceNoticeReceipt>;
   /** True only after OpenAI confirms session finalization. */
   close(): Promise<boolean>;
 }
@@ -73,7 +87,7 @@ function liveInstructions(replyMode: RealtimeReplyMode, answerCasualQuestions: b
     agentToolReplies
       ? "Use admission receipts and progress context silently. When asked about status, use the verified information in those updates. Speak returned answers and delivery problems provided for speech. A single answer can cover several requests."
       : "Wait for the application update before saying a request was sent. Speak the facts in the returned result, and confirm completion only when the result supports it.",
-    "Briefly share session-wide spoken updates with the caller at a natural pause. Delegate only the caller's requests.",
+    "Wait for the application's instruction before announcing a Sedes voice update. Delegate only the caller's requests.",
   ].join(" ");
 }
 
@@ -109,7 +123,7 @@ async function readCreateResponse(response: Response): Promise<unknown> {
 class OpenAiLiveSideband {
   readonly #socket: WebSocket;
   readonly #noticeEventPrefix = `notice_${randomUUID()}_`;
-  readonly #pendingNotices = new Map<string, (receipt: RealtimeVoiceNoticeReceipt) => void>();
+  readonly #pendingNotices = new Map<string, PendingNoticeAppend>();
   #noticeSequence = 0;
   #opened = false;
   #disposed = false;
@@ -170,9 +184,24 @@ class OpenAiLiveSideband {
     this.#socket.send(JSON.stringify(event), (error) => { if (error) this.#lost(); });
   }
 
-  appendNotice(content: string, signal: AbortSignal): Promise<RealtimeVoiceNoticeReceipt> {
+  async appendNotice(notice: RealtimeVoiceNotice, signal: AbortSignal, canSpeak: () => boolean): Promise<RealtimeVoiceNoticeReceipt> {
+    const deadline = performance.now() + NOTICE_RECEIPT_MILLISECONDS;
+    const receipt = await this.#appendNoticeEvent("thinking", notice.context, signal, deadline);
+    // An unknown context outcome cannot leave a speech instruction in flight.
+    if (receipt === "uncertain") return "unavailable";
+    if (receipt !== "accepted") return receipt;
+    if (!canSpeak()) return "unavailable";
+
+    const instruction = `Immediately share ${notice.label} with the caller in your own words. Keep the important facts, say it once, then listen.`;
+    return this.#appendNoticeEvent("instructions", instruction, signal, deadline);
+  }
+
+  #appendNoticeEvent(
+    kind: NoticeAppendKind, content: string, signal: AbortSignal, deadline: number,
+  ): Promise<RealtimeVoiceNoticeReceipt> {
+    const remaining = Math.ceil(deadline - performance.now());
     if (signal.aborted || this.#disposed || this.#disconnected || this.#finalized || this.#finishClose ||
-        this.#pendingNotices.size >= MAX_PENDING_NOTICES) return Promise.resolve("unavailable");
+        remaining <= 0 || this.#pendingNotices.size >= MAX_PENDING_NOTICES) return Promise.resolve("unavailable");
     const eventId = `${this.#noticeEventPrefix}${++this.#noticeSequence}`;
     return new Promise(resolve => {
       const finish = (receipt: RealtimeVoiceNoticeReceipt) => {
@@ -182,12 +211,12 @@ class OpenAiLiveSideband {
         resolve(receipt);
       };
       const cancelled = () => finish("uncertain");
-      const timeout = setTimeout(() => finish("uncertain"), NOTICE_RECEIPT_MILLISECONDS);
+      const timeout = setTimeout(() => finish("uncertain"), remaining);
       timeout.unref();
-      this.#pendingNotices.set(eventId, finish);
+      this.#pendingNotices.set(eventId, { receiptType: `session.${kind}.appended`, finish });
       signal.addEventListener("abort", cancelled, { once: true });
       try {
-        this.send({ type: "session.commentary.append", event_id: eventId, delegation_id: null, content });
+        this.send({ type: `session.${kind}.append`, event_id: eventId, delegation_id: null, content });
       } catch {
         finish("unavailable");
       }
@@ -244,15 +273,16 @@ class OpenAiLiveSideband {
     if (event?.type === "session.closed") {
       this.#finalized = true;
       this.#lost();
-    } else if (event?.type === "session.commentary.appended") {
+    } else if (event?.type === "session.thinking.appended" || event?.type === "session.instructions.appended") {
       if (typeof event.client_event_id === "string") {
-        this.#pendingNotices.get(event.client_event_id)?.("accepted");
+        const pending = this.#pendingNotices.get(event.client_event_id);
+        if (pending?.receiptType === event.type) pending.finish("accepted");
       }
     } else if (event?.type === "error") {
       const error = record(event.error);
       const eventId = error?.client_event_id;
       if (this.#isNoticeEventId(eventId)) {
-        this.#pendingNotices.get(eventId)?.("rejected");
+        this.#pendingNotices.get(eventId)?.finish("rejected");
         return;
       }
       // Closing can reject appends that were still waiting on the session timeline.
@@ -276,7 +306,7 @@ class OpenAiLiveSideband {
   }
 
   #finishPendingNotices(): void {
-    for (const finish of this.#pendingNotices.values()) finish("uncertain");
+    for (const pending of this.#pendingNotices.values()) pending.finish("uncertain");
   }
 
   #lost(reason?: RealtimeVoiceDisconnectReason): void {
@@ -360,7 +390,7 @@ export function createOpenAiLiveProvider(apiKey: string): RealtimeVoiceProvider 
         return {
           answerSdp,
           send: (event) => connected.send(event),
-          appendNotice: (content, appendSignal) => connected.appendNotice(content, appendSignal),
+          appendNotice: (notice, appendSignal, canSpeak) => connected.appendNotice(notice, appendSignal, canSpeak),
           close: () => closing ??= finishSession(apiKey, id, connected),
         };
       } catch (error) {

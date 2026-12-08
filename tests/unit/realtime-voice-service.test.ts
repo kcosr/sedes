@@ -369,7 +369,9 @@ describe("Realtime voice updates", () => {
       await expect(f.service.sendVoiceUpdate(otherScope, notice, signal())).resolves.toEqual({ status: "noop", reason: "no_call" });
     }
     await expect(f.service.sendVoiceUpdate(scope, notice, signal())).resolves.toEqual({ status: "accepted" });
-    expect(f.appendNotice).toHaveBeenCalledExactlyOnceWith(notice, expect.any(AbortSignal));
+    expect(f.appendNotice).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ context: expect.stringContaining(notice) }), expect.any(AbortSignal), expect.any(Function),
+    );
     expect(f.service.listPendingVoiceRequests(scope, threadId)).toEqual({ requests: [] });
     expect(admit).not.toHaveBeenCalled();
     expect(f.submit).not.toHaveBeenCalled();
@@ -397,9 +399,12 @@ describe("Realtime voice updates", () => {
     await expect(update()).resolves.toEqual({ status: "noop", reason: "not_ready" });
     f.event(transcript("valid", "Hello", 1_200, 1_500));
     await expect(update()).resolves.toEqual({ status: "accepted" });
+    const canSpeak = f.appendNotice.mock.calls[0]![2];
+    expect(canSpeak()).toBe(true);
 
     const preparing = update();
     f.event({ type: "session.paused" });
+    expect(canSpeak()).toBe(false);
     await expect(preparing).resolves.toEqual({ status: "noop", reason: "not_ready" });
     f.event({ ...transcript("late", "Yes?", 1_600, 1_800), type: "session.output_transcript.delta" });
     expect(f.service.heartbeat(scope, request.clientId, request.callId, true).standby).toBe(false);
@@ -429,36 +434,41 @@ describe("Realtime voice updates", () => {
     await f.service.close();
   });
 
-  it("marks an already dispatched update uncertain on hangup", async () => {
+  it.each([false, true])("handles hangup when an update's speech was requested %s", async speechRequested => {
     const f = fixture();
     await f.service.start(scope, request);
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     f.event({ type: "session.resumed" });
     f.appendNotice.mockImplementationOnce((_content, sendSignal) => new Promise(resolve => {
-      sendSignal.addEventListener("abort", () => resolve("uncertain"), { once: true });
+      sendSignal.addEventListener("abort", () => resolve(speechRequested ? "uncertain" : "unavailable"), { once: true });
     }));
 
     const pending = f.service.sendVoiceUpdate(scope, notice, signal());
-    const outcome = expect(pending).rejects.toMatchObject({ code: "operation_outcome_uncertain", retryable: false });
+    const code = speechRequested ? "operation_outcome_uncertain" : "runtime_unavailable";
+    const outcome = expect(pending).rejects.toMatchObject({ code, retryable: false });
     await settle();
     expect(f.appendNotice).toHaveBeenCalledOnce();
     f.service.end(scope, request.clientId, request.callId);
+    expect(f.appendNotice.mock.calls[0]![2]()).toBe(false);
     await outcome;
     await f.service.close();
   });
 
-  it("accepts complete updates within 500 tokens and rejects longer updates before sending", async () => {
+  it("validates the full labeled notice against the provider's 500-token limit", async () => {
     const f = fixture();
     await f.service.start(scope, request);
     f.service.heartbeat(scope, request.clientId, request.callId, true);
     f.event({ type: "session.resumed" });
-    const atLimit = "word" + " word".repeat(499);
+    const fitsWithLabel = "word" + " word".repeat(486);
+    await expect(f.service.sendVoiceUpdate(scope, `${fitsWithLabel} more`, signal())).rejects.toMatchObject({ code: "bad_request" });
+    expect(f.appendNotice).not.toHaveBeenCalled();
+    await expect(f.service.sendVoiceUpdate(scope, fitsWithLabel, signal())).resolves.toEqual({ status: "accepted" });
+    expect(f.appendNotice).toHaveBeenCalledOnce();
+    const [{ label, context }] = f.appendNotice.mock.calls[0]!;
+    expect(context).toBe(`${label}\n${fitsWithLabel}`);
     const encoding = get_encoding("o200k_base");
-    try { expect(encoding.encode_ordinary(atLimit)).toHaveLength(500); }
+    try { expect(encoding.encode_ordinary(context)).toHaveLength(500); }
     finally { encoding.free(); }
-    await expect(f.service.sendVoiceUpdate(scope, `${atLimit} more`, signal())).rejects.toMatchObject({ code: "bad_request" });
-    await expect(f.service.sendVoiceUpdate(scope, atLimit, signal())).resolves.toEqual({ status: "accepted" });
-    expect(f.appendNotice).toHaveBeenCalledExactlyOnceWith(atLimit, expect.any(AbortSignal));
     await f.service.close();
   });
 

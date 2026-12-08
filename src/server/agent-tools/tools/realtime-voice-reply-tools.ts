@@ -62,7 +62,7 @@ const updateInput = closedObject({
   text: Type.String({
     minLength: 1,
     maxLength: MAX_VOICE_RESULT_TEXT_LENGTH,
-    description: "One nonblank plain-text notice, up to 500 tokens.",
+    description: "One nonblank plain-text notice. The 500-token budget includes the label Sedes adds.",
   }),
 });
 

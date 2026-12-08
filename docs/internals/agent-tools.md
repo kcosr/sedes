@@ -705,20 +705,23 @@ returns the same receipt. Ending the call expires its pending requests.
 
 **Send voice update** is an independent **Client controls** grant. A thread
 with the grant can call `voice.send_update` with `{text}` to send a concise,
-verified notice of up to 500 tokens. The server resolves the caller's tenant
-and principal from its authenticated thread and selects that principal's
+verified notice. The 500-token budget includes the label Sedes adds to the
+notice. The server resolves the caller's tenant and principal from its
+authenticated thread and selects that principal's
 current default-thread call. This works from the default thread and from
 other granted threads, including a later notification turn, in either reply
 mode. The call is fixed for the lifetime of the invocation.
 
-- `{result: {status: "accepted"}}` confirms GPT-Live accepted the update into
-  the session timeline. GPT-Live may paraphrase the text for speech.
+- `{result: {status: "accepted"}}` confirms GPT-Live accepted both the notice
+  text and the instruction to relay it in its own words. Playback is a
+  separate outcome.
 - `{result: {status: "noop", reason: "no_call"}}` means the caller had no eligible
   thread call. `not_ready` means the call was connecting or waiting for
   inference to start or resume. Neither queues an update for another call.
-- A missing receipt after a possible send yields `uncertain_outcome`. A
-  cancelled wait can also leave a send in progress. Avoid repeating either
-  automatically since the caller may already have heard the notice.
+- If the notice text goes unconfirmed, the tool returns unavailable and Sedes
+  skips the speech request. A missing receipt after a possible speech request
+  yields `uncertain_outcome`. A cancelled wait can also leave speech in
+  progress. Avoid repeating a send automatically after either of those outcomes.
 
 ### Research web search
 
