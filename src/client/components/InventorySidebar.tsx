@@ -2741,7 +2741,8 @@ function ThreadStackItem({
   const beginStackLongPress = (event: React.PointerEvent<HTMLElement>) => {
     if (
       (event.pointerType !== "touch" && event.pointerType !== "pen") ||
-      event.button !== 0
+      event.button !== 0 ||
+      !event.currentTarget.contains(event.target as Node)
     ) {
       return;
     }
@@ -2975,6 +2976,11 @@ function ThreadStackItem({
     );
   };
 
+  // Portaled menus and dialogs share the face's React ancestry. Let their
+  // handlers run, then stop their gestures before the stack trigger sees them.
+  const stopPortaledStackGesture = (event: React.SyntheticEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.target as Node)) event.stopPropagation();
+  };
   const wrapStackContextMenu = (children: React.ReactNode) =>
     mobile ? (
       <div
@@ -2990,7 +2996,7 @@ function ThreadStackItem({
           openMobileRoster();
         }}
         onClickCapture={(event) => {
-          if (!suppressStackClick.current) return;
+          if (!suppressStackClick.current || !event.currentTarget.contains(event.target as Node)) return;
           suppressStackClick.current = false;
           if (suppressStackClickTimer.current) {
             clearTimeout(suppressStackClickTimer.current);
@@ -3015,15 +3021,14 @@ function ThreadStackItem({
         }}
       >
         <ContextMenuTrigger asChild>
-          <div
-            style={{ display: "contents" }}
-            onContextMenuCapture={(event) => {
-              // Portaled group dialogs share the face's React ancestry.
-              // Keep their native context menus outside the stack trigger.
-              if (!event.currentTarget.contains(event.target as Node)) event.stopPropagation();
-            }}
-          >
-            {children}
+          <div style={{ display: "contents" }}>
+            <div
+              style={{ display: "contents" }}
+              onContextMenu={stopPortaledStackGesture}
+              onPointerDown={stopPortaledStackGesture}
+            >
+              {children}
+            </div>
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent

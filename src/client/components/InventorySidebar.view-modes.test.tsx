@@ -868,28 +868,47 @@ describe("InventorySidebar view modes", () => {
     expect(within(affected).getByText("Gamma")).toBeVisible();
   });
 
-  it("keeps native context menus in dialogs opened from the stack face", async () => {
+  it.each(["desktop", "mobile"])("preserves dialog context menus and long-presses from the %s stack face", async (layout) => {
     const user = userEvent.setup();
     seedViewPreferences({ groupBy: "none", stackBy: "group" });
     renderSidebar([
       makeThread("thread-alpha", "Alpha", { groupId }),
       makeThread("thread-beta", "Beta", { groupId }),
-    ], { groups: [group] });
+    ], { groups: [group] }, layout === "desktop");
 
     const stack = screen.getByTestId("thread-group-stack");
+    const stackMenu = layout === "desktop" ? "thread-stack-context-menu" : "thread-group-sheet";
     const more = within(stack).getByRole("button", { name: "More actions for Design review" });
     for (const action of ["Rename", "Delete"]) {
       await user.click(more);
       await user.click(await screen.findByRole("menuitem", { name: `${action} group…` }));
       const dialog = await screen.findByRole("dialog", { name: action === "Rename" ? "Rename group" : "Delete “Design review”?" });
       const target = action === "Rename" ? within(dialog).getByRole("textbox", { name: "Group name" }) : dialog;
+      const onContextMenu = vi.fn();
+      const onPointerDown = vi.fn();
+      target.addEventListener("contextmenu", onContextMenu);
+      target.addEventListener("pointerdown", onPointerDown);
+
+      vi.useFakeTimers();
+      try {
+        for (const pointerType of ["touch", "pen"]) {
+          expect(fireEvent.pointerDown(target, { pointerType, button: 0 })).toBe(true);
+          await act(() => vi.advanceTimersByTimeAsync(750));
+          expect(screen.queryByTestId(stackMenu)).toBeNull();
+          fireEvent.pointerUp(target, { pointerType, button: 0 });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(onPointerDown).toHaveBeenCalledTimes(2);
       expect(fireEvent.contextMenu(target, { button: 2 })).toBe(true);
-      expect(screen.queryByTestId("thread-stack-context-menu")).toBeNull();
+      expect(onContextMenu).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId(stackMenu)).toBeNull();
       await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     }
 
     expect(fireEvent.contextMenu(within(stack).getByTestId("thread-row-link"), { button: 2 })).toBe(false);
-    expect(await screen.findByTestId("thread-stack-context-menu")).toBeVisible();
+    expect(await screen.findByTestId(stackMenu)).toBeVisible();
   });
 
   it("uses stack-only actions in the stack face context menu", async () => {
