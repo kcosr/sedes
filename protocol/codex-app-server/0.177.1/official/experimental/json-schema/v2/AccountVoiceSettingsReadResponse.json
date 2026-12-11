@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "AccountVoiceOption": {
+      "properties": {
+        "accent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "previewUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "voice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "voice"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "selected": {
+      "type": "string"
+    },
+    "voices": {
+      "items": {
+        "$ref": "#/definitions/AccountVoiceOption"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "selected",
+    "voices"
+  ],
+  "title": "AccountVoiceSettingsReadResponse",
+  "type": "object"
+}

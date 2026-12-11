@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "release": "0.177.1",
+  "parserRelease": "0.177.1",
+  "profiles": {
+    "stable/typescript": {
+      "baselineFiles": 817,
+      "candidateFiles": 817,
+      "changes": []
+    },
+    "stable/json-schema": {
+      "baselineFiles": 333,
+      "candidateFiles": 333,
+      "changes": []
+    },
+    "experimental/typescript": {
+      "baselineFiles": 998,
+      "candidateFiles": 998,
+      "changes": []
+    },
+    "experimental/json-schema": {
+      "baselineFiles": 495,
+      "candidateFiles": 495,
+      "changes": []
+    }
+  }
+}

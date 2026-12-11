@@ -43,8 +43,10 @@ Reserve support. The method is explicitly classified as a read on the sidecar,
 so it creates no mutation receipt. Current generated bindings admit it; older
 sidecars reject it without inventing a fallback. Full successful responses replace
 the observation; errors publish absence. Polling continues after auth errors to
-discover a later login. No account-profile read or account-notification merge is
-needed: native account updates also occur on ordinary connection initialization.
+discover a later login. Native account updates also occur on ordinary connection
+initialization. The generated profile accepts `hc_consumption`, `law`, and
+`finserv` in account notifications and quota responses. The quota display labels
+these plans Enterprise.
 
 Only `rateLimitsByLimitId.codex` contributes. The backend converts used percentages
 to bounded remaining percentages, durations to minutes, and reset times from
@@ -62,26 +64,26 @@ Claude also contributes [subscription quota](claude.md#account-quota). Antigravi
 
 ## Protocol and release admission
 
-Sedes pins `@openai/codex` 0.172.0 as its development-time generated protocol
+Sedes pins `@openai/codex` 0.177.1 as its development-time generated protocol
 baseline. Generated TypeScript, JSON Schema, the method
 inventory, hashes, and release evidence live under
-`protocol/codex-app-server/0.172.0`.
+`protocol/codex-app-server/0.177.1`.
 
 Owned Codex processes support Linux x64 and macOS arm64/x64. External
 topologies retain their separate transport and execution-environment
 requirements.
 
-The compiled Codex backend supplies exactly one `0.172.0` generated parser
+The compiled Codex backend supplies exactly one `0.177.1` generated parser
 profile and persists that value for diagnostics and runtime-generation
 integrity. It is not operator configuration and remains separate from
 executable admission. Owned and external runtimes admit stable releases at or
-above 0.172.0. Build metadata is allowed. Prereleases, malformed versions,
+above 0.177.1. Build metadata is allowed. Prereleases, malformed versions,
 versions below the floor, and explicitly excluded known-bad releases are
 rejected.
 
-Releases newer than the 0.172.0 tested-through threshold receive a
+Releases newer than the 0.177.1 tested-through threshold receive a
 provider-private `newerThanTested` assessment for the installation advisory.
-They still use only the pinned 0.172.0 stable and experimental validators and
+They still use only the pinned 0.177.1 stable and experimental validators and
 gain no capabilities from their version. Managed TUI uses the same
 operator-installed command policy in every deployment: an optional canonical
 `tuiExecutablePath` override, otherwise the first `codex` on `PATH`, with the
@@ -104,10 +106,9 @@ If wall-clock times run backwards, Sedes retains the observed start and omits
 the inconsistent completion; it does not infer a duration.
 Timestamps are not usage evidence. MCP app UI stays provider-private.
 File-backed images are recognized without treating file IDs as URLs or paths;
-unavailable bytes remain visibly unavailable. Generated-image `generationId` and
-input-image metadata are validated and kept provider-private; a file-backed output
-is unavailable without probing a native path, treating an ID as a URL, or
-performing a network lookup. Interrupted turns retain meaningful
+unavailable bytes remain visibly unavailable. Sedes validates generated-image
+IDs, source path text, and input digests as provider-private metadata. Generated
+output needs in-band bytes to appear as a transcript image. Interrupted turns retain meaningful
 native errors as bounded warning notices; an ordinary Stop adds no error notice.
 
 The generated profile accepts URL-or-file-reference audio in native user content
@@ -122,29 +123,33 @@ scope as bounded provider-private data. MCP tool items and standard form and
 URL elicitations keep their existing normalized projection and authority.
 Additional executor selection stays outside the Codex capability contract.
 
-The shared live and history item refinement also validates two optional Codex
-0.174.0 fields. Assistant moderation may include nullable `promptWellbeingResults`
-with input item IDs, labels, and numeric scores. Generated images may include an
+The shared live and history item refinement also validates assistant moderation
+and generated-image metadata. Assistant moderation may include nullable
+`promptWellbeingResults` with input item IDs, labels, and numeric scores.
+Generated images may include an
 `imageMetadata` JSON object subject to the binding's bounded JSON snapshot.
 The [binding limits](../../operator/backends/codex.md#version-compatibility)
 apply even when Codex permits larger metadata. Both values stay
-provider-private. The generated structural profile remains 0.172.0.
+provider-private.
 [Moderation metadata](https://github.com/openai/codex/pull/63886) ·
 [Generated-image metadata](https://github.com/openai/codex/pull/62871)
 
-The runtime minimum and tested-through release are 0.172.0. The single generated
-profile replaces the older tree. Provider-specific `model/list.modelProvider`
-selection is required because earlier executables can ignore that selector and
-return the default provider's catalog. Thread catalog validation retains native
-provider identity within the Codex backend; normalized browser provider identity
-continues to name the Sedes connection. Operator-owned app-servers and managed
-TUI commands are upgraded separately from Sedes.
+Turn replies, events, and saved history carry a nullable `clientTurnId`.
+Paginated turn entries can also carry nullable `metadata` when `experimentalApi`
+is enabled, including on lightweight `itemsView: "notLoaded"` reads. Sedes
+validates these provider-private fields. The provider turn ID continues to
+identify the turn for delivery, recovery, and transcript projection.
+[Caller turn IDs](https://github.com/openai/codex/pull/66236) ·
+[Turn metadata](https://github.com/openai/codex/pull/66420)
 
-The [runtime qualification](../../../protocol/codex-app-server/0.172.0/runtime-compatibility/README.md)
-records exact exports and Linux x64 execution against isolated mock providers,
-including settings, streaming, restart persistence, fork settings and declined
-command approval. macOS artifacts have integrity evidence only. Authenticated
-provider and topology checks are recorded separately.
+Provider-specific `model/list.modelProvider` selection resolves the model catalog
+for the thread's saved native provider. Thread catalog validation keeps that
+identity within the Codex backend. The browser's provider identifier names the
+Sedes connection. Operators install app-servers and managed TUI commands
+separately from Sedes.
+
+The [runtime qualification](../../../protocol/codex-app-server/0.177.1/runtime-compatibility/README.md)
+records release artifacts, isolated runtime checks, and verification limits.
 
 Sedes opts into the contracted experimental `thread/settings/update` and
 `turn/settings/update` methods. Unknown experimental methods are rejected.
@@ -163,9 +168,9 @@ new Stop operation.
 Method stability is distinct from the selected wire artifact. Because Sedes
 initializes app-server with `experimentalApi`, the adoption manifest selects
 the exact experimental definition for reviewed thread requests, settings update,
-command approval, MCP elicitation, settings-updated, thread-started, and
-read-state-changed. Remaining adopted directions, including both pagination
-requests, select the stable artifact. No direction falls back between profiles.
+command approval, MCP elicitation, settings-updated, thread-started,
+read-state-changed, and `thread/turns/list`. `thread/items/list` and remaining
+adopted directions use the stable artifact. No direction falls back between profiles.
 RPC admission recognizes the official stable server notifications, including
 `thread/readState/changed`, decoded with its selected experimental artifact. The generated
 inventory records each reviewed thread-routing path for bounded resnapshot
@@ -280,6 +285,10 @@ Transport implementations also own their generation boundaries:
   remains the native-store/accounting namespace input.
 - TCP/WSS resolves a fresh capability bearer for each generation and limits it
   to the Upgrade header.
+- If graceful shutdown of an external client fails, Sedes can retire that
+  generation after forcing the client channel closed and confirming closure.
+  An idle runtime can then reconnect on demand. Unconfirmed closure keeps
+  admission fenced.
 - Persistent SSH execution owns its provider runtime on the sidecar, retaining
   exact runtime/session identity and bounded receipts through main/carrier loss.
   Read-only RPCs use transient responses and the native client's existing
@@ -287,7 +296,9 @@ Transport implementations also own their generation boundaries:
   enter the mutation receipt ledger or require a delivery acknowledgement.
   Session reattachment preserves typed provider, delivery, and protocol errors
   across the sidecar and maps their native generation to the current application
-  attachment. A newly created paginated session can reject history reads before
+  attachment. The sidecar validates the listed turns and omits their experimental
+  metadata when assembling the plain initial resume page. A newly created
+  paginated session can reject history reads before
   its first message; only the existing exact unmaterialized-thread classification
   permits an empty idle projection after same-generation metadata confirmation.
   Other read failures remain errors, and reattachment never creates a mutation
@@ -486,7 +497,7 @@ projection, and intake-level activity with zero awaits before writing the RPC so
 a queued or manual Send or Compact cannot accidentally steer or abort an
 already-active turn whose `turn/started` notification is still in transit. An
 accepted (or outcome-unknown) paginated `thread/compact/start` re-arms that
-idle confirmation check for subsequent mutations; because stock Codex 0.172.0's
+idle confirmation check for subsequent mutations. Because stock Codex's
 `thread/compact/start` returns an unattributed `{}` acknowledgment before
 `turn/started` arrives, Sedes does not synthesize a client-side pending-compact
 state machine ahead of native turn activity (matching legacy mode).

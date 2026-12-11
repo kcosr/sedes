@@ -6,7 +6,7 @@ const modulePath = path.resolve(
 );
 const binding = await import(pathToFileURL(modulePath).href);
 
-if (binding.CODEX_APP_SERVER_RELEASE !== "0.172.0") {
+if (binding.CODEX_APP_SERVER_RELEASE !== "0.177.1") {
   throw new Error("Built Codex binding selected the wrong release.");
 }
 if (binding.CODEX_CLIENT_REQUEST_METHODS.length !== 28) {
@@ -18,7 +18,7 @@ if (binding.CODEX_SERVER_REQUEST_METHODS.length !== 10) {
 if (binding.CODEX_ADOPTED_SERVER_NOTIFICATION_METHODS.length !== 40) {
   throw new Error("Built Codex adopted notification registry is incomplete.");
 }
-if (binding.CODEX_SERVER_NOTIFICATION_METHODS.length !== 89) {
+if (binding.CODEX_SERVER_NOTIFICATION_METHODS.length !== 90) {
   throw new Error(
     "Built Codex notification admission registry is incomplete.",
   );
@@ -80,7 +80,7 @@ binding.encodeCodexServerRequestResult("attestation/generate", {
   token: "opaque",
 });
 binding.decodeCodexServerNotificationParams("skills/changed", {});
-for (const planType of ["sci", "sci_plus"]) {
+for (const planType of ["sci", "sci_plus", "hc_consumption", "law", "finserv"]) {
   binding.decodeCodexServerNotificationEnvelope("account/updated", {
     authMode: "chatgpt", planType,
   });
@@ -142,5 +142,5 @@ if (!rejected) {
 }
 
 console.log(
-  "Built Codex 0.172.0 production binding executes stable and experimental profiles as ESM.",
+  "Built Codex 0.177.1 production binding executes stable and experimental profiles as ESM.",
 );

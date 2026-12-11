@@ -159,12 +159,15 @@ export interface FramedTransportLifecycleObserver {
 export interface ExternalFramedConnection {
   readonly maximumFrameBytes: number;
   readonly frames: AsyncIterable<InboundTextFrame>;
+  /** The framed connection can stop before its underlying client channel closes. */
   readonly closed: Promise<FramedTransportClosure>;
+  /** Resolves once the underlying client channel and any owned carrier are closed. */
+  readonly clientChannelClosed: Promise<unknown>;
   send(
     text: string,
     options?: { readonly signal?: AbortSignal },
   ): Promise<{ readonly disposition: "sent" }>;
-  /** Closes only the Sedes-owned client/channel or carrier. */
+  /** Closes only the Sedes-owned client channel and any carrier it owns. */
   closeClient(reason: string): Promise<void>;
   /** Synchronously initiates an idempotent hard close of that client only. */
   destroyClient(reason: string): void;
@@ -271,29 +274,12 @@ async function closeExternalClient(
   reason: string,
   diagnosticPrefix: string,
 ): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
   try {
-    const closing = connection.closeClient(reason);
-    // The deadline can win before a carrier observes the hard close. Keep the
-    // abandoned graceful-close rejection handled after ownership-safe
-    // escalation, exactly as other bounded lifecycle races do.
-    void closing.catch(() => undefined);
-    await Promise.race([
-      closing,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new Error(
-                `${diagnosticPrefix}_external_client_close_deadline_exceeded`,
-              ),
-            ),
-          EXTERNAL_CLIENT_CLOSE_DEADLINE_MILLISECONDS,
-        );
-        timer.unref?.();
-      }),
-    ]);
-  } catch (error) {
+    await beforeExternalClientCloseDeadline(
+      connection.closeClient(reason),
+      `${diagnosticPrefix}_external_client_close_deadline_exceeded`,
+    );
+  } catch {
     try {
       connection.destroyClient(`${reason}:forced`);
     } catch (destroyError) {
@@ -301,7 +287,31 @@ async function closeExternalClient(
         cause: destroyError,
       });
     }
-    throw error;
+    // A framing failure can end the WebSocket before the underlying client
+    // channel closes. Wait for the channel to confirm cleanup.
+    await beforeExternalClientCloseDeadline(
+      connection.clientChannelClosed,
+      `${diagnosticPrefix}_external_client_destroy_deadline_exceeded`,
+    );
+  }
+}
+
+async function beforeExternalClientCloseDeadline(
+  closing: Promise<unknown>,
+  deadlineCode: string,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      closing,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(deadlineCode)),
+          EXTERNAL_CLIENT_CLOSE_DEADLINE_MILLISECONDS,
+        );
+        timer.unref?.();
+      }),
+    ]);
   } finally {
     if (timer) clearTimeout(timer);
   }

@@ -203,6 +203,7 @@ function nativeThread(canonicalWorkspacePath: string): CodexThread {
               questions: null,
             },
           ],
+          clientTurnId: null,
           itemsView: "full",
           status: "completed",
           error: null,
@@ -398,7 +399,7 @@ function fakeCodexDependencies(
             },
             executable: {
               path: "/usr/bin/false",
-              version: "0.172.0",
+              version: "0.177.1",
               newerThanTested: false,
             },
             workingDirectory: input.connection.channel.workingDirectory,

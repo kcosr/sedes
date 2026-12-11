@@ -4,16 +4,19 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const RELEASE = "0.172.0";
 const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
-const releaseRoot = path.join(
+const packageMetadata = JSON.parse(
+  readFileSync(path.join(repositoryRoot, "package.json"), "utf8"),
+);
+export const codexProbeRelease = packageMetadata.devDependencies["@openai/codex"];
+export const codexProbeReleaseRoot = path.join(
   repositoryRoot,
   "protocol",
   "codex-app-server",
-  RELEASE,
+  codexProbeRelease,
 );
 const release = JSON.parse(
-  readFileSync(path.join(releaseRoot, "release.json"), "utf8"),
+  readFileSync(path.join(codexProbeReleaseRoot, "release.json"), "utf8"),
 );
 const platform = release.generation.supportedPlatforms.find(
   (candidate) =>
@@ -23,7 +26,7 @@ const platform = release.generation.supportedPlatforms.find(
 
 if (platform === undefined) {
   throw new Error(
-    `Codex ${RELEASE} probes do not have reviewed artifact evidence for ` +
+    `Codex ${codexProbeRelease} probes do not have reviewed artifact evidence for ` +
       `${process.platform}/${process.arch}.`,
   );
 }
@@ -47,13 +50,13 @@ export function assertPinnedCodexRelease() {
   const version = execFileSync(codexBinary, ["--version"], {
     encoding: "utf8",
   }).trim();
-  if (version !== `codex-cli ${RELEASE}`) {
+  if (version !== `codex-cli ${codexProbeRelease}`) {
     throw new Error(
-      `Codex probe expected codex-cli ${RELEASE}, received ${JSON.stringify(version)}.`,
+      `Codex probe expected codex-cli ${codexProbeRelease}, received ${JSON.stringify(version)}.`,
     );
   }
   return {
-    release: RELEASE,
+    release: codexProbeRelease,
     nativeExecutableSha256: executableSha256,
   };
 }

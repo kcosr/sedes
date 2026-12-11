@@ -1,5 +1,4 @@
 import type { CodexRpcMethod } from "./rpc/codex-rpc-client.js";
-import { posix, win32 } from "node:path";
 import { MAXIMUM_PROVIDER_FRAME_BYTES } from "../../provider-protocol/transport/framed-message-limits.js";
 import {
   defineCodexAppServerMethod,
@@ -35,6 +34,7 @@ type OfficialThreadResumeParams = OfficialCodexClientRequestParams<"thread/resum
 type OfficialThreadResumeResponse = OfficialCodexClientRequestResult<"thread/resume">;
 type OfficialThreadTurnsListParams = OfficialCodexClientRequestParams<"thread/turns/list">;
 type OfficialThreadTurnsListResponse = OfficialCodexClientRequestResult<"thread/turns/list">;
+type OfficialTurnMetadataPage = NonNullable<OfficialThreadTurnsListResponse["data"][number]["metadata"]>;
 type OfficialThreadItemsListParams = OfficialCodexClientRequestParams<"thread/items/list">;
 type OfficialThreadItemsListResponse = OfficialCodexClientRequestResult<"thread/items/list">;
 type OfficialThreadUnsubscribeParams = OfficialCodexClientRequestParams<"thread/unsubscribe">;
@@ -555,8 +555,7 @@ function assertThreadItem(item: OfficialThreadItem): void {
         if (item.inputImages.length > 1_000) throw new Error("image_generation_inputs_exceeded");
         for (const input of item.inputImages) {
           assertExactKeys(input, ["path", "sha256"], "image_generation_input");
-          if (input.path.length > 32_768 || input.path.includes("\0") ||
-              (!posix.isAbsolute(input.path) && !win32.isAbsolute(input.path))) {
+          if (input.path.length > 32_768 || input.path.includes("\0")) {
             throw new Error("image_generation_input_path_invalid");
           }
           if (!/^[a-f0-9]{64}$/u.test(input.sha256)) throw new Error("image_generation_input_digest_invalid");
@@ -624,8 +623,9 @@ export function refineCodexErrorInfo(info: unknown): void {
 }
 
 function assertTurn(turn: OfficialTurn): void {
-  assertExactKeys(turn, ["id", "rootTurnId", "items", "itemsView", "status", "error", "startedAt", "completedAt", "durationMs"], "turn");
+  assertExactKeys(turn, ["id", "clientTurnId", "rootTurnId", "items", "itemsView", "status", "error", "startedAt", "completedAt", "durationMs"], "turn");
   assertNativeId(turn.id, "turn_id");
+  if (turn.clientTurnId != null) assertNativeId(turn.clientTurnId, "client_turn_id");
   if (turn.rootTurnId != null) assertNativeId(turn.rootTurnId, "root_turn_id");
   if (turn.items.length > CODEX_C1_MAX_ITEMS_PER_TURN) {
     throw new Error("turn_item_count_exceeded");
@@ -919,8 +919,9 @@ function projectThreadReadResponse(
   return { thread: projectCodexThread(value.thread) };
 }
 
-function projectThreadTurnsListResponse(
-  value: OfficialThreadTurnsListResponse,
+function projectThreadTurnsPage<Entry extends OfficialTurn>(
+  value: Omit<CodexThreadTurnsListResponse, "data"> & { readonly data: readonly Entry[] },
+  projectTurn: (entry: Entry) => OfficialTurn,
 ): CodexThreadTurnsListResponse {
   assertExactKeys(
     value,
@@ -936,15 +937,60 @@ function projectThreadTurnsListResponse(
     throw new Error("thread_turns_backwards_cursor_invalid");
   }
   const turnIds = new Set<string>();
-  for (const turn of value.data) {
+  const data = value.data.map((entry) => {
+    const turn = projectTurn(entry);
     refineCodexTurn(turn);
     if (turn.itemsView !== "notLoaded" || turn.items.length !== 0) {
       throw new Error("thread_turns_items_not_loaded_invalid");
     }
     if (turnIds.has(turn.id)) throw new Error("thread_turns_duplicate_turn");
     turnIds.add(turn.id);
+    return turn;
+  });
+  return { data, nextCursor: value.nextCursor, backwardsCursor: value.backwardsCursor };
+}
+
+function assertTurnMetadata(page: OfficialTurnMetadataPage, turnId: string): void {
+  assertExactKeys(page, ["data", "nextCursor"], "thread_turn_metadata_page");
+  assertNativeValueBounds(page, "thread_turn_metadata_page");
+  for (const entry of page.data) {
+    assertExactKeys(entry, ["turnId", "sourceItemId", "firstSeenOrdinal", "record"], "thread_turn_metadata_entry");
+    if (entry.turnId !== turnId) throw new Error("thread_turn_metadata_turn_mismatch");
+    if (entry.sourceItemId != null) assertNativeId(entry.sourceItemId, "thread_turn_metadata_source_item_id");
+    assertSafeCount(entry.firstSeenOrdinal, "thread_turn_metadata_ordinal");
+    const { record } = entry;
+    switch (record.type) {
+      case "steer":
+        assertExactKeys(record, ["type", "contentIndex", "clientId", "input"], "thread_turn_metadata_steer");
+        assertUserInputClosed(record.input);
+        break;
+      case "steerInlineImage":
+        assertExactKeys(record, ["type", "contentIndex", "clientId"], "thread_turn_metadata_steer_image");
+        break;
+      case "attachment":
+        assertExactKeys(record, ["type", "path"], "thread_turn_metadata_attachment");
+        break;
+      case "webSearch":
+        assertExactKeys(record, ["type", "query", "queries", "viewedUrl", "links"], "thread_turn_metadata_web_search");
+        record.links.forEach((link) => assertExactKeys(link, ["url", "title"], "thread_turn_metadata_search_link"));
+        break;
+    }
+    if (record.type === "steer" || record.type === "steerInlineImage") {
+      if (record.clientId != null) assertNativeId(record.clientId, "thread_turn_metadata_client_id");
+      assertSafeCount(record.contentIndex, "thread_turn_metadata_content_index");
+    }
   }
-  return value;
+}
+
+function projectThreadTurnsListResponse(
+  value: OfficialThreadTurnsListResponse,
+): CodexThreadTurnsListResponse {
+  // The experimental list includes metadata on each flattened turn. Resume's
+  // initial page contains plain turns. Only the turn supplies delivery evidence.
+  return projectThreadTurnsPage(value, ({ metadata, ...turn }) => {
+    if (metadata != null) assertTurnMetadata(metadata, turn.id);
+    return turn;
+  });
 }
 
 function projectThreadItemsListResponse(
@@ -993,7 +1039,7 @@ function assertResumeHistoryFields(value: OfficialThreadResumeResponse): void {
     assertExactKeys(value.multiAgentMode, ["custom"], "multi_agent_mode");
   }
   if (value.initialTurnsPage !== null) {
-    projectThreadTurnsListResponse(value.initialTurnsPage);
+    projectThreadTurnsPage(value.initialTurnsPage, (turn) => turn);
   }
   assertResponseCursor(value.turnsBackwardsCursor, "resume_turns_backwards_cursor");
   assertResponseCursor(value.itemsBackwardsCursor, "resume_items_backwards_cursor");

@@ -660,7 +660,7 @@ const serverRequestKeys = Object.freeze({
   "item/commandExecution/requestApproval": ["kind", "threadId", "turnId", "itemId", "startedAtMs", "approvalId", "environmentId", "reason", "networkApprovalContext", "command", "cwd", "commandActions", "additionalPermissions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments", "availableDecisions"],
   "item/fileChange/requestApproval": ["threadId", "turnId", "itemId", "startedAtMs", "reason", "grantRoot"],
   "item/permissions/requestApproval": ["threadId", "turnId", "itemId", "environmentId", "startedAtMs", "cwd", "reason", "permissions"],
-  "item/tool/call": ["threadId", "turnId", "callId", "namespace", "tool", "arguments"],
+  "item/tool/call": ["threadId", "turnId", "callId", "namespace", "tool", "arguments", "supportedResultFormat"],
   "item/tool/requestUserInput": ["threadId", "turnId", "itemId", "questions", "isBlocking", "autoResolutionMs"],
   "mcpServer/elicitation/request": [...mcpElicitationKeys, "requestedSchema", "url", "elicitationId"],
 } as const satisfies Record<CodexServerRequestMethod, readonly string[]>);

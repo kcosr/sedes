@@ -7,11 +7,11 @@ import path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { probeEnvironment } from './raw-app-server-client.mjs';
 import { startMockResponsesServer } from './mock-responses-server.mjs';
+import { codexProbeRelease, codexProbeReleaseRoot } from './pinned-codex-release.mjs';
 
 // Deliberately faulty relay: isolated native daemon and loopback inference only.
 // This qualifies native ordering; the application tests cover ownership admission.
 import model from './speed-fixture-model.json' with { type: 'json' };
-const repo = path.resolve(import.meta.dirname, '../..');
 const binary = process.env.SEDES_SPEED_NATIVE_EXECUTABLE;
 if (!binary || !path.isAbsolute(binary)) throw new Error('Set SEDES_SPEED_NATIVE_EXECUTABLE to an absolute pinned binary path');
 const versionHome = await mkdtemp(path.join(os.tmpdir(), 'speed-version-'));
@@ -19,7 +19,7 @@ let release;
 try {
   release = execFileSync(binary, ['--version'], { env: probeEnvironment(versionHome), encoding: 'utf8', timeout: 10000 }).trim().replace(/^codex-cli /, '');
 } finally { await rm(versionHome, { recursive: true, force: true }); }
-assert.equal(release, '0.172.0');
+assert.equal(release, codexProbeRelease);
 const candidates = [[release, binary]];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test, label) {
@@ -178,7 +178,7 @@ async function run(release, binary) {
 }
 const results = [];
 for (const [release, binary] of candidates) {
-  const metadata = JSON.parse(await readFile(`${repo}/protocol/codex-app-server/0.172.0/runtime-compatibility/${release}.json`, 'utf8'));
+  const metadata = JSON.parse(await readFile(path.join(codexProbeReleaseRoot, 'runtime-compatibility', `${release}.json`), 'utf8'));
   const sha256 = createHash('sha256').update(await readFile(binary)).digest('hex');
   assert.equal(sha256, metadata.platforms.find(p => p.nodePlatform === process.platform && p.nodeArch === process.arch).executableSha256);
   const result = await run(release, binary); results.push({ ...result, sha256 }); console.log(JSON.stringify(result));

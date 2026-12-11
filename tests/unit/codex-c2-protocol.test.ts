@@ -57,6 +57,30 @@ describe("Codex C2 pinned protocol", () => {
     expect(() => codexModelListMethod.encodeParams({ provider: "gateway-one" } as never)).toThrow();
   });
 
+  it("accepts and bounds caller turn IDs on submit and live turns", () => {
+    const turn = {
+      id: "turn-1", rootTurnId: null, items: [], itemsView: "notLoaded",
+      status: "inProgress", error: null, startedAt: 1, completedAt: null, durationMs: null,
+    };
+    for (const clientTurnId of [null, "provider-client-turn-1"]) {
+      const started = { ...turn, clientTurnId };
+      const completed = { ...started, status: "completed", completedAt: 2, durationMs: 1_000 };
+      expect(codexTurnStartMethod.decodeResult({ turn: started })).toEqual({ turn: started });
+      expect(
+        decodeCodexC2Notification("turn/started", { threadId: "thread-1", turn: started }).turn,
+      ).toEqual(started);
+      expect(
+        decodeCodexC2Notification("turn/completed", { threadId: "thread-1", turn: completed }).turn,
+      ).toEqual(completed);
+    }
+    for (const clientTurnId of ["", "x".repeat(513), 1]) {
+      expect(() => codexTurnStartMethod.decodeResult({ turn: { ...turn, clientTurnId } })).toThrow();
+      expect(() => decodeCodexC2Notification("turn/completed", {
+        threadId: "thread-1", turn: { ...turn, clientTurnId },
+      })).toThrow();
+    }
+  });
+
   it("accepts nullable completion telemetry independently of persisted usage", () => {
     const item = { type: "userMessage", id: "user-1", clientId: null,
       content: [{ type: "text", text: "Hello", text_elements: [] }] };
@@ -826,6 +850,8 @@ describe("Codex C2 pinned protocol", () => {
   it("freezes the live interactive notification set used by C2", () => {
     const turn = {
       id: "turn-1",
+      clientTurnId: null,
+      rootTurnId: null,
       items: [],
       itemsView: "full",
       status: "inProgress",
@@ -1129,9 +1155,10 @@ describe("Codex C2 pinned protocol", () => {
       turnId: "turn-1",
       callId: "call-1",
       namespace: null,
+      supportedResultFormat: "structuredContent",
       tool: "tool",
       arguments: { unsafe },
-    }).params).toMatchObject({ arguments: { unsafe } });
+    }).params).toMatchObject({ arguments: { unsafe }, supportedResultFormat: "structuredContent" });
     expect(() => codexModelListMethod.encodeParams({ limit: unsafe })).toThrow();
     expect(() => codexModelListMethod.encodeParams({ limit: -1 })).toThrow();
     expect(() => decodeCodexC2ServerRequest(

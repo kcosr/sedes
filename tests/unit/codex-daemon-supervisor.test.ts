@@ -28,6 +28,7 @@ import {
   type ProviderTransportScope,
   type ExternalFramedConnection,
   type FramedMessageTransport,
+  type FramedTransportClosure,
   type FramedTransportFactory,
 } from "../../src/server/provider-protocol/transport/assured-framed-transport.js";
 import {
@@ -78,6 +79,7 @@ function authenticatedTcpTransportFactory(
         maximumFrameBytes: 128 * 1_024 * 1_024,
         frames: connection.frames,
         closed: connection.closed,
+        clientChannelClosed: connection.clientChannelClosed,
         send: connection.send.bind(connection),
         closeClient: async (reason) => {
           try {
@@ -108,9 +110,22 @@ function authenticatedTcpTransportFactory(
   };
 }
 
+function closingExternalRpc(
+  { generation, handlers, transport }: Parameters<CodexSupervisorRpcFactory>[0],
+  script: Script = {},
+): FakeRpc {
+  const rpc = new FakeRpc(generation, handlers, script);
+  const closeRpc = rpc.close.bind(rpc);
+  vi.spyOn(rpc, "close").mockImplementation(async (reason) => {
+    await closeRpc(reason);
+    await transport.close(reason ?? "closed");
+  });
+  return rpc;
+}
+
 const goodInitialize = {
   userAgent:
-    `sedes_web/0.172.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+    `sedes_web/0.177.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
   codexHome,
   platformFamily: "unix",
   platformOs: "linux",
@@ -435,6 +450,47 @@ const readMethod = defineCodexRpcMethod<void, { ok: true }>({
   decodeResult: () => ({ ok: true }),
 });
 
+function externalCleanupFixture(firstRpc: Script = {}) {
+  let closeFraming!: (closure: FramedTransportClosure) => void;
+  let confirmChannelClosed!: () => void;
+  let rejectChannelClosed!: (error: Error) => void;
+  const clientChannelClosed = new Promise<void>((resolve, reject) => {
+    confirmChannelClosed = resolve;
+    rejectChannelClosed = reject;
+  });
+  const destroyClient = vi.fn(() =>
+    closeFraming({ reason: "external_client_closed" }),
+  );
+  const transportFactory = authenticatedTcpTransportFactory((generation) => ({
+    maximumFrameBytes: 128 * 1_024 * 1_024,
+    frames: { [Symbol.asyncIterator]: async function* () {} },
+    closed: new Promise((resolve) => {
+      if (generation === 1) closeFraming = resolve;
+    }),
+    clientChannelClosed: generation === 1 ? clientChannelClosed : Promise.resolve(),
+    send: async () => ({ disposition: "sent" as const }),
+    closeClient: async () => {
+      if (generation === 1) throw new Error("graceful_client_close_failed");
+    },
+    destroyClient,
+  }));
+  const clock = new ManualClock();
+  const rpcs: FakeRpc[] = [];
+  const supervisor = new CodexDaemonSupervisor({
+    scope,
+    expectedCodexHome: codexHome,
+    transportFactory,
+    rpcFactory: (input) => {
+      const rpc = closingExternalRpc(input, input.generation === 1 ? firstRpc : {});
+      rpcs.push(rpc);
+      return rpc;
+    },
+    clock,
+    restartDelaysMilliseconds: [1],
+  });
+  return { supervisor, clock, rpcs, destroyClient, confirmChannelClosed, rejectChannelClosed };
+}
+
 describe("CodexDaemonSupervisor", () => {
   it("retires the last evicted conversation and restarts the same facade on demand", async () => {
     const { supervisor, rpcs, ownership } = fixture([{}, {}]);
@@ -564,7 +620,7 @@ describe("CodexDaemonSupervisor", () => {
         initialize: {
           ...goodInitialize,
           userAgent:
-            `sedes_web/0.172.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+            `sedes_web/0.177.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
           futureRuntimeMetadata: { revision: 2 },
         },
       },
@@ -597,7 +653,7 @@ describe("CodexDaemonSupervisor", () => {
         initialize: {
           ...goodInitialize,
           userAgent:
-            `codex-tui/0.172.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+            `codex-tui/0.177.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
         },
       },
     ]);
@@ -617,7 +673,7 @@ describe("CodexDaemonSupervisor", () => {
         initialize: {
           ...goodInitialize,
           userAgent:
-            `pi_web_harness/0.172.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+            `pi_web_harness/0.177.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
         },
       },
     ]);
@@ -662,7 +718,7 @@ describe("CodexDaemonSupervisor", () => {
           initialize: {
             ...goodInitialize,
             userAgent:
-              `sedes_web/0.173.0+vendor.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+              `sedes_web/0.178.0+vendor.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
           },
         },
       ],
@@ -672,7 +728,7 @@ describe("CodexDaemonSupervisor", () => {
     await supervisor.start();
 
     expect(onRuntimeVersionAssessment).toHaveBeenCalledWith({
-      version: "0.173.0+vendor.1",
+      version: "0.178.0+vendor.1",
       newerThanTested: true,
     });
     expect(supervisor.snapshot().state).toBe("ready");
@@ -680,8 +736,8 @@ describe("CodexDaemonSupervisor", () => {
   });
 
   it.each([
-    ["0.172.0", "0.173.0"],
-    ["0.173.0", "0.172.0"],
+    ["0.177.1", "0.178.0"],
+    ["0.178.0", "0.177.1"],
   ])(
     "rejects an owned runtime whose probed %s executable initializes as %s",
     async (expectedRuntimeVersion, initializedRuntimeVersion) => {
@@ -709,7 +765,7 @@ describe("CodexDaemonSupervisor", () => {
 
   it("matches an owned runtime by semantic precedence rather than build metadata", async () => {
     const { supervisor } = fixture([{ initialize: goodInitialize }], {
-      expectedRuntimeVersion: "0.172.0+owned.1",
+      expectedRuntimeVersion: "0.177.1+owned.1",
     });
 
     await supervisor.start();
@@ -733,11 +789,11 @@ describe("CodexDaemonSupervisor", () => {
     ],
     [
       "unsupported prerelease alias",
-      `sedes_web/0.172.0-rc.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+      `sedes_web/0.177.1-rc.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
     ],
     [
       "unknown server product",
-      `forged-server/0.172.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+      `forged-server/0.177.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
     ],
   ])(
     "rejects a %s initialized runtime version on a replacement generation",
@@ -816,7 +872,7 @@ describe("CodexDaemonSupervisor", () => {
             initialize: {
               ...goodInitialize,
               userAgent:
-                `Codex Desktop/0.172.0 (Windows 10.0.26200; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+                `Codex Desktop/0.177.1 (Windows 10.0.26200; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
               codexHome: windowsHome,
               platformFamily: "windows",
               platformOs: "windows",
@@ -1423,28 +1479,16 @@ describe("CodexDaemonSupervisor", () => {
       maximumFrameBytes: 128 * 1_024 * 1_024,
       frames: { [Symbol.asyncIterator]: async function* () {} },
       closed: new Promise(() => undefined),
+      clientChannelClosed: Promise.resolve(),
       send: async () => ({ disposition: "sent" as const }),
       closeClient,
       destroyClient,
     }));
-    const rpcFactory: CodexSupervisorRpcFactory = ({
-      generation,
-      handlers,
-      transport,
-    }) => {
-      const rpc = new FakeRpc(generation, handlers, {});
-      const closeRpc = rpc.close.bind(rpc);
-      vi.spyOn(rpc, "close").mockImplementation(async (reason) => {
-        await closeRpc(reason);
-        await transport.close(reason ?? "closed");
-      });
-      return rpc;
-    };
     const supervisor = new CodexDaemonSupervisor({
       scope,
       expectedCodexHome: codexHome,
       transportFactory,
-      rpcFactory,
+      rpcFactory: closingExternalRpc,
     });
 
     await supervisor.start();
@@ -1455,64 +1499,149 @@ describe("CodexDaemonSupervisor", () => {
     expect(supervisor.snapshot()).not.toHaveProperty("cleanupUncertainty");
   });
 
-  it("retries after a transient externally owned client cleanup failure", async () => {
-    const clock = new ManualClock();
-    const rpcs: FakeRpc[] = [];
-    let connections = 0;
-    let clientCloses = 0;
-    const externalFactory = authenticatedTcpTransportFactory(async () => {
-      connections += 1;
-      return {
-        maximumFrameBytes: 128 * 1_024 * 1_024,
-        frames: { [Symbol.asyncIterator]: async function* () {} },
-        closed: new Promise(() => undefined),
-        send: async () => ({ disposition: "sent" as const }),
-        closeClient: async () => {
-          clientCloses += 1;
-          if (clientCloses === 1) {
-            throw new Error("temporary_client_close_failure");
-          }
-        },
-        destroyClient: vi.fn(),
-      };
-    });
-    const supervisor = new CodexDaemonSupervisor({
-      scope,
-      expectedCodexHome: codexHome,
-      transportFactory: externalFactory,
-      rpcFactory: ({ generation, handlers, transport }) => {
-        const rpc = new FakeRpc(generation, handlers, {});
-        const closeRpc = rpc.close.bind(rpc);
-        vi.spyOn(rpc, "close").mockImplementation(async (reason) => {
-          await closeRpc(reason);
-          await transport.close(reason ?? "closed");
-        });
-        rpcs.push(rpc);
-        return rpc;
-      },
-      clock,
-      restartDelaysMilliseconds: [1],
-    });
+  it.each(["confirmed", "unproven"] as const)(
+    "uses the underlying client closure for idle retirement when cleanup is %s",
+    async (confirmation) => {
+      const {
+        supervisor,
+        destroyClient,
+        confirmChannelClosed,
+        rejectChannelClosed,
+      } = externalCleanupFixture();
+      await supervisor.start();
+      const client = supervisor.client;
+      const retirement = client.residency!.retain().release(true);
+      const retireResult = Promise.allSettled([retirement]);
+      try {
+        await waitFor(() => destroyClient.mock.calls.length === 1);
+        const read = client.request(readMethod, undefined, { timeoutMilliseconds: 100 });
+        const readResult = Promise.allSettled([read]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(supervisor.snapshot()).toMatchObject({ state: "closing", generation: 1 });
 
+        if (confirmation === "confirmed") {
+          confirmChannelClosed();
+          await expect(retireResult).resolves.toEqual([{ status: "fulfilled", value: undefined }]);
+          await expect(readResult).resolves.toEqual([{ status: "fulfilled", value: { ok: true } }]);
+          expect(supervisor.snapshot()).toMatchObject({ generation: 2 });
+        } else {
+          rejectChannelClosed(new Error("carrier_cleanup_unproven"));
+          const rejection = { status: "rejected", reason: expect.objectContaining({
+            message: "codex_external_client_cleanup_failed",
+          }) };
+          await expect(retireResult).resolves.toEqual([rejection]);
+          await expect(readResult).resolves.toEqual([rejection]);
+          expect(supervisor.snapshot()).toMatchObject({ state: "circuit_open", generation: 1 });
+          await expect(supervisor.close()).rejects.toThrow("codex_external_client_cleanup_failed");
+        }
+        expect(destroyClient).toHaveBeenCalledOnce();
+      } finally {
+        confirmChannelClosed();
+        await retireResult;
+        await supervisor.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it.each([
+    ["retirement", "confirmed"],
+    ["retirement", "unproven"],
+    ["unexpected closure", "confirmed"],
+    ["unexpected closure", "unproven"],
+    ["startup failure", "confirmed"],
+    ["startup failure", "unproven"],
+  ] as const)(
+    "awaits external cleanup after %s before deciding whether to reconnect (%s)",
+    async (trigger, confirmation) => {
+      const {
+        supervisor,
+        clock,
+        rpcs,
+        destroyClient,
+        confirmChannelClosed,
+        rejectChannelClosed,
+      } = externalCleanupFixture(trigger === "startup failure"
+        ? { initializeError: new Error("fixture_initialize_failed") }
+        : {});
+
+      const initial = supervisor.start();
+      let operation: Promise<void> | undefined = initial;
+      if (trigger !== "startup failure") {
+        await initial;
+        if (trigger === "retirement") {
+          operation = supervisor.client.retireGeneration(1, "codex_generation_retired_for_test");
+        } else {
+          rpcs[0]!.crash("external_peer_closed");
+          operation = undefined;
+        }
+      }
+      const outcome = operation?.then(() => undefined, (error: unknown) => error);
+
+      try {
+        await waitFor(() => destroyClient.mock.calls.length === 1);
+        expect(clock.sleeps).toHaveLength(0);
+        expect(rpcs).toHaveLength(1);
+
+        if (confirmation === "confirmed") {
+          confirmChannelClosed();
+          await outcome;
+          await waitFor(() => clock.sleeps.length === 1);
+          clock.advance(1);
+          await waitFor(() => supervisor.snapshot().state === "ready");
+          expect(rpcs).toHaveLength(2);
+        } else {
+          rejectChannelClosed(new Error("carrier_cleanup_unproven"));
+          await waitFor(() => supervisor.snapshot().state === "circuit_open");
+          if (outcome) {
+            await expect(outcome).resolves.toMatchObject({
+              message: "codex_external_client_cleanup_failed",
+            });
+          }
+          await expect(supervisor.client.retireGeneration(1, "retry_retirement"))
+            .rejects.toThrow("codex_external_client_cleanup_failed");
+          await expect(supervisor.park()).rejects.toThrow("codex_external_client_cleanup_failed");
+          expect(supervisor.snapshot()).toMatchObject({
+            state: "circuit_open",
+            lastFailure: "codex_external_client_cleanup_failed",
+          });
+          expect(clock.sleeps).toHaveLength(0);
+          expect(rpcs).toHaveLength(1);
+        }
+      } finally {
+        confirmChannelClosed();
+        await outcome;
+        await supervisor.close().catch(() => undefined);
+      }
+    },
+  );
+
+  it("waits for pending external generation retirement before parking", async () => {
+    const { supervisor, destroyClient, confirmChannelClosed } = externalCleanupFixture();
     await supervisor.start();
-    await expect(
-      supervisor.client.retireGeneration(
-        1,
-        "codex_generation_retired_for_test",
-      ),
-    ).rejects.toThrow("codex_external_client_cleanup_failed");
-    await waitFor(
-      () =>
-        supervisor.snapshot().state === "backoff" && clock.sleeps.length === 1,
-    );
-    expect(supervisor.snapshot().lastFailure).toBe(
-      "codex_external_client_cleanup_failed",
-    );
-    clock.advance(1);
-    await waitFor(() => supervisor.snapshot().state === "ready");
-    expect(connections).toBe(2);
-    expect(rpcs).toHaveLength(2);
-    await supervisor.close();
+    const retirement = supervisor.client.retireGeneration(1, "codex_generation_retired_for_test");
+    const retired = Promise.allSettled([retirement]);
+    try {
+      await waitFor(() => destroyClient.mock.calls.length === 1);
+      const parking = supervisor.park();
+      const duplicate = supervisor.client.retireGeneration(1, "duplicate_retirement");
+      const duplicateSettled = vi.fn();
+      void duplicate.then(duplicateSettled, duplicateSettled);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(supervisor.snapshot()).toMatchObject({ state: "closing", generation: 1 });
+      expect(duplicateSettled).not.toHaveBeenCalled();
+      confirmChannelClosed();
+      await Promise.all([retirement, parking, duplicate]);
+
+      expect(supervisor.snapshot()).toMatchObject({ state: "idle", generation: 1 });
+      await expect(supervisor.client.request(readMethod, undefined, { timeoutMilliseconds: 100 }))
+        .resolves.toEqual({ ok: true });
+      await supervisor.client.retireGeneration(1, "stale_retirement");
+      expect(supervisor.snapshot()).toMatchObject({ state: "ready", generation: 2 });
+    } finally {
+      confirmChannelClosed();
+      await retired;
+      await supervisor.close();
+    }
   });
 
   it("keeps the same ready generation across logout and account replacement", async () => {

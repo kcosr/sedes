@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "AbsolutePathBuf": {
+      "description": "A path that is guaranteed to be absolute and normalized (though it is not guaranteed to be canonicalized or exist on the filesystem).\n\nIMPORTANT: When deserializing an `AbsolutePathBuf`, a base path must be set using [AbsolutePathBufGuard::new]. If no base path is set, the deserialization will fail unless the path being deserialized is already absolute.",
+      "type": "string"
+    }
+  },
+  "description": "Result of `fs/createUniqueDirectory`.",
+  "properties": {
+    "path": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AbsolutePathBuf"
+        }
+      ],
+      "description": "Absolute path of the newly claimed directory under the resolved parent."
+    },
+    "subdirectoriesCreated": {
+      "description": "True if all requested children were created, including when none were requested. On partial failure, the directory and any successful children are retained.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "path",
+    "subdirectoriesCreated"
+  ],
+  "title": "FsCreateUniqueDirectoryResponse",
+  "type": "object"
+}

@@ -814,7 +814,7 @@ and runtime ownership.
 Every enabled Codex backend declares one connection topology, an
 execution-policy ceiling, and a top-level model policy using model IDs and/or
 reasoning efforts, never `providerIds`. Sedes supplies its exact generated
-`0.172.0` protocol profile from the compiled backend module.
+`0.177.1` protocol profile from the compiled backend module.
 
 Active Speed needs no global feature toggle or daemon restart. Sedes supplies
 `features.step_model_switching = true` through the native per-thread
@@ -849,10 +849,10 @@ working directory. The executable is installed on the selected execution host.
 The service account's first executable `codex` on `PATH` is used by default;
 optional `connection.channel.executablePath` is a canonical absolute override.
 `codexHome` is optional; when omitted, normal Codex home resolution is
-retained. The compiled backend selects the generated 0.172.0 parser profile;
-independently, Sedes admits a stable Linux x64 or macOS arm64/x64 `codex-cli`
-runtime at or above 0.172.0.
-Sedes is tested through 0.172.0 and reports a newer admitted runtime as newer
+retained. The compiled backend selects the generated 0.177.1 parser profile.
+Sedes independently admits a stable Linux x64 or macOS arm64/x64 `codex-cli`
+runtime at or above 0.177.1.
+Sedes is tested through 0.177.1 and reports a newer admitted runtime as newer
 than tested. It owns the process group and native-store lock for the process
 lifetime.
 

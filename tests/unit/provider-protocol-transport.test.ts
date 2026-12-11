@@ -473,6 +473,7 @@ describe("provider protocol owned NDJSON transport", () => {
       closed: new Promise<FramedTransportClosure>((_resolve, reject) => {
         rejectClosed = reject;
       }),
+      clientChannelClosed: new Promise(() => undefined),
       send: async () => ({ disposition: "sent" as const }),
       closeClient: async () => undefined,
       destroyClient: () => undefined,

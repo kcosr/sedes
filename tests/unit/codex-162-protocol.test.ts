@@ -13,7 +13,7 @@ import {
 
 function turn(overrides: Record<string, unknown> = {}) {
   return {
-    id: "turn-1", rootTurnId: "root-1", items: [], itemsView: "notLoaded",
+    id: "turn-1", clientTurnId: null, rootTurnId: "root-1", items: [], itemsView: "notLoaded",
     status: "completed", error: null, startedAt: 1, completedAt: 2,
     durationMs: 1_000, ...overrides,
   };

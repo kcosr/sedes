@@ -122,6 +122,7 @@ function normalizeAccountUsage(
 
 function planLabel(plan: string | null): string | null {
   if (plan === null || plan === "unknown") return null;
+  if (plan === "hc_consumption" || plan === "law" || plan === "finserv") return "Enterprise";
   if (plan === "promax") return "Pro Max";
   if (plan === "prolite") return "Pro Lite";
   return plan.split("_").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");

@@ -131,9 +131,9 @@ transport. Replaying the pair prevents an inherited `config.toml` effort, such
 as `none`, from conflicting with the selected model. The turn still sends its
 own frozen effort. These overrides never rewrite operator configuration.
 
-On Codex 0.172.0, a prewarmed session can retain its initial request-level
+On Codex 0.177.1, a prewarmed session can retain its initial request-level
 effort for the same model when `turn/start` selects another effort. The
-[runtime probe](../../protocol/codex-app-server/0.172.0/runtime-compatibility/0.172.0-linux-x64.json)
+[runtime probe](../../protocol/codex-app-server/0.177.1/runtime-compatibility/0.177.1-linux-x64.json)
 reproduced an inherited `none` baseline on a turn that selected `high`. Resuming
 a session that another native subscriber retains preserves the live session.
 If its baseline remains invalid, settle active work and cold-reload the native

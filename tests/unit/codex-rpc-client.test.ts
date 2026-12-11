@@ -341,6 +341,7 @@ function authenticatedExternalTransport(input: {
     maximumFrameBytes: 128 * 1_024 * 1_024,
     frames: input.connection.frames,
     closed: input.connection.closed,
+    clientChannelClosed: input.connection.clientChannelClosed,
     send: input.connection.send.bind(input.connection),
     closeClient: async (reason) => {
       try {
@@ -438,6 +439,7 @@ describe("Codex RPC client", () => {
     const closeClient = vi.fn(connection.close.bind(connection));
     const transport = authenticatedExternalTransport({ scope, generation: 7, label: "external-stop-approval", connection: {
       maximumFrameBytes: connection.maximumFrameBytes, frames: connection.frames, closed: connection.closed,
+      clientChannelClosed: connection.closed,
       send: connection.send.bind(connection), closeClient, destroyClient: reason => { void connection.close(reason); },
     } });
     const router = new CodexServerRequestRouter();
@@ -537,6 +539,7 @@ describe("Codex RPC client", () => {
         maximumFrameBytes: connection.maximumFrameBytes,
         frames: connection.frames,
         closed: connection.closed,
+        clientChannelClosed: connection.closed,
         send: connection.send.bind(connection),
         closeClient: connection.close.bind(connection),
         destroyClient: (reason) => {
@@ -695,6 +698,7 @@ describe("Codex RPC client", () => {
           maximumFrameBytes: 128 * 1_024 * 1_024,
           frames: { [Symbol.asyncIterator]: async function* () {} },
           closed: new Promise<FramedTransportClosure>(() => undefined),
+          clientChannelClosed: new Promise(() => undefined),
           send: async () => ({ disposition: "sent" as const }),
           closeClient,
           destroyClient,
@@ -704,12 +708,12 @@ describe("Codex RPC client", () => {
       const second = transport.close("duplicate_external_close");
       expect(second).toBe(first);
       const firstRejection = expect(first).rejects.toThrow(
-        "codex_external_client_close_deadline_exceeded",
+        "codex_external_client_destroy_deadline_exceeded",
       );
       const secondRejection = expect(second).rejects.toThrow(
-        "codex_external_client_close_deadline_exceeded",
+        "codex_external_client_destroy_deadline_exceeded",
       );
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       await firstRejection;
       await secondRejection;
       expect(closeClient).toHaveBeenCalledOnce();
@@ -860,7 +864,7 @@ describe("Codex RPC client", () => {
     transport.emit({ method: "thread/readState/changed", params: { threadId: "thread-1", readState } });
     transport.emit({ method: "turn/completed", params: {
       threadId: "thread-1", turn: {
-        id: "turn-1", rootTurnId: null, items: [], itemsView: "summary", status: "completed",
+        id: "turn-1", clientTurnId: null, rootTurnId: null, items: [], itemsView: "summary", status: "completed",
         error: null, startedAt: 1, completedAt: 2, durationMs: 1_000,
       },
     } });

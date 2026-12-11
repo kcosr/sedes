@@ -183,8 +183,9 @@ Pi SDK, native Pi, Codex, Claude, OpenCode, and Antigravity share this applicati
 path without provider-specific changes. Grok intentionally does not advertise
 Steer; the lookup grants no new delivery capability.
 
-The Codex 0.172.0 compatibility update is provider-private. Its single generated
-profile validates version 1 moderation, MCP registration scope, completion-token,
+The Codex 0.177.1 compatibility update is provider-private. Its single generated
+profile validates caller turn IDs, paginated turn metadata, and current account
+plan types alongside moderation, MCP registration scope, completion-token,
 executor-environment, and audio-reference metadata. Codex keeps the newer active
 turn's residency and control authority when an older turn completes, and records
 the older terminal turn in the transcript. This change adds no browser capability.

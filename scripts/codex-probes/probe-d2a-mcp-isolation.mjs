@@ -17,28 +17,17 @@ import {
 import {
   assertPinnedCodexRelease,
   codexBinary,
+  codexProbeReleaseRoot,
 } from "./pinned-codex-release.mjs";
 import { startMockResponsesServer } from "./mock-responses-server.mjs";
 import { waitForProbeProcessStopped } from "./probe-process-lifecycle.mjs";
 
-const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
-const releaseRoot = path.join(
-  repositoryRoot,
-  "protocol",
-  "codex-app-server",
-  "0.172.0",
-);
 const evidenceFilename = path.join(
-  releaseRoot,
+  codexProbeReleaseRoot,
   "evidence",
   "d2a-mcp-isolation.json",
 );
-const mcpServer = path.join(
-  repositoryRoot,
-  "scripts",
-  "codex-probes",
-  "d2a-mcp-server.mjs",
-);
+const mcpServer = fileURLToPath(new URL("./d2a-mcp-server.mjs", import.meta.url));
 const pinnedRelease = assertPinnedCodexRelease();
 const temporaryRoot = await mkdtemp(
   path.join(os.tmpdir(), "sedes-codex-d2a-probe-"),

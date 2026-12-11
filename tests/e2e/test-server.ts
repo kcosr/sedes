@@ -93,6 +93,7 @@ import type {
 } from "../../src/server/backends/codex/rpc/codex-rpc-client.js";
 import { CodexRpcDeliveryError } from "../../src/server/backends/codex/rpc/errors.js";
 import {
+  CODEX_APP_SERVER_RELEASE,
   decodeCodexServerNotificationParams,
   decodeCodexServerRequestParams,
   type CodexAdoptedServerNotificationMethod,
@@ -1965,6 +1966,7 @@ class CodexE2eRpcFixture {
     const turn: CodexThread["turns"][number] = {
       id: "benchmark-stream-turn",
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "full",
       status: "inProgress",
@@ -2082,6 +2084,7 @@ class CodexE2eRpcFixture {
             ],
           },
         ],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "full" as const,
         status,
@@ -2682,6 +2685,7 @@ class CodexE2eRpcFixture {
                   ],
                 },
               ],
+              clientTurnId: null,
               rootTurnId: null,
               itemsView: "full",
               status: "completed",
@@ -2803,7 +2807,7 @@ class CodexE2eRpcFixture {
   #paginatedTurnsPage(
     thread: CodexThread,
     input: Readonly<Record<string, unknown>>,
-  ): Readonly<Record<string, unknown>> {
+  ) {
     if (thread.historyMode !== "paginated") {
       throw new Error("e2e_codex_turns_list_requires_paginated_thread");
     }
@@ -3168,7 +3172,7 @@ class CodexE2eRpcFixture {
         status: { type: "idle" },
         path: null,
         cwd,
-        cliVersion: "0.153.0",
+        cliVersion: CODEX_APP_SERVER_RELEASE,
         source: "appServer",
         canAcceptDirectInput: true,
         threadSource,
@@ -3268,7 +3272,8 @@ class CodexE2eRpcFixture {
               : null,
         };
       } else if (specification.method === "thread/turns/list") {
-        result = this.#paginatedTurnsPage(thread, encoded);
+        const page = this.#paginatedTurnsPage(thread, encoded);
+        result = { ...page, data: page.data.map(turn => ({ ...turn, metadata: null })) };
       } else if (specification.method === "thread/items/list") {
         result = this.#paginatedItemsPage(thread, encoded);
       } else if (specification.method === "thread/settings/update") {
@@ -3387,6 +3392,7 @@ class CodexE2eRpcFixture {
         const turn = {
           id: turnId,
           items: holdUserMaterialization ? [] : [userItem],
+          clientTurnId: null,
           rootTurnId: null,
           itemsView: "full" as const,
           status: "inProgress" as const,

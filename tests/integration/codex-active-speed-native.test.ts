@@ -72,8 +72,8 @@ if (candidate) beforeAll(async () => {
   try {
     version = execFileSync(candidate, ["--version"], { env: probeEnvironment(versionHome), encoding: "utf8", timeout: 10_000 }).trim().replace(/^codex-cli /, "");
   } finally { await rm(versionHome, { recursive: true, force: true }); }
-  expect(version).toBe("0.172.0");
-  const metadata = JSON.parse(await readFile(path.resolve(`protocol/codex-app-server/0.172.0/runtime-compatibility/${version}.json`), "utf8"));
+  expect(version).toBe("0.177.1");
+  const metadata = JSON.parse(await readFile(path.resolve(`protocol/codex-app-server/0.177.1/runtime-compatibility/${version}.json`), "utf8"));
   const sha256 = createHash("sha256").update(await readFile(candidate)).digest("hex");
   expect(sha256).toBe(metadata.platforms.find((platform: { nodePlatform: string; nodeArch: string }) => platform.nodePlatform === process.platform && platform.nodeArch === process.arch).executableSha256);
   process.stdout.write(`Offline Speed qualification: ${JSON.stringify({ version, sha256, platform: process.platform, arch: process.arch, authenticatedProvider: false })}\n`);
@@ -558,10 +558,10 @@ child.on('exit', code => process.exit(code ?? 1));
         content: [{ type: "output_text", text: "Offline subagent complete" }] } },
       { type: "response.completed", response: { id, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
     ];
-    const functionResponse = (id: string, name: string, args: object): MockResponseEvent[] => [
+    const functionResponse = (id: string, name: string, args: object, namespace?: string): MockResponseEvent[] => [
       { type: "response.created", response: { id } },
       { type: "response.output_item.done", item: { type: "function_call", call_id: id, name,
-        ...(name === "spawn_agent" ? { namespace: "multi_agent_v1" } : {}), arguments: JSON.stringify(args) } },
+        ...(namespace ? { namespace } : {}), arguments: JSON.stringify(args) } },
       { type: "response.completed", response: { id, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
     ];
     provider.setResponder(async body => {
@@ -578,7 +578,7 @@ child.on('exit', code => process.exit(code ?? 1));
     const parentTarget = sessions.controller(f.scope, f.codexThreadId)!.currentRun()!.target!;
     await until(() => actor!.timeline.turnsById[parentTarget.turnId], "parent projected target");
     await change("fast", parentTarget);
-    captures.parent![0]!.release(functionResponse("spawn-one", "spawn_agent", { message: "NATIVE_SPEED_CHILD_ONE", fork_context: false }));
+    captures.parent![0]!.release(functionResponse("spawn-one", "spawn_agent", { message: "NATIVE_SPEED_CHILD_ONE", fork_context: false }, "multi_agent_v1"));
     await until(() => captures.one?.[0] && captures.parent?.[1], "first child and parent continuation");
     expect(captures.one![0]!.tier).toBe("omitted");
     expect(captures.parent![1]!.tier).toBe("priority");
@@ -597,7 +597,7 @@ child.on('exit', code => process.exit(code ?? 1));
       await supervisor.client.request(codexThreadSettingsUpdateMethod, { threadId: created.backendConversationId, serviceTier: "priority" }, { timeoutMilliseconds: 10_000 });
       await until(() => childDefaultApplied, "later child default applied notification");
     } finally { stopChildDefaultObserver(); }
-    captures.parent![1]!.release(functionResponse("spawn-two", "spawn_agent", { message: "NATIVE_SPEED_CHILD_TWO", fork_context: false }));
+    captures.parent![1]!.release(functionResponse("spawn-two", "spawn_agent", { message: "NATIVE_SPEED_CHILD_TWO", fork_context: false }, "multi_agent_v1"));
     await until(() => captures.two?.[0] && captures.parent?.[2], "later child and parent continuation");
     expect(captures.two![0]!.tier).toBe("priority");
     expect(captures.parent![2]!.tier).toBe("ultrafast");
@@ -631,12 +631,15 @@ child.on('exit', code => process.exit(code ?? 1));
     // A model-created Goal does not revoke the current Sedes run's target.
     // Its later native continuation inherits the earlier native default.
     const beforeModelGoal = provider.requestCount;
-    const releaseGoalCreation = provider.hold(functionResponse("model-create-goal", "create_goal", { objective: "Complete the offline qualification" }));
+    const releaseGoalCreation = provider.hold(functionResponse("model-create-goal", "create_goal", { objective: "Complete the offline qualification" }, "goals"));
     const releaseGoalRoot = provider.hold(finishedResponse("goal-root"));
     const releaseGoalContinuation = provider.hold(finishedResponse("goal-continuation"));
     releases.push(releaseGoalCreation, releaseGoalRoot, releaseGoalContinuation);
     await submit("model-created-goal", "Explicitly create a Goal to complete the offline qualification.");
     await until(() => provider.requestCount > beforeModelGoal, "model Goal root inference");
+    expect(JSON.parse(provider.requestBodies[beforeModelGoal]!).tools).toContainEqual(expect.objectContaining({
+      name: "goals", tools: expect.arrayContaining([expect.objectContaining({ name: "create_goal" })]),
+    }));
     const goalRootTarget = sessions.controller(f.scope, f.codexThreadId)!.currentRun()!.target!;
     await until(() => actor!.timeline.turnsById[goalRootTarget.turnId], "model Goal root projection");
     expect((await change("ultrafast", goalRootTarget)).currentRun.status).toBe("published");
