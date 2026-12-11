@@ -3,8 +3,10 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  Network,
   ShieldCheck,
   SlidersHorizontal,
+  Timer,
 } from "lucide-react";
 import type {
   NormalizedThreadSnapshot,
@@ -53,7 +55,19 @@ const REASONING_BAR_COUNTS = new Map([
   ["max", 5],
 ]);
 
-function ReasoningLevelBars({ level }: { level?: number }): React.JSX.Element | null {
+function ReasoningIndicator({ value }: { value: string }): React.JSX.Element | null {
+  if (value === "ultra" || value === "persistent") {
+    const Icon = value === "ultra" ? Network : Timer;
+    return (
+      <Icon
+        className="reasoning-mode-icon"
+        data-mode={value}
+        strokeWidth={2.4}
+        aria-hidden="true"
+      />
+    );
+  }
+  const level = REASONING_BAR_COUNTS.get(value);
   if (level === undefined) return null;
   return (
     <span className="reasoning-level-bars" data-level={level} aria-hidden="true">
@@ -243,9 +257,6 @@ export function ThreadSettingsControls({
           const settingDisabled = disabled || !setting.available;
           const isReasoning = setting.id === REASONING_SETTING_ID;
           const selectTrigger = isReasoning ? reasoningTrigger : toolAccessTrigger;
-          const reasoningLevel = isReasoning && selectedLabel
-            ? REASONING_BAR_COUNTS.get(value)
-            : undefined;
           const reasoningLabel = isReasoning
             ? `${setting.label.text} ${selectedLabel ?? placeholder}`
             : undefined;
@@ -280,7 +291,7 @@ export function ThreadSettingsControls({
                   <SelectValue placeholder={placeholder}>
                     {isReasoning ? (
                       <>
-                        <ReasoningLevelBars level={reasoningLevel} />
+                        {selectedLabel && <ReasoningIndicator value={value} />}
                         <span data-slot="composer-reasoning-label">{selectedLabel ?? placeholder}</span>
                       </>
                     ) : selectedLabel}
@@ -302,7 +313,7 @@ export function ThreadSettingsControls({
                       disabled={!option.available}
                     >
                       <span className="inline-flex items-baseline gap-2">
-                        {isReasoning && <ReasoningLevelBars level={REASONING_BAR_COUNTS.get(option.value)} />}
+                        {isReasoning && <ReasoningIndicator value={option.value} />}
                         {option.label.text}
                       </span>
                     </SelectItem>
@@ -315,7 +326,6 @@ export function ThreadSettingsControls({
               key={setting.id}
               className="thread-setting-pill"
               data-setting-id={setting.id}
-              data-reasoning-bars={reasoningLevel !== undefined || undefined}
             >
               {control}
             </span>

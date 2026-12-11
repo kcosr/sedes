@@ -462,7 +462,9 @@ User-facing changes are collected here before release. See the
   [Use a saved prompt](docs/user/conversations.md#use-a-saved-prompt).
   ([#206](https://github.com/kcosr/sedes/pull/206))
 
-- The composer shows reasoning bars and the selected level alongside Model.
+- The composer shows the selected reasoning level alongside Model. Low through
+  Maximum use colored bars, Ultra uses an orange network icon, and Persistent
+  uses an indigo stopwatch.
   As space runs out, Tool access yields first where it appears, followed by
   the reasoning label, Reasoning, and Model. These settings are available
   under **Thread actions**. The bottom row uses wider spacing on touch and
@@ -477,7 +479,7 @@ User-facing changes are collected here before release. See the
   view. Quick menus open near their buttons, and the mobile model picker opens
   for browsing without bringing up the keyboard.
   See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
-  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199), [#202](https://github.com/kcosr/sedes/pull/202), [#233](https://github.com/kcosr/sedes/pull/233))
+  ([#197](https://github.com/kcosr/sedes/pull/197), [#199](https://github.com/kcosr/sedes/pull/199), [#202](https://github.com/kcosr/sedes/pull/202), [#233](https://github.com/kcosr/sedes/pull/233), [#236](https://github.com/kcosr/sedes/pull/236))
 
 - Server delivery diagnostics identify which thread and operation used the
   archive timeout budget. See [archive diagnostics](docs/developer/diagnostics.md#native-archive-synchronization).

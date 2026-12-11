@@ -491,7 +491,9 @@ row. The row starts collapsed, and the client remembers whether you expand it.
 At narrow panel widths, **Thread actions** and the sidebar thread menu still
 offer **Reply view**.
 
-The main rail shows the model name and the reasoning level with colored bars.
+The main rail shows the model name and reasoning level. Colored bars show
+Low through Maximum. When available, **Ultra** uses an orange network icon
+and **Persistent** uses an indigo stopwatch.
 As space runs out, it drops Tool access where it appears, followed by the
 reasoning label, the Reasoning control, and the Model control. **Thread actions**
 provides these settings at every width.

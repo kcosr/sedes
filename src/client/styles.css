@@ -195,6 +195,8 @@
   --reasoning-high: #21896d;
   --reasoning-extra-high: #ab7016;
   --reasoning-maximum: #a657de;
+  --reasoning-ultra: #c04c08;
+  --reasoning-persistent: #515ad6;
 
   /* status pairs — mixes of the status colors, so the dark theme follows
      automatically. Mix in oklab, not oklch: --border is a tinted gray, and
@@ -288,6 +290,8 @@
   --chat-question: #f091a2;
   --reasoning-high: #26a783;
   --reasoning-extra-high: #ce891b;
+  --reasoning-ultra: #ff955e;
+  --reasoning-persistent: #91a0ff;
   /* --destructive is tuned as text on dark surfaces; as a fill it would
      leave white text under AA, so the solid fill steps darker. */
   --destructive-solid: oklch(0.56 0.19 25);
@@ -4901,6 +4905,15 @@ textarea:disabled {
   white-space: nowrap;
 }
 
+.reasoning-mode-icon {
+  align-self: center;
+  width: 21px; /* Match the five bars and their gaps. */
+  height: 18px;
+}
+
+.reasoning-mode-icon[data-mode="ultra"] { color: var(--reasoning-ultra); }
+.reasoning-mode-icon[data-mode="persistent"] { color: var(--reasoning-persistent); }
+
 .reasoning-level-bars {
   display: inline-flex;
   flex: none;
@@ -8933,7 +8946,7 @@ tr.diff-hunk td {
   font-size: var(--text-ui);
 }
 
-.composer-footer .thread-setting-pill > :is(button, [role="combobox"]) svg {
+.composer-footer .thread-setting-pill > :is(button, [role="combobox"]) > svg {
   width: var(--icon-sm);
   height: var(--icon-sm);
 }
@@ -8954,12 +8967,12 @@ tr.diff-hunk td {
   gap: 2px;
 }
 
-.composer-footer:not([data-settings-layout="bars"]) [data-reasoning-bars] [data-slot="select-value"] {
+.composer-footer:not([data-settings-layout="bars"]) [data-slot="select-value"]:has(> .reasoning-level-bars) {
   align-items: baseline;
 }
 
 .composer-footer[data-settings-layout]:not([data-settings-layout="full"]) [data-setting-id="tool_access"],
-.composer-footer[data-settings-layout="bars"] [data-reasoning-bars] [data-slot="composer-reasoning-label"],
+.composer-footer[data-settings-layout="bars"] :is(.reasoning-level-bars, .reasoning-mode-icon) + [data-slot="composer-reasoning-label"],
 .composer-footer:is([data-settings-layout="model"], [data-settings-layout="actions"]) [data-setting-id="thinking_level"],
 .composer-footer[data-settings-layout="actions"] [data-setting-id="model"] {
   display: none;
