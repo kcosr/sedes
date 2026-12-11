@@ -38,6 +38,7 @@ User-facing changes are collected here before release. See the
   before startup. See
   [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility).
   ([#136](https://github.com/kcosr/sedes/pull/136)) ([#164](https://github.com/kcosr/sedes/pull/164))
+  ([#235](https://github.com/kcosr/sedes/pull/235))
 
 - Android now requires Android 10 (API 29) or newer for native Opus encoding.
   ([#128](https://github.com/kcosr/sedes/pull/128))
@@ -654,6 +655,7 @@ User-facing changes are collected here before release. See the
   close gracefully and Sedes confirms the old socket has closed. Unconfirmed
   closure keeps the runtime fenced. See
   [Codex troubleshooting](docs/operator/backends/codex.md#troubleshooting).
+  ([#235](https://github.com/kcosr/sedes/pull/235))
 
 - Reduced main-thread SQLite and queue dispatch overhead across all backends by
   caching prepared statements in hot runtime repositories, using single-thread
@@ -691,7 +693,7 @@ User-facing changes are collected here before release. See the
 - Codex live turns and saved history accept the current app-server's turn and
   item metadata. Account notifications accept the new Enterprise plans. See
   [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
-  ([#213](https://github.com/kcosr/sedes/pull/213))
+  ([#213](https://github.com/kcosr/sedes/pull/213), [#235](https://github.com/kcosr/sedes/pull/235))
 
 - Antigravity threads return to idle after Stop withdraws a Steer and a later message finishes.
   ([#208](https://github.com/kcosr/sedes/pull/208))
