@@ -195,7 +195,7 @@ function ActionsSheetHarness({
 }
 
 describe("ThreadSettingsControls", () => {
-  it("shows the reasoning effort with its full name and matching bar count", () => {
+  it("shows the reasoning effort with its full name and matching bars or mode icon", () => {
     const levels = [
       ["low", "Low"],
       ["medium", "Medium"],
@@ -206,7 +206,7 @@ describe("ThreadSettingsControls", () => {
     const store = { perform: vi.fn().mockResolvedValue(undefined) } as unknown as ThreadClientStore;
     const setting = thinkingSetting({
       label: { text: "Reasoning" },
-      options: [...levels, ["ultra", "Ultra"]].map(([value, text]) => ({
+      options: [...levels, ["ultra", "Ultra"], ["persistent", "Persistent"]].map(([value, text]) => ({
         value,
         label: { text },
         available: true,
@@ -234,16 +234,25 @@ describe("ThreadSettingsControls", () => {
       const option = options.getByRole("option", { name });
       expect(option.querySelectorAll(".reasoning-level-bars [data-filled]")).toHaveLength(index + 1);
     }
-    fireEvent.keyDown(options.getByRole("option", { name: "Ultra" }), { key: "Enter" });
-    expect(store.perform).toHaveBeenCalledWith({
-      action: "set_setting",
-      settingId: "thinking_level",
-      value: "ultra",
-    });
-    rerender(controls("ultra"));
-    const ultra = screen.getByRole("combobox", { name: "Reasoning Ultra" });
-    expect(ultra).toHaveTextContent("Ultra");
-    expect(ultra.closest("[data-setting-id]")).not.toHaveAttribute("data-reasoning-bars");
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    for (const [value, name, icon] of [
+      ["ultra", "Ultra", ".lucide-network"],
+      ["persistent", "Persistent", ".lucide-timer"],
+    ] as const) {
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const option = screen.getByRole("option", { name });
+      expect(option.querySelector(icon)).toHaveAttribute("aria-hidden", "true");
+      fireEvent.keyDown(option, { key: "Enter" });
+      expect(store.perform).toHaveBeenLastCalledWith({
+        action: "set_setting",
+        settingId: "thinking_level",
+        value,
+      });
+      rerender(controls(value));
+      const selected = screen.getByRole("combobox", { name: `Reasoning ${name}` });
+      expect(selected).toHaveTextContent(name);
+      expect(selected.querySelector(icon)).toHaveAttribute("aria-hidden", "true");
+    }
   });
 
   it("keeps the open model picker and its focus target across a density change", async () => {

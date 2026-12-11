@@ -2996,6 +2996,14 @@ class CodexE2eRpcFixture {
                 reasoningEffort: "max",
                 description: "Maximum reasoning",
               },
+              {
+                reasoningEffort: "ultra",
+                description: "Ultra reasoning",
+              },
+              {
+                reasoningEffort: "persistent",
+                description: "Persistent reasoning",
+              },
             ],
             defaultReasoningEffort: "low",
             inputModalities: ["text"],

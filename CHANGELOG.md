@@ -462,7 +462,9 @@ User-facing changes are collected here before release. See the
   [Use a saved prompt](docs/user/conversations.md#use-a-saved-prompt).
   ([#206](https://github.com/kcosr/sedes/pull/206))
 
-- The composer shows reasoning bars and the selected level alongside Model.
+- The composer shows the selected reasoning level alongside Model. Low through
+  Maximum use colored bars, Ultra uses an orange network icon, and Persistent
+  uses an indigo stopwatch.
   As space runs out, Tool access yields first where it appears, followed by
   the reasoning label, Reasoning, and Model. These settings are available
   under **Thread actions**. The bottom row uses wider spacing on touch and
