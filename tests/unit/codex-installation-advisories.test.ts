@@ -7,22 +7,22 @@ describe("CodexInstallationAdvisorySource", () => {
     const listener = vi.fn();
     const unsubscribe = source.subscribe(listener);
 
-    source.observe({ version: "0.172.0+vendor.1", newerThanTested: false });
+    source.observe({ version: "0.177.1+vendor.1", newerThanTested: false });
     expect(source.active()).toEqual([]);
 
-    source.observe({ version: "0.173.0", newerThanTested: true });
+    source.observe({ version: "0.178.0", newerThanTested: true });
     expect(source.active()).toEqual([
       {
         id: "runtime-newer-than-tested",
         tone: "warning",
         title: { text: "Codex is newer than tested" },
         message: {
-          text: "Running 0.173.0; Sedes is tested through 0.172.0.",
+          text: "Running 0.178.0; Sedes is tested through 0.177.1.",
         },
       },
     ]);
 
-    source.observe({ version: "0.172.0", newerThanTested: false });
+    source.observe({ version: "0.177.1", newerThanTested: false });
     expect(source.active()).toEqual([]);
     expect(listener).toHaveBeenCalledTimes(2);
 
@@ -36,8 +36,8 @@ describe("CodexInstallationAdvisorySource", () => {
     const listener = vi.fn();
     source.subscribe(listener);
 
-    source.observe({ version: "0.173.0", newerThanTested: true });
-    source.observe({ version: "0.173.0", newerThanTested: true });
+    source.observe({ version: "0.178.0", newerThanTested: true });
+    source.observe({ version: "0.178.0", newerThanTested: true });
 
     expect(listener).toHaveBeenCalledOnce();
   });

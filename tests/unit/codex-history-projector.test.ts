@@ -456,6 +456,7 @@ function turn(
   return {
     id,
     items,
+    clientTurnId: null,
     rootTurnId: null,
     itemsView: "full",
     status: "completed",
@@ -814,7 +815,7 @@ function decodeThreadItem(item: unknown): CodexThreadItem {
   }).item;
 }
 
-describe("Codex 0.172.0 C1 protocol codecs", () => {
+describe("Codex 0.177.1 C1 protocol codecs", () => {
   it("retains a bounded native attachment identity without exposing it in the normalized transcript", () => {
     const native = thread([], { attachedToThreadId: "private-attached-thread" });
     expect(codexThreadReadMethod.decodeResult({ thread: native }).thread.attachedToThreadId)
@@ -1015,10 +1016,11 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     {},
     { imageMetadata: { details: { traceId: "image-metadata-private", values: [1, true, null] } } },
   ])("keeps generated-image metadata provider-private and file references unavailable: %j", extraMetadata => {
+    const inputImages = ["/private/source.png", "fixtures/relative-source.png", "~/home-source.png"]
+      .map(path => ({ path, sha256: "a".repeat(64) }));
     const metadata = { type: "imageGeneration", id: "generated", status: "completed", revisedPrompt: "A square",
       failure: null, generationId: "generation-private", savedPath: "/private/generated.png",
-      startedAtMs: null, completedAtMs: null,
-      inputImages: [{ path: "/private/source.png", sha256: "a".repeat(64) }], ...extraMetadata };
+      startedAtMs: null, completedAtMs: null, inputImages, ...extraMetadata };
     const inline = decodeThreadItem({ ...metadata, result: "" });
     expect(inline).toMatchObject(metadata);
     const native = { ...metadata, fileId: "file-private" };
@@ -1043,7 +1045,9 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     expect(projected[1]).toMatchObject({ semanticKind: "image", image: { representation: "omitted", reason: "unavailable" } });
     expect(find).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
-    expect(JSON.stringify(projection.snapshot)).not.toMatch(/file-private|generation-private|\/private\/|a{64}|imageMetadata|image-metadata-private/u);
+    const snapshot = JSON.stringify(projection.snapshot);
+    expect(snapshot).not.toMatch(/file-private|generation-private|\/private\/|a{64}|imageMetadata|image-metadata-private/u);
+    for (const { path } of inputImages) expect(snapshot).not.toContain(path);
   });
 
   it("bounds opaque image metadata at the carrier", () => {
@@ -1080,7 +1084,8 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     { fileId: "file-private", result: "" },
     { fileId: "" },
     { result: "", generationId: "x".repeat(513) },
-    { result: "", inputImages: [{ path: "relative.png", sha256: "a".repeat(64) }] },
+    { result: "", inputImages: [{ path: "/private/source\0.png", sha256: "a".repeat(64) }] },
+    { result: "", inputImages: [{ path: `/${"x".repeat(32_768)}`, sha256: "a".repeat(64) }] },
     { result: "", inputImages: [{ path: "/private/source.png", sha256: "not-a-digest" }] },
     { result: "", inputImages: [{ path: "/private/source.png", sha256: "a".repeat(64), extra: "private" }] },
     { result: "", inputImages: Array.from({ length: 1_001 }, () => ({ path: "/private/source.png", sha256: "a".repeat(64) })) },
@@ -1242,7 +1247,7 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     const generated = readFileSync(
       path.join(
         repositoryRoot,
-        "protocol/codex-app-server/0.172.0/official/stable/typescript/v2/ThreadItem.ts",
+        "protocol/codex-app-server/0.177.1/official/stable/typescript/v2/ThreadItem.ts",
       ),
       "utf8",
     );
@@ -1431,6 +1436,7 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
     const failedTurn = {
       id: "failed-turn",
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "full",
       status: "failed",
@@ -1680,7 +1686,7 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
   });
 
   it("strictly decodes not-loaded turn shells and separately paged items", () => {
-    const unloaded = turn("turn-1", [], { itemsView: "notLoaded" });
+    const unloaded = turn("turn-1", [], { itemsView: "notLoaded", metadata: null });
     expect(
       codexThreadTurnsListMethod.decodeResult({
         data: [unloaded],
@@ -1747,6 +1753,57 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
         backwardsCursor: "head",
       }),
     ).toThrow();
+  });
+
+  it("validates experimental turn-list facts and keeps them out of the turn projection", () => {
+    const turnId = "turn-1";
+    const shell = {
+      itemsView: "notLoaded",
+      clientTurnId: "provider-client-turn-1",
+    };
+    const unloaded = turn(turnId, [], shell);
+    const metadata = {
+      data: [{
+        turnId,
+        sourceItemId: null,
+        firstSeenOrdinal: 1,
+        record: { type: "attachment", path: "/private/context.png" },
+      }],
+      nextCursor: null,
+    };
+    const response = (facts: unknown) => ({
+      data: [turn(turnId, [], { ...shell, metadata: facts })],
+      nextCursor: null,
+      backwardsCursor: "head",
+    });
+
+    expect(codexThreadTurnsListMethod.decodeResult(response(null)).data).toEqual([unloaded]);
+    expect(codexThreadTurnsListMethod.decodeResult(response(metadata)).data).toEqual([unloaded]);
+    expect(() => codexThreadTurnsListMethod.decodeResult(response({
+      ...metadata,
+      data: [{ ...metadata.data[0], record: { type: "attachment", path: 1 } }],
+    }))).toThrow();
+    expect(() => codexThreadTurnsListMethod.decodeResult(response({
+      ...metadata,
+      data: [{ ...metadata.data[0], record: { type: "unreviewed", path: "/private/context.png" } }],
+    }))).toThrow();
+    expect(() => codexThreadTurnsListMethod.decodeResult(response({
+      ...metadata,
+      data: [{ ...metadata.data[0], turnId: "another-turn" }],
+    }))).toThrow();
+  });
+
+  it("validates caller turn IDs in saved history and keeps them provider-private", () => {
+    const items = [{ type: "plan", id: "plan-1", text: "Saved plan." }];
+    const history = (clientTurnId: string) => ({
+      thread: thread([turn("turn-1", items, { clientTurnId })]),
+    });
+    const decoded = codexThreadReadMethod.decodeResult(history("provider-client-turn-1"));
+    expect(decoded.thread.turns[0]?.clientTurnId).toBe("provider-client-turn-1");
+    const snapshot = projectCodexHistory(decoded.thread).snapshot;
+    expect(snapshot.orderedBackendTurnIds).toHaveLength(1);
+    expect(JSON.stringify(snapshot)).not.toContain("provider-client-turn-1");
+    expect(() => codexThreadReadMethod.decodeResult(history("x".repeat(513)))).toThrow();
   });
 
   it.each([
@@ -1896,6 +1953,7 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
 
   it("admits closed and bounded Codex misalignment details without projecting them", () => {
     const failedTurn = turn("failed-turn", [], {
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "notLoaded",
       status: "failed",
@@ -2130,7 +2188,7 @@ describe("Codex 0.172.0 C1 protocol codecs", () => {
   });
 });
 
-describe("Codex 0.172.0 C1 history projector", () => {
+describe("Codex 0.177.1 C1 history projector", () => {
   it.each([
     [{ startedAtMs: 2_000, completedAtMs: 2_500 }, { startedAtMs: 1_000, completedAtMs: 1_500 },
       { startedAt: "1970-01-01T00:00:02.000Z", completedAt: "1970-01-01T00:00:02.500Z" }],

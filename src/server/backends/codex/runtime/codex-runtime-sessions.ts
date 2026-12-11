@@ -3,6 +3,7 @@ import {
   defineCodexAppServerMethod, type OfficialCodexClientRequestResult,
   type OfficialCodexServerNotificationParams,
 } from "../../../provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
+import { codexThreadTurnsListMethod } from "../codex-c1-protocol.js";
 import type { CodexSharedClientFacade } from "../codex-client-facade.js";
 import { hasActiveCodexGoal } from "../codex-goal-activity.js";
 import type { CodexRpcNotification, CodexRpcRequestOptions, CodexRpcRequestReceipt } from "../rpc/codex-rpc-client.js";
@@ -29,7 +30,6 @@ type PendingResume = {
 };
 type Session = LoadedActivity & { generation: number; metadata: Metadata; settingsSequence: number; settingsKnown: boolean; known: boolean };
 const readMethod = defineCodexAppServerMethod({ method: "thread/read", refineParams: value => value, refineResult: value => value });
-const turnsMethod = defineCodexAppServerMethod({ method: "thread/turns/list", refineParams: value => value, refineResult: value => value });
 const itemsMethod = defineCodexAppServerMethod({ method: "thread/items/list", refineParams: value => value, refineResult: value => value });
 
 function observeTurnActivity(event: TurnLifecycle, current: TurnActivity | undefined): TurnActivity | undefined {
@@ -340,7 +340,7 @@ export class CodexRuntimeSessions {
     if (metadata.result.thread.id !== threadId) throw new Error("codex_runtime_session_identity_mismatch");
     let result: Resume;
     if (metadata.result.thread.historyMode === "paginated") {
-      const turns = await this.client.requestWithReceipt(turnsMethod, { threadId, limit: 10, sortDirection: "desc", itemsView: "notLoaded" }, options());
+      const turns = await this.client.requestWithReceipt(codexThreadTurnsListMethod, { threadId, limit: 10, sortDirection: "desc", itemsView: "notLoaded" }, options());
       this.#assertCurrent(session, turns.generation);
       const items = await this.client.requestWithReceipt(itemsMethod, { threadId, limit: 1, sortDirection: "desc" }, options());
       this.#assertCurrent(session, items.generation);
@@ -355,7 +355,13 @@ export class CodexRuntimeSessions {
         throw new Error("codex_runtime_session_snapshot_changed");
       }
       if (!session.settingsKnown) return undefined;
-      result = { ...session.metadata, thread: metadata.result.thread, initialTurnsPage: turns.result, turnsBackwardsCursor: turns.result.backwardsCursor, itemsBackwardsCursor: items.result.backwardsCursor };
+      result = {
+        ...session.metadata,
+        thread: metadata.result.thread,
+        initialTurnsPage: { ...turns.result, data: [...turns.result.data] },
+        turnsBackwardsCursor: turns.result.backwardsCursor,
+        itemsBackwardsCursor: items.result.backwardsCursor,
+      };
       codexRuntimeMethod("thread/resume").decodeResult(result);
       return { ...metadata, result };
     }

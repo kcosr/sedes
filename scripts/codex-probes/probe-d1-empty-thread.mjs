@@ -9,7 +9,6 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   probeEnvironment,
   RawCodexAppServerClient,
@@ -17,23 +16,17 @@ import {
 import {
   assertPinnedCodexRelease,
   codexBinary,
+  codexProbeReleaseRoot,
 } from "./pinned-codex-release.mjs";
 import { startMockResponsesServer } from "./mock-responses-server.mjs";
 
-const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
-const releaseRoot = path.join(
-  repositoryRoot,
-  "protocol",
-  "codex-app-server",
-  "0.172.0",
-);
 const evidenceFilename = path.join(
-  releaseRoot,
+  codexProbeReleaseRoot,
   "evidence",
   "d1-empty-thread.json",
 );
 const v2SchemaFilename = path.join(
-  releaseRoot,
+  codexProbeReleaseRoot,
   "generated",
   "json-schema",
   "codex_app_server_protocol.v2.schemas.json",

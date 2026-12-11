@@ -65,6 +65,29 @@ describe("Codex account usage polling", () => {
     expect(f.read).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["hc_consumption", "law", "finserv"] as const)(
+    "reads the %s Enterprise plan through the released account usage codec",
+    async (planType) => {
+      const f = fixture();
+      const result = codexAccountUsageResult();
+      const ordinary = { ...result.rateLimits, planType };
+      f.read.mockResolvedValueOnce({
+        ...result,
+        rateLimits: ordinary,
+        rateLimitsByLimitId: { codex: ordinary },
+      });
+
+      f.source.start();
+      f.client.updateLifecycle({ state: "ready", generation: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(f.source.snapshot()).toMatchObject({
+        plan: "Enterprise",
+        windows: [{ scope: { kind: "account" }, remainingPercent: 28 }],
+      });
+    },
+  );
+
   it("keeps only one read in flight and never polls from snapshot/subscription reads", async () => {
     const f = fixture();
     let resolve!: (result: ReturnType<typeof codexAccountUsageResult>) => void;

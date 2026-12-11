@@ -208,7 +208,7 @@ export class OutboundCodexFixture {
     const params = request.params ?? {};
     switch (request.method) {
       case "initialize": return {
-        userAgent: `sedes_web/0.172.0 (Linux 6.8; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+        userAgent: `sedes_web/0.177.1 (Linux 6.8; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
         codexHome: this.#codexHome,
         platformFamily: "unix",
         platformOs: process.platform === "darwin" ? "macos" : "linux",
@@ -248,7 +248,7 @@ export class OutboundCodexFixture {
           modelProvider: "openai", model: this.model, reasoningEffort: "low",
           createdAt: 1_700_000_000, updatedAt: 1_700_000_000, recencyAt: 1_700_000_000,
           status: { type: "idle" }, path: path.join(this.#codexHome, "sessions", `${id}.jsonl`),
-          cwd, cliVersion: "0.172.0", source: "appServer", canAcceptDirectInput: true,
+          cwd, cliVersion: "0.177.1", source: "appServer", canAcceptDirectInput: true,
           threadSource: typeof params.threadSource === "string" ? params.threadSource : null, agentNickname: null, agentRole: null, gitInfo: null,
           name: null, turns: [],
         } }).thread;
@@ -260,7 +260,7 @@ export class OutboundCodexFixture {
         if (this.#active) throw new Error("outbound_codex_fixture_duplicate_turn");
         const thread = this.#thread(params.threadId);
         const turn: CodexThread["turns"][number] = {
-          id: `${thread.id}-turn-${thread.turns.length + 1}`, rootTurnId: null, itemsView: "full", items: [],
+          id: `${thread.id}-turn-${thread.turns.length + 1}`, clientTurnId: null, rootTurnId: null, itemsView: "full", items: [],
           status: "inProgress", error: null, startedAt: Math.floor(Date.now() / 1000), completedAt: null, durationMs: null,
         };
         const input = Array.isArray(params.input) ? params.input.find(entry => entry.type === "text") : undefined;
@@ -306,7 +306,10 @@ export class OutboundCodexFixture {
         return {};
       }
       case "thread/name/set": return {};
-      case "thread/turns/list": return this.#turnPage(this.#thread(params.threadId), params.sortDirection);
+      case "thread/turns/list": {
+        const page = this.#turnPage(this.#thread(params.threadId), params.sortDirection);
+        return { ...page, data: page.data.map(turn => ({ ...turn, metadata: null })) };
+      }
       case "thread/items/list": {
         const thread = this.#thread(params.threadId);
         const data = thread.turns.filter(turn => !params.turnId || turn.id === params.turnId)

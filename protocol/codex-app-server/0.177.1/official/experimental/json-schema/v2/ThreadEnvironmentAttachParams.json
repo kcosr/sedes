@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "LegacyAppPathString": {
+      "type": "string"
+    }
+  },
+  "description": "Add a prepared environment to a thread during the specified active turn.",
+  "properties": {
+    "cwd": {
+      "$ref": "#/definitions/LegacyAppPathString"
+    },
+    "environmentId": {
+      "type": "string"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "cwd",
+    "environmentId",
+    "threadId",
+    "turnId"
+  ],
+  "title": "ThreadEnvironmentAttachParams",
+  "type": "object"
+}

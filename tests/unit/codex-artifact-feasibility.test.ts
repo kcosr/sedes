@@ -30,7 +30,7 @@ const adoptionManifest = JSON.parse(
   readFileSync(
     path.join(
       repositoryRoot,
-      "protocol/codex-app-server/0.172.0/adoption-manifest.json",
+      "protocol/codex-app-server/0.177.1/adoption-manifest.json",
     ),
     "utf8",
   ),
@@ -49,7 +49,7 @@ const stableProtocolManifest = JSON.parse(
   readFileSync(
     path.join(
       repositoryRoot,
-      "protocol/codex-app-server/0.172.0/protocol-manifest.json",
+      "protocol/codex-app-server/0.177.1/protocol-manifest.json",
     ),
     "utf8",
   ),
@@ -58,7 +58,7 @@ const experimentalProtocolManifest = JSON.parse(
   readFileSync(
     path.join(
       repositoryRoot,
-      "protocol/codex-app-server/0.172.0/protocol-manifest-experimental.json",
+      "protocol/codex-app-server/0.177.1/protocol-manifest-experimental.json",
     ),
     "utf8",
   ),
@@ -90,7 +90,7 @@ const officialServerNotificationDefinitions = new Map(
   [...readFileSync(
     path.join(
       repositoryRoot,
-      "protocol/codex-app-server/0.172.0/official/stable/typescript/ServerNotification.ts",
+      "protocol/codex-app-server/0.177.1/official/stable/typescript/ServerNotification.ts",
     ),
     "utf8",
   ).matchAll(/\{ "method": "([^"]+)", "params": ([A-Za-z0-9_]+) \}/gu)].map(
@@ -103,7 +103,7 @@ function readSchema(profile: "generated" | "generated-experimental") {
     readFileSync(
       path.join(
         repositoryRoot,
-        `protocol/codex-app-server/0.172.0/${profile}/json-schema/codex_app_server_protocol.v2.schemas.json`,
+        `protocol/codex-app-server/0.177.1/${profile}/json-schema/codex_app_server_protocol.v2.schemas.json`,
       ),
       "utf8",
     ),
@@ -222,10 +222,10 @@ describe("Codex D3 production app-server binding", () => {
   });
 
   it("keeps the manifest and generated production registries exactly aligned", () => {
-    expect(CODEX_APP_SERVER_RELEASE).toBe("0.172.0");
-    expect(adoptionManifest.productionRelease).toBe("0.172.0");
+    expect(CODEX_APP_SERVER_RELEASE).toBe("0.177.1");
+    expect(adoptionManifest.productionRelease).toBe("0.177.1");
     expect(adoptionManifest.productionRuntimeCompatibility.currentPolicy).toBe(
-      "stable releases admitted by the runtime policy using exactly the 0.172.0 parser profile",
+      "stable releases admitted by the runtime policy using exactly the 0.177.1 parser profile",
     );
     expect(adoptionManifest.routes).toHaveLength(79);
 
@@ -264,7 +264,7 @@ describe("Codex D3 production app-server binding", () => {
     expect([...CODEX_SERVER_NOTIFICATION_METHODS].sort()).toEqual(
       [...stableProtocolManifest.methods.serverNotifications].sort(),
     );
-    expect(CODEX_SERVER_NOTIFICATION_METHODS).toHaveLength(89);
+    expect(CODEX_SERVER_NOTIFICATION_METHODS).toHaveLength(90);
 
     // Method stability and schema profile are independent: unarchive remains
     // stable while decoding the adopted experimental Thread response.
@@ -283,7 +283,7 @@ describe("Codex D3 production app-server binding", () => {
     }
   });
 
-  it("separates method stability from the thirteen selected experimental artifacts", () => {
+  it("separates method stability from the selected experimental artifacts", () => {
     expect([...CODEX_EXPERIMENTAL_CLIENT_REQUEST_METHODS].sort()).toEqual([
       "thread/settings/update",
       "turn/settings/update",
@@ -291,7 +291,7 @@ describe("Codex D3 production app-server binding", () => {
     const experimentalArtifacts = adoptionManifest.routes.filter(
       (route) => route.artifactProfile === "experimental",
     );
-    expect(experimentalArtifacts).toHaveLength(13);
+    expect(experimentalArtifacts).toHaveLength(14);
     expect(
       experimentalArtifacts
         .map((route) => `${route.direction}:${route.method}`)
@@ -303,6 +303,7 @@ describe("Codex D3 production app-server binding", () => {
       "client_request:thread/resume",
       "client_request:thread/settings/update",
       "client_request:thread/start",
+      "client_request:thread/turns/list",
       "client_request:thread/unarchive",
       "client_request:turn/settings/update",
       "server_notification:thread/readState/changed",
@@ -319,7 +320,10 @@ describe("Codex D3 production app-server binding", () => {
     expect(stableProtocolManifest.methods.serverNotifications).toContain(
       "thread/readState/changed",
     );
-    for (const method of ["thread/turns/list", "thread/items/list"]) {
+    for (const [method, artifactProfile] of [
+      ["thread/turns/list", "experimental"],
+      ["thread/items/list", "stable"],
+    ] as const) {
       expect(stableProtocolManifest.methods.clientRequests).toContain(method);
       expect(experimentalProtocolManifest.methods.clientRequests).toContain(
         method,
@@ -329,7 +333,7 @@ describe("Codex D3 production app-server binding", () => {
           (route) =>
             route.direction === "client_request" && route.method === method,
         )?.artifactProfile,
-      ).toBe("stable");
+      ).toBe(artifactProfile);
     }
   });
 
@@ -348,7 +352,7 @@ describe("Codex D3 production app-server binding", () => {
   });
 
   it("admits an official-valid fixture through every exact notification route", () => {
-    expect(officialServerNotificationDefinitions.size).toBe(89);
+    expect(officialServerNotificationDefinitions.size).toBe(90);
     const artifactProfileByMethod = new Map(
       adoptionManifest.routes
         .filter((route) => route.direction === "server_notification")
@@ -474,6 +478,24 @@ describe("Codex D3 production app-server binding", () => {
     ).toEqual({});
   });
 
+  it("validates the released dynamic-tool result alternatives exclusively", () => {
+    for (const result of [
+      { contentItems: [], success: true },
+      { structuredContent: null, success: true },
+      { errorMessage: "Unavailable", success: false },
+    ]) {
+      expect(encodeCodexServerRequestResult("item/tool/call", result)).toEqual(result);
+    }
+    for (const result of [
+      { success: true },
+      { contentItems: [], structuredContent: null, success: true },
+      { errorMessage: "Unavailable", success: true },
+    ]) {
+      expect(() => encodeCodexServerRequestResult("item/tool/call", result))
+        .toThrow(CodexAppServerBindingError);
+    }
+  });
+
   it("admits valid non-adopted stable notifications without widening consumers", () => {
     expect(CODEX_ADOPTED_SERVER_NOTIFICATION_METHODS).not.toContain(
       "mcpServer/oauthLogin/completed",
@@ -521,7 +543,7 @@ describe("Codex D3 production app-server binding", () => {
   });
 
   it("admits the released account plans without accepting unreviewed plans", () => {
-    for (const planType of ["sci", "sci_plus"]) {
+    for (const planType of ["sci", "sci_plus", "hc_consumption", "law", "finserv"]) {
       expect(validateCodexServerNotificationEnvelope("account/updated", {
         authMode: "chatgpt", planType,
       })).toBe(true);

@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "$ref": "#/definitions/AccountVoiceSettingsReadParams"
+    },
+    {
+      "type": "null"
+    }
+  ],
+  "definitions": {
+    "AccountVoiceSettingsReadParams": {
+      "properties": {
+        "spokenLanguage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "title": "Nullable_AccountVoiceSettingsReadParams"
+}

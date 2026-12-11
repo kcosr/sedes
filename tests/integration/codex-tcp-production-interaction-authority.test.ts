@@ -484,7 +484,7 @@ class ScriptedInteractionAppServer {
       state.role = clientName === "sedes_web" ? "controller" : "observer";
       await this.#respond(state, envelope.id, {
         userAgent:
-          `sedes_web/0.172.0 (Linux 6.8; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+          `sedes_web/0.177.1 (Linux 6.8; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
         codexHome: CODEX_HOME,
         platformFamily: "unix",
         platformOs: "linux",
@@ -779,7 +779,7 @@ function nativeThread() {
     status: { type: "active", activeFlags: ["waitingOnApproval"] },
     path: "/private/rollout.jsonl",
     cwd: "/workspace",
-    cliVersion: "0.172.0",
+    cliVersion: "0.177.1",
     source: "appServer",
     canAcceptDirectInput: true,
     threadSource: null,
@@ -798,6 +798,7 @@ function nativeThread() {
             content: [{ type: "text", text: "message", text_elements: [] }],
           },
         ],
+        clientTurnId: null,
         itemsView: "full",
         status: "inProgress",
         error: null,

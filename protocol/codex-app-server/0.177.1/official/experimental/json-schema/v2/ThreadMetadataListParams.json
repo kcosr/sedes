@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "List metadata records for a thread or a single visible turn.",
+  "properties": {
+    "cursor": {
+      "description": "Continuation from this list or from the specified turn's summary metadata page.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "description": "Maximum number of records to return, defaulting to 128 and capped at 128.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "turnId": {
+      "description": "Scope the list to one turn. Repeat the same scope on subsequent pages.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "threadId"
+  ],
+  "title": "ThreadMetadataListParams",
+  "type": "object"
+}

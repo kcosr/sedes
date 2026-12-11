@@ -201,7 +201,7 @@ function buildFixture(schemaVersion: FixtureSchemaVersion): Fixture {
           configuration_fingerprint, protocol_release, created_at, updated_at
         )
         VALUES (?, 'codex-primary', 'codex_app_server', 'Codex', 1, 0, ?,
-          '0.172.0', 210, 210)
+          '0.177.1', 210, 210)
       `,
     )
     .run(scope.tenantId, ABSENT_MODULE_CONFIGURATION_FINGERPRINT);

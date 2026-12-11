@@ -9,14 +9,24 @@ import { codexRuntimeMethod } from "../../src/server/backends/codex/runtime/code
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { CodexDaemonSupervisor } from "../../src/server/backends/codex/codex-daemon-supervisor.js";
 import { CodexRuntimeHostRegistry } from "../../src/server/backends/codex/runtime/codex-runtime-host-registry.js";
 import { PersistentSidecarServiceRegistry } from "../../src/server/sidecar/persistent-sidecar-service-registry.js";
 import { sidecarAbandonmentEvidenceCarriesWork } from "../../src/server/sidecar/sidecar-abandonment-archive.js";
-import type { ExecutionEnvironmentChannelProvider } from "../../src/server/execution/environment-channel.js";
+import { createEnvironmentPrivateUnixStreamIdentity, type ExecutionEnvironmentChannelProvider } from "../../src/server/execution/environment-channel.js";
+import { createPrivateUnixSocketAssurance, externalTransport } from "../../src/server/provider-protocol/transport/assured-framed-transport.js";
+import { MAXIMUM_PROVIDER_FRAME_BYTES } from "../../src/server/provider-protocol/transport/framed-message-limits.js";
+import { SEDES_VERSION } from "../../src/shared/version.js";
 import { CodexSidecarRuntimeConnection, registerCodexRuntimeHost } from "../../src/server/backends/codex/runtime/codex-sidecar-runtime.js";
 
-const native = vi.hoisted(() => ({ launches: 0, closes: 0, cleanupFailure: false, beforeReady: undefined as (() => Promise<void>) | undefined }));
+type SupervisorInput = ConstructorParameters<typeof CodexDaemonSupervisor>[0];
+const native = vi.hoisted(() => ({
+  launches: 0, closes: 0, cleanupFailure: false,
+  beforeReady: undefined as (() => Promise<void>) | undefined,
+  createSupervisor: undefined as ((input: SupervisorInput) => CodexDaemonSupervisor) | undefined,
+}));
 vi.mock("../../src/server/backends/codex/codex-runtime-config.js", () => ({
   resolveCodexRuntimeConfiguration: async (input: { startupEnvironmentVariables?: { PATH?: { kind: string; value?: string } }; connection: { ownership: string; channel: { codexHome?: string } } }) => ({ ...input,
     ...(input.connection.ownership === "owned" ? { childEnvironment: input.startupEnvironmentVariables?.PATH?.kind === "literal" ? { PATH: input.startupEnvironmentVariables.PATH.value } : {}, codexHome: input.connection.channel.codexHome } : {}),
@@ -25,13 +35,13 @@ vi.mock("../../src/server/backends/codex/codex-runtime-config.js", () => ({
 vi.mock("../../src/server/backends/codex/runtime/codex-runtime-transport.js", () => ({ createCodexRuntimeTransport: vi.fn(() => ({})) }));
 vi.mock("../../src/server/backends/codex/codex-daemon-supervisor.js", async () => {
   const { CodexSharedClientFacade } = await import("../../src/server/backends/codex/codex-client-facade.js");
-  return { CodexDaemonSupervisor: class {
+  class FakeSupervisor {
     readonly client = new CodexSharedClientFacade({
       current: () => ({ generation: 1, request: async () => undefined as never,
         requestWithReceipt: async () => ({ result: { data: [], nextCursor: null } as never, generation: 1, inboundSequence: 1 }) }),
       latestGeneration: () => 1, retireGeneration: async () => {},
     });
-    constructor(readonly input: { isLaunchCurrent?: () => boolean }) { native.launches++; }
+    constructor(readonly input: { isLaunchCurrent?: () => boolean }) {}
     async start() { await native.beforeReady?.(); this.client.updateLifecycle({ state: "ready", generation: 1 }); }
     async park() { this.client.updateLifecycle({ state: "idle", generation: 1 }); }
     async wake() {
@@ -41,13 +51,17 @@ vi.mock("../../src/server/backends/codex/codex-daemon-supervisor.js", async () =
     }
     snapshot() { return { state: this.client.lifecycleSnapshot().state, ...(native.cleanupFailure ? { cleanupUncertainty: {} } : {}) }; }
     async close() { native.closes++; if (native.cleanupFailure) throw new Error("native_cleanup_unproven"); }
+  }
+  return { CodexDaemonSupervisor: function (input: SupervisorInput) {
+    native.launches++;
+    return native.createSupervisor?.(input) ?? new FakeSupervisor(input);
   } };
 });
 
 const scope = { tenantId: "tenant", principalId: "principal" };
 const serviceConfiguration = { environmentRevision: 1, operationsRevision: 1 };
 const configuration = {
-  instance: { id: "backend", tenantId: scope.tenantId, kind: "codex_app_server" as const, label: "Codex", enabled: true, configurationRevision: 1, protocolRelease: "0.172.0" as const },
+  instance: { id: "backend", tenantId: scope.tenantId, kind: "codex_app_server" as const, label: "Codex", enabled: true, configurationRevision: 1, protocolRelease: "0.177.1" as const },
   connections: [{ id: "connection", tenantId: scope.tenantId, ownerPrincipalId: scope.principalId, templateId: "template", kind: "codex_app_server" as const, backendInstanceId: "backend", executionEnvironmentId: "remote", label: "Codex", enabled: true, configurationRevision: 1 }],
   connection: { ownership: "external" as const, channel: { type: "unix_websocket" as const, socketPath: "/provider/codex.sock" } },
 };
@@ -62,7 +76,13 @@ function fixture(config: Parameters<CodexRuntimeHostRegistry["ensure"]>[0] = con
   const hosts = new CodexRuntimeHostRegistry({ scope, executionEnvironmentId: "remote", environment: {}, environmentChannel: {} as ExecutionEnvironmentChannelProvider, services });
   return { services, hosts, epoch, archive };
 }
-beforeEach(() => { native.launches = 0; native.closes = 0; native.cleanupFailure = false; native.beforeReady = undefined; });
+beforeEach(() => {
+  native.launches = 0;
+  native.closes = 0;
+  native.cleanupFailure = false;
+  native.beforeReady = undefined;
+  native.createSupervisor = undefined;
+});
 
 it("reports native-store refusals over runtime.ensure before launch and keeps private failures off the wire", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "codex-ensure-lock-"));
@@ -143,6 +163,83 @@ it("closes external native RPC before abandoning local approvals or stopping man
   expect(abandon).toHaveBeenCalledOnce();
   expect(stopTerminals).toHaveBeenCalledOnce();
   expect(native.closes).toBe(1);
+});
+
+it("stops managed terminals when the external native connection cleanup remains unproven", async () => {
+  const { CodexDaemonSupervisor: ActualSupervisor } = await vi.importActual<
+    typeof import("../../src/server/backends/codex/codex-daemon-supervisor.js")
+  >("../../src/server/backends/codex/codex-daemon-supervisor.js");
+  native.createSupervisor = input => new ActualSupervisor(input);
+  vi.mocked(createCodexRuntimeTransport).mockReturnValueOnce({
+    async open(scope, generation) {
+      const identity = createEnvironmentPrivateUnixStreamIdentity({
+        kind: "private_unix_stream",
+        scope,
+        channelId: "test-external-channel",
+        socketIdentity: "test-external-socket",
+        filesystemIdentity: { ownerVerified: true, parentMode: "0700", socketMode: "0600" },
+      });
+      const frames = new PassThrough({ objectMode: true });
+      let rejectProof!: (error: Error) => void;
+      return externalTransport(createPrivateUnixSocketAssurance(scope, generation, identity, "codex"), {
+        maximumFrameBytes: MAXIMUM_PROVIDER_FRAME_BYTES,
+        frames,
+        closed: new Promise(() => undefined),
+        clientChannelClosed: new Promise<void>((_resolve, reject) => { rejectProof = reject; }),
+        async send(text) {
+          const { id, method } = JSON.parse(text);
+          if (id !== undefined) {
+            const result = method === "initialize" ? {
+              userAgent: `sedes_web/0.177.1 (Linux; x86_64) (sedes_web; ${SEDES_VERSION})`,
+              codexHome: "/provider/.codex",
+              platformFamily: "unix",
+              platformOs: "linux",
+            } : {};
+            const reply = JSON.stringify({ id, result });
+            frames.write({ text: reply, byteLength: Buffer.byteLength(reply) });
+          }
+          return { disposition: "sent" };
+        },
+        async closeClient() { throw new Error("fixture_graceful_close_failed"); },
+        destroyClient() {
+          frames.end();
+          rejectProof(new Error("fixture_external_close_unproven"));
+        },
+      }, "codex");
+    },
+  });
+  const f = fixture();
+  const host = await f.hosts.ensure(configuration, f.epoch);
+  const authority = { scope: { ...scope, executionEnvironmentId: "remote", backendInstanceId: "backend" }, runtimeId: host.runtimeId, controllerId: "controller" };
+  await host.attach(authority, () => {});
+  const operationId = "retained-before-close";
+  await host.submit(authority, { operationId, generation: 1, method: "thread/name/set", params: { threadId: "thread", name: "name" }, timeoutMilliseconds: 1_000 });
+  await vi.waitFor(() => expect(host.readRetainedOutcome(operationId).status).toBe("completed"));
+
+  await expect(host.retire(authority, 1, "fixture_retire")).rejects.toThrow("codex_external_client_cleanup_failed");
+  const { supervisor } = f.hosts.getRuntime(host.runtimeId);
+  expect(supervisor.snapshot().state).toBe("circuit_open");
+  const abandon = vi.spyOn(host, "abandonPendingWork");
+  const dispose = vi.spyOn(host, "dispose");
+  const stopTerminals = vi.spyOn(f.hosts.managedTui, "stopRuntime");
+  const observed = await f.hosts.inspect(host.runtimeId);
+  expect(observed.blockers).toEqual(expect.arrayContaining(["cleanup_unproven", "unsettled_outcome"]));
+
+  await expect(f.hosts.stop(host.runtimeId, observed.revision, true)).rejects.toMatchObject({
+    message: "codex_runtime_cleanup_unproven",
+    cause: expect.objectContaining({ message: "codex_external_client_cleanup_failed" }),
+  });
+  expect(stopTerminals).toHaveBeenCalledExactlyOnceWith(host.runtimeId);
+  expect(abandon).not.toHaveBeenCalled();
+  expect(dispose).not.toHaveBeenCalled();
+  expect(f.hosts.get(host.runtimeId)).toBe(host);
+  expect(f.services.status().resources).toEqual([
+    expect.objectContaining({ resourceId: host.runtimeId, blockers: expect.arrayContaining(["cleanup_unproven"]) }),
+  ]);
+  expect(host.readRetainedOutcome(operationId).status).toBe("completed");
+  expect(f.archive.mock.calls).toEqual([[expect.objectContaining({
+    evidence: expect.objectContaining({ phase: "before_shutdown" }),
+  })]]);
 });
 
 it("shares concurrent bootstrap, rejects wrong scope and changed execution configuration", async () => {

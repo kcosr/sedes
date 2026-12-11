@@ -71,6 +71,7 @@ export class WebSocketFramedConnection implements ExternalFramedConnection {
   readonly maximumFrameBytes: number;
   readonly frames: AsyncIterable<InboundTextFrame>;
   readonly closed: Promise<FramedTransportClosure>;
+  readonly clientChannelClosed: Promise<unknown>;
   readonly #channel: EnvironmentExternalByteStreamChannel;
   readonly #bridge: EnvironmentChannelDuplex;
   readonly #websocket: WebSocket;
@@ -103,6 +104,7 @@ export class WebSocketFramedConnection implements ExternalFramedConnection {
     );
     const limits = resolveWebSocketFramedLimits(input.limits, errorCodePrefix);
     this.#channel = input.channel;
+    this.clientChannelClosed = input.channel.closed;
     this.#limits = limits;
     this.maximumFrameBytes = limits.maximumFrameBytes;
     this.#errorCodePrefix = errorCodePrefix;

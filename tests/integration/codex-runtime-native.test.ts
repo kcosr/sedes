@@ -14,7 +14,7 @@ import { releaseCodexThreadResidency } from "../../src/server/backends/codex/cod
 import type { CodexSharedClientFacade } from "../../src/server/backends/codex/codex-client-facade.js";
 import { CodexRpcRemoteError } from "../../src/server/backends/codex/rpc/errors.js";
 
-// An explicitly selected, digest-verified stock 0.172.0 binary, disposable
+// An explicitly selected, digest-verified stock 0.177.1 binary, disposable
 // native stores, and loopback inference only. No credentials or shell tools.
 const candidate = process.env.SEDES_SPEED_NATIVE_EXECUTABLE;
 const native = candidate ? it : it.skip;
@@ -24,10 +24,10 @@ if (candidate) beforeAll(async () => {
   try {
     expect(execFileSync(candidate, ["--version"], {
       env: probeEnvironment(versionHome), encoding: "utf8", timeout: 10_000,
-    }).trim()).toBe("codex-cli 0.172.0");
+    }).trim()).toBe("codex-cli 0.177.1");
   } finally { await rm(versionHome, { recursive: true, force: true }); }
   const metadata = JSON.parse(await readFile(path.resolve(
-    "protocol/codex-app-server/0.172.0/runtime-compatibility/0.172.0.json"), "utf8")) as {
+    "protocol/codex-app-server/0.177.1/runtime-compatibility/0.177.1.json"), "utf8")) as {
       platforms: { nodePlatform: string; nodeArch: string; executableSha256: string }[];
     };
   const platform = metadata.platforms.find(value => value.nodePlatform === process.platform && value.nodeArch === process.arch);
@@ -35,7 +35,7 @@ if (candidate) beforeAll(async () => {
   const sha256 = createHash("sha256").update(await readFile(candidate)).digest("hex");
   expect(sha256).toBe(platform!.executableSha256);
   process.stdout.write(`Offline Codex lifecycle qualification: ${JSON.stringify({
-    version: "0.172.0", sha256, platform: process.platform, arch: process.arch, authenticatedProvider: false,
+    version: "0.177.1", sha256, platform: process.platform, arch: process.arch, authenticatedProvider: false,
   })}\n`);
 });
 
@@ -118,7 +118,7 @@ enabled = true
   return { get client() { return client; }, restart, notifications, provider, configure, start, send, read, waitFor, close };
 }
 
-native("offline 0.172 prepares an empty resident thread and archives its completed cold rollout when goals are disabled", async () => {
+native("offline prepares an empty resident thread and archives its completed cold rollout when goals are disabled", async () => {
   const f = await fixture({ disableGoals: true });
   try {
     const threadId = await f.start();
@@ -155,7 +155,7 @@ native("offline 0.172 prepares an empty resident thread and archives its complet
   } finally { await f.close(); }
 }, 60_000);
 
-native("offline 0.169 restores a real spawned child archived independently of its parent", async () => {
+native("offline restores a real spawned child archived independently of its parent", async () => {
   const f = await fixture();
   try {
     let response = 0;
@@ -206,7 +206,7 @@ native("offline 0.169 restores a real spawned child archived independently of it
   } finally { await f.close(); }
 }, 60_000);
 
-native("offline 0.169 preserves a saved provider after default changes and rejects explicit provider switches", async () => {
+native("offline preserves a saved provider after default changes and rejects explicit provider switches", async () => {
   const f = await fixture();
   try {
     const threadId = await f.start();

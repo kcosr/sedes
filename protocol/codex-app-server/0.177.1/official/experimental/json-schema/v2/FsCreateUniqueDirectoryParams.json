@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Claim a new directory at the preferred path, adding a suffix on collision.",
+  "properties": {
+    "path": {
+      "description": "Preferred absolute path. Missing ancestors are created. The final component can be up to 218 UTF-8 bytes. Collisions try `-2` through `-100`, then UUID suffixes.",
+      "type": "string"
+    },
+    "resolveSymlinksThrough": {
+      "description": "Absolute ancestor of `path` through which symlinks may be resolved. By default, all components are traversed without following symlinks.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "subdirectories": {
+      "description": "Up to 16 distinct immediate child directories to create after claiming the name.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "FsCreateUniqueDirectoryParams",
+  "type": "object"
+}

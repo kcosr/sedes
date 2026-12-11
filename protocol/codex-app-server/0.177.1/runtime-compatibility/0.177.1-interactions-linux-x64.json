@@ -1,0 +1,11 @@
+{
+  "release": "0.177.1",
+  "parserRelease": "0.177.1",
+  "platform": "linux/x64",
+  "executableSha256": "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40",
+  "commandApprovalDecoded": true,
+  "declineEncoded": true,
+  "declinedCommandNotExecuted": true,
+  "deterministicProviderRequests": 2,
+  "liveProviderVerified": false
+}

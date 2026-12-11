@@ -29,7 +29,7 @@ function resumed() {
 function resumedWithActiveHead(turnId: string) {
   return {
     ...resumed(), thread: { ...thread("thread", true), turns: [{
-      id: turnId, rootTurnId: turnId, items: [], itemsView: "full", status: "inProgress",
+      id: turnId, clientTurnId: null, rootTurnId: turnId, items: [], itemsView: "full", status: "inProgress",
       startedAt: null, completedAt: null, durationMs: null, error: null,
     }] },
   };
@@ -334,7 +334,7 @@ describe("persistent Codex native session recovery", () => {
         method: "thread/settings/updated", nativeThreadId: "thread", code: "codex_rpc_notification_params_undecodable" });
       return method === "thread/read"
         ? { thread: { ...thread(), historyMode } }
-        : { data: [], nextCursor: null, backwardsCursor: "head" };
+        : { data: [], nextCursor: null, backwardsCursor: null };
     });
     f.sessions.observeResult("thread/resume", resumed(), 1);
     await expect(f.sessions.reattach("thread", { timeoutMilliseconds: 1_000 })).resolves.toBeUndefined();
@@ -462,21 +462,40 @@ describe("persistent Codex native session recovery", () => {
   });
 
   it("keeps the first metadata fence when paginated history spans notifications", async () => {
-    const f = fixture(method => method === "thread/read"
-      ? { thread: { ...thread(), historyMode: "paginated" } }
-      : { data: [], nextCursor: null, backwardsCursor: "head" });
+    const turn = {
+      id: "turn-1", clientTurnId: "client-turn-1", rootTurnId: "turn-1",
+      items: [], itemsView: "notLoaded", status: "completed", error: null,
+      startedAt: 1_700_000_000, completedAt: 1_700_000_001, durationMs: 1_000,
+    };
+    const f = fixture(method => {
+      if (method === "thread/read") return { thread: { ...thread(), historyMode: "paginated" } };
+      if (method === "thread/turns/list") return {
+        data: [{ ...turn, metadata: null }], nextCursor: null, backwardsCursor: "turn-head",
+      };
+      if (method === "thread/items/list") return {
+        data: [{
+          turnId: turn.id, startedAtMs: null, completedAtMs: null,
+          item: { type: "plan", id: "plan-1", text: "Saved plan." },
+        }],
+        nextCursor: null, backwardsCursor: "item-head",
+      };
+      throw new Error(`unexpected_fixture_method:${method}`);
+    });
     f.sessions.observeResult("thread/resume", resumed(), 1);
     const result = await f.sessions.reattach("thread", { timeoutMilliseconds: 1000 });
     expect(f.request).toHaveBeenCalledTimes(4);
     expect(result?.inboundSequence).toBe(1);
-    expect(result?.result).toMatchObject({ turnsBackwardsCursor: "head", itemsBackwardsCursor: "head" });
+    expect(result?.result).toMatchObject({ turnsBackwardsCursor: "turn-head", itemsBackwardsCursor: "item-head" });
+    expect(result?.result.initialTurnsPage).toEqual({
+      data: [turn], nextCursor: null, backwardsCursor: "turn-head",
+    });
   });
 
   it("retries a paginated snapshot when status changes between history reads", async () => {
     let reads = 0;
     const f = fixture(method => method === "thread/read"
       ? { thread: { ...thread("thread", ++reads === 1), historyMode: "paginated" } }
-      : { data: [], nextCursor: null, backwardsCursor: "head" });
+      : { data: [], nextCursor: null, backwardsCursor: null });
     f.sessions.observeResult("thread/resume", resumed(), 1);
     const result = await f.sessions.reattach("thread", { timeoutMilliseconds: 1000 });
     expect(f.request).toHaveBeenCalledTimes(8);
@@ -488,7 +507,7 @@ describe("persistent Codex native session recovery", () => {
     let reads = 0;
     const f = fixture(method => method === "thread/read"
       ? { thread: { ...thread("thread", ++reads % 2 === 1), historyMode: "paginated" } }
-      : { data: [], nextCursor: null, backwardsCursor: "head" });
+      : { data: [], nextCursor: null, backwardsCursor: null });
     f.sessions.observeResult("thread/resume", resumed(), 1);
     await expect(f.sessions.reattach("thread", { timeoutMilliseconds: 1000 })).rejects.toThrow("snapshot_changed");
     expect(f.request).toHaveBeenCalledTimes(12);

@@ -23,7 +23,7 @@ import {
   serverRequests,
 } from "./provider-protocol/codex-adoption-inventory.mjs";
 
-const RELEASE = "0.172.0";
+const RELEASE = "0.177.1";
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const releaseRoot = path.join(
   repositoryRoot,
@@ -84,19 +84,22 @@ const checkOnly = process.argv.slice(2).includes("--check");
 
 assertInstalledReleaseContract(releaseMetadata);
 
-const versionOutput = execFileSync(codexBinary, ["--version"], {
-  encoding: "utf8",
-}).trim();
-if (versionOutput !== `codex-cli ${RELEASE}`) {
-  throw new Error(
-    `Expected Codex ${RELEASE}, received ${JSON.stringify(versionOutput)}.`,
-  );
-}
-
 const temporaryRoot = await mkdtemp(
   path.join(os.tmpdir(), "sedes-codex-protocol-"),
 );
 try {
+  const versionCodexHome = path.join(temporaryRoot, "version-codex-home");
+  await mkdir(versionCodexHome);
+  const versionOutput = execFileSync(codexBinary, ["--version"], {
+    encoding: "utf8",
+    env: { ...process.env, CODEX_HOME: versionCodexHome },
+  }).trim();
+  if (versionOutput !== `codex-cli ${RELEASE}`) {
+    throw new Error(
+      `Expected Codex ${RELEASE}, received ${JSON.stringify(versionOutput)}.`,
+    );
+  }
+
   const stagedProfiles = new Map();
   const generatedProfileManifests = new Map();
   for (const profile of profiles) {
@@ -352,6 +355,7 @@ async function buildAdoptionManifest({
     result,
     disposition,
     artifactProfile = "stable",
+    resultTypeDefinition = result,
   ] of serverRequests) {
     ensureMethod(artifactProfile, "serverRequests", method);
     routes.push({
@@ -364,6 +368,7 @@ async function buildAdoptionManifest({
       paramsDefinition: params,
       paramsSchema: locate(artifactProfile, params, "legacy"),
       resultDefinition: result,
+      ...(resultTypeDefinition === result ? {} : { resultTypeDefinition }),
       resultSchema: locate(artifactProfile, result, "legacy"),
       sedesRefinements: refinementDomains.interactions,
     });
@@ -483,7 +488,7 @@ async function generateSourceProof(
     experimental,
     officialStableServerNotifications,
   });
-  await Promise.all([
+  const sourceWrites = await Promise.allSettled([
     copyTypeClosure({
       sourceRoot: stable.rawTypes,
       outputRoot: path.join(outputRoot, "stable"),
@@ -501,6 +506,9 @@ async function generateSourceProof(
       officialStableServerNotifications,
     }),
   ]);
+  for (const write of sourceWrites) {
+    if (write.status === "rejected") throw write.reason;
+  }
   await generateRouteRegistry({
     entries,
     generatedProfileManifests,
@@ -544,13 +552,14 @@ async function resolveAdoptedTypeEntries({
     result,
     _use,
     artifactProfile = "stable",
+    resultTypeDefinition = result,
   ] of serverRequests) {
     const target =
       artifactProfile === "experimental"
         ? experimentalDefinitions
         : stableDefinitions;
     target.add(params);
-    target.add(result);
+    target.add(resultTypeDefinition);
   }
   for (const [
     _method,
@@ -710,6 +719,11 @@ async function generateStandaloneValidators({
     experimentalV2Schema,
     "experimental v2",
   );
+  normalizeDynamicToolCallResultObjectType(stableLegacySchema, "stable legacy");
+  normalizeDynamicToolCallResultObjectType(
+    experimentalLegacySchema,
+    "experimental legacy",
+  );
   stableLegacySchema.$id = `urn:sedes:codex:${RELEASE}:stable:legacy`;
   stableV2Schema.$id = `urn:sedes:codex:${RELEASE}:stable:v2`;
   experimentalLegacySchema.$id = `urn:sedes:codex:${RELEASE}:experimental:legacy`;
@@ -803,6 +817,40 @@ function normalizeServerNotificationObjectType(schema, profile) {
     );
   }
   serverNotification.type = "object";
+}
+
+function normalizeDynamicToolCallResultObjectType(schema, profile) {
+  const result = schema.definitions?.DynamicToolCallResponse;
+  const contentItems = schema.definitions?.DynamicToolCallContentItems;
+  const resultFields = ["contentItems", "structuredContent", "errorMessage"];
+  if (
+    result?.title !== "DynamicToolCallResult" ||
+    result.type !== undefined ||
+    !Array.isArray(result.anyOf) ||
+    result.anyOf.length !== 3 ||
+    result.anyOf[0].$ref !== "#/definitions/DynamicToolCallContentItems" ||
+    contentItems?.type !== "object" ||
+    result.anyOf[1].type !== "object" ||
+    result.anyOf[2].type !== "object" ||
+    !Array.isArray(result.oneOf) ||
+    result.oneOf.length !== resultFields.length ||
+    resultFields.some(
+      (field, index) =>
+        result.oneOf[index].properties !== undefined ||
+        result.oneOf[index].required?.length !== 1 ||
+        result.oneOf[index].required[0] !== field,
+    )
+  ) {
+    throw new Error(
+      `${profile} Codex dynamic tool result normalization target changed shape.`,
+    );
+  }
+  // The anyOf alternatives already constrain the object and its fields.
+  // Explicit declarations let Ajv compile the oneOf presence checks in strict mode.
+  result.type = "object";
+  for (const [index, field] of resultFields.entries()) {
+    result.oneOf[index].properties = { [field]: true };
+  }
 }
 
 function buildAdoptedValidatorReferences({
@@ -939,14 +987,21 @@ async function generateRouteRegistry({
     }),
   );
   const serverRequestEntries = serverRequests.map(
-    ([method, params, result, use, artifactProfile = "stable"]) => ({
+    ([
+      method,
+      params,
+      result,
+      use,
+      artifactProfile = "stable",
+      resultTypeDefinition = result,
+    ]) => ({
       method,
       params,
       result,
       use,
       artifactProfile,
       paramsType: typeName(artifactProfile, params),
-      resultType: typeName(artifactProfile, result),
+      resultType: typeName(artifactProfile, resultTypeDefinition),
     }),
   );
   const serverNotificationEntries = serverNotifications.map(

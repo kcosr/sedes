@@ -15,7 +15,7 @@ import {
   type CodexServerNotificationMethod,
   type CodexServerRequestMap,
   type CodexServerRequestMethod,
-} from "./generated/0.172.0/route-registry.js";
+} from "./generated/0.177.1/route-registry.js";
 import {
   BoundedJsonSnapshotError,
   snapshotBoundedJson,

@@ -105,25 +105,23 @@ can apply. The detailed authority rules are in
 
 ## Version compatibility
 
-Sedes supplies the exact generated `0.172.0` app-server protocol profile from
+Sedes supplies the exact generated `0.177.1` app-server protocol profile from
 its compiled Codex backend. Operators do not select that profile in Settings.
 Sedes independently probes and admits stable Codex executables at or above
-**0.172.0** for app-server, managed TUI, and Codex CLI research. Settle active
+**0.177.1** for app-server, managed TUI, and Codex CLI research. Settle active
 Codex work before upgrading. Update each execution host's Codex command, the
-Sedes server, and its execution sidecars in the same maintenance window. Older
-Sedes parsers can reject MCP history emitted by Codex 0.171.0 and newer. Build
-metadata does not affect version precedence. Prereleases, malformed versions,
-versions below the floor, and explicitly excluded releases are rejected.
+Sedes server, and its execution sidecars in the same maintenance window.
+Older Sedes parsers can reject live turns and saved history from Codex 0.176.0
+and newer. Build metadata does not affect version precedence. Prereleases,
+malformed versions, versions below the floor, and explicitly excluded releases
+are rejected.
 
-The minimum provides native provider-specific model discovery. Restored threads
-and forks keep the source thread's saved native provider when the native default
-changes; Sedes validates their model, reasoning, input modalities, and Speed offers
-against that provider's catalog. Start a new thread to use the new default
-provider rather than forking existing work. Older app-servers can ignore the
-provider selector and return the wrong catalog, so they are rejected rather than
-admitted with ambiguous settings.
+Restored threads and forks keep the source thread's saved native provider when
+the native default changes. Sedes validates their model, reasoning, input
+modalities, and Speed offers against that provider's catalog. Start a new thread
+to use the new default provider.
 
-Releases newer than the 0.172.0 tested-through threshold are admitted with an
+Releases newer than the 0.177.1 tested-through threshold are admitted with an
 installation advisory. They do not gain capabilities merely because of their
 version. Managed TUI uses `moduleConfiguration.tuiExecutablePath` when present;
 otherwise it resolves the first `codex` on the execution environment account's
@@ -133,8 +131,9 @@ run server and Electron Local.
 The command is version checked on every Start; user-owned bytes are not pinned.
 
 Paginated history uses the stable `thread/turns/list` and `thread/items/list`
-routes. Reviewed experimental directions remain provider-private and do not
-change the normalized browser contract or any other backend.
+routes. Sedes validates caller turn IDs and nullable turn-list metadata at the
+Codex boundary. Account updates and quota responses accept `hc_consumption`,
+`law`, and `finserv`. The quota display labels these plans Enterprise.
 
 Native item timestamps remain available in the existing transcript timing fields.
 Completion token counts, version 1 moderation display metadata, MCP registration
@@ -148,23 +147,22 @@ human command approval and additional native executor environments remain
 unsupported. Inline generated PNG images remain available; file-backed generated
 images remain unavailable without native byte-retrieval authority.
 
-Sedes validates Codex 0.174.0 prompt wellbeing results and generated-image
+Sedes validates prompt wellbeing results and generated-image
 metadata in live items and saved history. Both fields stay private to the
 backend. Image metadata shares the binding's JSON limits, including 65,536
 entries per array, 10,000 keys per object, and 200,000 JSON nodes per message.
 Exceeding these limits can prevent a live notification or history page from
-decoding, even if Codex accepts the metadata. The tested-through release is
-0.172.0.
+decoding, even if Codex accepts the metadata.
 
-Codex 0.169.0 removed `auto_review.extra_policy` and
-`auto_review.experimental_policy_template`. Sedes launches owned app-servers and
-managed TUI commands with `--strict-config`, so retaining either key prevents
-startup. Remove the template override; move enforced additional review rules to
-`guardian_extra_policy` in managed `requirements.toml`. Sedes does not rewrite
-operator-owned native configuration or authentication. The stock 0.172.0
-app-server also requires a host time provider for the experimental
-`features.current_time_reminder.clock_source = "external"` setting. Use the
-native clock on execution hosts where that experimental override was set.
+Sedes launches owned app-servers and managed TUI commands with `--strict-config`.
+Before upgrading, remove `tools.client_search_provider` and
+`features.hosted_search_policy` from native Codex configuration if present.
+Remove the retired `auto_review.extra_policy` and
+`auto_review.experimental_policy_template` settings as well. Move enforced
+additional review rules to `guardian_extra_policy` in managed `requirements.toml`.
+Apply these changes on each execution host. Use the native clock where
+`features.current_time_reminder.clock_source = "external"` was set without an
+external time provider.
 
 Provider executables remain separately installed. Updating Sedes or an execution
 sidecar does not update the operator-owned Codex executable. Upgrade Codex
@@ -232,8 +230,10 @@ After the last retained conversation is evicted (one hour by default), Sedes
 releases the shared runtime once outstanding operations finish. Owned stdio
 exits; an external UDS/TCP server keeps running and only Sedes's connection
 closes. Backend configuration stays enabled, and later use starts or reconnects
-the runtime on demand. Creating or attaching another conversation prevents idle
-teardown. Sidecar-hosted work survives main-server and carrier disconnects;
+the runtime on demand. If an external client's graceful close fails, Sedes can
+reconnect after forcing that client's channel closed and confirming closure.
+Creating or attaching another conversation prevents idle teardown.
+Sidecar-hosted work survives main-server and carrier disconnects;
 unacknowledged outcomes and retained remote threads prevent idle retirement.
 If the sidecar itself is replaced, for example after the host container
 restarts, Sedes rebuilds the backend once the replacement is ready and open
@@ -581,8 +581,9 @@ mutation safe to repeat.
 | TCP connection receives `401` or `403`                       | Confirm the capability bearer is available to the Sedes service and matches the daemon. It is required in addition to provider authentication.                                                                                                                                                           |
 | WebSocket URL is rejected                                    | Plain `ws://` accepts only literal loopback. `wss://` requires platform-trusted TLS, hostname verification, and TLS 1.2 or newer. Use a persistent-sidecar target for a remote execution environment.                                                                                                                        |
 | External daemon is unavailable or reports a version mismatch | Inspect the daemon independently, compare it with the admitted stable range, correct the operator-owned service, and restart it yourself. Sedes does not manage external lifecycle.                                                                                                                      |
+| Sedes reports `codex_external_client_cleanup_failed`          | Sedes keeps the runtime blocked after it fails to confirm closure of the old client channel. Confirm the old client connection and any associated SSH carrier have closed, then restart the Sedes server or affected sidecar that hosted the connection. |
 | Models appear but a thread cannot run or fork                | Check model/effort, service tier, sandbox, network, approval policy, and reviewer against the live catalog and configured ceiling. Sedes does not invent or substitute an unconfirmed value.                                                                                                             |
-| An unsupported-effort error persists after changing reasoning | Sedes restores the selected model and effort on cold resume, but a prewarmed Codex 0.172.0 session can retain an invalid request-level effort even after a turn selects a supported effort. After settling active work, arrange an operator-controlled cold reload of that native session; restarting only Sedes may leave it retained by another Codex client. See [execution settings](../../internals/codex-thread-execution-settings.md#desired-effective-and-unresolved-state). |
+| An unsupported-effort error persists after changing reasoning | A prewarmed Codex session can retain an invalid request-level effort after a turn selects a supported effort. Settle active work and cold-reload the native session to apply Sedes's saved model and effort. Another Codex client may keep the session loaded after a Sedes restart. See [execution settings](../../internals/codex-thread-execution-settings.md#desired-effective-and-unresolved-state). |
 | Managed TUI is missing                                       | It requires an external UDS/TCP Codex connection—local, or hosted by a persistent sidecar whose runtime channel negotiated the managed-TUI operations—plus one completed first submission, healthy endpoint and PTY support on the hosting environment, a compatible operator-installed CLI there, fully representable settings, and catalog model policy. Set canonical `moduleConfiguration.tuiExecutablePath` to override normal `PATH` resolution. |
 | Sedes CLI tools are missing                                  | Check thread provenance, network policy, built CLI availability, proven isolation, and—on SSH—the `agent_tools_cli` sidecar capability.                                                                                                                                                                  |
 | A viewed image row cannot be expanded                        | Confirm the environment is local or its sidecar has `workspace_files`, the file's directory is within an allowed root, and the file is a PNG, JPEG, GIF, or WebP of at most 16 MiB with a matching extension, outside sensitive paths. Codex-native additional executors are unsupported. Automatic retries are bounded; a later history read or reattach may retry. A captured snapshot is never replaced. |

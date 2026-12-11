@@ -91,6 +91,7 @@ export interface CodexDaemonSupervisorSnapshot {
   /** Consecutive replacement attempts since the last stable window. */
   readonly restartAttempts: number;
   readonly cleanupUncertainty?: CodexCleanupUncertainty;
+  readonly externalClientCleanupUnproven?: true;
   readonly lastFailure?: string;
 }
 
@@ -186,8 +187,10 @@ export class CodexDaemonSupervisor {
   #generation = 0;
   #restartAttempts = 0;
   #active: ActiveGeneration | undefined;
+  #generationRetirement: Promise<void> | undefined;
   #lastFailure: string | undefined;
   #cleanupUncertainty: CodexCleanupUncertainty | undefined;
+  #externalCleanupFailure: CodexSupervisorFailure | undefined;
   #startPromise: Promise<void> | undefined;
   #restartPromise: Promise<void> | undefined;
   #closePromise: Promise<void> | undefined;
@@ -303,6 +306,9 @@ export class CodexDaemonSupervisor {
       restartAttempts: this.#restartAttempts,
       ...(this.#cleanupUncertainty
         ? { cleanupUncertainty: this.#cleanupUncertainty }
+        : {}),
+      ...(this.#externalCleanupFailure
+        ? { externalClientCleanupUnproven: true as const }
         : {}),
       ...(this.#lastFailure ? { lastFailure: this.#lastFailure } : {}),
     });
@@ -529,21 +535,21 @@ export class CodexDaemonSupervisor {
   }
 
   async #retireGeneration(generation: number, reason: string): Promise<void> {
+    if (this.#generation !== generation) return;
     const active = this.#active;
-    if (!active || active.generation !== generation) return;
-    if (!active.invalidatedError) {
+    if (active && !active.invalidatedError) {
       this.#invalidateGeneration(
         active,
         new CodexSupervisorFailure(reason, false),
       );
     }
-    try {
-      await active.invalidationPromise;
-    } finally {
-      if (this.#state === "backoff" && !this.#cleanupUncertainty) {
-        this.#scheduleRestart();
-      }
-    }
+    await (
+      active?.invalidationPromise ??
+      this.#generationRetirement ??
+      this.#parking ??
+      this.#closePromise
+    );
+    if (this.#externalCleanupFailure) throw this.#externalCleanupFailure;
   }
 
   #generationHandlers(generation: number): CodexServerRequestHandlers {
@@ -623,7 +629,8 @@ export class CodexDaemonSupervisor {
   }
 
   #handleUnexpectedClosure(generation: number, closure: CodexRpcClosure): void {
-    if (this.#state !== "ready" || this.#active?.generation !== generation) {
+    const active = this.#active;
+    if (this.#state !== "ready" || active?.generation !== generation) {
       return;
     }
     if (process.env.SEDES_DEBUG_DELIVERY) {
@@ -633,19 +640,21 @@ export class CodexDaemonSupervisor {
     }
     const cleanupFailure = unsafeTransportCleanupFailure(closure.reason);
     this.#lastFailure = cleanupFailure?.code ?? errorCode(closure.cause);
+    const reason = closure.reason || "codex_server_request_generation_closed";
+    if (!this.#nativeStoreOwnership && !cleanupFailure) {
+      // Framing can end while the external socket or its carrier is still open.
+      this.#retireInvalidatedGeneration(active, reason, "backoff");
+      return;
+    }
     this.#stabilityController?.abort();
     this.#stabilityController = undefined;
-    this.serverRequests.invalidateGeneration(
-      generation,
-      closure.reason || "codex_server_request_generation_closed",
-    );
-    this.#active.unsubscribeNotifications();
+    this.serverRequests.invalidateGeneration(generation, reason);
+    active.unsubscribeNotifications();
     this.#active = undefined;
     if (cleanupFailure) {
       const failure = this.#recordCleanupFailure(cleanupFailure);
-      this.#transition(failure.permanent ? "circuit_open" : "backoff");
+      this.#transition("circuit_open");
       this.#reportError(failure);
-      if (!failure.permanent) this.#scheduleRestart();
       return;
     }
     this.#nativeStoreOwnership?.proveClosed();
@@ -663,7 +672,11 @@ export class CodexDaemonSupervisor {
   }
 
   #scheduleRestart(): void {
-    if (!this.#restartPromise) {
+    if (
+      !this.#restartPromise &&
+      !this.#generationRetirement &&
+      !this.#externalCleanupFailure
+    ) {
       const restart = this.#restartLoop();
       this.#restartPromise = restart;
       const clear = () => {
@@ -781,7 +794,7 @@ export class CodexDaemonSupervisor {
       }
     }
     const lifecycleSettled = await settleBeforeDeadline(
-      [this.#startPromise, this.#restartPromise].filter(
+      [this.#startPromise, this.#restartPromise, this.#generationRetirement].filter(
         (promise): promise is Promise<void> => promise !== undefined,
       ),
       remainingMilliseconds(deadline),
@@ -808,6 +821,7 @@ export class CodexDaemonSupervisor {
     } catch (error) {
       cleanupFailure ??= error;
     }
+    cleanupFailure ??= this.#externalCleanupFailure;
     if (cleanupFailure) {
       if (idle) this.#transition("circuit_open");
       throw cleanupFailure;
@@ -849,20 +863,49 @@ export class CodexDaemonSupervisor {
     if (active.invalidatedError) return;
     active.invalidatedError = failure;
     this.#lastFailure = failure.code;
-    this.#transition(failure.permanent ? "circuit_open" : "backoff");
+    this.#retireInvalidatedGeneration(
+      active,
+      failure.code,
+      failure.permanent ? "circuit_open" : "backoff",
+    );
+    this.#reportError(failure);
+  }
+
+  #retireInvalidatedGeneration(
+    active: ActiveGeneration,
+    reason: string,
+    nextState: "backoff" | "circuit_open",
+  ): void {
     this.#stabilityController?.abort();
     this.#stabilityController = undefined;
-    this.#reportError(failure);
-    const invalidation = this.#teardownGeneration(active, failure.code);
-    active.invalidationPromise = invalidation;
-    void invalidation.catch((error) => {
-      this.#recordCleanupUncertainty(error);
-      const failure = this.#recordCleanupFailure(error);
-      this.#lastFailure = failure.code;
-      this.#transition(failure.permanent ? "circuit_open" : "backoff");
-      this.#reportError(failure);
-      if (!failure.permanent) this.#scheduleRestart();
-    });
+    this.#active = undefined;
+    const retirement = Promise.resolve()
+      .then(() => this.#teardownGeneration(active, reason))
+      .catch((error: unknown) => {
+        const failure = this.#recordCleanupFailure(error);
+        this.#lastFailure = failure.code;
+        if (this.#state !== "closing" && this.#state !== "closed") {
+          this.#transition("circuit_open");
+        }
+        this.#reportError(failure);
+        throw failure;
+      })
+      .finally(() => {
+        if (this.#generationRetirement === retirement) {
+          this.#generationRetirement = undefined;
+        }
+      });
+    active.invalidationPromise = retirement;
+    this.#generationRetirement = retirement;
+    this.#transition(nextState);
+    void retirement.then(
+      () => {
+        if (this.#state === "backoff" && !this.#cleanupUncertainty) {
+          this.#scheduleRestart();
+        }
+      },
+      () => undefined,
+    );
   }
 
   #reportError(error: unknown): void {
@@ -890,10 +933,12 @@ export class CodexDaemonSupervisor {
     const uncertainty = findCodexCleanupUncertainty(error);
     if (uncertainty) this.#cleanupUncertainty ??= uncertainty;
     if (!this.#nativeStoreOwnership) {
-      return new CodexSupervisorFailure(
+      this.#externalCleanupFailure ??= new CodexSupervisorFailure(
         "codex_external_client_cleanup_failed",
-        false,
+        true,
       );
+      this.#lastFailure = this.#externalCleanupFailure.code;
+      return this.#externalCleanupFailure;
     }
     this.#nativeStoreOwnership.latchCleanupFailure(error);
     return new CodexSupervisorFailure(

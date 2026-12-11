@@ -12,7 +12,7 @@ export const clientRequests = [
   ["thread/loaded/list", "ThreadLoadedListParams", "ThreadLoadedListResponse", "thread_history"],
   ["thread/read", "ThreadReadParams", "ThreadReadResponse", "thread_history", "stable", "experimental"],
   ["thread/resume", "ThreadResumeParams", "ThreadResumeResponse", "thread_history", "stable", "experimental"],
-  ["thread/turns/list", "ThreadTurnsListParams", "ThreadTurnsListResponse", "thread_history"],
+  ["thread/turns/list", "ThreadTurnsListParams", "ThreadTurnsListResponse", "thread_history", "stable", "experimental"],
   ["thread/items/list", "ThreadItemsListParams", "ThreadItemsListResponse", "thread_history"],
   ["thread/unsubscribe", "ThreadUnsubscribeParams", "ThreadUnsubscribeResponse", "thread_history"],
   ["thread/archive", "ThreadArchiveParams", "ThreadArchiveResponse", "actions"],
@@ -48,7 +48,8 @@ export const serverRequests = [
   ["item/commandExecution/requestApproval", "CommandExecutionRequestApprovalParams", "CommandExecutionRequestApprovalResponse", "handled", "experimental"],
   ["item/fileChange/requestApproval", "FileChangeRequestApprovalParams", "FileChangeRequestApprovalResponse", "handled"],
   ["item/permissions/requestApproval", "PermissionsRequestApprovalParams", "PermissionsRequestApprovalResponse", "handled"],
-  ["item/tool/call", "DynamicToolCallParams", "DynamicToolCallResponse", "recognized_fail_closed"],
+  // The official JSON Schema and TypeScript exports give the result union different names.
+  ["item/tool/call", "DynamicToolCallParams", "DynamicToolCallResponse", "recognized_fail_closed", "stable", "DynamicToolCallResult"],
   ["item/tool/requestUserInput", "ToolRequestUserInputParams", "ToolRequestUserInputResponse", "handled"],
   ["mcpServer/elicitation/request", "McpServerElicitationRequestParams", "McpServerElicitationRequestResponse", "handled", "experimental"],
 ];

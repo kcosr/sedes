@@ -315,7 +315,7 @@ required = true
 
 const previousBinary = process.argv[2];
 assert(process.argv.length <= 3 && (!previousBinary || path.isAbsolute(previousBinary)),
-  "Usage: verify:codex-mcp-history -- [/absolute/path/to/codex-0.169.0]");
+  "Usage: verify:codex-mcp-history -- [/absolute/path/to/codex-0.172.0]");
 const pinned = assertPinnedCodexRelease();
 const historyModes = ["legacy", "paginated"] as const;
 const evidence = {
@@ -331,14 +331,14 @@ async function verifyPreviousStore(executable: string) {
   assert.equal(process.platform, "linux");
   assert.equal(process.arch, "x64");
   const hash = createHash("sha256").update(await readFile(executable)).digest("hex");
-  assert.equal(hash, "b452ca20f838a8855a88a41050ee4a694033fff4ea3ecdad5633e6e0e8d13f2b");
+  assert.equal(hash, "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d");
   const version = execFileSync(executable, ["--version"], {
     encoding: "utf8",
     timeout: 10_000,
   }).trim();
-  assert.equal(version, "codex-cli 0.169.0");
+  assert.equal(version, "codex-cli 0.172.0");
   return {
-    release: "0.169.0",
+    release: "0.172.0",
     nativeExecutableSha256: hash,
     histories: await runScenarios(executable),
   };

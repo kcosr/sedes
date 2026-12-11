@@ -160,15 +160,21 @@ async function call<Params, Result>(
     codec.method,
     codec.encodeParams(params),
   );
-  // Receipt metadata is optional in the generated protocol. Prove that one
-  // parser accepts the older executable's omission and the newer executable's
-  // serialized metadata, without selecting another production contract.
+  // Check native receipt presence before Sedes projects these responses.
   for (const [method, field] of [
     ["thread/list", "readStates"],
     ["thread/read", "readState"],
   ] as const) {
     if (codec.method === method) {
       assert.equal(Object.hasOwn(wireResult, field), metadata.readStateMetadata);
+    }
+  }
+  if (codec.method === "turn/start") {
+    assert.equal(wireResult.turn.clientTurnId, null);
+  } else if (codec.method === "thread/turns/list") {
+    for (const turn of wireResult.data) {
+      assert.equal(turn.clientTurnId, null);
+      assert.equal(turn.metadata, null);
     }
   }
   const result = codec.decodeResult(wireResult);
@@ -461,9 +467,11 @@ try {
   assert.equal(turn.turn.rootTurnId, turn.turn.id);
   const turnStarted = await client.nextNotification("turn/started");
   decodeCodexC2Notification("turn/started", turnStarted.params);
+  assert.equal(turnStarted.params.turn.clientTurnId, null);
   assert.equal(turnStarted.params.turn.rootTurnId, turn.turn.id);
   const completed = await client.nextNotification("turn/completed");
   decodeCodexC2Notification("turn/completed", completed.params);
+  assert.equal(completed.params.turn.clientTurnId, null);
   assert.equal(completed.params.turn.rootTurnId, turn.turn.id);
   for (const method of ["item/started", "item/completed"] as const) {
     let assistantSeen = false;
@@ -594,6 +602,8 @@ try {
         executionSettingsPreservedOnResumeAndFork: true,
         forkHistoryPreserved: true,
         rootTurnLineagePreserved: true,
+        nullableClientTurnIdAccepted: true,
+        experimentalNullTurnListMetadataAccepted: true,
         reasoningSessionBaseline,
         liveProviderVerified: false,
       },

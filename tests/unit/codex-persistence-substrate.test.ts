@@ -41,7 +41,7 @@ const backend: AgentBackendInstance = Object.freeze({
   label: "Codex",
   enabled: true,
   configurationRevision: 7,
-  protocolRelease: "0.172.0",
+  protocolRelease: "0.177.1",
 });
 
 const connection: AgentConnectionProfile = Object.freeze({

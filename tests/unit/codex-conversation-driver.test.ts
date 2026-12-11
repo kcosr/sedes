@@ -126,7 +126,7 @@ import {
 } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import { createInMemoryOutputArtifactPublisher } from "../helpers/output-artifact-publisher.js";
 import * as codexBindingModule from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
-import { codexServerNotificationRegistry } from "../../src/server/provider-protocol/bindings/codex-app-server/generated/0.172.0/route-registry.js";
+import { codexServerNotificationRegistry } from "../../src/server/provider-protocol/bindings/codex-app-server/generated/0.177.1/route-registry.js";
 
 const scope = { tenantId: "tenant-1", principalId: "principal-1" };
 const instance: AgentBackendInstance = {
@@ -136,7 +136,7 @@ const instance: AgentBackendInstance = {
   label: "Codex",
   enabled: true,
   configurationRevision: 1,
-  protocolRelease: "0.172.0",
+  protocolRelease: "0.177.1",
 };
 const toolProvenanceKey = new Uint8Array(32).fill(0x43);
 const agentToolSourceCapability =
@@ -228,6 +228,7 @@ function nativeTurn(index: number) {
         ],
       },
     ],
+    clientTurnId: null,
     rootTurnId: null,
     itemsView: "full" as const,
     status: "completed" as const,
@@ -308,7 +309,7 @@ function nativeThread(
       status: { type: "idle" },
       path: "/private/rollout.jsonl",
       cwd: "/workspace",
-      cliVersion: "0.172.0",
+      cliVersion: "0.177.1",
       source: "appServer",
       canAcceptDirectInput: true,
       threadSource: null,
@@ -12796,6 +12797,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -12906,6 +12908,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -13012,6 +13015,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -15073,6 +15077,7 @@ describe("CodexConversationHandle", () => {
         status: "completed",
         completedAt: 1_700_000_003,
         items: [completedImage],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "summary",
       },
@@ -15355,6 +15360,7 @@ describe("CodexConversationHandle", () => {
         status: "interrupted",
         completedAt: 1_700_000_003,
         items: [cancelledImage],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "full",
       },
@@ -15607,6 +15613,7 @@ describe("CodexConversationHandle", () => {
     const startedTurn = {
       ...nativeTurn(1),
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "notLoaded" as const,
       status: "inProgress" as const,
@@ -15694,6 +15701,7 @@ describe("CodexConversationHandle", () => {
       const startedTurn = {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded" as const,
         status: "inProgress" as const,
@@ -15842,6 +15850,7 @@ describe("CodexConversationHandle", () => {
     const startedTurn = {
       ...nativeTurn(1),
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "notLoaded" as const,
       status: "inProgress" as const,
@@ -15902,6 +15911,7 @@ describe("CodexConversationHandle", () => {
         status: "completed",
         completedAt: 1_700_000_003,
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "summary",
       },
@@ -15937,6 +15947,7 @@ describe("CodexConversationHandle", () => {
     const startedTurn = {
       ...nativeTurn(1),
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "notLoaded" as const,
       status: "inProgress" as const,
@@ -16189,6 +16200,7 @@ describe("CodexConversationHandle", () => {
           terminalItems[0],
           terminalOnlyAssistant,
         ],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "full",
       },
@@ -16266,6 +16278,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -16331,6 +16344,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -16479,6 +16493,7 @@ describe("CodexConversationHandle", () => {
       const activeTurn = {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded" as const,
         status: "inProgress" as const,
@@ -16581,6 +16596,7 @@ describe("CodexConversationHandle", () => {
     const activeTurn = {
       ...nativeTurn(1),
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "notLoaded" as const,
       status: "inProgress" as const,
@@ -16844,6 +16860,7 @@ describe("CodexConversationHandle", () => {
         status: "interrupted",
         completedAt: 1_700_000_003,
         items: [startedTurn.items[0]],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "summary",
       },
@@ -16876,6 +16893,7 @@ describe("CodexConversationHandle", () => {
     const startedTurn = {
       ...nativeTurn(1),
       items: [],
+      clientTurnId: null,
       rootTurnId: null,
       itemsView: "notLoaded" as const,
       status: "inProgress" as const,
@@ -16911,6 +16929,7 @@ describe("CodexConversationHandle", () => {
         status: "interrupted",
         completedAt: 1_700_000_003,
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "summary",
       },
@@ -17260,6 +17279,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1_001),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -17474,6 +17494,7 @@ describe("CodexConversationHandle", () => {
         turn: {
           ...nativeTurn(1),
           items: [],
+          clientTurnId: null,
           rootTurnId: null,
           itemsView: "notLoaded",
           status: "inProgress",
@@ -18099,6 +18120,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18225,6 +18247,7 @@ describe("CodexConversationHandle", () => {
         turn: {
           ...nativeTurn(1),
           items: [],
+          clientTurnId: null,
           rootTurnId: null,
           itemsView: "notLoaded",
           status: "inProgress",
@@ -18359,6 +18382,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18423,6 +18447,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18501,6 +18526,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18652,6 +18678,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18738,6 +18765,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18841,6 +18869,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -18930,6 +18959,7 @@ describe("CodexConversationHandle", () => {
           turn: {
             ...nativeTurn(1),
             items: [],
+            clientTurnId: null,
             rootTurnId: null,
             itemsView: "notLoaded",
             status: "inProgress",
@@ -19008,6 +19038,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -19590,6 +19621,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(2),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -21144,6 +21176,7 @@ describe("CodexConversationHandle", () => {
           turn: {
             ...nativeTurn(1),
             items: [],
+            clientTurnId: null,
             rootTurnId: null,
             itemsView: "notLoaded",
             status: "inProgress",
@@ -21791,6 +21824,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -21900,6 +21934,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",
@@ -22020,6 +22055,7 @@ describe("CodexConversationHandle", () => {
       turn: {
         ...nativeTurn(1),
         items: [],
+        clientTurnId: null,
         rootTurnId: null,
         itemsView: "notLoaded",
         status: "inProgress",

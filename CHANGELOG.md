@@ -32,10 +32,10 @@ User-facing changes are collected here before release. See the
   See [native Pi setup](docs/operator/backends/pi-native.md).
   ([#143](https://github.com/kcosr/sedes/pull/143))
 
-- Codex app-servers, managed TUI, and Codex CLI research now require **0.172.0 or
+- Codex app-servers, managed TUI, and Codex CLI research now require **0.177.1 or
   newer**. Upgrade the Codex commands, the server, and execution sidecars in the
-  same maintenance window. Remove the retired native Guardian configuration
-  keys before startup. See
+  same maintenance window. Remove retired native Guardian and search settings
+  before startup. See
   [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility).
   ([#136](https://github.com/kcosr/sedes/pull/136)) ([#164](https://github.com/kcosr/sedes/pull/164))
 
@@ -650,6 +650,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Local Codex can reconnect on demand after an idle external client fails to
+  close gracefully and Sedes confirms the old socket has closed. Unconfirmed
+  closure keeps the runtime fenced. See
+  [Codex troubleshooting](docs/operator/backends/codex.md#troubleshooting).
+
 - Reduced main-thread SQLite and queue dispatch overhead across all backends by
   caching prepared statements in hot runtime repositories, using single-thread
   active-head lookups during queue and callback dispatch, batching queued-input
@@ -683,8 +688,8 @@ User-facing changes are collected here before release. See the
   ([#228](https://github.com/kcosr/sedes/pull/228))
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
-- Sedes accepts bounded assistant and generated-image metadata from Codex
-  0.174.0 in live transcripts and saved history. See
+- Codex live turns and saved history accept the current app-server's turn and
+  item metadata. Account notifications accept the new Enterprise plans. See
   [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
   ([#213](https://github.com/kcosr/sedes/pull/213))
 
@@ -782,7 +787,7 @@ User-facing changes are collected here before release. See the
   ([#165](https://github.com/kcosr/sedes/pull/165))
 
 - Codex can refresh saved threads with MCP tool results and display live tool
-  activity and elicitation on 0.172.0. The sidecar rejects unsupported
+  activity and elicitation. The sidecar rejects unsupported
   interactions before they can block cleanup. Late completions and resume
   status hints preserve newer active work.
   ([#164](https://github.com/kcosr/sedes/pull/164))

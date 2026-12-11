@@ -63,8 +63,8 @@ export async function releaseCodexThreadResidency(
       }
     } catch (error) {
       const thread = inspected.result.thread;
-      // Stock 0.172.0 reports an unsupported list on a newly started empty
-      // paginated thread. Keep its subscription and only inspect goal activity.
+      // Codex's paginated store can report an unsupported list while an empty
+      // thread is still in memory. Keep its subscription and inspect goal activity.
       if (archive && isEmptyPaginatedRoot(thread) && error instanceof CodexRpcRemoteError &&
           error.method === "thread/turns/list" && error.code === -32601 && error.message === "list_turns is not supported yet") {
         assertGeneration(error.generation);

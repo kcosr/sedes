@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "release": "0.177.1",
+  "selection": "Stable release selected and artifacts verified on 2026-12-11",
+  "source": {
+    "repository": "https://github.com/openai/codex",
+    "release": "https://github.com/openai/codex/releases/tag/rust-v0.177.1"
+  },
+  "git": {
+    "tag": "rust-v0.177.1",
+    "tagObject": "b27a9f2d7ae5bf3971eb5a2fcec2f567881f6ee1",
+    "commit": "68bee04c62461278e97c4b88a9b04770aaa8539b"
+  },
+  "npm": {
+    "package": "@openai/codex",
+    "version": "0.177.1",
+    "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.1.tgz",
+    "integrity": "sha512-90tr4hE1orjRuEGOpDnnhZgKhD/pLd/bmHXo79ZCu1JwQy1P8r2iyIbC2ReOC/eHphW0s9rvMmtGSHmBCRQVYA==",
+    "tarballSha256": "f8edf70b317bb65aa4bc731dadc26d468eb29898df9f0b6403e04a44fb527172"
+  },
+  "generation": {
+    "profiles": [
+      "stable",
+      "experimental"
+    ],
+    "command": "npm run generate:codex-protocol",
+    "supportedPlatforms": [
+      {
+        "nodePlatform": "linux",
+        "nodeArch": "x64",
+        "nativePackage": "@openai/codex-linux-x64",
+        "nativePackageVersion": "0.177.1-linux-x64",
+        "nativePackageResolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.1-linux-x64.tgz",
+        "nativePackageIntegrity": "sha512-Mc+UOWLJuphmX1b19+VbfEF1nGslYIhrI5Rpn69LRFDmadZiC3GyfcV76y7VbT/7mh8/Kvkz9RRvtkceho5VGQ==",
+        "nativePackageTarballSha256": "26b4b7fdce1219ec28debee321fa1472d18272c08a2ca1c8d041f81dd9c23eb1",
+        "executableRelativePath": "vendor/x86_64-unknown-linux-musl/bin/codex",
+        "executableSha256": "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40"
+      },
+      {
+        "nodePlatform": "darwin",
+        "nodeArch": "arm64",
+        "nativePackage": "@openai/codex-darwin-arm64",
+        "nativePackageVersion": "0.177.1-darwin-arm64",
+        "nativePackageResolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.1-darwin-arm64.tgz",
+        "nativePackageIntegrity": "sha512-fkt62/+9me24/hk4qhAR/1TZa32xDOIjk9G3kG2F1ylcopsKMnvGlKELkLk3iSJL8XAkQ/M7hZYGEvQdwAbNPA==",
+        "nativePackageTarballSha256": "7005e10cf41dde67993db63053be3c791be5ae1eb4bc09b5bf13b7d6bb49705b",
+        "executableRelativePath": "vendor/aarch64-apple-darwin/bin/codex",
+        "executableSha256": "fc5f968354111f6318ab7efacac8562c464e9bbf0ea5610a10a88b71a56b2989"
+      },
+      {
+        "nodePlatform": "darwin",
+        "nodeArch": "x64",
+        "nativePackage": "@openai/codex-darwin-x64",
+        "nativePackageVersion": "0.177.1-darwin-x64",
+        "nativePackageResolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.1-darwin-x64.tgz",
+        "nativePackageIntegrity": "sha512-xlseFadMM06qv7w1YBlbgQY0Db7IFs4s6Eec7YKldioj9XiIk09nyhBIHatBVtk3nYWKzaU16e/emtLwniwQlw==",
+        "nativePackageTarballSha256": "a182eebdbd4b3c316bea806d627e9b825e612221661d1aa1350cbf00ce799a8d",
+        "executableRelativePath": "vendor/x86_64-apple-darwin/bin/codex",
+        "executableSha256": "e0729dcbe244195fe7d6152db5276f3397a918e3879f775ca8fc1a40fb9d7883"
+      }
+    ],
+    "rawJsonSchemaInventories": {
+      "stable": {
+        "count": 333,
+        "pathSetSha256": "15fc27a3ce081254f3d4f6f1af22cb0620c960b6b45f494e18dcc4e7e7082c5b"
+      },
+      "experimental": {
+        "count": 495,
+        "pathSetSha256": "cbd34db7e2a6b195835dca2b6df931c4fff7e12165aa2cb14335d734dacfcb42"
+      }
+    }
+  }
+}

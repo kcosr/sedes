@@ -62,7 +62,7 @@ it.each([codexRuntimeEnsureOperation, codexRuntimeLookupOperation])(
       await expect(fixture.channel.call(previousControllerOperation, {
         configuration: {
           ...runtimeConfiguration,
-          instance: { ...runtimeConfiguration.instance, protocolRelease: "0.169.0" },
+          instance: { ...runtimeConfiguration.instance, protocolRelease: "0.172.0" },
         },
       })).rejects.toMatchObject({ code: "sidecar_request_payload_invalid", retryable: false });
       await expect(fixture.connection.lookup(runtimeConfiguration)).resolves.toBe(fixture.host.runtimeId);
@@ -992,7 +992,7 @@ async function diagnosticAttachment() {
 }
 
 const runtimeConfiguration = {
-    instance: { id: scope.backendInstanceId, tenantId: scope.tenantId, kind: "codex_app_server" as const, label: "Codex", enabled: false, configurationRevision: 0, protocolRelease: "0.172.0" as const },
+    instance: { id: scope.backendInstanceId, tenantId: scope.tenantId, kind: "codex_app_server" as const, label: "Codex", enabled: false, configurationRevision: 0, protocolRelease: "0.177.1" as const },
     connections: [{ id: "connection", tenantId: scope.tenantId, ownerPrincipalId: scope.principalId, templateId: "template", kind: "codex_app_server" as const, backendInstanceId: scope.backendInstanceId, executionEnvironmentId: scope.executionEnvironmentId, label: "Codex", enabled: false, configurationRevision: 0 }],
     connection: { ownership: "external" as const, channel: { type: "unix_websocket" as const, socketPath: "/provider/codex.sock" } },
   };

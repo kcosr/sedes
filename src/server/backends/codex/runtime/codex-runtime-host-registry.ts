@@ -177,11 +177,12 @@ export class CodexRuntimeHostRegistry {
     }
   }
   #snapshot(runtime: CodexHostedRuntime) {
-    const nativeState = runtime.supervisor.snapshot().state === "idle" ? "idle" : runtime.supervisor.snapshot().state === "ready" ? runtime.host.activity() : "unknown";
+    const supervisor = runtime.supervisor.snapshot();
+    const nativeState = supervisor.state === "idle" ? "idle" : supervisor.state === "ready" ? runtime.host.activity() : "unknown";
     const tui = this.managedTui.activity(runtime.host.runtimeId);
     const state: "unknown" | "active" | "idle" = nativeState === "unknown" || tui.state === "unknown" ? "unknown" : nativeState === "active" || tui.state === "active" ? "active" : "idle";
     const blockers: SidecarUpgradeBlocker[] = [];
-    if (runtime.supervisor.snapshot().cleanupUncertainty) blockers.push("cleanup_unproven");
+    if (supervisor.cleanupUncertainty || supervisor.externalClientCleanupUnproven) blockers.push("cleanup_unproven");
     if (state === "unknown") blockers.push("unknown_state");
     if (state === "active") blockers.push("active_work");
     if (runtime.host.pendingInteractionCount()) blockers.push("pending_interaction");
@@ -243,8 +244,26 @@ export class CodexRuntimeHostRegistry {
       // External providers own their running turns and pending approvals. Fence
       // native writes by closing our connection before settling local callers;
       // rejecting an approval while RPC is live would send a control response.
-      if (resolved.connection.ownership === "external") await supervisor.close();
-      else await host.interruptOwnedActiveTurns();
+      if (resolved.connection.ownership === "external") {
+        try {
+          await supervisor.close();
+        } catch (cleanupError) {
+          // The managed PTY belongs to Sedes. It can stop while the provider
+          // runtime remains fenced with its outstanding work.
+          try {
+            await this.managedTui.stopRuntime(host.runtimeId);
+          } catch (terminalError) {
+            throw new AggregateError(
+              [cleanupError, terminalError],
+              "codex_runtime_cleanup_unproven",
+              { cause: cleanupError },
+            );
+          }
+          throw cleanupError;
+        }
+      } else {
+        await host.interruptOwnedActiveTurns();
+      }
       if (force) host.abandonPendingWork();
       await this.managedTui.stopRuntime(host.runtimeId);
       if (resolved.connection.ownership === "owned") await supervisor.close();
