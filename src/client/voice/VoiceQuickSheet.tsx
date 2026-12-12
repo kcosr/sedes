@@ -1,7 +1,8 @@
 import "./voice-sheet.css";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Ear, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
+import { ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
+import { isAndroidClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
 import { navigate, settingsPath, useRoute } from "../app/router.js";
 import { Button } from "../components/ui/button.js";
@@ -15,7 +16,7 @@ import { cn } from "../lib/utils.js";
 import { useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import { canEnableVoice, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
-import { nativeThreadTitle, type NativeVoiceSettings } from "./native-voice-plugin.js";
+import { nativeThreadTitle, type NativeDictationEnvironment, type NativeVoiceSettings } from "./native-voice-plugin.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { voiceRecordingTarget } from "./voice-recording-target.js";
@@ -32,6 +33,7 @@ const modes = [
 const rowClass = cn(menuSheetRowClass, "min-h-14 has-[:focus-visible]:bg-(--hover) [&>svg:first-child]:mt-0.5 [&>svg:first-child]:self-start");
 const singleRowClass = cn(menuSheetRowClass, "min-h-12");
 const trailClass = "size-(--icon-md) text-muted-foreground-2";
+const environments = [["quiet", "Quiet"], ["everyday", "Everyday"], ["loud", "Loud"]] as const;
 const lockedClass = "aria-disabled:cursor-not-allowed aria-disabled:opacity-(--disabled-opacity)";
 /** With the card gone (Off while the bar is hidden), closing returns focus to the view the card sat under; not the composer, whose focus raises the keyboard. */
 const viewFocus = () => document.getElementById(MOBILE_DRAWER_CONTENT_ID) ?? Array.from(document.querySelectorAll<HTMLElement>(".application-workspace, .settings-content")).find(element => !element.closest("[inert], [hidden]"));
@@ -114,12 +116,25 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
         {!realtime && (native.actions.keepListeningBlockedReason === "saved_recording_pending" ? <p className="voice-sheet-help">Resolve saved dictation first to enable Keep listening for the current recording.</p>
           : settings.keepListeningByDefault && saved && !native.actions.canStart ? <p className="voice-sheet-help">Resolve saved dictation first to start with Keep listening.</p> : null)}
         {!realtime && saved?.admission && native.actions.canStart ? <Button variant="outline" disabled={state.pending} onClick={start}>Start new recording</Button> : null}
+        {!realtime && isAndroidClient() && native.speech.dictationEnvironment && <div className="grid gap-2">
+          <p className={cn(eyebrowClass, "text-muted-foreground")} aria-hidden="true">Dictation environment</p>
+          <SegmentedControl aria-label="Dictation environment" className="voice-sheet-modes h-12 w-full" value={native.speech.dictationEnvironment.preset}
+            onValueChange={value => {
+              if (!state.pending) void store.setDictationEnvironment(value as NativeDictationEnvironment).catch(() => undefined);
+            }}>
+            {environments.map(([value, label]) => <SegmentedControlItem key={value} value={value} aria-disabled={locked}
+              className={cn("px-1.5", lockedClass)}>{label}</SegmentedControlItem>)}
+          </SegmentedControl>
+          {native.active && <p className="voice-sheet-help">Changes apply to the next recording.</p>}
+        </div>}
         <div className="-mx-3 -mt-2 flex flex-col">
           {!realtime && <>
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
           <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"
             checked={settings.keepListeningByDefault} locked={locked} onCheckedChange={keepListeningByDefault => update({ keepListeningByDefault })} />
+          {isAndroidClient() && <SwitchRow icon={<Headphones aria-hidden="true" />} label="Announce recording thread" description="On headset or notification starts"
+            checked={settings.announceRecordingThread} locked={locked} onCheckedChange={announceRecordingThread => update({ announceRecordingThread })} />}
           <SwitchRow icon={<Merge aria-hidden="true" />} label="Follow composer mode" description="Use its Steer or Queue choice"
             checked={settings.followComposerMode} locked={locked} onCheckedChange={followComposerMode => update({ followComposerMode })} />
           <SwitchRow icon={<Pin aria-hidden="true" />} label="Pin default thread" description="Use this initial recording target"

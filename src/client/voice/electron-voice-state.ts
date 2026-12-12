@@ -135,7 +135,7 @@ export function emptyElectronVoiceState(settings = electronVoiceDefaults(), earl
     version: NATIVE_VOICE_BRIDGE_VERSION, stateRevision: 0, connectionGeneration: 0, profileId: null, serverOrigin: null, identity: null,
     originClientId: null, clientConnectionToken: null, settingsRevision: 0, settings,
     realtime: emptyRealtimeVoiceState(),
-    speech: { ...early, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null },
+    speech: { ...early, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: null, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null },
     phase: "off", ready: false, readiness: "disconnected",
     foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false },
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, active: null,

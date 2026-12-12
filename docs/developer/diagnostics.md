@@ -476,6 +476,49 @@ to speech or audio interruption. Capture on both ends before reproducing:
 bounded logs cannot establish an exact history of offline notifications and do
 not add acknowledgments, retries, or catch-up delivery.
 
+### Android voice input capture
+
+In an Android debug build, enable **Settings → Diagnostics → Voice input capture**.
+Reproduce the cutoff, then record a second sample with **Keep listening** and
+finish it manually. Ordinary delivery still applies, including automatic sends.
+Wait for recognition to finish. Choose **Export voice diagnostics**, pick a
+destination such as Downloads and wait for the saved confirmation. The ZIP
+includes private audio and transcript text. Share it only with intended recipients.
+**Clear recordings** disables capture and removes the in-memory recordings.
+Files you already exported remain at the selected destination.
+
+This independent opt-in starts off and applies to new Android dictations,
+including auto-listen. It excludes Realtime calls. The process keeps the
+latest ten recordings in memory and up to the last 90 seconds of audio per
+recording. Turning the switch off freezes the current records. A native account
+disconnect, including a temporary authentication failure, or an app process
+exit clears the recordings and turns capture off. Check the switch after
+reconnecting and re-enable capture before reproducing the issue. **Copy log**
+never includes these recordings. No Sedes server setting or storage permission
+is required.
+
+Each folder in the ZIP represents one recording, oldest first.
+
+- `input.wav` contains the original 24 kHz mono PCM16 input used by the detector.
+- `timeline.json` includes the effective timeouts, `dictationEnvironment`, speech thresholds, initial Keep listening state,
+  stop reason, mode changes, segment boundaries, transcription commitments,
+  acknowledgments and returned text. Times are milliseconds since arming the
+  microphone. An unset stop reason means the snapshot preceded the stop.
+- `decisions.csv` records the actual 100 ms detector decisions, including the
+  last speech sample and elapsed quiet time. Compare each frame's normalized
+  `rms` with its `thresholdRms`. The threshold starts at 0.012 and drops to
+  0.004 (Quiet), 0.005 (Everyday) or 0.008 (Loud) once speech starts. A held frame suspends automatic
+  endpoints. A quiet time of -1 means speech has not started.
+- `levels.csv` contains normalized RMS and peak measurements in 20 ms windows
+  computed during export. Several rows can share a microphone callback time.
+
+Use absolute sample positions for audio timing. Subtract `audioStartSample`
+from a sample position and divide by 24,000 to seek within the WAV. End
+positions are exclusive. Compare elapsed times against sample times to
+distinguish a delivery delay from a detection decision. The last 512 events
+and up to 131,072 transcript characters per recording are retained. The
+timeline flags event or text truncation.
+
 ### Voice send and composer handoff
 
 The same **Voice diagnostics** toggle also records voice submission. Rebuild

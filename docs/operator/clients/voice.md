@@ -841,8 +841,20 @@ unavailable; Sedes does not silently switch to a different microphone. Choose
 the route during recording still stops capture and preserves adopted dictation;
 reconnecting does not resume that recording automatically.
 
-Android detects speech and trailing silence
-locally while uploading audio. Ordinary listening still ends at the configured
+Android checks microphone levels locally every 100 ms while uploading audio.
+In the Voice quick sheet, choose **Dictation environment** for this Android
+device. Changes apply to the next recording. All three presets detect the
+start of speech at 0.012 normalized RMS. After that, **Quiet** (the default)
+counts quieter words down to 0.004. Try **Everyday** (0.005) if light noise
+keeps resetting the silence timer, or **Loud** (0.008) for louder surroundings.
+The two higher thresholds are provisional and can miss soft words. Switch back
+to Quiet if speech cuts off early. The setting also affects transcription
+breaks. Retrying a saved recording uses the current setting to split any
+audio that had no segment boundary yet. Existing segments stay intact.
+The setting leaves the silence interval and Realtime calls unchanged.
+Tap **Send** to finish manually if background sound keeps dictation open.
+
+Ordinary listening still ends at the configured
 speech-wait, completion, or silence boundary. Keep listening suspends these
 endpoints. Both modes divide audio at likely pauses and bounded hard cuts, usually
 at most 60 seconds, and assemble final transcripts in order. Quiet audio is kept;
@@ -872,7 +884,8 @@ headset microphone is used once Android connects its voice link; recording
 waits up to 5 seconds for that route and otherwise reports that the microphone
 could not be routed.
 
-**Announce recording thread** in **Settings → Voice** is off by default. When
+On Android, **Announce recording thread** is off by default. You can change it
+in the voice quick sheet under **Keep listening by default** or in **Settings → Voice**. When
 on, a new recording started from the headset or notification while idle begins
 with “Replying to {thread title}.” using the current title of the thread that
 will receive it. This also applies to a separate start just after playback ends.

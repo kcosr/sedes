@@ -23,7 +23,7 @@ export function voiceSnapshot(patch: Partial<Omit<NativeVoiceState, "speech" | "
     settings: voiceSettings(), phase: "off", ready: false, readiness: "off", foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, active: null,
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: voiceActions(), recordingRecovery: null, recovery: [], errors: [], ...patch,
-    speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null, ...patch.speech },
+    speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: { preset: "quiet", revision: 0 }, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null, ...patch.speech },
     realtime: { ...emptyRealtimeVoiceState(), ...patch.realtime },
   };
 }
@@ -67,7 +67,7 @@ export function fakeVoicePlugin() {
     readRecognizedRecordingText: vi.fn(async (): Promise<Awaited<ReturnType<NativeVoicePlugin["readRecognizedRecordingText"]>>> => ({
       recordingId: "saved-recording", revision: 1, threadId: "named", text: "Recovered dictation text.",
     })),
-    resumeInput: state(), discardInput: state(), refreshSpeechCatalog: state(), setEarlyReplyPlayback: state(), setSpeechAudioQuality: state(), openSpeechCredentialDialog: state(),
+    resumeInput: state(), discardInput: state(), refreshSpeechCatalog: state(), setEarlyReplyPlayback: state(), setSpeechAudioQuality: state(), setDictationEnvironment: state(), openSpeechCredentialDialog: state(),
     listInputDevices: vi.fn(async (): Promise<Awaited<ReturnType<NativeVoicePlugin["listInputDevices"]>>> => ({ devices: [] })),
     addListener: vi.fn(async (event: string, listener: (value: unknown) => void) => {
       listeners.set(event, value => {

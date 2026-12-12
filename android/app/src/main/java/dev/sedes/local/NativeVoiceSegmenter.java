@@ -4,10 +4,9 @@ import java.util.ArrayDeque;
 
 /** Sample-owned PCM segmentation. Energy selects boundaries; it never discards quiet audio. */
 final class NativeVoiceSegmenter {
-    static final int SAMPLE_RATE = 24000;
-    static final int FRAME_SAMPLES = 2400;
+    static final int SAMPLE_RATE = NativeVoiceCapturePolicy.SAMPLE_RATE;
+    static final int FRAME_SAMPLES = NativeVoiceCapturePolicy.FRAME_SAMPLES;
     static final int TAIL_SAMPLES = SAMPLE_RATE;
-    static final double SPEECH_RMS = 0.012;
     enum Boundary { PAUSE, HARD_LIMIT, FINISH }
     interface Listener { void sealed(Segment segment); }
 
@@ -24,26 +23,35 @@ final class NativeVoiceSegmenter {
     private static final class Frame {
         final long end;
         final double energy;
-        Frame(long end, double energy) { this.end = end; this.energy = energy; }
-        boolean speech() { return energy >= SPEECH_RMS * SPEECH_RMS; }
+        final boolean speech;
+        Frame(long end, double energy, double thresholdRms) {
+            this.end = end; this.energy = energy;
+            this.speech = Math.sqrt(energy) >= thresholdRms;
+        }
     }
 
     private final long hardSamples, softSamples;
     private final Listener listener;
+    private final NativeVoiceEnvironment.Preset environment;
     private final ArrayDeque<Frame> tail = new ArrayDeque<>();
     private long samples, segmentStart, nextOrdinal, lastSpeech = -1;
     private int partialSamples;
     private double squares;
-    private boolean finished;
+    private boolean finished, sawSpeech;
 
-    NativeVoiceSegmenter(int hardSegmentMs, Listener listener) { this(hardSegmentMs, 0, 0, listener); }
-    NativeVoiceSegmenter(int hardSegmentMs, long startSample, long firstOrdinal, Listener listener) {
+    NativeVoiceSegmenter(int hardSegmentMs, NativeVoiceEnvironment.Preset environment, Listener listener) {
+        this(hardSegmentMs, 0, 0, false, environment, listener);
+    }
+    NativeVoiceSegmenter(int hardSegmentMs, long startSample, long firstOrdinal, boolean knownSpeech,
+            NativeVoiceEnvironment.Preset environment, Listener listener) {
+        this.environment = environment;
         if (hardSegmentMs < 5000 || hardSegmentMs > 60000 || hardSegmentMs % 100 != 0 ||
             startSample < 0 || startSample % FRAME_SAMPLES != 0 || firstOrdinal < 0 || listener == null)
             throw new IllegalArgumentException("invalid_segment_policy");
         this.hardSamples = (long) hardSegmentMs * SAMPLE_RATE / 1000;
         this.softSamples = Math.min(30L * SAMPLE_RATE, hardSamples / 2) / FRAME_SAMPLES * FRAME_SAMPLES;
         this.samples = this.segmentStart = startSample; this.nextOrdinal = firstOrdinal; this.listener = listener;
+        this.sawSpeech = knownSpeech;
     }
 
     void accept(byte[] pcm) {
@@ -54,11 +62,12 @@ final class NativeVoiceSegmenter {
             double normalized = value / 32768.0;
             squares += normalized * normalized; samples++; partialSamples++;
             if (partialSamples == FRAME_SAMPLES) {
-                Frame frame = new Frame(samples, squares / FRAME_SAMPLES);
+                Frame frame = new Frame(samples, squares / FRAME_SAMPLES, environment.thresholdRms(sawSpeech));
                 tail.addLast(frame);
                 // The first candidate scores the frame just before the one-second tail.
                 while (tail.size() > TAIL_SAMPLES / FRAME_SAMPLES + 1) tail.removeFirst();
-                if (frame.speech()) lastSpeech = samples;
+                // Only the pause clock resets when a segment ends. Speech onset belongs to the recording.
+                if (frame.speech) { sawSpeech = true; lastSpeech = samples; }
                 partialSamples = 0; squares = 0;
                 long age = samples - segmentStart;
                 long quiet = lastSpeech < segmentStart ? -1 : samples - lastSpeech;
@@ -98,7 +107,7 @@ final class NativeVoiceSegmenter {
         Segment sealed = new Segment(nextOrdinal++, segmentStart, end, padding, boundary);
         segmentStart = end; lastSpeech = -1;
         // A retrospective hard cut carries already analyzed frames into the new segment.
-        for (Frame frame : tail) if (frame.end > end && frame.speech()) lastSpeech = frame.end;
+        for (Frame frame : tail) if (frame.end > end && frame.speech) lastSpeech = frame.end;
         listener.sealed(sealed);
     }
 }

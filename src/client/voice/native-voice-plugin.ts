@@ -85,13 +85,16 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
     target: null, otherCall: null, error: null, endedForInactivity: false,
   };
 }
-export const NATIVE_VOICE_BRIDGE_VERSION = 24;
+const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
+export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
+export const NATIVE_VOICE_BRIDGE_VERSION = 25;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
   settingsRevision: z.number().int().nonnegative(), settings: nativeVoiceSettingsSchema,
   realtime: nativeRealtimeVoiceStateSchema,
   speech: z.strictObject({ earlyReplyPlayback: nativeEarlyReplyPlaybackModeSchema, earlyReplyRevision: z.number().int().nonnegative(),
+    dictationEnvironment: z.strictObject({ preset: nativeDictationEnvironmentSchema, revision: z.number().int().nonnegative() }).nullable(),
     audioQuality: nativeVoiceAudioQualitySchema, audioQualityRevision: z.number().int().nonnegative(), credentialConfigured: z.boolean(), catalogStatus: z.enum(["idle", "loading", "ready", "error"]),
     catalog: nativeSpeechCatalogSchema.nullable(), error: z.string().nullable() }),
   phase: z.enum(["off", "starting", "idle", "synthesizing", "speaking", "waiting_for_reply_text", "validating", "announcing", "arming", "listening", "recognizing", "submitting", "cancelling", "recovering", "recordingRecovery", "error"]),
@@ -183,6 +186,7 @@ export interface NativeVoicePlugin {
   resumeInput(input: NativeVoiceCommandContext & { mutationId: string }): Promise<NativeVoiceState>;
   discardInput(input: NativeVoiceCommandContext & { mutationId: string }): Promise<NativeVoiceState>;
   setEarlyReplyPlayback(input: NativeVoiceCommandContext & { expectedEarlyReplyRevision: number; earlyReplyPlayback: NativeEarlyReplyPlaybackMode }): Promise<NativeVoiceState>;
+  setDictationEnvironment(input: NativeVoiceCommandContext & { expectedEnvironmentRevision: number; preset: NativeDictationEnvironment }): Promise<NativeVoiceState>;
   setSpeechAudioQuality(input: NativeVoiceCommandContext & { expectedAudioQualityRevision: number; audioQuality: NativeVoiceAudioQuality }): Promise<NativeVoiceState>;
   refreshSpeechCatalog(input: NativeVoiceCommandContext & { force: boolean }): Promise<NativeVoiceState>;
   /** Opens native masked credential entry. Secrets are never bridge arguments or results. */

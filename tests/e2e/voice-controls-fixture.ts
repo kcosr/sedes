@@ -4,7 +4,7 @@ import type { NativeVoiceComposerHandoff, NativeVoiceInputSubmitted, NativeVoice
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 24, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 25, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
     settings: { audioMode: "speak", autoListen: true, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
@@ -14,7 +14,7 @@ export function voiceFixtureState(): NativeVoiceState {
       recognitionCues: true, cueGain: 100, startupPreRollMs: 512, ttsGain: 100, headsetControls: true },
     realtime: { availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
       target: null, otherCall: null, error: null, endedForInactivity: false },
-    speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: true, catalogStatus: "idle", catalog: null, error: null }, phase: "idle", ready: true, readiness: "ready",
+    speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: { preset: "quiet", revision: 0 }, credentialConfigured: true, catalogStatus: "idle", catalog: null, error: null }, phase: "idle", ready: true, readiness: "ready",
     foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, active: null,
     queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: { canStart: true, canStop: false, canSkip: false, canRecordDuringPlayback: false, canReleaseRetainedTarget: false, canRetarget: false, canResume: false,
@@ -240,7 +240,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             "startRealtimeCall", "setRealtimeMuted", "endRealtimeCall",
             "retargetActiveRecognition", "setKeepListening", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
             "sendRecoveredRecording", "copyRecognizedRecordingText", "readRecognizedRecordingText", "discardRecording", "resumeInput", "discardInput", "listInputDevices",
-            "refreshSpeechCatalog", "setEarlyReplyPlayback", "setSpeechAudioQuality", "openSpeechCredentialDialog", "speakReply", "claimComposerHandoff", "completeComposerHandoff", "settleComposerSubmission"], true),
+            "refreshSpeechCatalog", "setEarlyReplyPlayback", "setSpeechAudioQuality", "setDictationEnvironment", "openSpeechCredentialDialog", "speakReply", "claimComposerHandoff", "completeComposerHandoff", "settleComposerSubmission"], true),
         ],
         nativeCallback(plugin: string, method: string, args: { eventName: string }, callback: (value: unknown) => void) {
           if (method !== "addListener") throw new Error(`Unexpected callback: ${plugin}.${method}`);
@@ -323,6 +323,13 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             if (mode !== "off" && mode !== "responsive" && mode !== "balanced" && mode !== "natural") throw new Error("Invalid early reply playback.");
             if (mode !== current.speech.earlyReplyPlayback)
               fixture.publish({ speech: { ...current.speech, earlyReplyPlayback: mode, earlyReplyRevision: current.speech.earlyReplyRevision + 1 } });
+          } else if (method === "setDictationEnvironment") {
+            const environment = current.speech.dictationEnvironment;
+            if (!environment || args.expectedConnectionGeneration !== current.connectionGeneration || args.expectedEnvironmentRevision !== environment.revision)
+              throw new Error("Dictation environment changed.");
+            const preset = args.preset;
+            if (preset !== "quiet" && preset !== "everyday" && preset !== "loud") throw new Error("Invalid dictation environment.");
+            fixture.publish({ speech: { ...current.speech, dictationEnvironment: { preset, revision: environment.revision + 1 } } });
           } else if (method === "setSpeechAudioQuality") {
             if (args.expectedConnectionGeneration !== current.connectionGeneration || args.expectedAudioQualityRevision !== current.speech.audioQualityRevision)
               throw new Error("Upload quality changed.");

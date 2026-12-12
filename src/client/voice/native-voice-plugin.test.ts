@@ -100,6 +100,15 @@ describe("native voice bridge helpers", () => {
     expect(nativeVoiceStateSchema.safeParse({ ...state, speech: { ...state.speech, credential: "must-never-cross" } }).success).toBe(false);
     expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, adapterUrl: "https://old.test" } }).success).toBe(false);
   });
+  it("distinguishes unsupported dictation environments from invalid presets and revisions", () => {
+    const state = voiceSnapshot();
+    const parse = (dictationEnvironment: unknown) =>
+      nativeVoiceStateSchema.safeParse({ ...state, speech: { ...state.speech, dictationEnvironment } }).success;
+    expect(parse(null)).toBe(true);
+    for (const preset of ["quiet", "everyday", "loud"]) expect(parse({ preset, revision: 0 })).toBe(true);
+    for (const value of [undefined, { preset: "outside", revision: 0 }, { preset: "quiet", revision: -1 }, { preset: "loud" }])
+      expect(parse(value)).toBe(false);
+  });
   it("keeps upload quality and its revision separate from the canonical voice settings contract", () => {
     const state = voiceSnapshot();
     for (const audioQuality of ["original", "opus_high", "opus_low"])

@@ -11,6 +11,9 @@ import { fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, voiceActions, voi
 import { useVoiceState } from "./VoiceProvider.js";
 import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
 
+const platform = vi.hoisted(() => ({ electron: false }));
+vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => !platform.electron, isElectronClient: () => platform.electron }));
+
 const speechEndpoint = "https://voice.test/v1";
 const configuredSpeech: NativeVoiceState["speech"] = { ...voiceSnapshot().speech, credentialConfigured: true };
 const actions = voiceActions({ canStart: true });
@@ -28,6 +31,10 @@ async function renderSheet(state: NativeVoiceState, host?: (store: NativeVoiceSt
   fake.plugin.getState.mockImplementation(async () => current);
   vi.mocked(fake.asPlugin.updateSettings).mockImplementation(async ({ patch }) => (current = { ...current, stateRevision: current.stateRevision + 1,
     settingsRevision: current.settingsRevision + 1, settings: { ...current.settings, ...patch } }));
+  vi.mocked(fake.asPlugin.setDictationEnvironment).mockImplementation(async ({ preset }) => (current = { ...current,
+    stateRevision: current.stateRevision + 1, speech: { ...current.speech, dictationEnvironment: {
+      preset, revision: current.speech.dictationEnvironment!.revision + 1,
+    } } }));
   const store = new NativeVoiceStore(fake.asPlugin, VOICE_CONNECTION, () => undefined);
   const onOpenChange = vi.fn();
   const view = render(host ? host(store) : <VoiceQuickSheet store={store} threads={threads} open onOpenChange={onOpenChange} />);
@@ -46,6 +53,7 @@ function holdNextWrite(fake: ReturnType<typeof fakeVoicePlugin>) {
 const patches = (fake: ReturnType<typeof fakeVoicePlugin>) => vi.mocked(fake.asPlugin.updateSettings).mock.calls.map(([input]) => input.patch);
 const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
 beforeEach(() => {
+  platform.electron = false;
   navigate("/", { replace: true });
   Object.assign(HTMLElement.prototype, { scrollIntoView: vi.fn() });
 });
@@ -74,6 +82,46 @@ describe("voice quick sheet", () => {
     expect(within(sheet).getByRole("switch", { name: "Follow composer mode" })).toHaveAccessibleDescription("Use its Steer or Queue choice");
     expect(within(sheet).getByRole("switch", { name: "Follow composer mode" })).toBeChecked();
     expect(within(sheet).getByRole("button", { name: "All voice settings" })).toBeEnabled();
+    store.dispose();
+  });
+  it("selects the Android dictation environment independently of timing and other settings", async () => {
+    const { fake, store, sheet } = await renderSheet(ready({ audioMode: "input" }));
+    const choices = within(within(sheet).getByRole("radiogroup", { name: "Dictation environment" }));
+    expect(choices.getByRole("radio", { name: "Quiet" })).toHaveAttribute("aria-checked", "true");
+    for (const name of ["Everyday", "Loud", "Quiet"]) {
+      const option = choices.getByRole("radio", { name });
+      fireEvent.click(option);
+      await waitFor(() => expect(option).toHaveAttribute("aria-checked", "true"));
+      await waitFor(() => expect(option).not.toHaveAttribute("aria-disabled"));
+    }
+    expect(fake.plugin.setDictationEnvironment.mock.calls).toEqual(["everyday", "loud", "quiet"].map((preset, expectedEnvironmentRevision) =>
+      [{ expectedConnectionGeneration: 1, expectedEnvironmentRevision, preset }]));
+    expect(patches(fake)).toEqual([]);
+    store.dispose();
+  });
+  it("saves the Android recording announcement independently of event announcements", async () => {
+    const { fake, store, sheet } = await renderSheet(ready({ announceRecordingThread: true, announceEvents: false }));
+    const toggle = within(sheet).getByRole("switch", { name: "Announce recording thread" });
+    expect(toggle).toBeChecked();
+    const release = holdNextWrite(fake);
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(toggle);
+    await release();
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    await waitFor(() => expect(toggle).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(patches(fake)).toEqual([{ announceRecordingThread: false }, { announceRecordingThread: true }]);
+    expect(within(sheet).getByRole("switch", { name: "Announce events" })).not.toBeChecked();
+    store.dispose();
+  });
+  it("limits recording announcements to Android while retaining Electron event announcements", async () => {
+    platform.electron = true;
+    const { store, sheet } = await renderSheet(ready());
+    expect(within(sheet).queryByRole("switch", { name: "Announce recording thread" })).toBeNull();
+    expect(within(sheet).queryByRole("radiogroup", { name: "Dictation environment" })).toBeNull();
+    expect(within(sheet).getByRole("switch", { name: "Announce events" })).toBeChecked();
     store.dispose();
   });
   it("reports readiness while a mode is on but voice is not ready", async () => {
@@ -167,6 +215,8 @@ describe("voice quick sheet", () => {
     const { fake, store, sheet } = await renderSheet(initial);
     fireEvent.click(within(sheet).getByRole("radio", { name: "Realtime" }));
     await waitFor(() => expect(within(sheet).getByRole("radio", { name: "Realtime" })).toBeChecked());
+    expect(within(sheet).queryByRole("switch", { name: "Announce recording thread" })).toBeNull();
+    expect(within(sheet).queryByRole("radiogroup", { name: "Dictation environment" })).toBeNull();
     expect(within(sheet).getByRole("status")).toHaveTextContent("Choose a default thread for thread calls.");
     expect(sheet).toHaveTextContent("Realtime uses the Voice bar’s waveform for a GPT call and the handset for your default thread.");
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();

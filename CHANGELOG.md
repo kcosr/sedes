@@ -7,7 +7,7 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
-- Upgrade server and clients together for client protocol **210**, native voice bridge **24** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **210**, native voice bridge **25** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -133,6 +133,16 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- The Android voice quick sheet now includes [**Announce recording thread** and
+  **Dictation environment**](docs/operator/clients/voice.md#audio-queue-and-recovery).
+  Choose Quiet (the default), Everyday or Loud to adjust how much background
+  sound keeps dictation open.
+  The recording announcement switch also appears in **Settings → Voice**.
+  ([#238](https://github.com/kcosr/sedes/pull/238))
+
+- Android debug builds can [capture dictation audio and timing](docs/developer/diagnostics.md#android-voice-input-capture)
+  for local analysis. Enable Voice input capture in Diagnostics and export a ZIP using the system file picker.
 
 - **Settle** keeps finished threads in a separate sidebar section, newest settled
   first. Switch directly between Parked and Settled, or send a follow-up to
@@ -667,6 +677,10 @@ User-facing changes are collected here before release. See the
   first message can reuse its original session.
   See [Antigravity modes](docs/operator/backends/antigravity.md).
   ([#237](https://github.com/kcosr/sedes/pull/237))
+
+- Android dictation now counts quieter words after speech starts, reducing
+  early sends and mid-sentence transcription breaks. See
+  [voice input timing](docs/operator/clients/voice.md#audio-queue-and-recovery).
 
 - Local Codex can reconnect on demand after an idle external client fails to
   close gracefully and Sedes confirms the old socket has closed. Unconfirmed

@@ -48,6 +48,7 @@ final class NativeVoiceAudio {
         default void playbackStarted(String requestId) {}
         void drained(String requestId);
         void captureStarted(String requestId);
+        default void inputRoute(String requestId, int deviceType, int source) {}
         void captured(String requestId, byte[] pcm);
         void captureEnded(String requestId);
         void failed(String requestId, String reason);
@@ -611,6 +612,7 @@ final class NativeVoiceAudio {
                         routeId = routed.getId(); armed = true;
                     }
                     if (silenced()) throw new IllegalStateException("microphone_silenced");
+                    if (BuildConfig.DEBUG) listener.inputRoute(id, routed.getType(), input.getAudioSource());
                     return true;
                 }
                 if (SystemClock.elapsedRealtime() >= deadline) throw new IllegalStateException("microphone_route_failed");

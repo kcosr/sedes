@@ -185,10 +185,13 @@ describe("Electron app-session voice", () => {
     expect(h.audio.stopCapture).not.toHaveBeenCalled();
   });
 
-  it("keeps desktop PCM unchanged and explicitly rejects Android upload-quality commands", async () => {
+  it("keeps desktop PCM unchanged and rejects Android dictation and upload settings", async () => {
     const h = harness(); await h.enable();
     const before = await h.runtime.getState();
     expect(before.speech.audioQuality).toBe("original");
+    expect(before.speech.dictationEnvironment).toBeNull();
+    await expect(h.runtime.setDictationEnvironment({ ...await h.command(), expectedEnvironmentRevision: 0, preset: "loud" }))
+      .rejects.toThrow("Dictation environments are only supported by the Android client.");
     expect(before.speech.catalog?.audioInputFormats).toEqual({});
     await expect(h.runtime.setSpeechAudioQuality({ ...await h.command(), expectedAudioQualityRevision: 0, audioQuality: "opus_low" }))
       .rejects.toThrow("Upload quality selection is only supported by the Android client.");

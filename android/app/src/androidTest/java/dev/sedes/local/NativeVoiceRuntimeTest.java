@@ -4001,6 +4001,7 @@ public class NativeVoiceRuntimeTest {
         try (Fixture f = new Fixture(false, false)) {
             NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
             f.recognizing(false);
+            f.runtime.inputCaptures.enabled(true);
             AtomicInteger microphoneReads = new AtomicInteger();
             NativeVoiceAudio.setTestSource(() -> captureFrame(microphoneReads.getAndIncrement() == 0 ? 1000 : 0));
             f.onOwner(() -> {
@@ -4024,6 +4025,22 @@ public class NativeVoiceRuntimeTest {
             assertEquals(1, f.inputAttempts.get());
             assertEquals("One locally finalized utterance", f.lastRequest.get().getString("text"));
             request.complete("Late duplicate"); f.flush(); assertEquals(1, f.inputAttempts.get());
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            f.runtime.inputCaptures.snapshot().write(out);
+            try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(out.toByteArray()))) {
+                assertEquals("recording-1/timeline.json", zip.getNextEntry().getName());
+                String raw = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals("SILENCE", new JSONObject(raw).getString("stopReason"));
+                assertTrue(raw.contains("One locally finalized utterance"));
+                assertFalse(raw.contains("Late duplicate"));
+                assertFalse(f.runtime.readDiagnostics().toString().contains("One locally finalized utterance"));
+                assertEquals("recording-1/input.wav", zip.getNextEntry().getName());
+                assertEquals(44 + request.bytes, zip.readAllBytes().length);
+                assertEquals("recording-1/decisions.csv", zip.getNextEntry().getName());
+                assertTrue(new String(zip.readAllBytes(), StandardCharsets.UTF_8).contains(",300,SILENCE"));
+                assertEquals("recording-1/levels.csv", zip.getNextEntry().getName());
+                assertEquals(21, new String(zip.readAllBytes(), StandardCharsets.UTF_8).split("\n").length);
+            }
         }
     }
 
@@ -4703,7 +4720,7 @@ public class NativeVoiceRuntimeTest {
             f.onOwner(() -> {
                 set(f.runtime, "phase", "listening");
                 synchronized (field(active, "captureLock")) {
-                    NativeVoiceCapturePolicy ended = new NativeVoiceCapturePolicy(100, 1000, 100);
+                    NativeVoiceCapturePolicy ended = new NativeVoiceCapturePolicy(100, 1000, 100, NativeVoiceEnvironment.Preset.QUIET);
                     assertEquals(NativeVoiceCapturePolicy.End.NO_SPEECH, ended.accept(captureFrame(0)));
                     set(active, "capturePolicy", ended); set(active, "endpointReached", true);
                 }
@@ -4758,7 +4775,7 @@ public class NativeVoiceRuntimeTest {
             assertEquals("listening", f.runtime.snapshot().getString("phase"));
             String id = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
             f.onOwner(() -> {
-                set(active, "capturePolicy", new NativeVoiceCapturePolicy(100, 1000, 100));
+                set(active, "capturePolicy", new NativeVoiceCapturePolicy(100, 1000, 100, NativeVoiceEnvironment.Preset.QUIET));
                 f.runtime.captured(capture, captureFrame(1000));
                 f.runtime.captured(capture, captureFrame(0));
                 assertTrue((boolean) field(active, "endpointReached"));
@@ -5500,6 +5517,23 @@ public class NativeVoiceRuntimeTest {
             assertEquals(saved.id, restored.getString("recordingId")); assertTrue(restored.getBoolean("canSend"));
             assertEquals(0, f.inputAttempts.get());
             f.onStore(() -> assertEquals("Saved dictated text", f.dictations.get(f.binding, saved.id).text));
+        }
+    }
+
+    @Test public void dictationEnvironmentPersistsSeparatelyFromVoiceSettings() throws Exception {
+        try (Fixture f = new Fixture(false, false, true)) {
+            f.readyClientVoice("input");
+            long revision = f.runtime.snapshot().getLong("settingsRevision");
+            JSONObject initial = f.runtime.snapshot().getJSONObject("speech").getJSONObject("dictationEnvironment");
+            assertEquals("quiet", initial.getString("preset"));
+            assertNull(f.command("setDictationEnvironment", NativeVoiceJson.object("expectedEnvironmentRevision", 0, "preset", "loud")));
+            assertEquals(revision, f.runtime.snapshot().getLong("settingsRevision"));
+            assertEquals("settings_revision_conflict", f.command("setDictationEnvironment",
+                NativeVoiceJson.object("expectedEnvironmentRevision", 0, "preset", "everyday")));
+            assertEquals(NativeVoiceEnvironment.Preset.LOUD, new NativeVoiceStore(f.context).dictationEnvironment().preset());
+            JSONObject saved = f.runtime.snapshot().getJSONObject("speech").getJSONObject("dictationEnvironment");
+            assertEquals("loud", saved.getString("preset"));
+            assertEquals(1L, saved.getLong("revision"));
         }
     }
 
@@ -8036,7 +8070,7 @@ public class NativeVoiceRuntimeTest {
                 switch (kind) {
                     case "speech": ((NativeVoiceRecording) field(active, "recording")).discard(); set(active, "recording", null); set(active, "recordingId", null); set(active, "captureId", null); set(active, "ttsId", request); set(runtime, "phase", "speaking"); break;
                     case "capture":
-                        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(30000, 60000, 1200);
+                        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(30000, 60000, 1200, NativeVoiceEnvironment.Preset.QUIET);
                         policy.accept(captureFrame(1000)); set(active, "capturePolicy", policy);
                         ((NativeVoiceRecording) field(active, "recording")).accept(captureFrame(1000));
                         set(runtime, "phase", "listening"); break;
