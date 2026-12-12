@@ -26,6 +26,7 @@ import type {
 import { hasDeliverableComposerInput } from "../../shared/protocol/conversation.js";
 import {
   BackendError,
+  type BackendMutationReconciliation,
   type InteractionResponseInput,
   type RegisteredBackendActionInput,
 } from "../backends/contracts.js";
@@ -156,7 +157,11 @@ function authoritativeDeliveryDraft(
  */
 export type BackendActionSettingsGuard =
   | { readonly kind: "staged"; readonly expectedRevision: number }
-  | { readonly kind: "proven_applied" };
+  | { readonly kind: "proven_applied"; readonly requiresThinkingLevel?: true };
+
+function appliedSettings(result: { readonly requiresThinkingLevel?: true }): BackendActionSettingsGuard {
+  return { kind: "proven_applied", ...(result.requiresThinkingLevel ? { requiresThinkingLevel: true } : {}) };
+}
 
 export interface ProviderFeatureMutationActor {
   readonly mutateProviderFeature?: (input: {
@@ -3115,7 +3120,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
                 provider.persistAccepted(scope, applicationThreadId, {
                   mutationId: operation.mutationId,
                   expectedThreadRevision: aggregate.thread.revision,
-                  settingsGuard: { kind: "proven_applied" },
+                  settingsGuard: appliedSettings(reconciliation),
                   operation: operation.operation,
                   now: acceptedAt,
                 });
@@ -3171,8 +3176,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           operation.mutationId,
         );
         crossedBackendBoundary = true;
+        let applied;
         try {
-          await runtime.actor.perform(driverAction);
+          applied = await runtime.actor.perform(driverAction);
         } catch (error) {
           if (
             error instanceof BackendError &&
@@ -3205,7 +3211,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
                 receipt.state === "uncertain"
                   ? aggregate.thread.revision
                   : operation.expectedThreadRevision,
-              settingsGuard: { kind: "proven_applied" },
+              settingsGuard: appliedSettings(applied),
               operation: operation.operation,
               now: acceptedAt,
             });
@@ -3240,7 +3246,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     original: BackendActionOperationRecord,
     backendInstanceId: string,
     provider: ThreadActionPersistenceProvider,
-    reconciliation: Promise<{ readonly outcome: "accepted" | "not_applied" | "unknown" }>,
+    reconciliation: Promise<BackendMutationReconciliation>,
   ): void {
     this.#ownDetachedPublication(async () => {
       if (this.#closing) {
@@ -3281,7 +3287,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           provider.persistAccepted(scope, applicationThreadId, {
             mutationId: original.mutationId,
             expectedThreadRevision: aggregate.thread.revision,
-            settingsGuard: { kind: "proven_applied" },
+            settingsGuard: appliedSettings(result),
             operation: current.operation,
             now: this.#now(),
           });

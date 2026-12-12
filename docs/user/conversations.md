@@ -506,7 +506,8 @@ stays selected even if the new model usually starts at **Low**.
 If you chose **Default** or your level is unavailable, Sedes uses the new
 model's allowed default. If the model offers levels without a usable default,
 choose a level alongside the model name or in the required thinking selector.
-Models without a reasoning control need no level.
+Models without a reasoning control need no level. If Pi changes the model
+but refuses the chosen level, choose a level in **Thinking** before sending.
 
 The composer action changes with thread state and provider capability.
 

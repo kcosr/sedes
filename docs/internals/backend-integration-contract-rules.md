@@ -4954,7 +4954,11 @@ The browser sends one opaque model option. Preserve the selected pair through
 revision checks, persistence and any provider reconciliation. Codex,
 Antigravity and Claude stage next-turn selections. Grok only allows draft
 changes. Pi SDK and native Pi can leave a draft's required thinking selector
-open and must verify the complete selection on bound changes. OpenCode uses
+open and must verify the complete selection on bound changes. When a model
+is confirmed but its effort is definitively refused, the backend reports
+`requiresThinkingLevel` on both initial acceptance and replay. Persist the
+model with no desired effort and require a new choice before input. A
+pending or uncertain write cannot establish this result. OpenCode uses
 reviewed variants and its native Default choice. Keep model identities for
 Saved Agents and connection preferences independent of thread picker values.
 

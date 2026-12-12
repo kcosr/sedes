@@ -4546,9 +4546,10 @@ function unboundSettingFixture(input?: {
 function boundSettingActionFixture(input?: {
   readonly local?: boolean;
   readonly runState?: "idle" | "running";
-  perform?: () => Promise<{ accepted: true; capabilityRevision?: string }>;
+  perform?: () => Promise<{ accepted: true; capabilityRevision?: string; requiresThinkingLevel?: true }>;
   reconcileAction?: () => Promise<{
     outcome: "accepted" | "not_applied" | "unknown";
+    requiresThinkingLevel?: true;
   }>;
 }) {
   const database = {
@@ -4568,7 +4569,7 @@ function boundSettingActionFixture(input?: {
         expectedSettingsRevision: number;
         operation: {
           action: "set_setting";
-          settingId: "thinking_level";
+          settingId: "thinking_level" | "model";
           value: string;
         };
         state: "prepared" | "uncertain" | "accepted";
@@ -4618,6 +4619,7 @@ function boundSettingActionFixture(input?: {
           mutationId: string;
           expectedThreadRevision: number;
           expectedSettingsRevision?: number;
+          operation: { action: "set_setting"; settingId: "thinking_level" | "model"; value: string };
           now: number;
         },
       ) => {
@@ -4629,11 +4631,7 @@ function boundSettingActionFixture(input?: {
           action: "set_setting",
           expectedThreadRevision: operation.expectedThreadRevision,
           expectedSettingsRevision: operation.expectedSettingsRevision ?? 2,
-          operation: {
-            action: "set_setting",
-            settingId: "thinking_level",
-            value: "high",
-          },
+          operation: operation.operation,
           state: "prepared",
           createdAt: operation.now,
         };
@@ -4695,9 +4693,11 @@ function boundSettingActionFixture(input?: {
         {
           isLocalOperation: () => input?.local ?? false,
           driverAction: (
-            operation: { action: "set_setting"; value: string },
+            operation: { action: "set_setting"; settingId: "model" | "thinking_level"; value: string },
             applicationOperationId: string,
-          ) => ({
+          ) => operation.settingId === "model" ? {
+            applicationOperationId, action: "set_model", provider: "provider", modelId: "model", reasoningEffort: "high",
+          } : ({
             applicationOperationId,
             action: "set_thinking_level",
             level: operation.value,
@@ -5431,6 +5431,27 @@ describe("ThreadMutationGateway backend-action receipts", () => {
         operation: boundSetting.operation,
       }),
     );
+    expect(subject.getRecord()?.state).toBe("accepted");
+  });
+
+  it.each([true, false])("persists a required effort choice after a partial model change (recovered=%s)", async recovered => {
+    const subject = boundSettingActionFixture({
+      perform: async () => {
+        if (recovered) throw new Error("reply lost");
+        return { accepted: true, requiresThinkingLevel: true };
+      },
+      reconcileAction: async () => ({ outcome: "accepted", requiresThinkingLevel: true }),
+    });
+    const change = { ...boundSetting, operation: { action: "set_setting", settingId: "model", value: "selected" } } as const;
+    const result = await subject.gateway.mutate(scope, "thread-1", change);
+    if (recovered) {
+      expect(result.status).toBe("recovery_required");
+      await expect(subject.gateway.recoverThread(scope, "thread-1")).resolves.toMatchObject({ status: "accepted" });
+    } else expect(result.status).toBe("accepted");
+    expect(subject.actor.perform).toHaveBeenCalledOnce();
+    expect(subject.persistAccepted).toHaveBeenCalledWith(scope, "thread-1", expect.objectContaining({
+      settingsGuard: { kind: "proven_applied", requiresThinkingLevel: true }, operation: change.operation,
+    }));
     expect(subject.getRecord()?.state).toBe("accepted");
   });
 

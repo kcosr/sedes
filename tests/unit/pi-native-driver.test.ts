@@ -1203,7 +1203,7 @@ describe("native Pi driver", () => {
       expect(fixture.state).toMatchObject({ model: { provider: "provider", id: "model" }, thinkingLevel: "low" });
     } finally { release(); }
   });
-  it.each(["preserved", "reset", "lost reply", "lost ACK", "refused"] as const)(
+  it.each(["preserved", "reset", "lost reply", "lost model reply", "lost ACK", "refused", "refusal reply lost", "uncertain"] as const)(
     "applies an exact native Pi model and effort once with a %s thinking level", async scenario => {
       const { driver, fixture } = setup();
       const handle = await driver.attach(conversation);
@@ -1219,39 +1219,53 @@ describe("native Pi driver", () => {
         return acknowledge(operation, signal);
       };
       const request = fixture.port.request;
+      let thinkingRequests = 0;
       fixture.port.request = async (operation, signal) => {
-        if (operation.operationId === "switch:thinking" && scenario === "refused") {
-          const refusal = { status: "failed", failure: { code: "unavailable", delivery: "rejected" } } as const;
+        if (operation.operationId === "switch:thinking") thinkingRequests++;
+        if (operation.operationId === "switch:thinking" && (scenario === "refused" || scenario === "refusal reply lost" || scenario === "uncertain")) {
+          const refusal = { status: "failed", failure: { code: "unavailable",
+            delivery: scenario === "uncertain" ? "sent_outcome_unknown" : "rejected" } } as const;
           fixture.outcomes.set(operation.operationId, refusal);
+          if (scenario === "refusal reply lost") throw new PiNativeError("reply_lost", "sent_outcome_unknown");
           return refusal;
         }
         const result = await request(operation, signal);
         if (operation.operationId === "switch" && scenario !== "preserved")
           fixture.state = { ...fixture.state, thinkingLevel: "medium" };
-        if (operation.operationId === "switch:thinking" && scenario === "lost reply")
+        if ((operation.operationId === "switch:thinking" && scenario === "lost reply") ||
+            (operation.operationId === "switch" && scenario === "lost model reply"))
           throw new PiNativeError("reply_lost", "sent_outcome_unknown");
         return result;
       };
-      if (scenario === "lost reply" || scenario === "refused") {
+      const refused = scenario === "refused" || scenario === "refusal reply lost";
+      const partial = refused ? { requiresThinkingLevel: true } : {};
+      if (scenario === "lost reply" || scenario === "lost model reply" || scenario === "refusal reply lost" || scenario === "uncertain") {
         await expect(handle.perform(input)).rejects.toMatchObject({ crossedSubmissionBoundary: true, category: "submission_unknown" });
         await expect(handle.perform(input)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
-        await expect(handle.reconcileAction(input)).resolves.toEqual({ outcome: scenario === "refused" ? "unknown" : "accepted" });
+        if (scenario === "uncertain") {
+          await expect(handle.reconcileAction(input)).resolves.toEqual({ outcome: "unknown" });
+          await expect(handle.reconcileAction(input)).resolves.toEqual({ outcome: "unknown" });
+          expect(thinkingRequests).toBe(1);
+          expect([...fixture.outcomes.keys()]).toEqual(["switch", "switch:thinking"]);
+          return;
+        }
+        if (scenario === "lost model reply") {
+          fixture.state = { ...fixture.state, isIdle: false };
+          await expect(handle.reconcileAction(input)).resolves.toEqual({ outcome: "unknown" });
+          expect(thinkingRequests).toBe(0);
+          fixture.state = { ...fixture.state, isIdle: true };
+        }
       } else {
-        await expect(handle.perform(input)).resolves.toMatchObject({ accepted: true });
+        await expect(handle.perform(input)).resolves.toMatchObject({ accepted: true, ...partial });
       }
       if (scenario === "lost ACK") expect([...fixture.outcomes.keys()]).toEqual(["switch:thinking"]);
-      if (scenario !== "refused") {
-        await expect(handle.perform(input)).resolves.toEqual({ accepted: true, capabilityRevision: expect.any(String) });
-        expect(fixture.state).toMatchObject({ model: { id: "next" }, thinkingLevel: "low" });
-        expect(fixture.outcomes.size).toBe(0);
-      } else {
-        expect(fixture.state).toMatchObject({ model: { id: "next" }, thinkingLevel: "medium" });
-        expect([...fixture.outcomes.keys()]).toEqual(["switch", "switch:thinking"]);
-      }
+      await expect(handle.reconcileAction(input)).resolves.toEqual({ outcome: "accepted", ...partial });
+      await expect(handle.reconcileAction(input)).resolves.toEqual({ outcome: "accepted", ...partial });
+      await expect(handle.perform(input)).resolves.toEqual({ accepted: true, capabilityRevision: expect.any(String), ...partial });
+      expect(fixture.state).toMatchObject({ model: { id: "next" }, thinkingLevel: refused ? "medium" : "low" });
+      expect(fixture.outcomes.size).toBe(0);
       expect(fixture.commands.filter(command => command.type === "set_model")).toHaveLength(1);
-      expect(fixture.commands.filter(command => command.type === "set_thinking_level")).toHaveLength(
-        scenario === "refused" || scenario === "preserved" ? 0 : 1,
-      );
+      expect(thinkingRequests).toBe(scenario === "preserved" ? 0 : 1);
     },
   );
 

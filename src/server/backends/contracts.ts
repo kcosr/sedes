@@ -709,12 +709,15 @@ export type RegisteredBackendActionInput = {
 export interface BackendActionResult {
   readonly accepted: true;
   readonly capabilityRevision?: string;
+  /** The model was applied, but its companion effort was definitively
+   * refused. Require a new choice before taking input on this thread. */
+  readonly requiresThinkingLevel?: true;
 }
 
 export type InteractionResponseInput = BackendInteractionResponseInput;
 
 export type BackendMutationReconciliation =
-  | { readonly outcome: "accepted" }
+  | { readonly outcome: "accepted"; readonly requiresThinkingLevel?: true }
   | { readonly outcome: "not_applied" }
   | { readonly outcome: "unknown" };
 

@@ -6314,7 +6314,7 @@ describe("Pi conversation backend driver", () => {
     await handle.close();
   });
 
-  it.each(["preserve", "reset", "clamped"] as const)("checks the SDK model and effort together after a %s switch", async scenario => {
+  it.each(["preserve", "reset", "clamped", "lost model reply", "refused on recovery"] as const)("checks the SDK model and effort together after a %s switch", async scenario => {
     const fixture = await workspace();
     const base = fakeSessionFactory();
     let model: PiSdkSession["model"] = { provider: "test", id: "model", input: ["text"] };
@@ -6322,8 +6322,10 @@ describe("Pi conversation backend driver", () => {
     const setModel = vi.fn(async (selected: unknown) => {
       model = selected as typeof model;
       if (scenario !== "preserve") thinking = "low";
+      if (scenario === "lost model reply" || scenario === "refused on recovery") throw new Error("model reply lost");
     });
     const setThinkingLevel = vi.fn((level: string) => {
+      if (scenario === "refused on recovery") throw new Error("level refused");
       if (scenario !== "clamped") thinking = level;
     });
     const driver = new PiConversationBackendDriver({
@@ -6344,15 +6346,18 @@ describe("Pi conversation backend driver", () => {
     const request = { action: "set_model", applicationOperationId: "switch-model", provider: "test", modelId: "next", reasoningEffort: "high" } as const;
     await expect(handle.perform({ ...request, applicationOperationId: "forbidden", reasoningEffort: "max" }))
       .rejects.toMatchObject({ crossedSubmissionBoundary: false });
-    if (scenario === "clamped") {
+    const refused = scenario === "clamped" || scenario === "refused on recovery";
+    const partial = refused ? { requiresThinkingLevel: true } : {};
+    if (scenario === "lost model reply" || scenario === "refused on recovery") {
       await expect(handle.perform(request)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
-      await expect(handle.reconcileAction(request)).resolves.toEqual({ outcome: "unknown" });
-      await expect(handle.perform(request)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
+      expect(setThinkingLevel).not.toHaveBeenCalled();
     } else {
-      await expect(handle.perform(request)).resolves.toMatchObject({ accepted: true });
-      await expect(handle.reconcileAction(request)).resolves.toEqual({ outcome: "accepted" });
-      expect(thinking).toBe("high");
+      await expect(handle.perform(request)).resolves.toMatchObject({ accepted: true, ...partial });
     }
+    await expect(handle.reconcileAction(request)).resolves.toEqual({ outcome: "accepted", ...partial });
+    await expect(handle.reconcileAction(request)).resolves.toEqual({ outcome: "accepted", ...partial });
+    await expect(handle.perform(request)).resolves.toMatchObject({ accepted: true, ...partial });
+    expect(thinking).toBe(refused ? "low" : "high");
     expect(setModel).toHaveBeenCalledOnce();
     expect(setThinkingLevel).toHaveBeenCalledTimes(scenario === "preserve" ? 0 : 1);
     await handle.close();

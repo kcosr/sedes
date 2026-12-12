@@ -136,9 +136,11 @@ active turn.
 
 An interactive model change verifies the requested provider, model and
 thinking level together. If the model setter resets the chosen level, Sedes
-checks idle state and policy again before applying that level. A partial
-change requires reconciliation. The model setter alone cannot prove that
-the complete selection took effect.
+checks idle state and policy again before applying that level. Recovery can
+finish a missing thinking write after proving the model change. An outstanding
+write keeps its original operation ID and cannot be sent again. A definitive
+refusal or a confirmed clamp leaves the applied model selected and requires
+the user to choose a level before sending.
 
 Main registers its receipt waiter before dispatch. A terminal
 `complete_submission` reply can confirm consumption directly. For an enqueued

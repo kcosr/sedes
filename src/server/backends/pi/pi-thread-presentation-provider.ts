@@ -218,7 +218,7 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
       modelOptions.push({
         value: modelValue,
         label: boundDisplayText(
-          catalogKnown
+          selectedModel && presentedThinkingLevel === null ? selectedModel.label : catalogKnown
             ? selectedTupleDeniedByPolicy
               ? `${presentedProvider}/${presentedModelId} (not allowed by backend policy)`
               : `${presentedProvider}/${presentedModelId} (unavailable)`

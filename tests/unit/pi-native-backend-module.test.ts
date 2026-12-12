@@ -19,6 +19,7 @@ import { BackendConfigurationRepository } from "../../src/server/db/repositories
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { ConnectionSettingPreferenceRepository } from "../../src/server/db/repositories/connection-setting-preference-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
+import { initialThreadSettingsReady } from "../../src/server/conversations/thread-input-readiness.js";
 import { unavailableEnvironmentOperations } from "../../src/server/execution/environment-operations.js";
 import { NO_USAGE_SINK } from "../../src/server/usage/contracts.js";
 import { createFakeAgentToolSourceCapabilities } from "../helpers/fake-agent-tool-source-capabilities.js";
@@ -668,6 +669,38 @@ describe("native Pi scoped persistence", () => {
       settingsGuard: { kind: "proven_applied" }, operation, now: 600 });
     expect(target.repository.getSettings(target.scope, thread)).toMatchObject({ modelId: "preferred", thinkingLevel: "low" });
     expect(target.preferences.find(target.scope, target.connection.id, "thinking_level")?.value).toBe("low");
+  });
+
+  it("holds input after a model-only result until the user chooses an effort", async () => {
+    const target = fixture();
+    const runtime = target.createRuntime();
+    const thread = target.createThread("model-only");
+    runtime.threadPersistence.initializeNewThread(target.scope, thread, target.connection, catalog);
+    target.bindings.bindDiscoveredConversation(target.scope, thread, { backendConversationId: "session", now: 500 });
+    const revision = () => new InventoryRepository(target.database).getThread(target.scope, thread).thread.revision;
+    const read = () => runtime.presentation.read({
+      scope: target.scope, applicationThreadId: thread, backend: target.instance,
+      connection: target.connection, catalog, workspace: {} as never,
+      effectiveSettings: { model: { provider: "provider", id: "preferred" }, thinkingLevel: "high" },
+    });
+    runtime.actionPersistence.persistAccepted(target.scope, thread, {
+      mutationId: "model", expectedThreadRevision: revision(), now: 600,
+      settingsGuard: { kind: "proven_applied", requiresThinkingLevel: true },
+      operation: { action: "set_setting", settingId: "model", value: encodePiThreadModelSetting("provider", "preferred", "low") },
+    });
+    expect(target.repository.syncObservedSettingsForBoundThread(target.scope, thread, {
+      modelProvider: "provider", modelId: "preferred", thinkingLevel: "high",
+    })).toBe(false);
+    expect(target.repository.getSettings(target.scope, thread)).toMatchObject({ modelId: "preferred", thinkingLevel: null });
+    expect(target.preferences.find(target.scope, target.connection.id, "thinking_level")).toBeUndefined();
+    const pending = await read();
+    expect(initialThreadSettingsReady(pending)).toBe(false);
+    expect(pending.settingDescriptors.find(option => option.id === "thinking_level")?.available).toBe(true);
+    runtime.actionPersistence.persistAccepted(target.scope, thread, {
+      mutationId: "resolve", expectedThreadRevision: revision(), now: 601, settingsGuard: { kind: "proven_applied" },
+      operation: { action: "set_setting", settingId: "thinking_level", value: "high" },
+    });
+    expect(initialThreadSettingsReady(await read())).toBe(true);
   });
 
   it("uses native settings for presentation and automation, rejecting SDK presentation targets", async () => {

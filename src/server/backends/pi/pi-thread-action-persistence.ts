@@ -168,7 +168,8 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
           throw new DomainError("invalid_transition", "Choose an available thinking level for this Pi model.");
         modelProvider = model.provider;
         modelId = model.modelId;
-        thinkingLevel = model.thinkingLevel;
+        thinkingLevel = input.settingsGuard.kind === "proven_applied" && input.settingsGuard.requiresThinkingLevel
+          ? null : model.thinkingLevel;
       } else if (input.operation.settingId === "thinking_level") {
         thinkingLevel = requirePiThinkingLevel(input.operation.value);
       } else {

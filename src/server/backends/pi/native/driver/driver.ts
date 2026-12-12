@@ -1899,11 +1899,45 @@ class PiNativeConversationHandle implements ConversationHandle {
     const model = object(this.#state.model);
     return model.provider === input.provider && model.id === input.modelId;
   }
-  #modelSelectionApplied(input: Extract<RegisteredBackendActionInput, { action: "set_model" }>): boolean {
-    return this.#modelApplied(input) && (input.reasoningEffort === undefined || this.#state.thinkingLevel === input.reasoningEffort);
+  async #finishModelSwitch(
+    input: Extract<RegisteredBackendActionInput, { action: "set_model" }>,
+    ids: string[],
+    prior: PiNativeOperationRecord,
+  ): Promise<void> {
+    const level = input.reasoningEffort;
+    if (!this.#modelApplied(input)) throw reject("pi_native_settings_not_applied", undefined, true);
+    // Only a completed model with no recorded thinking write can still
+    // dispatch that write. Never repeat an outstanding or refused setter.
+    if (level === undefined || this.#state.thinkingLevel === level || ids.length !== 1) return;
+    this.#assertMutation();
+    if (prior.state !== "prepared") {
+      const catalog = nativeCatalog(await rpc(this.port, this.attachment, { type: "get_available_models" }), this.driver.options.modelPolicy);
+      const matches = catalog.models.filter(model => model.provider === input.provider && model.id === input.modelId);
+      if (matches.length !== 1 || !matches[0]!.supportedReasoningEfforts?.includes(level)) return;
+    }
+    if (!this.driver.options.modelPolicy.isSelectionAllowed({ providerId: input.provider, modelId: input.modelId, reasoningEffort: level })) return;
+    if (!this.#modelApplied(input) || this.#state.isIdle !== true) throw reject("pi_native_settings_busy", undefined, true);
+    const id = `${input.applicationOperationId}:thinking`;
+    ids.push(id);
+    this.#confirmedSettings = undefined;
+    // Keep transferred model evidence if this is a recovered, closed host.
+    this.#record(input.applicationOperationId, "sent", {
+      ...(prior.receiptJson ? object(JSON.parse(prior.receiptJson)) : {}), thinkingDispatched: true,
+    });
+    try {
+      await rpc(this.port, this.attachment, { type: "set_thinking_level", level }, id, this.#lifetime.signal);
+    } catch (cause) {
+      if (!(cause instanceof BackendError) || cause.crossedSubmissionBoundary) throw cause;
+      // The model is already applied. A definitive refusal leaves the
+      // required thinking picker open instead of pinning a recovery loop.
+      return;
+    }
+    await this.#refresh(true);
+    if (!this.#modelApplied(input)) throw reject("pi_native_settings_not_applied", undefined, true);
   }
   #recordAction(input: RegisteredBackendActionInput, ids: readonly string[], capabilityRevision: string): BackendActionResult {
-    const result = { accepted: true as const, capabilityRevision };
+    const incomplete = input.action === "set_model" && input.reasoningEffort !== undefined && this.#state.thinkingLevel !== input.reasoningEffort;
+    const result: BackendActionResult = { accepted: true, capabilityRevision, ...(incomplete ? { requiresThinkingLevel: true } : {}) };
     // A lost ACK must be able to release exactly the retained child writes on replay.
     this.#record(input.applicationOperationId, "completed", input.action === "set_model" && ids.length === 2
       ? { ...result, thinkingDispatched: true } : result);
@@ -1965,21 +1999,8 @@ class PiNativeConversationHandle implements ConversationHandle {
     }
     await this.#refresh(true);
     const ids = this.#actionIds(input);
-    if (input.action === "set_model" && this.#modelApplied(input) &&
-        input.reasoningEffort !== undefined && this.#state.thinkingLevel !== input.reasoningEffort) {
-      // Pi can reset the level on set_model. Keep both outcomes until the
-      // entire tuple is proved. A failed second write cannot undo the first.
-      if (this.#state.isIdle !== true || !this.driver.options.modelPolicy.isSelectionAllowed({
-        providerId: input.provider, modelId: input.modelId, reasoningEffort: input.reasoningEffort,
-      })) throw reject("pi_native_settings_not_applied", "Pi changed the model but could not apply its thinking level.", true);
-      const id = `${input.applicationOperationId}:thinking`;
-      ids.push(id);
-      this.#record(input.applicationOperationId, "sent", { thinkingDispatched: true });
-      await rpc(this.port, this.attachment, { type: "set_thinking_level", level: input.reasoningEffort }, id, this.#lifetime.signal);
-      await this.#refresh(true);
-    }
-    if ((input.action === "set_model" && !this.#modelSelectionApplied(input)) ||
-        (input.action === "set_thinking_level" && this.#state.thinkingLevel !== input.level))
+    if (input.action === "set_model") await this.#finishModelSwitch(input, ids, prior);
+    if (input.action === "set_thinking_level" && this.#state.thinkingLevel !== input.level)
       throw reject("pi_native_settings_not_applied", "Pi did not apply the requested setting.", true);
     const document = capabilities(this.#settings, this.#state, Boolean(this.driver.options.outputArtifacts));
     const result = this.#recordAction(input, ids, document.revision);
@@ -1994,18 +2015,27 @@ class PiNativeConversationHandle implements ConversationHandle {
   async #reconcileAction(input: RegisteredBackendActionInput, boundary: NativeMutationBoundary): Promise<BackendMutationReconciliation> {
     this.#assert();
     const prior = this.#prepare(input.applicationOperationId, "action", input);
-    if (prior.state === "completed") return { outcome: this.#completedOutcome(prior) };
+    if (prior.state === "completed") {
+      if (input.action === "set_model" && prior.receiptJson && object(JSON.parse(prior.receiptJson)).requiresThinkingLevel === true)
+        return { outcome: "accepted", requiresThinkingLevel: true };
+      return { outcome: this.#completedOutcome(prior) };
+    }
     if (prior.state === "prepared") return { outcome: "not_applied" };
     const ids = this.#actionIds(input, prior.receiptJson);
     const outcomes = await Promise.all(ids.map(operationId => this.#outcome(operationId)));
-    if (outcomes.every(result => result?.status === "completed")) {
+    const levelRefused = input.action === "set_model" && outcomes[0]?.status === "completed" &&
+      outcomes[1]?.status === "failed" && outcomes[1].failure.delivery !== "sent_outcome_unknown";
+    if (levelRefused || outcomes.every(result => result?.status === "completed")) {
       boundary.phase = "dispatched";
       if (input.action === "set_tool_access") this.#settings = { ...this.#settings, toolMode: input.mode as PiNativeSettings["toolMode"] };
       await this.#refresh(true);
-      if (input.action === "set_model" && !this.#modelSelectionApplied(input)) return { outcome: "unknown" };
-      this.#recordAction(input, ids, capabilities(this.#settings, this.#state, Boolean(this.driver.options.outputArtifacts)).revision);
+      if (input.action === "set_model") {
+        if (!this.#modelApplied(input) || this.#state.isIdle !== true) return { outcome: "unknown" };
+        await this.#finishModelSwitch(input, ids, prior);
+      }
+      const result = this.#recordAction(input, ids, capabilities(this.#settings, this.#state, Boolean(this.driver.options.outputArtifacts)).revision);
       await this.#acknowledge(ids);
-      return { outcome: "accepted" };
+      return { outcome: "accepted", ...(result.requiresThinkingLevel ? { requiresThinkingLevel: true } : {}) };
     }
     if (outcomes.every(result => result?.status === "failed" && result.failure.delivery !== "sent_outcome_unknown")) {
       this.#record(input.applicationOperationId, "completed", { outcome: "not_applied" });
