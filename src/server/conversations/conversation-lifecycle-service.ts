@@ -2768,7 +2768,7 @@ function operationKey(
 }
 
 function isProvenUnsent(error: unknown): boolean {
-  return error instanceof BackendError && error.category === "rejected" &&
+  return error instanceof BackendError && (error.category === "rejected" || error.category === "unavailable") &&
     !error.crossedSubmissionBoundary && error.delivery === "not_sent";
 }
 

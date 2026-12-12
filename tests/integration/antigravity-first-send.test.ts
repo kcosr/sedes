@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { AntigravityAcpConnection } from "../../src/server/backends/antigravity/acp-connection.js";
 import { AntigravityHost } from "../../src/server/backends/antigravity/host/native-host.js";
-import type { AntigravitySetup } from "../../src/server/backends/antigravity/port.js";
+import { AntigravityError, type AntigravitySetup } from "../../src/server/backends/antigravity/port.js";
 import { AntigravityThreadPersistence } from "../../src/server/backends/antigravity/thread-persistence.js";
 import { startProductionApplication } from "../../src/server/production-application.js";
 import { AntigravityProductionFixture } from "../support/antigravity-production-fixture.js";
@@ -48,6 +48,29 @@ it.each(["before validation", "after validation"])("keeps the draft when Antigra
       thread: { backingState: "unbound" }, draft: { text: "Review the changes" }, queue: [],
     });
     expect(create).not.toHaveBeenCalled();
+  } finally { await fixture.close(); }
+}, 30_000);
+
+it.each(["rejected", "sent_outcome_unknown"] as const)("distinguishes a %s mode setter from an unsent first prompt", async delivery => {
+  const prompt = vi.spyOn(AntigravityAcpConnection.prototype, "prompt");
+  const setter = AntigravityAcpConnection.prototype.setConfig;
+  const setConfig = vi.spyOn(AntigravityAcpConnection.prototype, "setConfig").mockImplementation(
+    async function(this: AntigravityAcpConnection, ...args) {
+      if (args[1] === "mode") throw new AntigravityError("antigravity_request_unavailable", delivery);
+      return setter.call(this, ...args);
+    });
+  const fixture = await AntigravityProductionFixture.create({ ...options, defaults: { ...options.defaults, modeId: "plan" } });
+  try {
+    const id = await fixture.createThread();
+    const result = await fixture.send(id, "Keep this prompt");
+    expect(setConfig).toHaveBeenCalledWith(expect.any(String), "mode", "plan");
+    expect(prompt).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "delivery_queued" });
+    expect(await fixture.thread(id)).toMatchObject({
+      thread: { backingState: "bound" },
+      queue: [{ state: "failed", failureReason: "not_sent", preview: { text: "Keep this prompt" },
+        diagnostic: { text: expect.stringMatching(/mode.*plan/i) } }],
+    });
   } finally { await fixture.close(); }
 }, 30_000);
 

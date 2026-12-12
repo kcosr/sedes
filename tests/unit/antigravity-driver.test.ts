@@ -71,7 +71,7 @@ function fixture(policy: BackendModelPolicy = { type: "catalog" }, usage?: Usage
     stop: vi.fn(async () => {}), close: vi.fn(async () => {}),
   };
   const desired = { backendInstanceId: instance.id, connectionProfileId: connection.id, executionEnvironmentId: connection.executionEnvironmentId,
-    revision: 0, modelId: "model", thinkingLevel: "low", modeId: null as string | null, skipToolPermissions: false };
+    revision: 0, modelId: "model", thinkingLevel: "low" as string | null, modeId: null as string | null, skipToolPermissions: false };
   const driver = new AntigravityDriver({ instance, connection, scope, port, modeCatalog: new AntigravityModeCatalog(), settings: { get: () => desired, assertConnection: vi.fn() },
     modelPolicy: compileBackendModelPolicy(policy, "model_effort"), nativeNamespaceKey: "namespace", correlationKey: Buffer.alloc(32, 7), usage });
   disposals.push(() => driver.close());
@@ -1405,8 +1405,37 @@ describe("Antigravity driver authority and projection", () => {
   it("does not send a prompt when its successful setter has not confirmed the requested value", async () => {
     const f = fixture(), handle = await f.driver.attach(f.attached); f.desired.modelId = "other";
     vi.mocked(f.port.request).mockResolvedValueOnce({ status: "completed", result: {} });
-    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "unavailable", crossedSubmissionBoundary: false });
+    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "unavailable", crossedSubmissionBoundary: false,
+      delivery: "not_sent", retryable: false, safeMessage: expect.stringContaining('model "other"') });
     expect(vi.mocked(f.port.request).mock.calls.map(([input]) => input.command.type)).toEqual(["set_config"]);
+  });
+  it("does not dispatch if setting the mode resets a previously confirmed thinking level", async () => {
+    const f = fixture();
+    f.desired.modeId = "plan";
+    f.attachment.setup.session.configOptions!.push({ type: "select", category: "mode", id: "mode", name: "Mode", currentValue: "default",
+      options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] });
+    const handle = await f.driver.attach(f.attached);
+    const configOptions = f.attachment.setup.session.configOptions!.map(option =>
+      option.type === "select" && option.category === "mode" ? { ...option, currentValue: "plan" } :
+      option.type === "select" && option.category === "thought_level"
+        ? { ...option, currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] } : option);
+    vi.mocked(f.port.attachExisting).mockResolvedValue({ ...f.attachment, setup: { ...f.attachment.setup, session: { configOptions } } });
+    vi.mocked(f.port.request).mockResolvedValueOnce({ status: "completed", result: { configOptions } });
+    await expect(handle.submit(submit)).rejects.toMatchObject({ delivery: "not_sent", retryable: false,
+      safeMessage: expect.stringContaining('thinking level "low"') });
+    expect(vi.mocked(f.port.request).mock.calls.map(([input]) => input.command.type)).toEqual(["set_config"]);
+  });
+  it("does not test the previous model's effort against a destination with no effort selector", async () => {
+    const f = fixture({ type: "denylist", denied: [{ modelIds: ["other"], reasoningEfforts: ["low"] }] });
+    f.desired.modelId = "other";
+    f.desired.thinkingLevel = null;
+    const handle = await f.driver.attach(f.attached);
+    const configOptions = f.attachment.setup.session.configOptions!.flatMap(option =>
+      option.category === "model" && option.type === "select" ? [{ ...option, currentValue: "other" }] : []);
+    vi.mocked(f.port.attachExisting).mockResolvedValue({ ...f.attachment, setup: { ...f.attachment.setup, session: { configOptions } } });
+    vi.mocked(f.port.request).mockResolvedValueOnce({ status: "completed", result: { configOptions } });
+    await expect(handle.submit(submit)).resolves.toMatchObject({ accepted: true });
+    expect(vi.mocked(f.port.request).mock.calls.map(([input]) => input.command.type)).toEqual(["set_config", "prompt"]);
   });
   it("confirms a setter from the retained host when an earlier configuration notification arrives during it", async () => {
     const f = fixture(), send = vi.mocked(f.port.request).getMockImplementation()!;
