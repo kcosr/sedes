@@ -18,6 +18,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(OutputImageActionsPlugin.class);
         registerPlugin(WorkspaceFileDownloadPlugin.class);
         registerPlugin(NativeVoicePlugin.class);
+        if (BuildConfig.DEBUG) registerPlugin(VoiceInputCapturePlugin.class);
         registerPlugin(PageSafetyPlugin.class);
         super.onCreate(savedInstanceState);
         openVoiceThread(getIntent());

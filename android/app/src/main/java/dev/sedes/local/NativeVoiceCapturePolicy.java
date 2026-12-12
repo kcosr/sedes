@@ -13,6 +13,9 @@ final class NativeVoiceCapturePolicy {
     private double squares;
     private End end = End.CONTINUE;
     private boolean held, sawSpeech;
+    private VoiceInputCapture.Clip trace;
+
+    void observe(VoiceInputCapture.Clip trace) { this.trace = trace; }
 
     NativeVoiceCapturePolicy(int startTimeoutMs, int completionTimeoutMs, int endSilenceMs) {
         if (startTimeoutMs <= 0 || completionTimeoutMs <= 0 || endSilenceMs <= 0)
@@ -29,16 +32,20 @@ final class NativeVoiceCapturePolicy {
             double normalized = value / 32768.0;
             squares += normalized * normalized; samples++; frameSamples++;
             if (frameSamples == FRAME_SAMPLES) {
-                if (squares / frameSamples >= SPEECH_RMS * SPEECH_RMS) {
+                double energy = squares / frameSamples;
+                boolean speech = energy >= SPEECH_RMS * SPEECH_RMS;
+                if (speech) {
                     sawSpeech = true;
                     if (firstSpeech < 0) firstSpeech = samples;
                     lastSpeech = samples;
                 }
                 frameSamples = 0; squares = 0;
-                if (held) continue;
-                if (firstSpeech < 0 && samples - intervalStart >= startSamples) end = End.NO_SPEECH;
-                else if (firstSpeech >= 0 && samples - firstSpeech >= completionSamples) end = End.MAX_DURATION;
-                else if (firstSpeech >= 0 && samples - lastSpeech >= silenceSamples) end = End.SILENCE;
+                if (!held) {
+                    if (firstSpeech < 0 && samples - intervalStart >= startSamples) end = End.NO_SPEECH;
+                    else if (firstSpeech >= 0 && samples - firstSpeech >= completionSamples) end = End.MAX_DURATION;
+                    else if (firstSpeech >= 0 && samples - lastSpeech >= silenceSamples) end = End.SILENCE;
+                }
+                if (trace != null) trace.frame(samples, Math.sqrt(energy), speech, held, firstSpeech, lastSpeech, end);
             }
         }
         return end;

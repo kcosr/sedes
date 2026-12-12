@@ -76,6 +76,8 @@ final class NativeVoiceRecording {
     private volatile NativeDictationStore.Recording recording;
     private volatile boolean adoptionIntent, sendRevoked;
     private volatile FinishReason finishRequested;
+    private volatile VoiceInputCapture.Clip trace;
+    void observe(VoiceInputCapture.Clip trace) { this.trace = trace; }
     private volatile long outageGeneration;
     private int queuedBytes;
     private boolean accepting, drainScheduled, finishBarrierDone;
@@ -273,6 +275,8 @@ final class NativeVoiceRecording {
         update(journal.load());
     }
     private void seal(NativeVoiceSegmenter.Segment segment) {
+        if (trace != null) trace.segment("seal_" + segment.boundary.name(), trace.now(),
+            segment.ordinal, segment.startSample, segment.endSample, null);
         try {
             if (open == null || segment.ordinal != open.ordinal || segment.startSample != open.start || open.uploaded > segment.endSample)
                 throw new IllegalStateException("dictation_segment_order");
@@ -315,10 +319,12 @@ final class NativeVoiceRecording {
         connection = factory.open(opening, new NativeSpeechTransport.RecognitionListener() {
             public void ready(String connectionId, long deadlineMs) { execute(() -> onReady(connectionId)); }
             public void committed(String connectionId, String attemptId, String itemId) {
-                execute(() -> onCommitted(connectionId, attemptId, itemId));
+                long at = trace == null ? 0 : trace.now();
+                execute(() -> onCommitted(connectionId, attemptId, itemId, at));
             }
             public void completed(String connectionId, String attemptId, String itemId, String text) {
-                execute(() -> onCompleted(connectionId, attemptId, itemId, text));
+                long at = trace == null ? 0 : trace.now();
+                execute(() -> onCompleted(connectionId, attemptId, itemId, text, at));
             }
             public void failed(String connectionId, String attemptId, NativeSpeechTransport.Failure failure) {
                 execute(() -> onRecognitionFailure(connectionId, failure));
@@ -332,16 +338,18 @@ final class NativeVoiceRecording {
         if (!initialReady && !retryOnly) { initialReady = true; listener.ready(id); }
         pump();
     }
-    private void onCommitted(String candidate, String attempt, String item) throws Exception {
+    private void onCommitted(String candidate, String attempt, String item, long at) throws Exception {
         if (!current(candidate) || inFlight == null || !inFlight.attempt.equals(attempt) || inFlight.acknowledged) return;
+        if (trace != null) trace.segment("commit_ack", at, inFlight.ordinal, inFlight.start, inFlight.end, null);
         inFlight.acknowledged = true; inFlight.item = item;
         update(journal.committed(inFlight.ordinal, attempt, item));
         pump();
     }
-    private void onCompleted(String candidate, String attempt, String item, String text) throws Exception {
+    private void onCompleted(String candidate, String attempt, String item, String text, long at) throws Exception {
         if (!current(candidate) || inFlight == null || !inFlight.attempt.equals(attempt) || !inFlight.acknowledged ||
             !inFlight.item.equals(item)) return;
         Pending done = inFlight;
+        if (trace != null) trace.segment("transcript", at, done.ordinal, done.start, done.end, text);
         NativeDictationStore.Recording saved = journal.complete(done.ordinal, text);
         clearOutage();
         update(saved);
@@ -352,6 +360,7 @@ final class NativeVoiceRecording {
     }
     private void onRecognitionFailure(String candidate, NativeSpeechTransport.Failure failure) throws Exception {
         if (!current(candidate)) return;
+        if (trace != null) trace.event("transcription_failed");
         if (finishRequested == FinishReason.SEND) {
             sendRevoked = true;
             if (recording.endSample >= 0) update(journal.finish("send_interrupted", recording.endSample));
@@ -416,6 +425,8 @@ final class NativeVoiceRecording {
                 int bytes = (int) Math.min(NativeSpeechTransport.PCM_PACKET_BYTES, (available - item.uploaded) * 2);
                 NativeSpeechTransport.SendResult sent = connection.append(item.attempt, readExact(item.uploaded, bytes));
                 if (sent != NativeSpeechTransport.SendResult.ACCEPTED) { waitForTransport(sent); return; }
+                if (trace != null && item.uploaded == item.start)
+                    trace.segment("first_append", trace.now(), item.ordinal, item.start, item.start + bytes / 2, null);
                 item.uploaded += bytes / 2; connectionUsed = true;
                 // An open buffer has no outstanding recognition result. A ready replacement accepting
                 // its audio ends recovery without waiting for quiet audio to reach the hard cut.
@@ -437,6 +448,7 @@ final class NativeVoiceRecording {
             }
             NativeSpeechTransport.SendResult sent = connection.commit(item.attempt);
             if (sent != NativeSpeechTransport.SendResult.ACCEPTED) { waitForTransport(sent); return; }
+            if (trace != null) trace.segment("commit_sent", trace.now(), item.ordinal, item.start, item.end, null);
             inFlight = item; uploading = null;
         }
         schedulePump();
@@ -465,6 +477,7 @@ final class NativeVoiceRecording {
         synchronized (inputLock) { accepting = false; }
         closeConnection(); cancelFlush(); timing.close();
         boolean maySubmit = !retryOnly && !sendRevoked && finishRequested != FinishReason.TIMEOUT;
+        if (trace != null) trace.event("transcription_complete");
         listener.completed(id, recording.text, maySubmit); return true;
     }
     private void closeConnection() {

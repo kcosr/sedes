@@ -87,6 +87,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private long speechGeneration, catalogGeneration;
     private final NativeVoiceAudio audio;
     private final NativeVoiceDiagnostics diagnostics = new NativeVoiceDiagnostics(System::currentTimeMillis, SystemClock::elapsedRealtime);
+    final VoiceInputCapture inputCaptures = new VoiceInputCapture(SystemClock::elapsedRealtime);
     private final NativeVoiceQueue queue = new NativeVoiceQueue(this::queueEvent);
     private final CopyOnWriteArrayList<Observer> observers = new CopyOnWriteArrayList<>();
     private final ArrayDeque<JSONObject> errors = new ArrayDeque<>();
@@ -181,6 +182,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         /** The initiating automatic turn owns its final microphone gate even after default-held adoption. */
         boolean automaticStart, readyValidationStarted, heldAuthorityResetPending;
         volatile NativeVoiceCapturePolicy capturePolicy;
+        VoiceInputCapture.Clip inputTrace;
         final Object captureLock = new Object();
         boolean adopted, defaultHeld, keepListening, reconnecting, recordingMutationPending, recoveryRecognition, recoverySend;
         volatile boolean captureStopping, captureEnded, endpointReached;
@@ -735,6 +737,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }));
     }
     private void disconnect(boolean cancelIntended) {
+        inputCaptures.clear();
         trace(NativeVoiceDiagnostics.Event.DISCONNECTED, null, null, -1, null);
         realtime.stop("connection_changed");
         clientControls.disconnect();
@@ -1946,6 +1949,11 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             item.heldAuthorityResetPending = false;
         }
         if (item.automaticStart) closeSummaryListen(item.notification);
+        item.inputTrace = inputCaptures.start(item.recordingSettings, item.keepListening, item.recordingAudioQuality);
+        if (item.inputTrace != null) {
+            item.capturePolicy.observe(item.inputTrace);
+            item.recording.observe(item.inputTrace);
+        }
         item.lastAudioId = item.captureId; captureOwner = item;
         audio.record(item.captureId, NativeVoiceInput.read(item.recordingSettings.value));
     }
@@ -2205,6 +2213,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (item.captureStopping || item.endpointReached) throw new IllegalStateException("voice_not_listening");
             if (enabled) {
                 item.capturePolicy.setHeld(true); item.automatic = false; item.replayListening = false; item.adopted = true;
+                if (item.inputTrace != null) item.inputTrace.event("keep_listening_on");
                 if (item.longDictationDeadline == 0) item.longDictationDeadline = SystemClock.elapsedRealtime() + item.recordingSettings.number("longDictationTimeoutMs");
             }
             item.recordingMutationPending = true;
@@ -2229,6 +2238,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (!enabled && !item.captureStopping) synchronized (item.captureLock) {
                 boolean knownSpeech = item.capturePolicy.sawSpeech() || item.record != null && !blank(item.record.text);
                 item.capturePolicy.setHeld(false); item.capturePolicy.resetTiming(knownSpeech);
+                if (item.inputTrace != null) item.inputTrace.event("keep_listening_off_reset");
             }
             publish(); reply.done(snapshot());
         }));
@@ -2328,6 +2338,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     private void cancelActive(boolean cancelAdmission, String reason, boolean publishState, boolean discardSourceAction) {
         Active old = active; if (old == null) return;
+        if (old.inputTrace != null) old.inputTrace.stop(reason);
         boolean opening = old.notification != null && old.notification.opening();
         clearSpeechTimeout(old); discardStaged(old);
         if (opening) audio.stop();
@@ -2398,6 +2409,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         item.recognitionTransport = null;
     }
     private void stopRecognition(Active item) {
+        if (item.inputTrace != null) item.inputTrace.stop("stopped");
         cancelInputContext(item);
         item.captureId = null;
         if (captureOwner == item) captureOwner = null;
@@ -2420,6 +2432,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     }
     private void failActive(String code) {
         Active item = active;
+        if (item != null && item.inputTrace != null) item.inputTrace.stop(code);
         if (item != null && waitingBeforeAudio(item)) {
             if (code.equals("recognition_capture_timeout") && item.readyValidationStarted) abortBeforeAudio(item, code, true, true);
             else failBeforeAudio(item, code);
@@ -2511,6 +2524,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     /** Stops physical work immediately; the serialized writer publishes the preserved draft when durable. */
     private void interruptRecording(Active item, String reason) {
         if (active != item || item.stopped) return;
+        if (item.inputTrace != null) item.inputTrace.stop(reason);
         cancelInputContext(item);
         if (discardedDictations.contains(item.recordingBinding + "\n" + item.recordingId)) {
             cancelActive(false, "stopped"); drain(); return;
@@ -2648,10 +2662,16 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             advanceSpeech(active);
         }
     }); }
+    public void inputRoute(String requestId, int deviceType, int source) {
+        Active item = captureOwner;
+        if (item != null && requestId.equals(item.captureId) && item.inputTrace != null)
+            item.inputTrace.event("android_device_type_" + deviceType + "_audio_source_" + source);
+    }
     public void captureStarted(String requestId) { handler.post(() -> {
         if (active == null || !requestId.equals(active.captureId) || !phase.equals("arming")) return;
         phase = "listening"; publish();
         Active item = active;
+        if (item.inputTrace != null) item.inputTrace.event("microphone_started");
         synchronized (item.captureLock) { item.lastPcmElapsed = SystemClock.elapsedRealtime(); }
         captureWatchdog(item, requestId);
     }); }
@@ -2684,6 +2704,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 item.endpointReached = true; handler.post(() -> { if (active == item) failActive("microphone_format_unavailable"); }); return;
             }
             int accepted = (int) (capturePolicy.samples() - before) * 2;
+            if (item.inputTrace != null) {
+                item.inputTrace.pcm(pcm, accepted);
+                if (end != NativeVoiceCapturePolicy.End.CONTINUE) item.inputTrace.stop(end.name());
+            }
             if (accepted > 0 && !recording.accept(accepted == pcm.length ? pcm : Arrays.copyOf(pcm, accepted))) return;
             if (end != NativeVoiceCapturePolicy.End.CONTINUE) {
                 item.endpointReached = true; item.endpoint = end;
@@ -2698,6 +2722,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     public void captureEnded(String requestId) { handler.post(() -> {
         if (active == null || !requestId.equals(active.captureId)) return;
         Active item = active;
+        if (item.inputTrace != null) {
+            item.inputTrace.stop("microphone_ended");
+            item.inputTrace.event("microphone_ended");
+        }
         if (!item.captureStopping) {
             if (!item.adopted && item.capturePolicy != null && !item.capturePolicy.sawSpeech()) { finishNoSpeech(item); return; }
             finishCapture(item, NativeVoiceRecording.FinishReason.AUTOMATIC);
@@ -2715,6 +2743,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             }
             if (item.recording == null) return;
             item.captureStopping = true; item.finishReason = reason;
+            if (item.inputTrace != null) item.inputTrace.stop(reason.name());
             item.recording.beginFinish(reason);
         }
         item.frozenSteer = item.recordingSettings.flag("followComposerMode") && composerMode.equals("steer");

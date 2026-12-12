@@ -134,6 +134,9 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Android debug builds can [capture dictation audio and timing](docs/developer/diagnostics.md#android-voice-input-capture)
+  for local analysis. Enable Voice input capture in Diagnostics and export a ZIP using the system file picker.
+
 - **Settle** keeps finished threads in a separate sidebar section, newest settled
   first. Switch directly between Parked and Settled, or send a follow-up to
   bring a thread back to Active. On a sidebar stack, **More** offers Park,

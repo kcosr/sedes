@@ -4001,6 +4001,7 @@ public class NativeVoiceRuntimeTest {
         try (Fixture f = new Fixture(false, false)) {
             NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
             f.recognizing(false);
+            f.runtime.inputCaptures.enabled(true);
             AtomicInteger microphoneReads = new AtomicInteger();
             NativeVoiceAudio.setTestSource(() -> captureFrame(microphoneReads.getAndIncrement() == 0 ? 1000 : 0));
             f.onOwner(() -> {
@@ -4024,6 +4025,22 @@ public class NativeVoiceRuntimeTest {
             assertEquals(1, f.inputAttempts.get());
             assertEquals("One locally finalized utterance", f.lastRequest.get().getString("text"));
             request.complete("Late duplicate"); f.flush(); assertEquals(1, f.inputAttempts.get());
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            f.runtime.inputCaptures.snapshot().write(out);
+            try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(out.toByteArray()))) {
+                assertEquals("recording-1/timeline.json", zip.getNextEntry().getName());
+                String raw = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                assertEquals("SILENCE", new JSONObject(raw).getString("stopReason"));
+                assertTrue(raw.contains("One locally finalized utterance"));
+                assertFalse(raw.contains("Late duplicate"));
+                assertFalse(f.runtime.readDiagnostics().toString().contains("One locally finalized utterance"));
+                assertEquals("recording-1/input.wav", zip.getNextEntry().getName());
+                assertEquals(44 + request.bytes, zip.readAllBytes().length);
+                assertEquals("recording-1/decisions.csv", zip.getNextEntry().getName());
+                assertTrue(new String(zip.readAllBytes(), StandardCharsets.UTF_8).contains(",300,SILENCE"));
+                assertEquals("recording-1/levels.csv", zip.getNextEntry().getName());
+                assertEquals(21, new String(zip.readAllBytes(), StandardCharsets.UTF_8).split("\n").length);
+            }
         }
     }
 

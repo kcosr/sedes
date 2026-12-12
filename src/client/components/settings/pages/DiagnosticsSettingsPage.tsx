@@ -17,6 +17,7 @@ import { KeyValueList } from "@client/components/ui/key-value-list";
 import { SettingsActionRow, SwitchField } from "../SettingsField.js";
 import { SettingsPage } from "../SettingsPage.js";
 import { SettingsSection } from "../SettingsSection.js";
+import { VoiceInputCaptureSection } from "./VoiceInputCaptureSection.js";
 
 type DiagnosticCategory = Parameters<typeof getDiagnosticCategoryEnabled>[0];
 
@@ -84,6 +85,7 @@ export function DiagnosticsSettingsPage({
           />
         ))}
       </SettingsSection>
+      {nativeVoice && <VoiceInputCaptureSection />}
       <SettingsSection title="Log" card>
         <SettingsActionRow
           title="Diagnostics buffer"

@@ -21,6 +21,36 @@ import org.junit.rules.TemporaryFolder;
 public class NativeVoiceRecordingTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void diagnosticsCorrelateStreamingCommitAndResultWhileMicrophoneIsStillOpen() throws Exception {
+        Harness h = new Harness();
+        h.start(false);
+        VoiceInputCapture capture = new VoiceInputCapture(h.time::nowMs);
+        capture.enabled(true);
+        VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), false, "original");
+        h.recording.observe(clip);
+        h.feedFrames(50);
+        Session socket = h.latest();
+        String attempt = socket.commits.get(0);
+        h.advance(60); socket.ack(attempt); h.flush();
+        h.advance(120); socket.result(attempt, "test transcript"); h.flush();
+        assertEquals(0, h.listener.completions);
+        var files = VoiceInputCaptureTest.unzip(capture.snapshot());
+        var timeline = new JSONObject(VoiceInputCaptureTest.read(files, "recording-1/timeline.json"));
+        var events = timeline.getJSONArray("events");
+        assertEquals("first_append", events.getJSONObject(0).getString("event"));
+        assertEquals("seal_HARD_LIMIT", events.getJSONObject(1).getString("event"));
+        assertEquals("commit_sent", events.getJSONObject(2).getString("event"));
+        assertEquals("commit_ack", events.getJSONObject(3).getString("event"));
+        assertEquals("transcript", events.getJSONObject(4).getString("event"));
+        assertEquals(120, events.getJSONObject(4).getLong("elapsedMs") - events.getJSONObject(3).getLong("elapsedMs"));
+        JSONObject part = events.getJSONObject(4).getJSONObject("segment");
+        assertEquals(0, part.getLong("ordinal"));
+        assertEquals(120000, part.getLong("endSample"));
+        assertEquals("test transcript", part.getString("text"));
+        h.recording.finish(NativeVoiceRecording.FinishReason.SEND); h.flush();
+        assertEquals("test transcript", h.listener.text);
+    }
+
     @Test public void pipelinesOnlyAfterAckAndPersistsResultsBeforeNextCommit() {
         Harness h = new Harness(); h.start(true);
         h.feedFrames(50);
