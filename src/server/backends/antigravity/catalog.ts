@@ -7,6 +7,8 @@ import type { CompiledBackendModelPolicy } from "../model-policy.js";
 import type { AntigravitySetup } from "./port.js";
 import { antigravityAvailableModels } from "./model-selection.js";
 
+export const ANTIGRAVITY_CATALOG_TTL_MS = 60_000;
+
 export function antigravitySelectOptions(option: SessionConfigOption | undefined): readonly { value: string; name: string }[] {
   if (option?.type !== "select") return [];
   return option.options.flatMap(value => "options" in value ? value.options : [value]);

@@ -83,11 +83,13 @@ choices unavailable; it does not silently replace them.
 
 New drafts combine target defaults with the policy-filtered live catalog.
 Sedes does not fabricate configured-but-unavailable models or substitute a
-different model or effort when a default is rejected. Changing models
-preserves Fast or Ultrafast only when the replacement advertises that same
-tier; otherwise the service tier is durably clamped to Standard in the same
-change. Sedes never steps Ultrafast down to Fast, because that would change
-usage without a choice.
+different model or effort when a default is rejected. A model switch carries
+the saved effort when admitted, then uses the target model's admitted default
+if needed. Without either, each available effort appears alongside the model
+name for explicit selection. The same change preserves Fast or Ultrafast
+only when the replacement advertises that same tier. Otherwise Sedes saves
+Standard with the new model. Sedes never steps Ultrafast down to Fast,
+because that would change usage without a choice.
 
 Model, reasoning, and permission controls are read-only while a turn or queued
 input is active, or while mutation recovery is unresolved. Speed has the

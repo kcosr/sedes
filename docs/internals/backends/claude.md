@@ -1017,9 +1017,12 @@ explicit row provides its label, while a matching `default` alias marks it as
 the target default. The moving default alias cannot override an explicit row's
 effort metadata, and conflicting explicit rows are omitted fail-closed.
 
-Model and effort are separate selectors; the catalog does not repeat each model
-for each effort. Models without an effort axis remain selectable and persist a
-null effort rather than a fabricated value. `catalog` leaves the provider
+Model and effort have separate selectors. The SDK advertises supported
+levels without declaring an effort default. New drafts and Saved Agents
+retain the initial first-admitted level convention. Switching models keeps
+a compatible effort or offers labeled model and effort pairs for explicit
+selection. Models without an effort axis remain selectable with a null
+effort. `catalog` leaves the provider
 catalog unrestricted by Sedes, allowlist matchers admit only matches, and
 denylist matchers remove matches while admitting future unmatched values.
 

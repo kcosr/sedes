@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   assertBoundedSerializedPayload,
+  boundSettingOptions,
   boundText,
   boundTextTail,
   boundToolResult,
@@ -22,6 +23,14 @@ const smallLimits: PayloadLimits = {
 };
 
 describe("normalized payload policy", () => {
+  it("keeps a saved model visible when explicit effort choices expand the catalog", () => {
+    const options = Array.from({ length: 520 }, (_, index) => ({ value: String(index), available: index !== 519 }));
+    const visible = boundSettingOptions(options, "519");
+    expect(visible).toEqual([...options.slice(0, 511), { value: "519", available: false }]);
+    expect(boundSettingOptions(options, "42")).toEqual(options.slice(0, 512));
+    expect(options).toHaveLength(520);
+  });
+
   it("uses own data properties without invoking getters", () => {
     let invoked = false;
     const value = Object.create(null) as Record<string, unknown>;

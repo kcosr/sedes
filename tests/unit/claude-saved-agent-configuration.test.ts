@@ -38,6 +38,17 @@ const catalog = {
 };
 
 describe("Claude SavedAgent configuration", () => {
+  it("keeps the initial effort for a Saved Agent when the SDK supplies ordered levels only", () => {
+    const result = configurationWithModes(["default"]).resolve({
+      connection,
+      catalog: { ...catalog, models: [{ ...catalog.models[0]!, defaultReasoningEffort: undefined }] },
+      defaults: { permissionMode: "default" },
+      overrides: [],
+    });
+    expect(result.settings).toMatchObject({ model: "claude-sonnet-5", effort: "low" });
+    expect(result.fields[1]).toMatchObject({ defaultValue: "low", resolvedValue: "low" });
+  });
+
   it("resolves canonical model and effort overrides", () => {
     const configuration = configurationWithModes([
       "default",

@@ -14,6 +14,8 @@ import { PrincipalAgentToolClientRepository } from "../../src/server/db/reposito
 import { createPrincipalAgentToolClientEligibility } from "../../src/server/conversations/thread-agent-tool-policy-dependencies.js";
 import { ConversationCreationRepository } from "../../src/server/db/repositories/conversation-creation-repository.js";
 import { ConversationDraftRepository } from "../../src/server/db/repositories/conversation-draft-repository.js";
+import { DeliveryInputSnapshotRepository } from "../../src/server/db/repositories/delivery-input-snapshot-repository.js";
+import { QueuedInputRepository } from "../../src/server/db/repositories/queued-input-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
@@ -3521,6 +3523,111 @@ describe("ConversationLifecycleService", () => {
     } finally {
       await current.actors.close();
       current.database.close();
+    }
+  });
+
+  it.each(["initial", "explicit retry", "retained receipt"] as const)(
+    "retains the verified provider binding and only returns a proven unsent first input (%s)", async path => {
+      const current = fixture({ creationIdentity: PROVIDER_ASSIGNED_CREATION_IDENTITY });
+      const { database, scope, driver, service, creation, bindings } = current;
+      const queue = new QueuedInputRepository(database);
+      const restarted = restartLifecycle(current);
+      try {
+        const { applicationThreadId: id } = await createDraft(current, "19529193-2346-4435-a321-540524842916");
+        const input = { attemptId: "first-attempt", mutationId: "first-operation", expectedThreadRevision: 0, expectedDraftRevision: 0 };
+        driver.create.mockResolvedValueOnce({ backendConversationId: "provider-session",
+          opaqueBindingDetail: "provider-detail", reconciliationToken: "create-token" });
+        const rejection = new BackendError({ category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+          delivery: "not_sent", safeMessage: "The saved mode is unavailable." });
+        driver.submit.mockImplementationOnce(async () => {
+          new InventoryRepository(database).saveDraft(scope, id, {
+            text: "a later thought", contextExcerpts: [], attachmentIds: [], taskReferenceIds: [],
+            expectedRevision: 1, now: 1_005,
+          });
+          if (path === "initial") throw rejection;
+          // Neither the diagnostic nor a contradictory delivery marker can
+          // resolve an uncertain submission after the boundary was crossed.
+          throw new BackendError({ category: "submission_unknown", retryable: false, crossedSubmissionBoundary: true,
+            delivery: "not_sent", safeMessage: rejection.safeMessage });
+        });
+        const result = await service.startFirstSend(scope, id, input);
+        const binding = bindings.getBinding(scope, id);
+        expect(binding?.backendConversationId).toBe("provider-session");
+        if (path === "initial") {
+          expect(result.status).toBe("aborted");
+        } else {
+          expect(result.status).toBe("recovery_required");
+          await expect(service.recoverFirstSend(scope, id, input.attemptId)).resolves.toMatchObject({ status: "recovery_required" });
+          expect(bindings.getTarget(scope, id).backingState).toBe("creation_unknown");
+          expect(queue.listActive(scope, id)).toEqual([]);
+          if (path === "retained receipt") {
+            driver.reconcile.mockResolvedValueOnce({ status: "not_accepted", retryable: true, delivery: "not_sent" });
+            await expect(service.recoverFirstSend(scope, id, input.attemptId)).resolves.toMatchObject({ status: "aborted" });
+          } else {
+            driver.reconcile.mockResolvedValueOnce({ status: "not_accepted", retryable: true });
+            await expect(service.recoverFirstSend(scope, id, input.attemptId)).resolves.toMatchObject({ retryable: true });
+            driver.submit.mockRejectedValueOnce(rejection);
+            await expect(service.retryFirstSend(scope, id, input.attemptId, "retry")).resolves.toMatchObject({ status: "aborted" });
+          }
+        }
+        const rows = queue.listActive(scope, id);
+        expect(rows).toMatchObject([{ state: "failed", failureReason: "not_sent", mutationId: input.mutationId,
+          text: "hello from durable draft", dispatchStartedAt: null }]);
+        expect(current.drafts.get(scope, id)).toMatchObject({ text: "a later thought", revision: 2 });
+        expect(creation.findActiveForThread(scope, id)).toBeUndefined();
+        expect(current.completion.find(scope, id, input.mutationId)).toBeUndefined();
+        expect(bindings.getTarget(scope, id).backingState).toBe("bound");
+        expect(bindings.getBinding(scope, id)).toEqual(binding);
+        await current.actors.close();
+        await expect(restarted.service.startFirstSend(scope, id, input)).resolves.toMatchObject({
+          status: "aborted", attempt: { acceptedAt: null, retryAnchor: null, retryMutationId: null },
+        });
+        expect(queue.listActive(scope, id)).toEqual(rows);
+        expect(driver.create).toHaveBeenCalledTimes(1);
+        expect(driver.submit).toHaveBeenCalledTimes(path === "explicit retry" ? 2 : 1);
+      } finally {
+        await current.actors.close();
+        await restarted.actors.close();
+        database.close();
+      }
+    });
+
+  it("fences a late not-sent receipt when a newer first-input retry owns the session", async () => {
+    const current = fixture({ creationIdentity: PROVIDER_ASSIGNED_CREATION_IDENTITY });
+    const { database, scope, driver, service, creation, bindings } = current;
+    const snapshots = new DeliveryInputSnapshotRepository(database);
+    try {
+      const { applicationThreadId: id } = await createDraft(current, "19529193-2346-4435-a321-540524842916");
+      const input = { attemptId: "first-attempt", mutationId: "first-operation", expectedThreadRevision: 0, expectedDraftRevision: 0 };
+      driver.create.mockResolvedValueOnce({ backendConversationId: "provider-session",
+        opaqueBindingDetail: "provider-detail", reconciliationToken: "create-token" });
+      driver.submit.mockRejectedValueOnce(new BackendError({
+        category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+        safeMessage: "The saved mode is unavailable.",
+      }));
+      // A diagnostic without explicit non-dispatch evidence cannot unlock a session.
+      await expect(service.startFirstSend(scope, id, input)).resolves.toMatchObject({ status: "recovery_required" });
+      driver.reconcile.mockImplementationOnce(async () => {
+        creation.authorizeRetry(scope, id, input.attemptId, {
+          expectedRetryMutationId: null, now: 1_010, diagnostic: "Retry authorized.",
+        });
+        creation.claimRetry(scope, id, input.attemptId, {
+          retryMutationId: "new-retry", retryAnchor: "new-anchor", reconciliationToken: "new-retry", now: 1_011,
+        });
+        snapshots.prepare(scope, id, { applicationOperationId: input.mutationId, text: "hello from durable draft",
+          rootSubmit: true, taskContexts: [], contextExcerpts: [], attachments: [], createdAt: 1_012 });
+        return { status: "not_accepted", retryable: true, delivery: "not_sent" };
+      });
+      await expect(service.recoverFirstSend(scope, id, input.attemptId)).rejects.toMatchObject({ code: "conflict" });
+      expect(bindings.getTarget(scope, id).backingState).toBe("creation_unknown");
+      expect(creation.findActiveForThread(scope, id)?.retryMutationId).toBe("new-retry");
+      expect(new QueuedInputRepository(database).listActive(scope, id)).toEqual([]);
+      expect(snapshots.find(scope, id, input.mutationId)).toBeDefined();
+      expect(driver.create).toHaveBeenCalledOnce();
+      expect(driver.submit).toHaveBeenCalledOnce();
+    } finally {
+      await current.actors.close();
+      database.close();
     }
   });
 

@@ -23,7 +23,7 @@ describe("tuple-valued backend model settings", () => {
     expect(encoded.length).toBeGreaterThan(240);
     expect(decodeCodexModelSetting(encoded)).toEqual({
       modelId,
-      defaultReasoningEffort: reasoningEffort,
+      reasoningEffort,
       offeredServiceTiers: ["fast", "ultrafast"],
       defaultServiceTier: "ultrafast",
     });

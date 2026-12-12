@@ -5,6 +5,7 @@ import type {
   BackendModelDescriptor,
 } from "../contracts.js";
 import type { ClaudeConnectionDefaults } from "./claude-backend-thread-persistence-adapter.js";
+import { initialClaudeEffort } from "./claude-model-effort-catalog.js";
 import {
   CLAUDE_PERMISSION_MODES,
   isClaudePermissionMode,
@@ -319,7 +320,7 @@ function resolveDefaultEffort(
   if (efforts.length === 0) return null;
   return configured && efforts.includes(configured)
     ? configured
-    : (model.defaultReasoningEffort ?? null);
+    : (initialClaudeEffort(model) ?? null);
 }
 
 function effortLabel(value: string): string {

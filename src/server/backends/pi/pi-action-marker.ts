@@ -14,7 +14,7 @@ export type PiActionMarker = {
   readonly applicationOperationId: string;
   readonly action: RegisteredBackendActionInput["action"];
   readonly requestFingerprint: string;
-  readonly phase: "started" | "completed";
+  readonly phase: "started" | "completed" | "model_only";
 };
 
 export type PiActionState =
@@ -69,7 +69,8 @@ export function piActionMarker(
       data.action !== "set_tool_access") ||
     typeof data.requestFingerprint !== "string" ||
     !/^[a-f0-9]{64}$/.test(data.requestFingerprint) ||
-    (data.phase !== "started" && data.phase !== "completed")
+    (data.phase !== "started" && data.phase !== "completed" &&
+      !(data.action === "set_model" && data.phase === "model_only"))
   ) {
     return undefined;
   }

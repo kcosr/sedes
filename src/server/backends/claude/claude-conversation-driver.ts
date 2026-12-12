@@ -352,14 +352,7 @@ export class ClaudeConversationBackendDriver implements ConversationBackendDrive
           ...(aliases.some(({ value }) => value === "default")
             ? { isDefault: true as const }
             : {}),
-          ...(efforts.length
-            ? {
-                supportedReasoningEfforts: efforts,
-                defaultReasoningEffort: efforts.includes(advertisedEfforts[0]!)
-                  ? advertisedEfforts[0]!
-                  : efforts[0]!,
-              }
-            : {}),
+          ...(efforts.length ? { supportedReasoningEfforts: efforts } : {}),
         });
       }
       const skills = resolveClaudeSafeSkills({

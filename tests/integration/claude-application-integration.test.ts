@@ -15,6 +15,7 @@ import type {
   AgentConnectionProfile,
 } from "../../src/server/backends/contracts.js";
 import { ClaudeBackendModule } from "../../src/server/backends/claude/claude-backend-module.js";
+import { encodeClaudeModelSetting } from "../../src/server/backends/claude/claude-model-effort-catalog.js";
 import { ClaudeThreadRepository } from "../../src/server/backends/claude/claude-thread-repository.js";
 import { ClaudeSdkRuntimeAdapter } from "../../src/server/backends/claude/claude-runtime-client.js";
 import { claudeConfigDirectory } from "../../src/server/backends/claude/claude-child-environment.js";
@@ -758,7 +759,6 @@ describe("Claude production application integration", () => {
           expect.objectContaining({
             id: "claude-sonnet-5",
             supportedReasoningEfforts: ["low", "medium", "high"],
-            defaultReasoningEffort: "low",
           }),
         ],
       });
@@ -963,8 +963,8 @@ describe("Claude production application integration", () => {
           values: [
             expect.objectContaining({
               id: "model",
-              desiredValue: "claude-sonnet-5",
-              effectiveValue: "claude-sonnet-5",
+              desiredValue: encodeClaudeModelSetting("claude-sonnet-5", "low"),
+              effectiveValue: encodeClaudeModelSetting("claude-sonnet-5", "low"),
               applicationState: "effective",
             }),
             expect.objectContaining({

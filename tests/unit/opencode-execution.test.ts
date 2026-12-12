@@ -425,6 +425,44 @@ describe("OpenCode execution settings and explicit actions", () => {
     expect(f.posts("/model")).toEqual([]); expect(f.context.settings.get(scope, threadID).desired).toEqual(modelA);
   });
 
+  it.each([
+    { effort: "high", offered: "high", expected: "high" },
+    { effort: "high", offered: "low", expected: "default" },
+    { effort: "default", offered: "high", expected: "default" },
+  ])("switches models in one write, resolving $effort to $expected when $offered is available", async ({ effort, offered, expected }) => {
+    const f = fixture({ desired: { ...modelA, variant: effort }, native: modelA });
+    f.state.models = [nativeModel(modelA), { ...nativeModel(modelB), package: "@opencode/ai/providers/openai-compatible",
+      variants: [{ id: offered, settings: { reasoningEffort: offered } }] }];
+    const input = { ...f.action("change", modelB), reasoningEffort: expected };
+    await expect(f.actions.perform(input)).resolves.toEqual({ accepted: true });
+    const target = expected === "default" ? modelB : { ...modelB, variant: expected };
+    expect(f.posts("/model").map(call => call.body)).toEqual([{ model: target }]);
+    expect(f.context.settings.get(scope, threadID).observed?.resolvedSelection).toEqual(target);
+    f.state.models = [];
+    await expect(f.actions.perform(input)).resolves.toEqual({ accepted: true });
+    expect(f.posts("/model")).toHaveLength(1);
+  });
+  it("rejects a stale model and effort choice when its variant is no longer a reviewed effort", async () => {
+    const f = fixture({ desired: { ...modelA, variant: "high" } });
+    f.state.models = [nativeModel(modelA), { ...nativeModel(modelB), package: "@opencode/ai/providers/openai-compatible",
+      variants: [{ id: "high", settings: { reasoningEffort: "high", temperature: 1 } }] }];
+    await expect(f.actions.perform({ ...f.action("stale", modelB), reasoningEffort: "high" } as RegisteredBackendActionInput))
+      .rejects.toMatchObject({ crossedSubmissionBoundary: false, backendCode: "opencode_settings_unavailable" });
+    expect(f.posts("/model")).toEqual([]);
+  });
+  it("requires the retained effort in native readback before accepting a model change", async () => {
+    const f = fixture({ desired: { ...modelA, variant: "high" }, native: modelB });
+    f.state.models = [nativeModel(modelA), { ...nativeModel(modelB), package: "@opencode/ai/providers/openai-compatible",
+      variants: [{ id: "high", settings: { reasoningEffort: "high" } }] }];
+    f.state.modelUpdate = false;
+    const input = f.action("mismatch", modelB);
+    await expect(f.actions.perform(input)).rejects.toMatchObject({ crossedSubmissionBoundary: true, category: "submission_unknown" });
+    await expect(f.actions.reconcile(input)).resolves.toEqual({ outcome: "unknown" });
+    f.wire.session.model = { ...modelB, variant: "high" };
+    await expect(f.actions.reconcile(input)).resolves.toEqual({ outcome: "accepted" });
+    expect(f.posts("/model").map(call => call.body)).toEqual([{ model: { ...modelB, variant: "high" } }]);
+  });
+
   it("proves exact native no-op actions by GET and returns accepted replay without another POST", async () => {
     const f = fixture(); const action = f.action();
     await expect(f.actions.perform(action)).resolves.toEqual({ accepted: true });

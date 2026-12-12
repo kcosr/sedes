@@ -48,6 +48,7 @@ export class AntigravityProductionFixture {
   get url() { return `http://127.0.0.1:${this.application.listening.port}`; }
 
   static async create(options: {
+    readonly startApplication?: typeof import("../../src/server/production-application.js").startProductionApplication;
     readonly quotaModels?: boolean;
     readonly parentDirectory?: string;
     readonly emptyLocalEnvironment?: boolean;
@@ -79,9 +80,10 @@ export class AntigravityProductionFixture {
       }
       const configPath = path.join(fixture.directory, "server.json");
       await writeFile(configPath, JSON.stringify({ schemaVersion: 11, packagedClients: [] }));
-      // Use the built composition so static assets, sidecar and agent-tool CLI
-      // resolve exactly as they do in the packaged server.
-      const { startProductionApplication } = await import(new URL("../../dist/server/production-application.js", import.meta.url).href) as typeof import("../../src/server/production-application.js");
+      // Browser and live runs use the built server. Vitest can supply the source
+      // composition to exercise provider fixtures without a full server build.
+      const startProductionApplication = options.startApplication ??
+        (await import(new URL("../../dist/server/production-application.js", import.meta.url).href) as typeof import("../../src/server/production-application.js")).startProductionApplication;
       const environment = fixture.topology === "local" ? process.env : { PATH: process.env.PATH,
         HOME: path.join(fixture.directory, "main-home"), LANG: "C.UTF-8", SHELL: "/bin/sh" };
       fixture.application = await startProductionApplication({

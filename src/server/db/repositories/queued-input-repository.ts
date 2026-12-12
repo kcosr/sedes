@@ -45,6 +45,7 @@ import { ThreadCompletionCallbackRepository } from "./thread-completion-callback
 import { boundDisplayText } from "../../conversations/payload-policy.js";
 import type { ClientOrigin } from "../../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "./direct-input-repository.js";
+import type { ConversationCreationAttemptRecord } from "./conversation-creation-repository.js";
 
 export type QueuedInputState =
   | "pending"
@@ -406,6 +407,31 @@ export class QueuedInputRepository {
         `,
       )
       .get(scope.tenantId, scope.principalId, applicationThreadId) !== undefined;
+  }
+
+  /** Transfer the existing admission, including its frozen task contexts.
+   * Never expose the row as pending, even briefly, or consume another draft. */
+  retainUnsentFirstInput(scope: RequestScope, attempt: ConversationCreationAttemptRecord): void {
+    if (!this.database.inTransaction || attempt.tenantId !== scope.tenantId ||
+        attempt.ownerPrincipalId !== scope.principalId || attempt.sourceKind !== "composer" ||
+        attempt.phase !== "aborted_unpersisted" || attempt.acceptedAt !== null) {
+      throw new Error("invalid_unsent_first_input");
+    }
+    const threadId = attempt.applicationThreadId;
+    const id = randomUUID();
+    this.#attachments.replaceOwnerLinks(scope, { kind: "queue", threadId, queuedInputId: id },
+      attempt.initialAttachments.map(({ id }) => id));
+    // The first input owns the first sequence in a newly bound thread.
+    prepareCached(this.database, `
+      INSERT INTO queued_inputs(
+        tenant_id, owner_principal_id, id, application_thread_id, sequence, mutation_id,
+        text, selected_skill_id, context_excerpts_json, task_contexts_json, has_thread_reference_body,
+        is_user_input, resolved_delivery_mode, state, failure_reason, diagnostic, created_at, resolved_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, 'submit', 'failed', 'not_sent', ?, ?, ?)
+    `).run(scope.tenantId, scope.principalId, id, threadId, attempt.mutationId,
+      attempt.initialInputText, attempt.initialSkillId, serializeContextExcerpts(attempt.initialContextExcerpts),
+      serializeTaskContexts(attempt.initialTaskContexts), attempt.hasThreadReferenceBody ?? 0,
+      attempt.diagnostic, attempt.preparedAt, attempt.reconciledAt);
   }
 
   enqueue(

@@ -2,6 +2,7 @@ import { acknowledgeOpenCodeTerminalOperation, openCodeMutationWasNotSent, openC
 import { z } from "zod";
 import { BackendError, type AttachConversationInput, type BackendActionResult, type BackendMutationReconciliation,
   type RegisteredBackendActionInput } from "../contracts.js";
+import { preferredModelEffort } from "../model-policy.js";
 import { openCodeConversationError, requireOpenCodeBinding, type OpenCodeDriverContext } from "./opencode-conversation-context.js";
 import { mapOpenCodeConversationError } from "./opencode-conversation-error.js";
 import type { OpenCodeExecutionSettings } from "./opencode-execution-settings.js";
@@ -58,8 +59,14 @@ export class OpenCodeActions {
             sessionId: binding.backendConversationId, operationId: input.applicationOperationId, kind: "compact" })}` };
         }
         if (input.action === "set_model" && input.provider === this.context.connection.id) {
+          const model = read.catalog.catalog.models.find(model => model.provider === input.provider && model.id === input.modelId);
+          const preferred = model && preferredModelEffort(model, read.settings.desired?.variant);
+          const variant = input.reasoningEffort ?? preferred;
+          if (!variant || !model?.supportedReasoningEfforts?.includes(variant) || (preferred && preferred !== variant))
+            throw openCodeConversationError("opencode_settings_unavailable",
+              "Choose an available OpenCode model and reasoning effort.", "invalid_state");
           return { kind: "model", selection: resolveOpenCodeSelection({ connection: this.context.connection,
-            catalog: read.catalog.catalog, modelId: input.modelId, modelPolicy: this.context.modelPolicy }) };
+            catalog: read.catalog.catalog, modelId: input.modelId, variant, modelPolicy: this.context.modelPolicy }) };
         }
         if (input.action === "set_thinking_level" && read.settings.desired) {
           return { kind: "model", selection: resolveOpenCodeSelection({ connection: this.context.connection,

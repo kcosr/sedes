@@ -26,6 +26,7 @@ import type {
 import { hasDeliverableComposerInput } from "../../shared/protocol/conversation.js";
 import {
   BackendError,
+  type BackendMutationReconciliation,
   type InteractionResponseInput,
   type RegisteredBackendActionInput,
 } from "../backends/contracts.js";
@@ -156,7 +157,11 @@ function authoritativeDeliveryDraft(
  */
 export type BackendActionSettingsGuard =
   | { readonly kind: "staged"; readonly expectedRevision: number }
-  | { readonly kind: "proven_applied" };
+  | { readonly kind: "proven_applied"; readonly requiresThinkingLevel?: true };
+
+function appliedSettings(result: { readonly requiresThinkingLevel?: true }): BackendActionSettingsGuard {
+  return { kind: "proven_applied", ...(result.requiresThinkingLevel ? { requiresThinkingLevel: true } : {}) };
+}
 
 export interface ProviderFeatureMutationActor {
   readonly mutateProviderFeature?: (input: {
@@ -2232,22 +2237,29 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         ),
       };
     }
-    if (result.status === "aborted") return { status: "aborted" };
+    // A provisionally bound first send can return the consumed composer
+    // input as a durable, unsent queue row. Replay that same receipt.
+    const unsent = result.status === "aborted" && result.attempt.provisionalBackendConversationId
+      ? this.input.queue.findAdmittedInput(scope, applicationThreadId, operation.mutationId) : undefined;
     if (publish) {
       this.#ownDetachedPublication(async () => {
         await this.#publishThreadSnapshot(scope, applicationThreadId);
         await this.#changed(scope, applicationThreadId);
       });
     }
+    if (result.status === "aborted" && !unsent) {
+      if (result.settingsRejection) throw new DomainError("invalid_transition", result.settingsRejection);
+      return { status: "aborted" };
+    }
     return {
-      status: "delivery_accepted",
-      operationId: operation.mutationId,
+      ...(unsent ? { status: "delivery_queued" as const, queuedInputId: unsent.id }
+        : { status: "delivery_accepted" as const, operationId: operation.mutationId }),
       resolvedDeliveryMode: "submit",
       threadRevision: this.input.inventory.getThread(scope, applicationThreadId)
         .thread.revision,
       draft: clearedDeliveryDraft(
         operation.expectedDraftRevision + 1,
-        this.#now(),
+        unsent?.createdAt ?? this.#now(),
       ),
     };
   }
@@ -3108,7 +3120,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
                 provider.persistAccepted(scope, applicationThreadId, {
                   mutationId: operation.mutationId,
                   expectedThreadRevision: aggregate.thread.revision,
-                  settingsGuard: { kind: "proven_applied" },
+                  settingsGuard: appliedSettings(reconciliation),
                   operation: operation.operation,
                   now: acceptedAt,
                 });
@@ -3164,8 +3176,9 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           operation.mutationId,
         );
         crossedBackendBoundary = true;
+        let applied;
         try {
-          await runtime.actor.perform(driverAction);
+          applied = await runtime.actor.perform(driverAction);
         } catch (error) {
           if (
             error instanceof BackendError &&
@@ -3198,7 +3211,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
                 receipt.state === "uncertain"
                   ? aggregate.thread.revision
                   : operation.expectedThreadRevision,
-              settingsGuard: { kind: "proven_applied" },
+              settingsGuard: appliedSettings(applied),
               operation: operation.operation,
               now: acceptedAt,
             });
@@ -3233,7 +3246,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     original: BackendActionOperationRecord,
     backendInstanceId: string,
     provider: ThreadActionPersistenceProvider,
-    reconciliation: Promise<{ readonly outcome: "accepted" | "not_applied" | "unknown" }>,
+    reconciliation: Promise<BackendMutationReconciliation>,
   ): void {
     this.#ownDetachedPublication(async () => {
       if (this.#closing) {
@@ -3274,7 +3287,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
           provider.persistAccepted(scope, applicationThreadId, {
             mutationId: original.mutationId,
             expectedThreadRevision: aggregate.thread.revision,
-            settingsGuard: { kind: "proven_applied" },
+            settingsGuard: appliedSettings(result),
             operation: current.operation,
             now: this.#now(),
           });
@@ -3510,8 +3523,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       runtimeDisposition !== "retired" && concurrency?.kind === "concurrent" && concurrency.queuedInput;
     const canRetireDisconnected = runtimeDisposition === "retired" &&
       concurrency?.kind === "quiet_thread" && concurrency.allowDisconnected === true;
-    const allowUndispatchedQueue = runtimeDisposition === "retired" &&
-      concurrency?.kind === "quiet_thread" && concurrency.allowUndispatchedQueue === true;
+    const allowUndispatchedQueue = concurrency?.kind === "quiet_thread" && concurrency.allowUndispatchedQueue === true;
     if (
       aggregate.thread.availability !== "available" ||
       aggregate.inventory.inventoryState === "archived" ||

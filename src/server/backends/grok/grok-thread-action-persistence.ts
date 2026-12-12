@@ -188,6 +188,7 @@ export class GrokThreadActionPersistence implements ThreadActionPersistenceProvi
           current.connectionProfileId,
           model,
           effort,
+          operation.settingId === "model" ? current : undefined,
         ) ||
         !this.modelPolicy.isSelectionAllowed({
           modelId: model,

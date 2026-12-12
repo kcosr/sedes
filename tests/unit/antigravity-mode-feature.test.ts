@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AntigravityModeCatalog } from "../../src/server/backends/antigravity/mode-catalog.js";
-import { ANTIGRAVITY_MODE_FEATURE_REF } from "../../src/server/backends/antigravity/mode-feature.js";
+import { ANTIGRAVITY_MODE_FEATURE_REF, antigravityModeForAction } from "../../src/server/backends/antigravity/mode-feature.js";
 import {
   ANTIGRAVITY_DISABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_ENABLE_SKIP_TOOL_PERMISSIONS, ANTIGRAVITY_PERMISSIONS_FEATURE_REF,
 } from "../../src/server/backends/antigravity/permissions-feature.js";
@@ -34,6 +34,13 @@ describe("Antigravity native mode feature", () => {
     expect(() => validate("arbitrary_native_mode")).toThrow("action_not_registered");
     expect(() => compiledProviderFeatureRegistry.module(ANTIGRAVITY_MODE_FEATURE_REF, "claude_agent_sdk")).toThrow("backend_mismatch");
     expect(() => compiledProviderFeatureRegistry.module({ ...ANTIGRAVITY_MODE_FEATURE_REF, schemaVersion: 2 }, "antigravity")).toThrow("feature_version_unsupported");
+  });
+  it("recognizes only exact mode actions for changing an undispatched turn", () => {
+    expect(antigravityModeForAction(ANTIGRAVITY_MODE_FEATURE_REF, "keep_native_mode")).toBeNull();
+    expect(antigravityModeForAction(ANTIGRAVITY_MODE_FEATURE_REF, "set_mode_plan")).toBe("plan");
+    expect(antigravityModeForAction(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, "set_mode_plan")).toBeUndefined();
+    expect(antigravityModeForAction({ ...ANTIGRAVITY_MODE_FEATURE_REF, schemaVersion: 2 }, "keep_native_mode")).toBeUndefined();
+    expect(antigravityModeForAction(ANTIGRAVITY_MODE_FEATURE_REF, "set_mode_unknown")).toBeUndefined();
   });
   it("registers the exact permission actions only for Antigravity", () => {
     const module = compiledProviderFeatureRegistry.module(ANTIGRAVITY_PERMISSIONS_FEATURE_REF, "antigravity");

@@ -3982,6 +3982,17 @@ Sedes thread and one provider-native conversation under the exact target,
 environment, and workspace. Partial success must be recoverable without
 creating duplicate provider conversations.
 
+For a provider-assigned session already bound before the first prompt, keep
+creation and delivery evidence separate. A deterministic, typed settings
+rejection before dispatch or an exact `not_sent` reconciliation can settle
+the thread as bound while aborting only the first input. Verify the scoped
+creation provenance and submission attempt, save the binding detail and
+retain a consumed composer input as a failed, restorable queue item in one
+transaction. Never claim acceptance, repeat creation or overwrite a newer
+draft. Diagnostics or missing history alone cannot authorize that transition.
+Antigravity supplies these proofs. Pi SDK, Pi, Codex, Claude, Grok and OpenCode
+retain their existing first-submission recovery contracts.
+
 A same-settings configuration copy is ordinary unbound draft creation, not an
 import, binding, or fork. Scope, workspace, target, and configuration are
 derived from the authorized source on the server. Every compiled backend must
@@ -4930,6 +4941,26 @@ Use the shared reasoning effort formatter for common picker labels in Codex,
 Pi SDK, native Pi, and Antigravity. Labels are display text. Retain exact
 catalog values in options and apply policy to those values. Claude, Grok, and
 OpenCode retain their own effort presentation.
+
+For an interactive thread model switch, resolve the desired effort against
+the destination's policy-filtered catalog with `preferredModelEffort`. Carry
+an exact compatible choice across models. Resolve **Default**, an unset level
+or an incompatible level to the destination's admitted default. If no default
+is confirmed, require a choice among the admitted levels. Never infer a
+switch default from list order, an earlier native observation or a clamped
+value. A model without a configurable effort axis needs no effort.
+
+The browser sends one opaque model option. Preserve the selected pair through
+revision checks, persistence and any provider reconciliation. Codex,
+Antigravity and Claude stage next-turn selections. Grok only allows draft
+changes. Pi SDK and native Pi can leave a draft's required thinking selector
+open and must verify the complete selection on bound changes. When a model
+is confirmed but its effort is definitively refused, the backend reports
+`requiresThinkingLevel` on both initial acceptance and replay. Persist the
+model with no desired effort and require a new choice before input. A
+pending or uncertain write cannot establish this result. OpenCode uses
+reviewed variants and its native Default choice. Keep model identities for
+Saved Agents and connection preferences independent of thread picker values.
 
 Catalog projection and authoritative mutation checks must compile and consume
 the same policy semantics. Filter every advertised model/effort selection, do

@@ -7,6 +7,8 @@ import type { OpenCodeConnectionDefaults } from "./opencode-backend-configuratio
 import type { OpenCodeModelCatalogRead } from "./opencode-model-catalog.js";
 
 const identifier = z.string().min(1).max(1_024).refine(value => Buffer.from(value, "utf8").toString("utf8") === value && !/\p{Cc}/u.test(value));
+const modelIdentity = z.tuple([identifier, identifier]);
+const modelSetting = z.tuple([identifier, identifier, identifier.max(120)]);
 export const openCodeSelectionSchema = z.strictObject({ providerID: identifier, id: identifier,
   variant: identifier.optional() }).transform(({ variant, ...model }): OpenCodeSelection =>
   variant && variant !== "default" ? { ...model, variant } : model);
@@ -26,19 +28,21 @@ export function qualifiedOpenCodeModelId(ref: Pick<OpenCodeSelection, "providerI
   return value;
 }
 export function decodeOpenCodeModelId(value: string): Omit<OpenCodeSelection, "variant"> {
-  const [providerID, id] = decode(value, "ocm_", 240);
+  const [providerID, id] = decode(value, "ocm_", 240, modelIdentity);
   return { providerID, id };
 }
-export function encodeOpenCodeModelSetting(connectionId: string, modelId: string): string {
+/** A picker value freezes one model/effort choice. Saved Agents and catalog IDs
+ * continue to identify a model independently of its variant. */
+export function encodeOpenCodeModelSetting(connectionId: string, modelId: string, reasoningEffort: string): string {
   decodeOpenCodeModelId(modelId);
-  const value = encode("ocms_", [identifier.parse(connectionId), modelId]);
+  const value = encode("ocms_", modelSetting.parse([connectionId, modelId, reasoningEffort]));
   if (value.length > 1_024) throw unavailable();
   return value;
 }
-export function decodeOpenCodeModelSetting(value: string): { readonly connectionId: string; readonly modelId: string } {
-  const [connectionId, modelId] = decode(value, "ocms_", 1_024);
+export function decodeOpenCodeModelSetting(value: string) {
+  const [connectionId, modelId, reasoningEffort] = decode(value, "ocms_", 1_024, modelSetting);
   decodeOpenCodeModelId(modelId);
-  return { connectionId, modelId };
+  return { connectionId, modelId, reasoningEffort };
 }
 export function sameOpenCodeSelection(a: OpenCodeSelection | null, b: OpenCodeSelection | null): boolean {
   return a === null || b === null ? a === b : a.providerID === b.providerID && a.id === b.id &&
@@ -97,11 +101,11 @@ function selectionInCatalog(modelId: string, variant: string | undefined, connec
   return openCodeSelectionSchema.parse({ ...identity, ...(variant ? { variant } : {}) });
 }
 function encode(prefix: string, pair: readonly string[]): string { return prefix + Buffer.from(JSON.stringify(pair), "utf8").toString("base64url"); }
-function decode(value: string, prefix: string, maximum: number): [string, string] {
+function decode<T extends string[]>(value: string, prefix: string, maximum: number, schema: z.ZodType<T>): T {
   if (!value.startsWith(prefix) || value.length > maximum) throw unavailable();
   let pair: unknown;
   try { pair = JSON.parse(Buffer.from(value.slice(prefix.length), "base64url").toString("utf8")); } catch { throw unavailable(); }
-  const parsed = z.tuple([identifier, identifier]).safeParse(pair);
+  const parsed = schema.safeParse(pair);
   if (!parsed.success || encode(prefix, parsed.data) !== value) throw unavailable();
   return parsed.data;
 }

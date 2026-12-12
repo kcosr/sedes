@@ -6,14 +6,14 @@ import {
 
 export function encodeCodexModelSetting(
   modelId: string,
-  defaultReasoningEffort: string,
+  reasoningEffort: string,
   offeredServiceTiers: readonly CodexAcceleratedServiceTier[],
   defaultServiceTier: CodexServiceTierSelection,
 ): string {
   const value = `codex-model:${Buffer.from(
     JSON.stringify([
       modelId,
-      defaultReasoningEffort,
+      reasoningEffort,
       offeredServiceTiers,
       defaultServiceTier,
     ]),
@@ -25,7 +25,7 @@ export function encodeCodexModelSetting(
 
 export function decodeCodexModelSetting(value: string): {
   readonly modelId: string;
-  readonly defaultReasoningEffort: string;
+  readonly reasoningEffort: string;
   readonly offeredServiceTiers: readonly CodexAcceleratedServiceTier[];
   readonly defaultServiceTier: CodexServiceTierSelection;
 } {
@@ -59,7 +59,7 @@ export function decodeCodexModelSetting(value: string): {
   }
   return {
     modelId: decoded[0] as string,
-    defaultReasoningEffort: decoded[1] as string,
+    reasoningEffort: decoded[1] as string,
     offeredServiceTiers: decoded[2],
     defaultServiceTier: decoded[3] as CodexServiceTierSelection,
   };

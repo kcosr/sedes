@@ -119,8 +119,119 @@ describe("Antigravity persistence", () => {
     });
     const revision = settings.target(scope, thread.id).revision;
     const request = { kind: "rename" as const, mutationId: randomUUID(), title: "Local name" };
-    return { database, scope, thread, workspace, settings, inventory, gateway, operations, action, persist, persistImplementation, prepare, acquire, revision, request };
+    return { database, scope, thread, workspace, connection, settings, inventory, gateway, operations, action, persist, persistImplementation, prepare, acquire, revision, request };
   }
+
+  it.each(["unbound", "bound"] as const)("uses the saved effort and destination policy for an %s model switch", async state => {
+    const f = renameGatewayFixture(state);
+    const { database, scope, thread, settings, connection } = f;
+    const backend = new BackendConfigurationRepository(database).getBackend(scope, "ag");
+    const policy = compileBackendModelPolicy({ type: "denylist", denied: [
+      { modelIds: ["restricted"], reasoningEfforts: ["xhigh"] },
+      { modelIds: ["manual"], reasoningEfforts: ["high"] },
+    ] }, "model_effort");
+    const presentation = new AntigravityThreadPresentation(settings, policy);
+    const base = { provider: connection.id, inputModalities: ["text"] as const };
+    const catalog: BackendCatalog = { commands: [], skills: [], notices: [], models: [
+      { ...base, id: "first", label: "First", supportedReasoningEfforts: ["low", "xhigh"] },
+      { ...base, id: "neon", label: "Neon", supportedReasoningEfforts: ["low", "xhigh"], defaultReasoningEffort: "low" },
+      { ...base, id: "restricted", label: "Restricted", supportedReasoningEfforts: ["high", "xhigh"], defaultReasoningEffort: "high" },
+      { ...base, id: "manual", label: "Manual", supportedReasoningEfforts: ["medium", "high", "low"], defaultReasoningEffort: "high" },
+      { ...base, id: "plain", label: "Plain" },
+    ] };
+    const read = () => presentation.read({
+      scope, applicationThreadId: thread.id, backend: { ...backend, enabled: backend.enabled === 1 }, connection, catalog,
+      effectiveSettings: { model: { provider: connection.id, id: "first" }, thinkingLevel: "low" },
+    });
+    const gateway = new ThreadMutationGateway({
+      ...f.gateway.input,
+      actionPersistence: new Map([["ag", new AntigravityActionPersistence(settings, scope, "ag", policy)]]),
+      runtimes: { acquire: async () => ({ actor: { timeline: { runState: "idle" } }, release: vi.fn() }) } as never,
+      presentation: { read, readCached: async () => ({ ...await read(), inputTargetAvailable: true }) },
+    });
+    const choose = (model: string, effort: string | null) => gateway.mutate(scope, thread.id, {
+      kind: "perform", mutationId: randomUUID(), expectedThreadRevision: settings.target(scope, thread.id).revision,
+      expectedSettingsRevision: settings.get(scope, thread.id).revision,
+      operation: { action: "set_setting", settingId: "model", value: encodeAntigravityModelSetting(connection.id, model, effort) },
+    });
+    try {
+      settings.updateDesired(scope, thread.id, { expectedRevision: 0, now: 242,
+        desired: { modelId: "first", thinkingLevel: "xhigh", modeId: "plan" } });
+      await expect(choose("neon", "low")).rejects.toMatchObject({ code: "invalid_transition" });
+      await choose("neon", "xhigh");
+      expect(settings.get(scope, thread.id)).toMatchObject({ modelId: "neon", thinkingLevel: "xhigh", modeId: "plan" });
+      await choose("restricted", "high");
+      expect(settings.get(scope, thread.id).thinkingLevel).toBe("high");
+      const choices = (await read()).settingDescriptors.find(item => item.id === "model")!.options;
+      expect(choices.map(item => item.label.text).filter(label => label.startsWith("Manual")))
+        .toEqual(["Manual (Medium)", "Manual (Low)"]);
+      await expect(choose("manual", null)).rejects.toMatchObject({ code: "invalid_transition" });
+      await choose("manual", "medium");
+      expect(settings.get(scope, thread.id).thinkingLevel).toBe("medium");
+      await choose("plain", null);
+      expect(settings.get(scope, thread.id)).toMatchObject({ modelId: "plain", thinkingLevel: null, modeId: "plan" });
+    } finally { await gateway.close(); database.close(); }
+  });
+
+  it("lets a bound thread replace a removed Auto mode without losing its failed or pending input", async () => {
+    const f = renameGatewayFixture("bound");
+    const { database, scope, thread, action, settings, connection } = f;
+    const backend = new BackendConfigurationRepository(database).getBackend(scope, "ag");
+    const presentation = new AntigravityThreadPresentation(settings, action.modelPolicy, action.modes);
+    const read = () => presentation.read({
+      scope, applicationThreadId: thread.id, backend: { ...backend, enabled: backend.enabled === 1 }, connection,
+    });
+    const gateway = new ThreadMutationGateway({
+      ...f.gateway.input,
+      runtimes: { acquire: async () => ({ actor: { timeline: { runState: "failed" } }, release: vi.fn() }) } as never,
+      presentation: { read, readCached: async () => ({ ...await read(), inputTargetAvailable: true }) },
+    });
+    try {
+      const desired = { modelId: "gemini-4-neon", thinkingLevel: "high", modeId: "auto" };
+      settings.updateDesired(scope, thread.id, { desired, expectedRevision: 0, now: 241 });
+      const observe = (modes: string[]) => action.modes.observe({ initialize: { protocolVersion: 1 }, session: {
+        configOptions: [{ id: "mode", category: "mode", name: "Mode", type: "select", currentValue: "default",
+          options: modes.map(value => ({ value, name: value })) }],
+      } });
+      observe(["default", "accept-edits", "auto", "plan"]);
+      const before = (await read()).providerFeatureCapabilities[0]!;
+      expect(before.operations.map(operation => operation.actionId)).toContain("set_mode_auto");
+      observe(["default", "accept-edits", "plan"]);
+      const queue = new QueuedInputRepository(database);
+      for (const text of ["First message", "Next message"]) {
+        queue.enqueue(scope, thread.id, { mutationId: randomUUID(), text, contextExcerpts: [], attachmentIds: [], taskReferences: [],
+          source: { kind: "direct_input", resolvedDeliveryMode: "queue", expectedThreadRevision: queue.getThreadRevision(scope, thread.id) }, now: 242 });
+      }
+      const head = queue.claimHead(scope, thread.id, "attempt", 243)!;
+      queue.handleCleanFailure(scope, thread.id, head.id, { expectedState: "dispatching", retryable: false, failureReason: "not_sent",
+        diagnostic: "Auto is unavailable.", retryPolicy: DEFAULT_QUEUE_RETRY_POLICY, now: 244 });
+      const queued = queue.listActive(scope, thread.id);
+      expect(queued.map(item => item.state)).toEqual(["failed", "pending"]);
+      const current = await read();
+      const feature = current.providerFeatureCapabilities[0]!;
+      expect(feature.availability).toBe("available");
+      expect(feature.operations.map(operation => operation.actionId))
+        .toEqual(["keep_native_mode", "set_mode_default", "set_mode_accept_edits", "set_mode_plan"]);
+      for (const { actionId } of feature.operations) {
+        expect(action.providerFeatureConcurrency(feature.ref, actionId)).toEqual({ kind: "quiet_thread", allowUndispatchedQueue: true });
+      }
+      expect(feature.revision).toBeGreaterThan(before.revision);
+      expect(feature.mutationRevision).toBe(before.mutationRevision);
+      expect(current.providerFeatureStates[0]?.state).toMatchObject({
+        entries: [{ key: { text: "desiredMode" }, value: { text: "auto" } }, { key: { text: "application" }, value: { text: "next_turn" } }],
+      });
+      const choose = (actionId: string) => gateway.mutate(scope, thread.id, {
+        kind: "perform", mutationId: randomUUID(), expectedThreadRevision: queue.getThreadRevision(scope, thread.id),
+        operation: { action: "perform_provider_feature", feature: ANTIGRAVITY_MODE_FEATURE_REF, actionId,
+          arguments: null, expectedMutationRevision: feature.mutationRevision },
+      });
+      await expect(choose("set_mode_auto")).rejects.toMatchObject({ code: "invalid_transition" });
+      expect(settings.get(scope, thread.id)).toMatchObject(desired);
+      await expect(choose("set_mode_plan")).resolves.toMatchObject({ status: "accepted" });
+      expect(settings.get(scope, thread.id)).toMatchObject({ ...desired, modeId: "plan", revision: feature.mutationRevision + 1 });
+      expect(queue.listActive(scope, thread.id)).toEqual(queued);
+    } finally { await gateway.close(); database.close(); }
+  });
 
   it.each(["archive retry", "ordinary open and restart", "busy then ordinary open"] as const)("settles a detached native host prompt in SQLite before its ACK and recovers a lost ACK reply through %s", async recovery => {
     const cwd = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-antigravity-archive-")));
@@ -145,7 +256,7 @@ describe("Antigravity persistence", () => {
       settleArchiveSnapshot({ bindings, completion, questions, usage: { registerVisibleTurns() {} },
         recordSubmission() {}, settleAutomation() {} }, f.scope, f.thread.id, snapshot, ids, purpose);
     const driver = new AntigravityDriver({ scope: f.scope, instance: { ...instance, enabled: true }, connection: { ...connection, enabled: true },
-      settings: f.settings, port: host, correlationKey: key, nativeNamespaceKey: "test-profile", modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
+      settings: f.settings, modeCatalog: new AntigravityModeCatalog(), port: host, correlationKey: key, nativeNamespaceKey: "test-profile", modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
       archiveObserver: { retained: () => obligations.read(f.scope, f.thread.id)?.retainedOwner,
         settle: (_thread, _owner, snapshot, ids) => settle(snapshot, ids, "ordinary"),
         release: (thread, owner) => { expect(obligations.settleIfRetained(f.scope, thread, owner)).toBe(true); } },
@@ -388,7 +499,7 @@ describe("Antigravity persistence", () => {
       const session = { sessionId: randomUUID(), cwd: workspace.canonicalPath, handleId: randomUUID(), generation: randomUUID(), closed: false };
       bindings.bindDiscoveredConversation(scope, thread.id, { backendConversationId: session.sessionId, now: 240 });
       const settings = new AntigravityThreadRepository(database);
-      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: instance.id, settings,
+      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: instance.id, settings, modeCatalog: new AntigravityModeCatalog(),
         modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"), defaultsForConnection: () => ({}), nativeNamespaceKey: "test-profile" });
       persistence.saveBoundBindingDetail(scope, thread.id, serializeAntigravityBinding({ version: 1, ...scope, sessionId: session.sessionId,
         backendInstanceId: instance.id, connectionProfileId: connection.id, executionEnvironmentId: environment,
@@ -483,7 +594,7 @@ describe("Antigravity persistence", () => {
       });
       const settings = new AntigravityThreadRepository(database);
       const policy = compileBackendModelPolicy({ type: "catalog" }, "model_effort");
-      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: "ag", settings, modelPolicy: policy,
+      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: "ag", settings, modelPolicy: policy, modeCatalog: new AntigravityModeCatalog(),
         defaultsForConnection: () => ({}), nativeNamespaceKey: "antigravity:test" });
       persistence.initializeThread(scope, thread.id, connection);
       if (bound) bindings.bindDiscoveredConversation(scope, thread.id, { backendConversationId: randomUUID(), now: 240 });
@@ -544,7 +655,8 @@ describe("Antigravity persistence", () => {
       const settings = new AntigravityThreadRepository(database);
       const policy = compileBackendModelPolicy({ type: "denylist", denied: [{ reasoningEfforts: ["max"] }] }, "model_effort");
       const nativeNamespaceKey = "antigravity:test";
-      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: "ag", modelPolicy: policy, settings,
+      const modes = new AntigravityModeCatalog();
+      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: "ag", modelPolicy: policy, settings, modeCatalog: modes,
         defaultsForConnection: () => ({}), nativeNamespaceKey, now: () => 230 });
       const catalog: BackendCatalog = { models: [
         { provider: connection.id, id: "model-a", label: "Model A", inputModalities: ["text"], isDefault: true,
@@ -586,7 +698,6 @@ describe("Antigravity persistence", () => {
         { value: "xhigh", label: { text: "Extra High" }, available: false },
       ]);
 
-      const modes = new AntigravityModeCatalog();
       const modeAction = new AntigravityActionPersistence(settings, scope, "ag", policy, modes);
       const modePresentation = new AntigravityThreadPresentation(settings, policy, modes);
       expect((await modePresentation.read(presentationInput)).providerFeatureCapabilities[0]?.operations.map(operation => operation.actionId))
@@ -737,6 +848,48 @@ describe("Antigravity persistence", () => {
     } finally { database.close(); }
   });
 
+  it("blocks a removed mode inherited from a connection before first input and preserves the saved model and effort", async () => {
+    const { database, scope } = savedAgentDatabase();
+    try {
+      const connection = antigravityConnection({ database, scope });
+      const workspace = new InventoryRepository(database).upsertWorkspace(scope, {
+        environmentId: connection.executionEnvironmentId, canonicalPath: "/tmp/antigravity", displayName: "Project",
+        project: { kind: "new", name: "Project" }, available: true, trustState: "trusted", environmentConfigurationRevision: 0, now: 230,
+      });
+      const settings = new AntigravityThreadRepository(database);
+      const modes = new AntigravityModeCatalog();
+      const desired = { modelId: "gemini-4-neon", thinkingLevel: "xhigh", modeId: "auto" };
+      const catalog: BackendCatalog = { models: [{ provider: connection.id, id: desired.modelId, label: "Gemini", inputModalities: ["text"],
+        supportedReasoningEfforts: ["high", "xhigh"] }], commands: [], skills: [], notices: [] };
+      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: connection.backendInstanceId, modeCatalog: modes,
+        settings, modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"), defaultsForConnection: () => desired,
+        nativeNamespaceKey: "antigravity:test", now: () => 240 });
+      const thread = new ConversationBindingRepository(database).createUnboundThread(scope, {
+        workspaceId: workspace.id, connectionProfileId: connection.id, title: "New thread", now: 240,
+      });
+      const advertise = (...values: string[]) => modes.observe({ initialize: { protocolVersion: 1 }, session: {
+        configOptions: [{ type: "select", id: "mode", category: "mode", name: "Mode", currentValue: "default",
+          options: values.map(value => ({ value, name: value })) }],
+      } });
+      persistence.initializeNewThread(scope, thread.id, connection, catalog);
+      const validate = () => persistence.validateInitialization(scope, thread.id, catalog);
+      expect(validate).not.toThrow();
+      advertise("default", "auto", "plan");
+      expect(validate).not.toThrow();
+      advertise("default", "accept-edits", "plan");
+      expect(validate).toThrow(/mode "auto" is unavailable.*Keep native mode/);
+      expect(settings.get(scope, thread.id)).toMatchObject({ ...desired, revision: 0 });
+      expect(settings.target(scope, thread.id).backingState).toBe("unbound");
+      settings.updateDesired(scope, thread.id, { expectedRevision: 0, now: 250, desired: { ...desired, modeId: null } });
+      expect(validate).not.toThrow();
+      expect(() => persistence.validateInitialization(scope, thread.id, { ...catalog, models: [] }))
+        .toThrow(/model "gemini-4-neon" is unavailable/);
+      expect(() => persistence.validateInitialization(scope, thread.id, { ...catalog,
+        models: catalog.models.map(model => ({ ...model, supportedReasoningEfforts: ["high"] })) }))
+        .toThrow(/thinking level "xhigh" is unavailable/);
+    } finally { database.close(); }
+  });
+
   it("edits, resolves, and captures qualified Saved Agent modes against the target's catalog", () => {
     const { database, scope } = savedAgentDatabase();
     try {
@@ -752,11 +905,11 @@ describe("Antigravity persistence", () => {
           supportedReasoningEfforts: ["medium"], defaultReasoningEffort: "medium" },
       ], commands: [], skills: [], notices: [] };
       const settings = new AntigravityThreadRepository(database);
-      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: connection.backendInstanceId,
+      const modes = new AntigravityModeCatalog();
+      const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: connection.backendInstanceId, modeCatalog: modes,
         settings, modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
         defaultsForConnection: () => ({ modelId: "model-a", thinkingLevel: "xhigh", modeId: "plan" }),
         nativeNamespaceKey: "antigravity:test", now: () => 240 });
-      const modes = new AntigravityModeCatalog();
       const adapter = new AntigravitySavedAgentAdapter(persistence, modes);
       const agents = new SavedAgentService(new SavedAgentRepository(database),
         new SavedAgentBackendAdapterRegistry([{ backendInstanceId: connection.backendInstanceId, adapter }]));

@@ -10,7 +10,7 @@ import { antigravityModelIsAllowed, decodeAntigravityModelSetting } from "./mode
 import type { AntigravityDesiredSettings, AntigravityThreadRepository, AntigravityThreadTarget } from "./thread-repository.js";
 import { ProviderFeatureMutationRepository } from "../../db/repositories/provider-feature-mutation-repository.js";
 import { compiledProviderFeatureRegistry } from "../../provider-features/compiled-provider-feature-registry.js";
-import { ANTIGRAVITY_MODE_FEATURE_REF, antigravityModeForAction } from "./mode-feature.js";
+import { antigravityModeForAction } from "./mode-feature.js";
 import { AntigravityModeCatalog } from "./mode-catalog.js";
 import { antigravitySkipToolPermissionsForAction } from "./permissions-feature.js";
 
@@ -34,6 +34,9 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
   async afterInterruptAccepted(): Promise<boolean> { return false; }
   async afterPersistAccepted(): Promise<void> {}
   providerFeatureConcurrency(feature: ProviderFeatureRef, actionId: string): ProviderFeatureConcurrency {
+    if (antigravityModeForAction(feature, actionId) !== undefined) {
+      return { kind: "quiet_thread", allowUndispatchedQueue: true };
+    }
     return antigravitySkipToolPermissionsForAction(feature, actionId) === false
       ? { kind: "quiet_thread", allowDisconnected: true, allowUndispatchedQueue: true }
       : QUIET_THREAD_PROVIDER_FEATURE_CONCURRENCY;
@@ -106,8 +109,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
       actionId: operation.actionId, arguments: operation.arguments });
     const skipToolPermissions = antigravitySkipToolPermissionsForAction(operation.feature, operation.actionId);
     if (skipToolPermissions !== undefined) return { skipToolPermissions };
-    if (operation.feature.featureId !== ANTIGRAVITY_MODE_FEATURE_REF.featureId) throw unsupportedAction();
-    const modeId = antigravityModeForAction(operation.actionId);
+    const modeId = antigravityModeForAction(operation.feature, operation.actionId);
     if (modeId === undefined || (modeId !== null && !this.modes.allows(modeId))) throw unsupportedAction();
     return { modeId };
   }
@@ -163,9 +165,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
       } else {
         desired = { modelId: current.modelId, thinkingLevel: value, modeId: current.modeId };
       }
-      // A model without an admitted default effort can be staged with its
-      // effort unresolved. Submission still requires a complete live tuple.
-      if ((operation.settingId === "thinking_level" || desired.thinkingLevel !== null) && !antigravityModelIsAllowed(this.modelPolicy, desired)) {
+      if (!antigravityModelIsAllowed(this.modelPolicy, desired)) {
         throw unsupportedAction();
       }
       this.settings.updateDesired(scope, applicationThreadId, { expectedRevision: settingsGuard.expectedRevision, desired, now });

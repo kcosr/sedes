@@ -4546,9 +4546,10 @@ function unboundSettingFixture(input?: {
 function boundSettingActionFixture(input?: {
   readonly local?: boolean;
   readonly runState?: "idle" | "running";
-  perform?: () => Promise<{ accepted: true; capabilityRevision?: string }>;
+  perform?: () => Promise<{ accepted: true; capabilityRevision?: string; requiresThinkingLevel?: true }>;
   reconcileAction?: () => Promise<{
     outcome: "accepted" | "not_applied" | "unknown";
+    requiresThinkingLevel?: true;
   }>;
 }) {
   const database = {
@@ -4568,7 +4569,7 @@ function boundSettingActionFixture(input?: {
         expectedSettingsRevision: number;
         operation: {
           action: "set_setting";
-          settingId: "thinking_level";
+          settingId: "thinking_level" | "model";
           value: string;
         };
         state: "prepared" | "uncertain" | "accepted";
@@ -4618,6 +4619,7 @@ function boundSettingActionFixture(input?: {
           mutationId: string;
           expectedThreadRevision: number;
           expectedSettingsRevision?: number;
+          operation: { action: "set_setting"; settingId: "thinking_level" | "model"; value: string };
           now: number;
         },
       ) => {
@@ -4629,11 +4631,7 @@ function boundSettingActionFixture(input?: {
           action: "set_setting",
           expectedThreadRevision: operation.expectedThreadRevision,
           expectedSettingsRevision: operation.expectedSettingsRevision ?? 2,
-          operation: {
-            action: "set_setting",
-            settingId: "thinking_level",
-            value: "high",
-          },
+          operation: operation.operation,
           state: "prepared",
           createdAt: operation.now,
         };
@@ -4695,9 +4693,11 @@ function boundSettingActionFixture(input?: {
         {
           isLocalOperation: () => input?.local ?? false,
           driverAction: (
-            operation: { action: "set_setting"; value: string },
+            operation: { action: "set_setting"; settingId: "model" | "thinking_level"; value: string },
             applicationOperationId: string,
-          ) => ({
+          ) => operation.settingId === "model" ? {
+            applicationOperationId, action: "set_model", provider: "provider", modelId: "model", reasoningEffort: "high",
+          } : ({
             applicationOperationId,
             action: "set_thinking_level",
             level: operation.value,
@@ -5434,6 +5434,27 @@ describe("ThreadMutationGateway backend-action receipts", () => {
     expect(subject.getRecord()?.state).toBe("accepted");
   });
 
+  it.each([true, false])("persists a required effort choice after a partial model change (recovered=%s)", async recovered => {
+    const subject = boundSettingActionFixture({
+      perform: async () => {
+        if (recovered) throw new Error("reply lost");
+        return { accepted: true, requiresThinkingLevel: true };
+      },
+      reconcileAction: async () => ({ outcome: "accepted", requiresThinkingLevel: true }),
+    });
+    const change = { ...boundSetting, operation: { action: "set_setting", settingId: "model", value: "selected" } } as const;
+    const result = await subject.gateway.mutate(scope, "thread-1", change);
+    if (recovered) {
+      expect(result.status).toBe("recovery_required");
+      await expect(subject.gateway.recoverThread(scope, "thread-1")).resolves.toMatchObject({ status: "accepted" });
+    } else expect(result.status).toBe("accepted");
+    expect(subject.actor.perform).toHaveBeenCalledOnce();
+    expect(subject.persistAccepted).toHaveBeenCalledWith(scope, "thread-1", expect.objectContaining({
+      settingsGuard: { kind: "proven_applied", requiresThinkingLevel: true }, operation: change.operation,
+    }));
+    expect(subject.getRecord()?.state).toBe("accepted");
+  });
+
   it("recovers an uncertain settings action with the proven-applied fence once reconciliation accepts", async () => {
     const perform = vi
       .fn<() => Promise<{ accepted: true }>>()
@@ -5675,7 +5696,7 @@ function providerFeatureMutationFixture(input: {
   readonly cancelAutomaticModelRetry?: (scope: RequestScope, threadId: string, mode?: "native_only") => boolean;
   readonly feature?: { readonly featureId: string; readonly schemaVersion: number };
   readonly actionId?: string;
-  readonly runtimeDisposition?: "attached" | "retired";
+  readonly runtimeDisposition?: "attached" | "retired" | "local";
   readonly providerServiceReplaced?: boolean;
 }) {
   const feature = input.feature ?? { featureId: "codex.tui", schemaVersion: 1 };
@@ -5809,7 +5830,7 @@ function providerFeatureMutationFixture(input: {
         "backend-1",
         {
           providerFeatureConcurrency,
-          providerFeatureRuntime: () => input.runtimeDisposition ?? "attached",
+          providerFeatureRuntime: () => input.runtimeDisposition === "local" ? undefined : input.runtimeDisposition ?? "attached",
           replayProviderFeature: () => undefined,
           performProviderFeature,
         } as never,
@@ -6008,6 +6029,37 @@ describe("ThreadMutationGateway provider-feature concurrency", () => {
     ).rejects.toMatchObject({ code: "invalid_transition" });
     expect(subject.performProviderFeature).not.toHaveBeenCalled();
     expect(subject.mutateProviderFeature).not.toHaveBeenCalled();
+  });
+});
+
+describe("ThreadMutationGateway local next-turn provider features", () => {
+  function fixture(queueState: ProviderFeatureQueueState, runState: "idle" | "running" | "disconnected" = "idle") {
+    return providerFeatureMutationFixture({
+      runState, queuedInput: true, queueState, runtimeDisposition: "local",
+      concurrency: { kind: "quiet_thread", allowUndispatchedQueue: true },
+      feature: { featureId: "antigravity.mode", schemaVersion: 1 }, actionId: "keep_native_mode",
+    });
+  }
+
+  it.each(["pending", "retry_wait"] as const)("allows a quiet change with %s input without retiring the session", async state => {
+    const subject = fixture(state);
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).resolves.toMatchObject({ status: "accepted" });
+    expect(subject.lifecycle).toEqual(["feature_saved"]);
+    expect(subject.mutateProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it.each(["running", "disconnected"] as const)("keeps the %s thread gate despite undispatched input", async state => {
+    const subject = fixture("pending", state);
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it.each(["dispatching", "uncertain"] as const)("rechecks for %s input before saving the choice", async state => {
+    const subject = fixture("pending");
+    const acquire = subject.acquire.getMockImplementation()!;
+    subject.acquire.mockImplementationOnce(async () => { subject.enqueueInput(state); return acquire(); });
+    await expect(subject.gateway.mutate(scope, "thread-1", subject.operation)).rejects.toMatchObject({ code: "invalid_transition" });
+    expect(subject.performProviderFeature).not.toHaveBeenCalled();
   });
 });
 

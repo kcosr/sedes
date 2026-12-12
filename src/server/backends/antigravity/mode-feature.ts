@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ProviderFeatureRef } from "../../../shared/protocol/provider-feature.js";
 import { boundValue } from "../../conversations/payload-policy.js";
 import type { ProviderFeatureModule } from "../../provider-features/contracts.js";
 
@@ -9,7 +10,9 @@ export const ANTIGRAVITY_MODE_ACTIONS = Object.freeze({
   default: "set_mode_default", "accept-edits": "set_mode_accept_edits", auto: "set_mode_auto", plan: "set_mode_plan",
 } as const satisfies Record<AntigravityMode, string>);
 export const ANTIGRAVITY_KEEP_MODE_ACTION = "keep_native_mode";
-export function antigravityModeForAction(actionId: string): AntigravityMode | null | undefined {
+export function antigravityModeForAction(ref: ProviderFeatureRef, actionId: string): AntigravityMode | null | undefined {
+  if (ref.featureId !== ANTIGRAVITY_MODE_FEATURE_REF.featureId ||
+      ref.schemaVersion !== ANTIGRAVITY_MODE_FEATURE_REF.schemaVersion) return undefined;
   return actionId === ANTIGRAVITY_KEEP_MODE_ACTION ? null : ANTIGRAVITY_MODES.find(mode => ANTIGRAVITY_MODE_ACTIONS[mode] === actionId);
 }
 

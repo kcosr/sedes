@@ -65,7 +65,7 @@ export async function buildAntigravityPrompt(scope: AntigravitySubmissionScope, 
 }
 
 function rejected(safeMessage: string): BackendError {
-  return new BackendError({ category: "rejected", retryable: false, crossedSubmissionBoundary: false, safeMessage });
+  return new BackendError({ category: "rejected", retryable: false, crossedSubmissionBoundary: false, delivery: "not_sent", safeMessage });
 }
 
 export function inspectAntigravityInput(scope: AntigravitySubmissionScope, text: string): {

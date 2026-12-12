@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { SettingDescriptor, ThreadSettingsSnapshot } from "../../../shared/protocol/conversation.js";
 import type { ThreadBackendPresentationProvider } from "../../conversations/database-thread-application-readers.js";
 import type { ThreadApplicationPresentation } from "../../conversations/thread-application-service.js";
-import { boundDisplayText } from "../../conversations/payload-policy.js";
+import { boundDisplayText, boundSettingOptions } from "../../conversations/payload-policy.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
-import type { CompiledBackendModelPolicy } from "../model-policy.js";
+import { preferredModelEffort, type CompiledBackendModelPolicy } from "../model-policy.js";
 import { assertOpenCodeCatalogPolicy, encodeOpenCodeModelSetting, qualifiedOpenCodeModelId, type OpenCodeSelection } from "./opencode-model-selection.js";
 import type { OpenCodeThreadSettingsRepository } from "./opencode-thread-settings-repository.js";
 
@@ -31,8 +31,13 @@ export class OpenCodeThreadPresentationProvider implements ThreadBackendPresenta
     const observed = settings.observationState === "confirmed" ? settings.observed : null;
     const effectiveSelection = observed?.classification === "recognized" ? observed.resolvedSelection : null;
     const effectiveId = modelIdentity(effectiveSelection);
-    const modelOptions = models.map(model => ({ value: encodeOpenCodeModelSetting(input.connection.id, model.id), label: boundDisplayText(model.label), available: true }));
-    const desiredValue = desiredId ? encodeOpenCodeModelSetting(input.connection.id, desiredId) : null;
+    const modelOptions = models.flatMap(model => {
+      const preferred = preferredModelEffort(model, settings.desired?.variant);
+      const efforts = preferred ? [preferred] : model.supportedReasoningEfforts ?? [];
+      return efforts.map(effort => ({ value: encodeOpenCodeModelSetting(input.connection.id, model.id, effort),
+        label: boundDisplayText(preferred ? model.label : `${model.label} (${effortLabel(effort)})`), available: true }));
+    });
+    const desiredValue = desiredId ? encodeOpenCodeModelSetting(input.connection.id, desiredId, settings.desired?.variant ?? "default") : null;
     if (desiredValue && !modelOptions.some(option => option.value === desiredValue)) modelOptions.push({ value: desiredValue,
       label: boundDisplayText(`${settings.desired!.providerID}/${settings.desired!.id}${catalogKnown ? " (unavailable)" : ""}`), available: !catalogKnown });
     const efforts = desiredModel?.supportedReasoningEfforts ?? [];
@@ -41,16 +46,17 @@ export class OpenCodeThreadPresentationProvider implements ThreadBackendPresenta
     if (desiredEffort && !effortOptions.some(option => option.value === desiredEffort)) effortOptions.push({ value: desiredEffort,
       label: boundDisplayText(`${effortLabel(desiredEffort)}${catalogKnown ? " (unavailable)" : ""}`), available: !catalogKnown });
     const settingDescriptors: SettingDescriptor[] = [
-      { id: "model", label: boundDisplayText("Model"), requiredForFirstSubmission: true, available: models.length > 0, options: modelOptions,
+      { id: "model", label: boundDisplayText("Model"), requiredForFirstSubmission: true, available: models.length > 0,
+        options: boundSettingOptions(modelOptions, desiredValue),
         ...(models.length === 0 ? { unavailableReason: boundDisplayText(catalogKnown ? "No OpenCode models are currently available." : "Refreshing the OpenCode model catalog.") } : {}) },
       { id: "thinking_level", label: boundDisplayText("Effort"), requiredForFirstSubmission: false, available: efforts.length > 0, options: effortOptions,
         ...(efforts.length === 0 ? { unavailableReason: boundDisplayText("Choose an available OpenCode model first.") } : {}) },
     ];
-    const effectiveValue = effectiveId ? encodeOpenCodeModelSetting(input.connection.id, effectiveId) : null;
+    const effectiveValue = effectiveId ? encodeOpenCodeModelSetting(input.connection.id, effectiveId, effectiveSelection?.variant ?? "default") : null;
     const effectiveEffort = effectiveSelection ? effectiveSelection.variant ?? "default" : null;
     const unbound = thread.backingState === "unbound";
     const normalized: ThreadSettingsSnapshot = { revision: settings.revision, values: [
-      { id: "model", desiredValue, effectiveValue, applicationState: state(unbound, desiredValue, effectiveValue, effectiveSelection !== null) },
+      { id: "model", desiredValue, effectiveValue, applicationState: state(unbound, desiredId, effectiveId, effectiveSelection !== null) },
       { id: "thinking_level", desiredValue: desiredEffort, effectiveValue: effectiveEffort,
         applicationState: state(unbound, desiredEffort, effectiveEffort, effectiveSelection !== null) },
     ] };

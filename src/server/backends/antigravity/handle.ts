@@ -19,7 +19,7 @@ import { type AntigravityAttachment, type AntigravityCommand, type AntigravityEv
 import { buildAntigravityPrompt } from "./submission.js";
 import { settleObservedAntigravityArchive } from "./archive-preparation.js";
 import { AntigravityUsage } from "./usage.js";
-import { antigravityFailureError, antigravityReadError, antigravityTransportError } from "./errors.js";
+import { antigravityFailureError, antigravityReadError, antigravitySettingDiagnostic, antigravitySettingRejection, antigravityTransportError } from "./errors.js";
 import { attachmentDiagnostic } from "../../diagnostics/attachment-diagnostics.js";
 
 const receiptPollIntervalMs = 1_000;
@@ -107,7 +107,7 @@ export class AntigravityHandle implements ConversationHandle {
   get scope() { return { binding: this.detail, key: this.driver.input.correlationKey }; }
   get identity() { return { sessionId: this.detail.sessionId, cwd: this.detail.canonicalWorkspacePath }; }
   async initialize(): Promise<void> {
-    if (!this.#loading && !this.#disconnected) this.driver.input.modeCatalog?.observe(this.#setup);
+    if (!this.#loading && !this.#disconnected) this.driver.input.modeCatalog.observe(this.#setup);
     // Control is independent of transcript acquisition and revoked on owner loss.
     if (!this.#disconnected) this.attached.onControlReady?.({ generation: this.attachment.generation, lifetime: this.#control.signal,
       interrupt: input => this.interrupt(input), reconcileInterrupt: input => this.reconcileInterrupt(input) });
@@ -590,6 +590,7 @@ export class AntigravityHandle implements ConversationHandle {
     this.releaseOperationTracking(operationId);
   }
   releaseOperationTracking(operationId: string): void {
+    if (this.#pendingSubmit === operationId) this.#pendingSubmit = undefined;
     this.#acknowledgedOperations.add(operationId);
     this.#steersAwaitingHistoryRead.delete(operationId);
     this.#activePromptIds.delete(operationId);
@@ -624,22 +625,25 @@ export class AntigravityHandle implements ConversationHandle {
     for (const [id, kind] of this.#controlOperations) if (kind === "set_config" || kind === "set_mode") {
       const value = this.#receipts.get(id);
       if (value?.status === "pending" || value?.status === "failed" && value.failure.delivery === "sent_outcome_unknown")
-        await this.#pollReceipt(id).catch(() => { throw unavailable("Antigravity could not confirm the requested settings. The prompt was not sent."); });
+        await this.#pollReceipt(id).catch(() => { throw unconfirmedSetting(); });
     }
     await this.#settleControls();
     if ([...this.#controlOperations].some(([id, kind]) => (kind === "set_config" || kind === "set_mode") &&
       (this.#receipts.get(id)?.status === "pending" || this.#receipts.get(id)?.status === "failed" ||
         this.#requestedSetters.has(id) && !this.#appliedSetters.has(id))))
-      throw unavailable("Antigravity could not confirm the requested settings. The prompt was not sent.");
+      throw unconfirmedSetting();
     const settings = this.driver.input.settings.get(this.attached.scope, this.binding.applicationThreadId);
-    this.#assertSelection(settings.modelId ?? antigravityConfigValue(this.#setup, "model"),
-      settings.thinkingLevel ?? antigravityConfigValue(this.#setup, "thought_level"));
-    for (const [category, requested] of [["model", settings.modelId], ["thought_level", settings.thinkingLevel], ["mode", settings.modeId]] as const) {
-      if (!requested || antigravityConfigValue(this.#setup, category) === requested) continue;
-      const option = antigravityConfigOption(this.#setup, category);
-      const configId = option?.id;
-      if (!configId) throw unsupported("The selected Antigravity setting is unavailable.");
-      if (!antigravitySelectOptions(option).some(value => value.value === requested)) throw unsupported("The selected Antigravity setting is unavailable.");
+    const currentModel = antigravityConfigValue(this.#setup, "model");
+    const targetModel = settings.modelId ?? currentModel;
+    this.#assertSelection(targetModel, settings.thinkingLevel ??
+      (currentModel === targetModel ? antigravityConfigValue(this.#setup, "thought_level") : undefined), antigravitySettingRejection);
+    const selections = [["model", settings.modelId, "model"], ["thought_level", settings.thinkingLevel, "thinking level"],
+      ["mode", settings.modeId, "mode"]] as const;
+    for (const [category, requested, label] of selections) {
+      if (!requested) continue;
+      const option = this.#selector(category, requested, antigravitySettingRejection);
+      if (option.currentValue === requested) continue;
+      const configId = option.id;
       // An external native setting change can require applying the same desired
       // revision again. It is a new setter invocation, not a replay of an old
       // acknowledged result from before that external change.
@@ -648,16 +652,40 @@ export class AntigravityHandle implements ConversationHandle {
         await this.#request(operationId, { type: "set_config", origin: "session_configuration", configId, value: requested });
         const result = await this.#wait(operationId);
         await this.#applyConfigResult(operationId, result);
-        if (antigravityConfigValue(this.#setup, category) !== requested) throw unknown();
-        await this.#ackReceipt(operationId);
-      } catch { throw unavailable("Antigravity could not confirm the requested settings. The prompt was not sent."); }
+      } catch (error) {
+        const setting = `${label} "${requested}"`;
+        if (error instanceof BackendError && error.category === "rejected" && !error.retryable) {
+          throw antigravitySettingRejection(`Antigravity rejected ${setting}. Choose another setting.`);
+        }
+        throw unconfirmedSetting(setting);
+      }
+      await this.#ackReceipt(operationId);
+      if (antigravityConfigValue(this.#setup, category) !== requested) {
+        throw unconfirmedSetting(`${label} "${requested}"`, false);
+      }
+    }
+    // A later setter can also change an earlier selection. Check the complete
+    // result before dispatch so a native reset cannot silently change effort.
+    for (const [category, requested, label] of selections) {
+      if (requested && this.#selector(category, requested, antigravitySettingRejection).currentValue !== requested) {
+        throw unconfirmedSetting(`${label} "${requested}"`, false);
+      }
     }
     const model = antigravityConfigValue(this.#setup, "model"), effort = antigravityConfigValue(this.#setup, "thought_level");
-    this.#assertSelection(model, effort);
+    this.#assertSelection(model, effort, antigravitySettingRejection);
   }
-  #assertSelection(model: string | undefined, effort: string | undefined): void {
-    if (!model || !(effort ? this.driver.input.modelPolicy.isSelectionAllowed({ modelId: model, reasoningEffort: effort }) :
-      this.driver.input.modelPolicy.isModelWithoutReasoningEffortAllowed({ modelId: model }))) throw unsupported("The selected Antigravity model is excluded by policy.");
+  #selector(category: "model" | "thought_level" | "mode", requested: string, reject = unsupported) {
+    const option = antigravityConfigOption(this.#setup, category);
+    if (!option?.id || option.type !== "select") throw reject(antigravitySettingDiagnostic(category, requested, "selector"));
+    if (!antigravitySelectOptions(option).some(value => value.value === requested))
+      throw reject(antigravitySettingDiagnostic(category, requested, "value"));
+    return option;
+  }
+  #assertSelection(model: string | undefined, effort: string | undefined, reject = unsupported): void {
+    if (!model) throw reject("Antigravity has no current model. Choose an available model.");
+    if (!(effort ? this.driver.input.modelPolicy.isSelectionAllowed({ modelId: model, reasoningEffort: effort }) :
+      this.driver.input.modelPolicy.isModelWithoutReasoningEffortAllowed({ modelId: model })))
+      throw reject("Choose an Antigravity model and reasoning effort allowed by this backend.");
   }
   async #applyConfigResult(operationId: string, outcome: AntigravityOutcome): Promise<void> {
     if (outcome.status !== "completed" || this.#appliedSetters.has(operationId) || !this.#requestedSetters.has(operationId)) return;
@@ -687,7 +715,7 @@ export class AntigravityHandle implements ConversationHandle {
   #applySetup(setup: AntigravitySetup): void {
     const before = this.#capabilities();
     this.#setup = setup;
-    if (!this.#loading) this.driver.input.modeCatalog?.observe(this.#setup);
+    if (!this.#loading) this.driver.input.modeCatalog.observe(this.#setup);
     const capabilities = this.#capabilities();
     if (JSON.stringify(before) !== JSON.stringify(capabilities)) this.#emit({ type: "capabilities_changed", capabilities });
   }
@@ -756,10 +784,8 @@ export class AntigravityHandle implements ConversationHandle {
     if (input.action !== "set_model" && input.action !== "set_thinking_level") throw unsupported("This action is unavailable for Antigravity.");
     if (this.#projection.snapshot.runState !== "idle") throw unsupported("Wait for Antigravity to settle before changing settings.");
     if (input.action === "set_model" && input.provider !== this.driver.connection.id) throw unsupported("The model belongs to a different connection.");
-    const option = antigravityConfigOption(this.#setup, input.action === "set_model" ? "model" : "thought_level");
-    const configId = option?.id;
     const value = input.action === "set_model" ? input.modelId : input.level;
-    if (!configId || !antigravitySelectOptions(option).some(option => option.value === value)) throw unsupported("The selected native setting is unavailable.");
+    const configId = this.#selector(input.action === "set_model" ? "model" : "thought_level", value).id;
     this.#assertSelection(input.action === "set_model" ? value : antigravityConfigValue(this.#setup, "model"),
       input.action === "set_thinking_level" ? value : antigravityConfigValue(this.#setup, "thought_level"));
     await this.#request(input.applicationOperationId, { type: "set_config", origin: "thread_action", configId, value });
@@ -809,10 +835,7 @@ export class AntigravityHandle implements ConversationHandle {
     const { acknowledged, pending } = await this.driver.acknowledgeAbandonedOperations(this.binding.applicationThreadId,
       this.attachment.handleId, candidates, signal);
     for (const id of pending) { this.#receiptPolledAt.set(id, now); this.#receipts.set(id, { status: "pending" }); }
-    for (const id of acknowledged) {
-      this.releaseOperationTracking(id);
-      if (this.#pendingSubmit === id) this.#pendingSubmit = undefined;
-    }
+    for (const id of acknowledged) this.releaseOperationTracking(id);
   }
   async close(): Promise<void> {
     if (this.#closeComplete) return;
@@ -834,6 +857,12 @@ function permissionInteraction({ requestId: id, request, openedAt }: Antigravity
   return { ...base, kind: "decision", message: boundText(request.toolCall.title || "Antigravity requests permission to continue."),
     actions: request.options.map((option, index) => ({ backendActionId: option.optionId, label: boundDisplayText(option.name),
       role: option.kind.startsWith("reject") ? "reject" : index === 0 ? "primary" : "alternative" })) };
+}
+// A setter can have an unknown outcome while the prompt is provably unsent.
+// Its receipt stays tracked and must settle before another setter or prompt.
+function unconfirmedSetting(setting = "the requested settings", retryable = true): BackendError {
+  return new BackendError({ category: "unavailable", retryable, crossedSubmissionBoundary: false, delivery: "not_sent",
+    safeMessage: `Antigravity could not confirm ${setting}. The prompt was not sent.` });
 }
 function unknown(): BackendError { return new BackendError({ category: "submission_unknown", retryable: false, crossedSubmissionBoundary: true,
   safeMessage: "The Antigravity operation outcome is not yet known. It has not been resent." }); }

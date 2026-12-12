@@ -115,7 +115,6 @@ describe("ClaudeConversationBackendDriver", () => {
         inputModalities: ["text", "image"],
         isDefault: true,
         supportedReasoningEfforts: ["low", "medium", "high"],
-        defaultReasoningEffort: "low",
       },
     ]);
     expect(catalog.commands).toEqual([]);
@@ -177,15 +176,16 @@ describe("ClaudeConversationBackendDriver", () => {
       },
     });
 
-    await expect(driver.catalog({ scope, workspace })).resolves.toMatchObject({
+    const catalog = await driver.catalog({ scope, workspace });
+    expect(catalog).toMatchObject({
       models: [
         {
           id: "claude-sonnet-5",
           supportedReasoningEfforts: ["medium"],
-          defaultReasoningEffort: "medium",
         },
       ],
     });
+    expect(catalog.models[0]?.defaultReasoningEffort).toBeUndefined();
   });
 
   it("uses the explicit exact row when the moving default alias has stale effort metadata", async () => {

@@ -6,7 +6,7 @@ import type {
   ThreadSettingsSnapshot,
 } from "../../../shared/protocol/conversation.js";
 import type { ThreadBackendPresentationProvider } from "../../conversations/database-thread-application-readers.js";
-import { boundDisplayText } from "../../conversations/payload-policy.js";
+import { boundDisplayText, boundSettingOptions } from "../../conversations/payload-policy.js";
 import { BACKEND_BRANDS, type BackendModelDescriptor } from "../contracts.js";
 import type { ThreadApplicationPresentation } from "../../conversations/thread-application-service.js";
 import { compiledProviderFeatureRegistry } from "../../provider-features/compiled-provider-feature-registry.js";
@@ -46,7 +46,7 @@ import {
   availableCodexTuiActionIds,
   CODEX_TUI_FEATURE_REF,
 } from "./codex-tui-feature.js";
-import type { CompiledBackendModelPolicy } from "../model-policy.js";
+import { preferredModelEffort, type CompiledBackendModelPolicy } from "../model-policy.js";
 import { reasoningLabel } from "./codex-reasoning-label.js";
 
 type ThreadState = {
@@ -118,14 +118,11 @@ export class CodexThreadPresentationProvider implements ThreadBackendPresentatio
             }),
         );
         if (allowedReasoningEfforts.length === 0) return [];
-        const preferredEffort =
-          model.id === settings.desired?.model &&
-          allowedReasoningEfforts.includes(settings.desired.reasoningEffort)
-            ? settings.desired.reasoningEffort
-            : model.defaultReasoningEffort &&
-                allowedReasoningEfforts.includes(model.defaultReasoningEffort)
-              ? model.defaultReasoningEffort
-              : undefined;
+        const preferredEffort = preferredModelEffort(
+          { ...model, supportedReasoningEfforts: allowedReasoningEfforts },
+          settings.desired?.reasoningEffort,
+          model.id === settings.desired?.model,
+        );
         const selectableEfforts = preferredEffort
           ? [preferredEffort]
           : allowedReasoningEfforts;
@@ -133,7 +130,7 @@ export class CodexThreadPresentationProvider implements ThreadBackendPresentatio
           ...model,
           supportedReasoningEfforts: allowedReasoningEfforts,
           optionLabel:
-            selectableEfforts.length === 1
+            preferredEffort
               ? model.label
               : `${model.label} (${reasoningLabel(selectedReasoningEffort)})`,
           value: encodeCodexModelSetting(
@@ -221,7 +218,7 @@ export class CodexThreadPresentationProvider implements ThreadBackendPresentatio
               ),
             }
           : {}),
-        options: modelOptions,
+        options: boundSettingOptions(modelOptions, desiredModelValue),
       },
       {
         id: "thinking_level",

@@ -28,6 +28,9 @@ import {
 } from "../composer-tasks-json.js";
 import { activateParkedOrSettledThread } from "./parked-or-settled-thread-activation.js";
 import { ThreadCompletionCallbackRepository } from "./thread-completion-callback-repository.js";
+import { ConversationCreationProvenanceRepository } from "./conversation-creation-provenance-repository.js";
+import { DeliveryInputSnapshotRepository } from "./delivery-input-snapshot-repository.js";
+import { QueuedInputRepository } from "./queued-input-repository.js";
 
 type InitialRenameState = "not_sent" | "uncertain" | "accepted";
 
@@ -1041,6 +1044,49 @@ export class ConversationCreationRepository {
     });
   }
 
+  /** Only the prompt was aborted. Keep the verified native creation and
+   * return the exact consumed composer input without touching a newer draft. */
+  abortUnsentFirstInput(
+    scope: RequestScope,
+    expected: ConversationCreationAttemptRecord,
+    diagnostic: string,
+    now: number,
+  ): ConversationCreationAttemptRecord {
+    const { applicationThreadId, attemptId } = expected;
+    return this.database.transaction(() => {
+      const attempt = this.get(scope, applicationThreadId, attemptId);
+      const proof = new ConversationCreationProvenanceRepository(this.database);
+      if (expected.tenantId !== scope.tenantId || expected.ownerPrincipalId !== scope.principalId ||
+          attempt.creationKind !== "first_input" ||
+          (attempt.phase !== "first_submission_started" && attempt.phase !== "recovery_required") ||
+          attempt.phase !== expected.phase || attempt.mutationId !== expected.mutationId ||
+          attempt.retryAnchor === null || attempt.retryAnchor !== expected.retryAnchor ||
+          attempt.retryMutationId !== expected.retryMutationId ||
+          attempt.retryReconciliationToken !== expected.retryReconciliationToken ||
+          attempt.reconciliationToken !== expected.reconciliationToken ||
+          attempt.reconciliationToken !== attempt.mutationId || attempt.retryReconciliationToken !== attempt.retryMutationId ||
+          attempt.acceptedAt !== null || attempt.backendCorrelation !== null || attempt.completionIdentity !== null ||
+          !attempt.provisionalBackendConversationId || !attempt.provisionalOpaqueBindingDetail ||
+          attempt.provisionalBackendConversationId !== expected.provisionalBackendConversationId ||
+          attempt.provisionalOpaqueBindingDetail !== expected.provisionalOpaqueBindingDetail ||
+          proof.get(scope, applicationThreadId)?.attemptId !== attemptId ||
+          !proof.matchesBinding(scope, applicationThreadId, { backendConversationId: attempt.provisionalBackendConversationId })) {
+        throw new DomainError("conflict", "The unsent input no longer matches its verified session.");
+      }
+      const aborted = this.#transition(scope, applicationThreadId, attemptId, {
+        expected: attempt.phase, next: "aborted_unpersisted", retainBinding: true,
+        diagnostic, reconciledAt: now, now,
+      });
+      this.#cancelAbortedFirstSendCallback(scope, attempt, now);
+      // A retained receipt may be resolved after restart without a live actor.
+      new DeliveryInputSnapshotRepository(this.database).remove(scope, applicationThreadId, attempt.mutationId);
+      if (attempt.sourceKind === "composer") {
+        new QueuedInputRepository(this.database).retainUnsentFirstInput(scope, aborted);
+      }
+      return aborted;
+    })();
+  }
+
   abortProvenUnpersisted(
     scope: RequestScope,
     applicationThreadId: string,
@@ -1220,6 +1266,7 @@ export class ConversationCreationRepository {
     input: {
       readonly expected: CreationAttemptPhase;
       readonly next: CreationAttemptPhase;
+      readonly retainBinding?: boolean;
       readonly now: number;
       readonly externalCallStartedAt?: number;
       readonly provisionalBackendConversationId?: string;
@@ -1330,7 +1377,7 @@ export class ConversationCreationRepository {
       }
       const backingState =
         input.next === "aborted_unpersisted"
-          ? "unbound"
+          ? input.retainBinding ? "bound" : "unbound"
           : input.next === "accepted_unpersisted" ||
               input.next === "recovery_required"
             ? "creation_unknown"

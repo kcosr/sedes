@@ -3,7 +3,27 @@ import {
   BackendModelPolicyConfigurationError,
   backendModelPolicySchema,
   compileBackendModelPolicy,
+  preferredModelEffort,
 } from "../../src/server/backends/model-policy.js";
+
+describe("thread model switch effort", () => {
+  const model = { supportedReasoningEfforts: ["low", "default", "xhigh", "high"], defaultReasoningEffort: "high" };
+
+  it("preserves an exact effort and resolves Default, unset or unsupported levels on the destination", () => {
+    expect(preferredModelEffort(model, "xhigh")).toBe("xhigh");
+    expect(preferredModelEffort(model, "default")).toBe("high");
+    expect(preferredModelEffort(model, "default", true)).toBe("default");
+    expect(preferredModelEffort(model, null)).toBe("high");
+    expect(preferredModelEffort(model, "XHIGH")).toBe("high");
+  });
+
+  it("leaves the effort unresolved when neither the choice nor the default is admitted", () => {
+    const remaining = { supportedReasoningEfforts: ["low"] };
+    expect(preferredModelEffort(remaining, "high")).toBeUndefined();
+    expect(preferredModelEffort({ ...remaining, defaultReasoningEffort: "high" }, "default")).toBeUndefined();
+    expect(preferredModelEffort({}, "high")).toBeUndefined();
+  });
+});
 
 describe("backend model policy", () => {
   it("always admits catalog selections", () => {

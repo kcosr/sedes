@@ -8,7 +8,8 @@ import { execFile as execFileCallback, spawn, type ChildProcess } from "node:chi
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
-import { LIVE_CLAUDE_MODEL } from "./live-claude-model.js";
+import { LIVE_CLAUDE_EFFORT, LIVE_CLAUDE_MODEL } from "./live-claude-model.js";
+import { encodeClaudeModelSetting } from "../../src/server/backends/claude/claude-model-effort-catalog.js";
 import { buildToolDisabledWorker } from "./live-claude-worker.js";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -174,7 +175,8 @@ export class OutboundFixture {
     for (const settingId of ["model", "thinking_level"] as const) {
       const options = snapshot.capabilities.settings.find(setting => setting.id === settingId)?.options.filter(option => option.available) ?? [];
       const option = options.find(option => !live || (settingId === "model"
-        ? (live === "haiku" ? option.value === LIVE_CLAUDE_MODEL : decodeCodexModelSetting(option.value).modelId === "gpt-5.6-luna")
+        ? (live === "haiku" ? option.value === encodeClaudeModelSetting(LIVE_CLAUDE_MODEL, LIVE_CLAUDE_EFFORT)
+          : decodeCodexModelSetting(option.value).modelId === "gpt-5.6-luna")
         : option.value === "low"));
       if (!option) {
         if (live) throw new Error(`live_settings_missing_${settingId}`);

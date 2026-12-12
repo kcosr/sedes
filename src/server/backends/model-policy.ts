@@ -141,6 +141,22 @@ export interface CompiledBackendModelPolicy {
   ): readonly string[];
 }
 
+/** Resolve a thread model switch against the destination's policy-filtered
+ * catalog. An unresolved effort needs an explicit choice if the model has
+ * an effort selector. Never infer a default from the order of the options. */
+export function preferredModelEffort(
+  model: Pick<BackendModelDescriptor, "supportedReasoningEfforts" | "defaultReasoningEffort">,
+  current: string | null | undefined,
+  isCurrentModel = false,
+): string | undefined {
+  const supported = model.supportedReasoningEfforts ?? [];
+  // Keep a literal Default option selected on the original model. A switch
+  // resolves it against the destination, regardless of the old effective value.
+  if (current && (isCurrentModel || current !== "default") && supported.includes(current)) return current;
+  const fallback = model.defaultReasoningEffort;
+  return fallback && supported.includes(fallback) ? fallback : undefined;
+}
+
 /** Apply saved policy at delivery so a warm provider catalog reflects live edits. */
 export function filterCatalogModels(
   models: readonly BackendModelDescriptor[],

@@ -528,6 +528,23 @@ export class ConversationActorManager {
     return this.#observableExecutionEntry(scope, threadId)?.actor?.providerReplySourceCurrent(observation, phase) === true;
   }
 
+  /** Release the provisional owner's wait for acceptance without attaching a new owner. */
+  async reconcileRetainedUnsentInput(
+    scope: Pick<ExecutionScope, "tenantId" | "principalId">,
+    applicationThreadId: string,
+    operationId: string,
+  ): Promise<void> {
+    const actor = this.#observableExecutionEntry(scope, applicationThreadId)?.actor;
+    if (!actor || actor.closed || actor.replacementRequired) return;
+    try {
+      await actor.reconcileSubmissionNotAccepted(operationId);
+    } catch (error) {
+      if (actor === this.#observableExecutionEntry(scope, applicationThreadId)?.actor && !actor.closed) {
+        reportBackgroundError("First-send rejection reconciliation")(error);
+      }
+    }
+  }
+
   /** A late first-send bind may retain the provisional actor that already reported its terminal turn. */
   async replayRetainedCompletion(
     scope: Pick<ExecutionScope, "tenantId" | "principalId">,
