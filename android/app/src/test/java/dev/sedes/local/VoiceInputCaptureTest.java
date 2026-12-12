@@ -37,11 +37,11 @@ public class VoiceInputCaptureTest {
         VoiceInputCapture capture = new VoiceInputCapture(now::get);
         NativeVoiceSettings settings = NativeVoiceSettings.defaults().patch(0,
             NativeVoiceJson.object("recognitionEndSilenceMs", 800, "voiceThreadTitle", "private-title"));
-        assertNull(capture.start(settings, false, "original"));
+        assertNull(capture.start(settings, false, "original", NativeVoiceEnvironment.Preset.QUIET));
         capture.enabled(true);
-        VoiceInputCapture.Clip trace = capture.start(settings, false, "original");
-        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(30000, 60000, 800);
-        NativeVoiceCapturePolicy control = new NativeVoiceCapturePolicy(30000, 60000, 800);
+        VoiceInputCapture.Clip trace = capture.start(settings, false, "original", NativeVoiceEnvironment.Preset.QUIET);
+        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(30000, 60000, 800, NativeVoiceEnvironment.Preset.QUIET);
+        NativeVoiceCapturePolicy control = new NativeVoiceCapturePolicy(30000, 60000, 800, NativeVoiceEnvironment.Preset.QUIET);
         policy.observe(trace);
         byte[] signal = new byte[4800 * 12];
         ByteBuffer data = ByteBuffer.wrap(signal).order(ByteOrder.LITTLE_ENDIAN);
@@ -89,6 +89,7 @@ public class VoiceInputCaptureTest {
         assertEquals("SILENCE", timeline.getString("stopReason"));
         assertEquals(800, timeline.getJSONObject("settings").getInt("recognitionEndSilenceMs"));
         assertEquals(0.012, timeline.getJSONObject("settings").getDouble("startRms"), 0);
+        assertEquals("quiet", timeline.getJSONObject("settings").getString("dictationEnvironment"));
         assertEquals(0.004, timeline.getJSONObject("settings").getDouble("continuationRms"), 0);
     }
 
@@ -96,10 +97,10 @@ public class VoiceInputCaptureTest {
         VoiceInputCapture capture = new VoiceInputCapture(() -> 1000);
         capture.enabled(true);
         for (int i = 0; i < 10; i++) {
-            VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), false, "original");
+            VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), false, "original", NativeVoiceEnvironment.Preset.QUIET);
             clip.stop("test" + i);
         }
-        VoiceInputCapture.Clip held = capture.start(NativeVoiceSettings.defaults(), true, "original");
+        VoiceInputCapture.Clip held = capture.start(NativeVoiceSettings.defaults(), true, "original", NativeVoiceEnvironment.Preset.QUIET);
         held.pcm(new byte[22], 22);
         VoiceInputCapture.Export snapshot = capture.snapshot();
         held.pcm(new byte[10], 10);
@@ -121,8 +122,8 @@ public class VoiceInputCaptureTest {
     @Test public void heldCaptureExportsTailWithOriginalSampleOffsets() throws Exception {
         VoiceInputCapture capture = new VoiceInputCapture(() -> 1);
         capture.enabled(true);
-        VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), true, "original");
-        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(1000, 1000, 800);
+        VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), true, "original", NativeVoiceEnvironment.Preset.QUIET);
+        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(1000, 1000, 800, NativeVoiceEnvironment.Preset.QUIET);
         policy.setHeld(true);
         policy.observe(clip);
         byte[] frame = new byte[4800];

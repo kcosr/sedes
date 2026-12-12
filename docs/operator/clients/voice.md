@@ -842,9 +842,15 @@ the route during recording still stops capture and preserves adopted dictation;
 reconnecting does not resume that recording automatically.
 
 Android checks microphone levels locally every 100 ms while uploading audio.
-Once speech starts, quieter words can reset the silence timer and delay a
-transcription break. Steady noise above that lower threshold can also delay
-automatic submission. Tap **Send** to finish manually in a noisy room.
+In the Voice quick sheet, choose **Dictation environment** for this Android
+device. Changes apply to the next recording. All three presets detect the
+start of speech at 0.012 normalized RMS. After that, **Quiet** (the default)
+counts quieter words down to 0.004. Try **Everyday** (0.005) if light noise
+keeps resetting the silence timer, or **Loud** (0.008) for louder surroundings.
+The two higher thresholds are provisional and can miss soft words. Switch back
+to Quiet if speech cuts off early. The setting also affects transcription
+breaks. It leaves the silence interval and Realtime calls unchanged.
+Tap **Send** to finish manually if background sound keeps dictation open.
 
 Ordinary listening still ends at the configured
 speech-wait, completion, or silence boundary. Keep listening suspends these

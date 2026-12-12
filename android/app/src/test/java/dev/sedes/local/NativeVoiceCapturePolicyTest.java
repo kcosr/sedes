@@ -5,6 +5,32 @@ import java.util.Arrays;
 import org.junit.Test;
 
 public class NativeVoiceCapturePolicyTest {
+    @Test public void environmentChangesOnlyTheLevelThatKeepsDictationOpen() {
+        assertThresholds(NativeVoiceEnvironment.Preset.QUIET, 132);
+        assertThresholds(NativeVoiceEnvironment.Preset.EVERYDAY, 164);
+        assertThresholds(NativeVoiceEnvironment.Preset.LOUD, 263);
+    }
+    private static void assertThresholds(NativeVoiceEnvironment.Preset preset, int minimum) {
+        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(200, 5000, 800, preset);
+        policy.accept(frame(393));
+        assertFalse(policy.sawSpeech());
+        policy.accept(frame(394));
+        assertTrue(policy.sawSpeech());
+        for (int i = 0; i < 7; i++) policy.accept(frame(minimum - 1));
+        assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(-minimum)));
+        for (int i = 0; i < 7; i++) assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(minimum - 1)));
+        assertEquals(NativeVoiceCapturePolicy.End.SILENCE, policy.accept(frame(minimum - 1)));
+    }
+    @Test public void preferencesRoundTripAndRejectStaleOrUnknownChoices() {
+        NativeVoiceEnvironment initial = NativeVoiceEnvironment.defaults();
+        assertEquals(NativeVoiceEnvironment.Preset.QUIET, initial.preset());
+        NativeVoiceEnvironment selected = initial.patch(0, "everyday").patch(1, "loud");
+        assertEquals(2L, selected.revision());
+        assertEquals(NativeVoiceEnvironment.Preset.LOUD, selected.preset());
+        assertEquals(selected, NativeVoiceEnvironment.fromRecord(selected.record()));
+        assertThrows(IllegalArgumentException.class, () -> selected.patch(2, "other"));
+        assertThrows(IllegalStateException.class, () -> selected.patch(1, "quiet"));
+    }
     @Test public void silenceEndsByAudioDurationRegardlessOfDeliverySpeed() {
         NativeVoiceCapturePolicy policy = policy(1000, 5000, 500);
         for (int i = 0; i < 9; i++) assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
@@ -125,7 +151,7 @@ public class NativeVoiceCapturePolicyTest {
         assertEquals("The runtime can trim a partial final read at this sample", 24000, policy.samples());
     }
     private static NativeVoiceCapturePolicy policy(int start, int completion, int silence) {
-        return new NativeVoiceCapturePolicy(start, completion, silence);
+        return new NativeVoiceCapturePolicy(start, completion, silence, NativeVoiceEnvironment.Preset.QUIET);
     }
     private static byte[] frame(int amplitude) {
         byte[] pcm = new byte[NativeVoiceCapturePolicy.FRAME_SAMPLES * 2];

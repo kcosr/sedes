@@ -76,6 +76,7 @@ public final class NativeVoicePlugin extends Plugin {
     @PluginMethod public void refreshSpeechCatalog(PluginCall call) { run("refreshSpeechCatalog", call, false); }
     @PluginMethod public void setEarlyReplyPlayback(PluginCall call) { run("setEarlyReplyPlayback", call, true); }
     @PluginMethod public void setSpeechAudioQuality(PluginCall call) { run("setSpeechAudioQuality", call, true); }
+    @PluginMethod public void setDictationEnvironment(PluginCall call) { run("setDictationEnvironment", call, true); }
     @PluginMethod public void openSpeechCredentialDialog(PluginCall call) {
         final long generation;
         try {

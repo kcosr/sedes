@@ -24,22 +24,27 @@ final class NativeVoiceSegmenter {
         final long end;
         final double energy;
         final boolean speech;
-        Frame(long end, double energy, boolean started) {
+        Frame(long end, double energy, double thresholdRms) {
             this.end = end; this.energy = energy;
-            this.speech = Math.sqrt(energy) >= NativeVoiceCapturePolicy.thresholdRms(started);
+            this.speech = Math.sqrt(energy) >= thresholdRms;
         }
     }
 
     private final long hardSamples, softSamples;
     private final Listener listener;
+    private final NativeVoiceEnvironment.Preset environment;
     private final ArrayDeque<Frame> tail = new ArrayDeque<>();
     private long samples, segmentStart, nextOrdinal, lastSpeech = -1;
     private int partialSamples;
     private double squares;
     private boolean finished, sawSpeech;
 
-    NativeVoiceSegmenter(int hardSegmentMs, Listener listener) { this(hardSegmentMs, 0, 0, false, listener); }
-    NativeVoiceSegmenter(int hardSegmentMs, long startSample, long firstOrdinal, boolean knownSpeech, Listener listener) {
+    NativeVoiceSegmenter(int hardSegmentMs, NativeVoiceEnvironment.Preset environment, Listener listener) {
+        this(hardSegmentMs, 0, 0, false, environment, listener);
+    }
+    NativeVoiceSegmenter(int hardSegmentMs, long startSample, long firstOrdinal, boolean knownSpeech,
+            NativeVoiceEnvironment.Preset environment, Listener listener) {
+        this.environment = environment;
         if (hardSegmentMs < 5000 || hardSegmentMs > 60000 || hardSegmentMs % 100 != 0 ||
             startSample < 0 || startSample % FRAME_SAMPLES != 0 || firstOrdinal < 0 || listener == null)
             throw new IllegalArgumentException("invalid_segment_policy");
@@ -57,7 +62,7 @@ final class NativeVoiceSegmenter {
             double normalized = value / 32768.0;
             squares += normalized * normalized; samples++; partialSamples++;
             if (partialSamples == FRAME_SAMPLES) {
-                Frame frame = new Frame(samples, squares / FRAME_SAMPLES, sawSpeech);
+                Frame frame = new Frame(samples, squares / FRAME_SAMPLES, environment.thresholdRms(sawSpeech));
                 tail.addLast(frame);
                 // The first candidate scores the frame just before the one-second tail.
                 while (tail.size() > TAIL_SAMPLES / FRAME_SAMPLES + 1) tail.removeFirst();

@@ -426,7 +426,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const generation = this.#state.connectionGeneration, request = ++this.#speechGeneration;
     const { speechProvider: provider, speechEndpoint: endpoint } = this.#state.settings;
     this.#catalog = undefined; this.#catalogRequest++;
-    this.#state.speech = { ...this.#preferences.early, audioQuality: "original", audioQualityRevision: 0, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null };
+    this.#state.speech = { ...this.#preferences.early, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: null, credentialConfigured: false, catalogStatus: "idle", catalog: null, error: null };
     if (!endpoint) { await this.#speech.cancelAll(); return; }
     const configured = await this.#speech.configure({ provider, endpoint });
     if (generation !== this.#state.connectionGeneration || request !== this.#speechGeneration) return;
@@ -453,6 +453,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       this.#state.speech.catalogStatus = "error"; this.#state.speech.error = messageOf(error);
     }
     this.#publish();
+  }
+  async setDictationEnvironment(input: Parameters<NativeVoicePlugin["setDictationEnvironment"]>[0]): Promise<NativeVoiceState> {
+    this.#assertGeneration(input);
+    throw new Error("Dictation environments are only supported by the Android client.");
   }
   async setSpeechAudioQuality(input: Parameters<NativeVoicePlugin["setSpeechAudioQuality"]>[0]): Promise<NativeVoiceState> {
     this.#assertGeneration(input);

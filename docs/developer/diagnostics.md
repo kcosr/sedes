@@ -497,14 +497,14 @@ these recordings. No Sedes server setting or storage permission is required.
 Each folder in the ZIP represents one recording, oldest first.
 
 - `input.wav` contains the original 24 kHz mono PCM16 input used by the detector.
-- `timeline.json` includes the effective timeouts, speech thresholds, initial Keep listening state,
+- `timeline.json` includes the effective timeouts, `dictationEnvironment`, speech thresholds, initial Keep listening state,
   stop reason, mode changes, segment boundaries, transcription commitments,
   acknowledgments and returned text. Times are milliseconds since arming the
   microphone. An unset stop reason means the snapshot preceded the stop.
 - `decisions.csv` records the actual 100 ms detector decisions, including the
   last speech sample and elapsed quiet time. Compare each frame's normalized
-  `rms` with its `thresholdRms`. The threshold drops from 0.012 to 0.004 once
-  speech starts. A held frame suspends automatic
+  `rms` with its `thresholdRms`. The threshold starts at 0.012 and drops to
+  0.004 (Quiet), 0.005 (Everyday) or 0.008 (Loud) once speech starts. A held frame suspends automatic
   endpoints. A quiet time of -1 means speech has not started.
 - `levels.csv` contains normalized RMS and peak measurements in 20 ms windows
   computed during export. Several rows can share a microphone callback time.

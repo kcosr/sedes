@@ -663,6 +663,13 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     await voiceSheet.getByRole("radio", { name: "Input", exact: true }).click();
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toHaveCount(0);
     await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toBeChecked();
+    const environment = voiceSheet.getByRole("radiogroup", { name: "Dictation environment" });
+    await expect(environment.getByRole("radio", { name: width === 320 ? "Quiet" : "Everyday" })).toBeChecked();
+    const preset = environment.getByRole("radio", { name: width === 320 ? "Everyday" : "Loud" });
+    await preset.click();
+    await expect(preset).toBeChecked();
+    expect((await preset.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expectNoPageOverflow(page);
     await capture(page, testInfo, `voice-input-mode-${width}.png`);
     await voiceSheet.getByRole("radio", { name: "Speak", exact: true }).click();
     await expect(voiceSheet.getByRole("combobox", { name: "Read aloud" })).toContainText("Summaries");

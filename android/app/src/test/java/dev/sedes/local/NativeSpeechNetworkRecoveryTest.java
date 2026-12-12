@@ -50,7 +50,7 @@ public class NativeSpeechNetworkRecoveryTest {
                             failures.add(failure); listener.failed(connection, attempt, failure);
                         }
                     });
-                }, result, caps.hardSegmentMs(), 15000, timing);
+                }, result, caps.hardSegmentMs(), 15000, NativeVoiceEnvironment.Preset.QUIET, timing);
                 try {
                     recording.start(false); configure(peer); await(result.ready, "initial recognition session");
                     CountDownLatch adopted = new CountDownLatch(1); AtomicReference<String> adoptionError = new AtomicReference<>();

@@ -46,10 +46,10 @@ final class VoiceInputCapture {
     synchronized JSONObject status() {
         return NativeVoiceJson.object("enabled", enabled, "count", clips.size());
     }
-    synchronized Clip start(NativeVoiceSettings settings, boolean held, String quality) {
+    synchronized Clip start(NativeVoiceSettings settings, boolean held, String quality, NativeVoiceEnvironment.Preset environment) {
         if (!enabled) return null;
         if (clips.size() >= MAX_CLIPS) clips.removeFirst().discard();
-        Clip clip = new Clip(clock, settings, held, quality);
+        Clip clip = new Clip(clock, settings, held, quality, environment);
         clips.add(clip);
         return clip;
     }
@@ -76,12 +76,12 @@ final class VoiceInputCapture {
         private boolean frozen, eventsTruncated, textTruncated;
         private String stopReason;
 
-        Clip(LongSupplier clock, NativeVoiceSettings config, boolean held, String quality) {
+        Clip(LongSupplier clock, NativeVoiceSettings config, boolean held, String quality, NativeVoiceEnvironment.Preset environment) {
             this.clock = clock;
             start = clock.getAsLong();
             settings = NativeVoiceJson.object("startedAtEpochMs", System.currentTimeMillis(),
-                "sampleRate", RATE, "startRms", NativeVoiceCapturePolicy.START_RMS,
-                "continuationRms", NativeVoiceCapturePolicy.CONTINUATION_RMS,
+                "sampleRate", RATE, "dictationEnvironment", environment.id, "startRms", NativeVoiceEnvironment.Preset.START_RMS,
+                "continuationRms", environment.continuationRms,
                 "frameSamples", NativeVoiceCapturePolicy.FRAME_SAMPLES, "initialKeepListening", held,
                 "provider", config.text("speechProvider"), "model", config.text("sttModel"), "uploadQuality", quality);
             for (String key : new String[]{"recognitionStartTimeoutMs", "recognitionCompletionTimeoutMs",

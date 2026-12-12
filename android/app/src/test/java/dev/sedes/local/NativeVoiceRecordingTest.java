@@ -26,7 +26,7 @@ public class NativeVoiceRecordingTest {
         h.start(false);
         VoiceInputCapture capture = new VoiceInputCapture(h.time::nowMs);
         capture.enabled(true);
-        VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), false, "original");
+        VoiceInputCapture.Clip clip = capture.start(NativeVoiceSettings.defaults(), false, "original", NativeVoiceEnvironment.Preset.QUIET);
         h.recording.observe(clip);
         h.feedFrames(50);
         Session socket = h.latest();
@@ -443,7 +443,7 @@ public class NativeVoiceRecordingTest {
                         public boolean ended() { return ended; }
                         public void cancel() { ended = true; }
                     };
-                }, listener, 5000, 15000, time);
+                }, listener, 5000, 15000, NativeVoiceEnvironment.Preset.QUIET, time);
                 recording.start(false); queue.run(); recording.setKeepListening(true, error -> assertNull(error)); queue.run();
                 for (int count = 0; count < 49; count++) { assertTrue(recording.accept(frame)); queue.run(); }
                 armed.set(true);
@@ -496,7 +496,7 @@ public class NativeVoiceRecordingTest {
             }
             Queue worker = new Queue(); Time time = new Time(); Listener listener = new Listener();
             NativeVoiceRecording recording = new NativeVoiceRecording("recording", onQueue(journal, worker, new AtomicBoolean(failFirstLoad)),
-                (id, events) -> { fail("Interrupted startup must not open a transport"); return null; }, listener, 5000, 15000, time);
+                (id, events) -> { fail("Interrupted startup must not open a transport"); return null; }, listener, 5000, 15000, NativeVoiceEnvironment.Preset.QUIET, time);
             if (retry) recording.retry(); else recording.start(true);
             if (!failFirstLoad) {
                 // No queued coordinator work, including the initial journal read, has run yet.
@@ -554,7 +554,7 @@ public class NativeVoiceRecordingTest {
                     public boolean ended() { return cancelled[0]; }
                     public void cancel() { cancelled[0] = true; }
                 };
-            }, listener, 5000, 15000, time);
+            }, listener, 5000, 15000, NativeVoiceEnvironment.Preset.QUIET, time);
             recording.retry(); worker.run(); assertNotNull(attempt[0]);
             callbacks.get(0).committed(connections.get(0), attempt[0], "item"); worker.run();
             NativeDictationStore.Recording before = journal.load(); Map<String, byte[]> files = encryptedFiles(directory);
@@ -694,7 +694,7 @@ public class NativeVoiceRecordingTest {
         Harness(long hardSegmentMs) {
             recording = new NativeVoiceRecording("recording", journal, (id, events) -> {
                 Session session = new Session(id, events, journal); sessions.add(session); events.ready(id, Long.MAX_VALUE); return session;
-            }, listener, hardSegmentMs, 15000, time);
+            }, listener, hardSegmentMs, 15000, NativeVoiceEnvironment.Preset.QUIET, time);
         }
         void start(boolean adopt) { recording.start(false); flush(); if (adopt) { recording.setKeepListening(true, error -> assertNull(error)); flush(); } }
         void feedFrames(int count) { for (int index = 0; index < count; index++) { assertTrue(recording.accept(pcm(2400, 2100))); flush(); } }

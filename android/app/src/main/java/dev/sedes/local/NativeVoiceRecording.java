@@ -95,13 +95,15 @@ final class NativeVoiceRecording {
     private long outageStarted = -1;
     private Timer pumpTimer, retryTimer, outageTimer;
     private volatile Timer flushTimer;
+    private final NativeVoiceEnvironment.Preset environment;
 
     NativeVoiceRecording(String id, NativeDictationStore.Journal journal, TransportFactory factory,
-            Listener listener, long hardSegmentMs, long resultTimeoutMs) {
-        this(id, journal, factory, listener, hardSegmentMs, resultTimeoutMs, new RealTiming());
+            Listener listener, long hardSegmentMs, long resultTimeoutMs, NativeVoiceEnvironment.Preset environment) {
+        this(id, journal, factory, listener, hardSegmentMs, resultTimeoutMs, environment, new RealTiming());
     }
     NativeVoiceRecording(String id, NativeDictationStore.Journal journal, TransportFactory factory,
-            Listener listener, long hardSegmentMs, long resultTimeoutMs, Timing timing) {
+            Listener listener, long hardSegmentMs, long resultTimeoutMs, NativeVoiceEnvironment.Preset environment, Timing timing) {
+        this.environment = environment;
         if (id == null || id.isEmpty() || journal == null || factory == null || listener == null || timing == null ||
             hardSegmentMs < 5000 || hardSegmentMs > 60000 || hardSegmentMs % 100 != 0 || resultTimeoutMs <= 0)
             throw new IllegalArgumentException("dictation_configuration_invalid");
@@ -118,7 +120,7 @@ final class NativeVoiceRecording {
             if (durablyAdopted && !recording.adopted) throw new IllegalStateException("dictation_invalid_state");
             if (recording.acceptedSamples != 0 || recording.completedSamples != 0 || !recording.segments.isEmpty() || recording.endSample >= 0)
                 throw new IllegalStateException("dictation_invalid_state");
-            segmenter = new NativeVoiceSegmenter(hardSegmentMs, this::seal);
+            segmenter = new NativeVoiceSegmenter(hardSegmentMs, environment, this::seal);
             open = new Pending(0, 0);
             synchronized (inputLock) { accepting = !terminal.get(); }
             openConnection();
@@ -147,7 +149,7 @@ final class NativeVoiceRecording {
                 if (end % NativeVoiceSegmenter.FRAME_SAMPLES != 0)
                     throw new NativeDictationStore.Failure("dictation_storage_corrupt", true);
                 open = new Pending(ordinal, end);
-                segmenter = new NativeVoiceSegmenter(hardSegmentMs, end, ordinal, !recording.text.isEmpty(), this::seal);
+                segmenter = new NativeVoiceSegmenter(hardSegmentMs, end, ordinal, !recording.text.isEmpty(), environment, this::seal);
                 retryEnd = recording.durableSamples;
                 fillRetryTail();
             }

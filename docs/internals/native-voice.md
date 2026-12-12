@@ -87,6 +87,14 @@ directly and uses client delegation for requests that need the default
 thread. In both cases, **Spoken replies** determines how Sedes returns the
 thread's answer, and **Speech sent to thread** controls which speech is sent.
 
+Native voice bridge v25 adds `speech.dictationEnvironment`. Android stores
+the preset and revision in a separate encrypted device preference. The
+`setDictationEnvironment` command checks the connection generation and
+environment revision. Electron reports null and rejects the command.
+Android freezes the preset at arming for endpointing, segmentation and
+diagnostics. A saved dictation retry uses the current preset for any unsealed
+tail and preserves sealed ranges.
+
 Client protocol 206 and native voice bridge v24 carry the selected call target.
 Thread targets include the selected thread ID and retain client delegation and
 thread authorization. The native snapshot includes the title for a thread
@@ -1239,7 +1247,9 @@ Send, with unavailable actions disabled. An older saved draft marks the
 quick-controls icon and opens recovery without adding another row.
 
 `NativeVoiceSegmenter` counts real 24 kHz samples and analyzes absolute 100 ms
-frames. RMS 0.012 identifies likely pauses, never disposable audio. A 1,200 ms
+frames. The onset threshold is 0.012 RMS. After speech starts, both the
+segmenter and capture policy use 0.004 (Quiet), 0.005 (Everyday) or 0.008
+(Loud) to distinguish pauses. All audio is kept. A 1,200 ms
 quiet run after speech seals a segment; after `min(30 seconds, hard limit / 2)`,
 200 ms quiet is sufficient. Hard limits are at most 60 seconds, rounded down to
 100 ms frames against provider capacity, and must allow at least five seconds.

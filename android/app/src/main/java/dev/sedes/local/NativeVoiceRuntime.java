@@ -105,6 +105,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
     private LongSupplier composerSubmissionClock = SystemClock::elapsedRealtime;
     private ComposerSubmissionScheduler composerSubmissionScheduler;
     private NativeVoiceSettings settings = NativeVoiceSettings.defaults();
+    private NativeVoiceEnvironment dictationEnvironment = NativeVoiceEnvironment.defaults();
     private NativeVoiceUploadPreferences uploadPreferences = NativeVoiceUploadPreferences.defaults();
     private String profileId, origin, identity, binding, credential, csrf, originId;
     private String phase = "off", foregroundThread, foregroundTitle, composerMode = "queue";
@@ -175,6 +176,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         NativeSpeechTransport recognitionTransport;
         NativeDictationStore.Recording record;
         NativeVoiceSettings recordingSettings;
+        NativeVoiceEnvironment.Preset recordingEnvironment;
         String recordingAudioQuality = "original";
         RecordingStart recordingStart;
         Call preflight;
@@ -362,6 +364,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     case "disconnect": NativeVoiceJson.keys(args); disconnect(true); break;
                     case "updateSettings": updateSettings(args, userInitiated); break;
                     case "setEarlyReplyPlayback": setEarlyReplyPlayback(args); break;
+                    case "setDictationEnvironment": setDictationEnvironment(args); break;
                     case "setSpeechAudioQuality": setSpeechAudioQuality(args); break;
                     case "refreshSpeechCatalog":
                         NativeVoiceJson.keys(args, "force");
@@ -468,6 +471,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 // Device preferences combine with only this authenticated binding's saved thread selection.
                 settings = record(owner, () -> store.settings(owner));
                 uploadPreferences = record(owner, store::uploadPreferences);
+                dictationEnvironment = record(owner, store::dictationEnvironment);
                 earlyPreferences = record(owner, store::earlyPreferences);
                 audio.configure(settings); configureSpeech(true, true); publish();
             } catch (Exception error) { connectionFailed("voice_storage_unavailable", reply); return; }
@@ -774,6 +778,16 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         updateEarlyInterest();
         if (active != null && active.notification != null && active.notification.opening() && phase.equals("waiting_for_reply_text"))
             speakChunk(active);
+        publish(); emit("settingsChanged", snapshot());
+    }
+    private void setDictationEnvironment(JSONObject args) throws Exception {
+        NativeVoiceJson.keys(args, "expectedEnvironmentRevision", "preset");
+        if (binding == null) throw new IllegalStateException("authentication_required");
+        NativeVoiceEnvironment next = dictationEnvironment.patch(
+            NativeVoiceJson.integer(args, "expectedEnvironmentRevision", 0, 9007199254740991L),
+            NativeVoiceJson.string(args, "preset", 16));
+        store.dictationEnvironment(next);
+        dictationEnvironment = next;
         publish(); emit("settingsChanged", snapshot());
     }
     private void setSpeechAudioQuality(JSONObject args) throws Exception {
@@ -1823,13 +1837,14 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         }
         item.recordingId = UUID.randomUUID().toString(); item.captureId = UUID.randomUUID().toString();
         item.recordingBinding = binding; item.recordingSettings = settings;
+        item.recordingEnvironment = dictationEnvironment.preset();
         item.recordingAudioQuality = uploadPreferences.audioQuality; phase = "arming";
         item.adopted = false; item.keepListening = false; item.reconnecting = false; item.longDictationDeadline = 0;
         item.captureStopping = false; item.captureEnded = false; item.endpointReached = false; item.endpoint = null;
         item.finishReason = null; item.finishIntentSaved = false; item.finishQueued = false; item.completionReceived = false; item.recognitionFinalized = false;
         item.record = null; item.completedText = null; item.mutationId = null; item.frozenComposerContext = null;
         item.capturePolicy = new NativeVoiceCapturePolicy(item.recordingSettings.number("recognitionStartTimeoutMs"),
-            item.recordingSettings.number("recognitionCompletionTimeoutMs"), item.recordingSettings.number("recognitionEndSilenceMs"));
+            item.recordingSettings.number("recognitionCompletionTimeoutMs"), item.recordingSettings.number("recognitionEndSilenceMs"), item.recordingEnvironment);
         final String id = item.recordingId, owner = binding, secret = speechCredential;
         final long generation = connectionGeneration;
         publish();
@@ -1906,7 +1921,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                     if (!ownsRecording(item, recordingId)) return;
                     recordingFailed(item, reason, retained);
                 }); }
-            }, capabilities.hardSegmentMs(), item.recordingSettings.number("recognitionResultTimeoutMs"));
+            }, capabilities.hardSegmentMs(), item.recordingSettings.number("recognitionResultTimeoutMs"), item.recordingEnvironment);
         if (retry) item.recording.retry(); else item.recording.start(item.adopted);
     }
     /** The recognition handshake is asynchronous; check authority after it, immediately before microphone ownership. */
@@ -1949,7 +1964,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             item.heldAuthorityResetPending = false;
         }
         if (item.automaticStart) closeSummaryListen(item.notification);
-        item.inputTrace = inputCaptures.start(item.recordingSettings, item.keepListening, item.recordingAudioQuality);
+        item.inputTrace = inputCaptures.start(item.recordingSettings, item.keepListening, item.recordingAudioQuality, item.recordingEnvironment);
         if (item.inputTrace != null) {
             item.capturePolicy.observe(item.inputTrace);
             item.recording.observe(item.inputTrace);
@@ -3223,6 +3238,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         item.recordingId = record.id; item.recordingBinding = record.binding; item.record = record; item.adopted = true; item.recoveryRecognition = true;
         item.captureEnded = true; item.captureStopping = true; item.finishQueued = true; item.finishIntentSaved = true;
         item.recordingSettings = new NativeVoiceSettings(settings.revision, frozen);
+        item.recordingEnvironment = dictationEnvironment.preset();
         item.recordingAudioQuality = uploadPreferences.audioQuality;
         item.mutationId = record.mutationId; item.finishReason = NativeVoiceRecording.FinishReason.TIMEOUT;
         activate(item); phase = "recognizing";
@@ -3383,6 +3399,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         catch (NativeVoiceStore.CorruptRecord error) {
             store.quarantine(ownerBinding, error.record);
             if (ownerBinding.equals(binding)) report(error.record.equals(NativeVoiceStore.PREFERENCES_RECORD) ? "voice_settings_reset" :
+                error.record.equals(NativeVoiceStore.ENVIRONMENT_PREFERENCES_RECORD) ? "voice_dictation_environment_reset" :
                 error.record.equals(NativeVoiceStore.UPLOAD_PREFERENCES_RECORD) ? "voice_audio_quality_reset" : "voice_" + error.record + "_reset");
             return action.run();
         }
@@ -3886,11 +3903,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             "recognitionThreadTitle", active.targetTitle, "automatic", active.automatic, "recording", recording);
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 24, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 25, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,
                 "earlyReplyPlayback", earlyPreferences.mode, "earlyReplyRevision", earlyPreferences.revision,
+                "dictationEnvironment", dictationEnvironment.snapshot(),
                 "audioQuality", uploadPreferences.audioQuality, "audioQualityRevision", uploadPreferences.revision,
                 "catalog", speechCatalog == null ? null : NativeSpeechCatalog.picker(speechCatalog), "error", catalogError == null ? null : message(catalogError)),
             "readiness", readiness, "foreground", NativeVoiceJson.object("visible", foregroundVisible, "threadId", foregroundThread, "threadTitle", foregroundTitle,
@@ -4061,6 +4079,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             case "credential_storage_unavailable": return "This device's secure credential storage could not be read. Retry the voice connection.";
             case "voice_storage_unavailable": return "This device's private voice storage is unavailable.";
             case "voice_settings_reset": return "Saved voice settings could not be read and were reset to defaults.";
+            case "voice_dictation_environment_reset": return "Saved dictation environment could not be read and was reset to Quiet.";
             case "voice_audio_quality_reset": return "Saved recording quality could not be read and was reset to Original. Other voice settings were preserved.";
             case "voice_journal_reset": return "Pending voice input recovery records could not be read and were cleared.";
             case "voice_journal_capacity": return "Too many voice inputs are awaiting recovery. Resume or discard them in Voice settings.";

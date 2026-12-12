@@ -4,11 +4,7 @@ package dev.sedes.local;
 final class NativeVoiceCapturePolicy {
     static final int SAMPLE_RATE = 24000;
     static final int FRAME_SAMPLES = SAMPLE_RATE / 10;
-    static final double START_RMS = 0.012;
-    static final double CONTINUATION_RMS = 0.004;
-
-    // Require a clear onset, then let quieter words reset both the silence and segment pause clocks.
-    static double thresholdRms(boolean started) { return started ? CONTINUATION_RMS : START_RMS; }
+    private final NativeVoiceEnvironment.Preset environment;
     enum End { CONTINUE, NO_SPEECH, SILENCE, MAX_DURATION }
     private final long startSamples, completionSamples, silenceSamples;
     private long samples, intervalStart, firstSpeech = -1, lastSpeech;
@@ -20,7 +16,8 @@ final class NativeVoiceCapturePolicy {
 
     void observe(VoiceInputCapture.Clip trace) { this.trace = trace; }
 
-    NativeVoiceCapturePolicy(int startTimeoutMs, int completionTimeoutMs, int endSilenceMs) {
+    NativeVoiceCapturePolicy(int startTimeoutMs, int completionTimeoutMs, int endSilenceMs, NativeVoiceEnvironment.Preset environment) {
+        this.environment = environment;
         if (startTimeoutMs <= 0 || completionTimeoutMs <= 0 || endSilenceMs <= 0)
             throw new IllegalArgumentException("invalid_capture_timing");
         startSamples = SAMPLE_RATE * (long) startTimeoutMs / 1000;
@@ -36,7 +33,7 @@ final class NativeVoiceCapturePolicy {
             squares += normalized * normalized; samples++; frameSamples++;
             if (frameSamples == FRAME_SAMPLES) {
                 double rms = Math.sqrt(squares / frameSamples);
-                double threshold = thresholdRms(firstSpeech >= 0);
+                double threshold = environment.thresholdRms(firstSpeech >= 0);
                 boolean speech = rms >= threshold;
                 if (speech) {
                     sawSpeech = true;

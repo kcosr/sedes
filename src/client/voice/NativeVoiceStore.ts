@@ -2,7 +2,7 @@ import { canEnableVoice, lastEnabledVoiceMode, rememberEnabledVoiceMode } from "
 import type { PluginListenerHandle } from "@capacitor/core";
 import { initialThreadDeliveryPreference } from "../../shared/protocol/conversation.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
-import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type NativeDictationEnvironment, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 
 type NativeVoiceError = NativeVoiceState["errors"][number];
 export interface VoiceClientState {
@@ -515,6 +515,16 @@ export class NativeVoiceStore {
       if (!state) throw new Error("Voice settings are unavailable. Reconnect to this server.");
       return this.plugin.setEarlyReplyPlayback({ ...this.commandContext(),
         expectedEarlyReplyRevision: state.speech.earlyReplyRevision, earlyReplyPlayback });
+    });
+  }
+  async setDictationEnvironment(preset: NativeDictationEnvironment): Promise<void> {
+    await this.run(async () => {
+      await this.refresh();
+      const state = this.#state.native;
+      const environment = state?.speech.dictationEnvironment;
+      if (!state || !environment) throw new Error("Dictation environments are unavailable on this device.");
+      if (environment.preset === preset) return state;
+      return this.plugin.setDictationEnvironment({ ...this.commandContext(), expectedEnvironmentRevision: environment.revision, preset });
     });
   }
   async setSpeechAudioQuality(audioQuality: NativeVoiceState["speech"]["audioQuality"]): Promise<void> {
