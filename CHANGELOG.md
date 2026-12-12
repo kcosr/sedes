@@ -659,12 +659,14 @@ User-facing changes are collected here before release. See the
   Finish any pending Claude, Pi or OpenCode model changes before upgrading
   and refresh open pickers afterward.
   See [composer settings](docs/user/conversations.md#send-steer-queue-and-stop).
+  ([#237](https://github.com/kcosr/sedes/pull/237))
 
 - Antigravity names unavailable settings and keeps unsent messages for
   correction without automatic retries. If the provider drops a saved mode
   such as Auto, choose a replacement on the same thread. A proven unsent
   first message can reuse its original session.
   See [Antigravity modes](docs/operator/backends/antigravity.md).
+  ([#237](https://github.com/kcosr/sedes/pull/237))
 
 - Local Codex can reconnect on demand after an idle external client fails to
   close gracefully and Sedes confirms the old socket has closed. Unconfirmed
