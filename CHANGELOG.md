@@ -139,6 +139,7 @@ User-facing changes are collected here before release. See the
   Choose Quiet (the default), Everyday or Loud to adjust how much background
   sound keeps dictation open.
   The recording announcement switch also appears in **Settings → Voice**.
+  ([#238](https://github.com/kcosr/sedes/pull/238))
 
 - Android debug builds can [capture dictation audio and timing](docs/developer/diagnostics.md#android-voice-input-capture)
   for local analysis. Enable Voice input capture in Diagnostics and export a ZIP using the system file picker.
