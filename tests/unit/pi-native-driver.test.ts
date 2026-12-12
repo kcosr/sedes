@@ -351,6 +351,26 @@ describe("native Pi driver", () => {
     await expect(handle.submit(submission())).resolves.toMatchObject({ accepted: true });
     expect(fixture.commands.filter(command => command.type === "prompt")).toHaveLength(1);
   });
+  it.each(["low", "off"])("reattaches an unresolved model under an effort allowlist when the live level is %s", async live => {
+    let level: string | null = null;
+    const { driver, fixture } = setup({
+      settings: { getSettings: () => ({ modelProvider: "provider", modelId: "model", thinkingLevel: level, toolMode: "full", revision: 1 }) },
+      modelPolicy: compileBackendModelPolicy({ type: "allowlist", allowed: [
+        { providerIds: ["provider"], modelIds: ["model"], reasoningEfforts: ["low", "high"] },
+      ] }, "provider_model_effort"),
+    });
+    fixture.state = { ...fixture.state, thinkingLevel: live };
+    const handle = await driver.attach(conversation);
+    await expect(handle.submit(submission("blocked"))).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    expect(fixture.commands.filter(command => ["set_model", "set_thinking_level", "confirm_configuration", "prompt"].includes(String(command.type)))).toEqual([]);
+    await expect(handle.perform({ action: "set_thinking_level", level: "high", applicationOperationId: "choose" }))
+      .resolves.toMatchObject({ accepted: true });
+    level = "high";
+    await expect(handle.submit(submission("ready"))).resolves.toMatchObject({ accepted: true });
+    expect(fixture.state.thinkingLevel).toBe("high");
+    expect(fixture.commands.filter(command => command.type === "prompt")).toHaveLength(1);
+  });
+
   it("rechecks model availability on drift and writes only the changed policy", async () => {
     const { driver, fixture } = setup();
     const handle = await driver.attach(conversation);

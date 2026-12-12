@@ -972,8 +972,16 @@ class PiNativeConversationHandle implements ConversationHandle {
     if (piManagedConfigurationDigest([...names].sort()) !== piManagedConfigurationDigest([...state.activeTools].sort()))
       await companion(this.port, this.attachment, { type: "set_active_tools", names });
     if (settings.modelProvider && settings.modelId) {
+      // An applied model with a refused effort still needs the picker after
+      // reattach. Neither Off nor the live level is the user's choice.
+      if (settings.thinkingLevel === null) {
+        this.#toolCatalogSignature = fingerprint(state.tools);
+        this.#state = { ...this.#state, model: state.model, thinkingLevel: state.thinkingLevel, tools: state.tools, activeTools: names };
+        this.#settings = settings;
+        return undefined;
+      }
       if (!this.driver.options.modelPolicy.isSelectionAllowed({ providerId: settings.modelProvider, modelId: settings.modelId,
-        reasoningEffort: settings.thinkingLevel ?? "off" })) throw reject("pi_native_model_policy_denied");
+        reasoningEffort: settings.thinkingLevel })) throw reject("pi_native_model_policy_denied");
       if (settings.modelProvider !== state.model?.provider || settings.modelId !== state.model?.id) {
         await rpc(this.port, this.attachment, { type: "set_model", provider: settings.modelProvider, modelId: settings.modelId });
         // Pi may reset effort when moving to a different model.
