@@ -32,6 +32,32 @@ public class NativeVoiceSegmenterTest {
         assertCoverage(segments, 14L * 2400);
     }
 
+    @Test public void quietWordsDeferPauseAndRemainSpeechAcrossSegmentBoundaries() {
+        List<NativeVoiceSegmenter.Segment> segments = new ArrayList<>();
+        NativeVoiceSegmenter policy = new NativeVoiceSegmenter(60000, segments::add);
+        policy.accept(frame(394));
+        for (int i = 0; i < 11; i++) policy.accept(frame(131));
+        policy.accept(frame(132));
+        assertTrue(segments.isEmpty());
+        for (int i = 0; i < 12; i++) policy.accept(frame(131));
+        assertEquals(25L * 2400, segments.get(0).endSample);
+        policy.accept(frame(132));
+        for (int i = 0; i < 12; i++) policy.accept(frame(131));
+        assertEquals(2, segments.size());
+        assertEquals(NativeVoiceSegmenter.Boundary.PAUSE, segments.get(1).boundary);
+        assertCoverage(segments, 38L * 2400);
+    }
+
+    @Test public void retryTailUsesRecognizedSpeechToDetectQuieterWords() {
+        List<NativeVoiceSegmenter.Segment> segments = new ArrayList<>();
+        NativeVoiceSegmenter policy = new NativeVoiceSegmenter(60000, 24000, 1, true, segments::add);
+        policy.accept(frame(200));
+        for (int i = 0; i < 12; i++) policy.accept(frame(100));
+        assertEquals(1, segments.size());
+        assertEquals(NativeVoiceSegmenter.Boundary.PAUSE, segments.get(0).boundary);
+        assertEquals(24000 + 13L * 2400, segments.get(0).endSample);
+    }
+
     @Test public void reducedProviderLimitAlsoReducesTheSoftThreshold() {
         List<NativeVoiceSegmenter.Segment> segments = new ArrayList<>();
         NativeVoiceSegmenter policy = new NativeVoiceSegmenter(5000, segments::add);

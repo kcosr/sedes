@@ -147,7 +147,7 @@ final class NativeVoiceRecording {
                 if (end % NativeVoiceSegmenter.FRAME_SAMPLES != 0)
                     throw new NativeDictationStore.Failure("dictation_storage_corrupt", true);
                 open = new Pending(ordinal, end);
-                segmenter = new NativeVoiceSegmenter(hardSegmentMs, end, ordinal, this::seal);
+                segmenter = new NativeVoiceSegmenter(hardSegmentMs, end, ordinal, !recording.text.isEmpty(), this::seal);
                 retryEnd = recording.durableSamples;
                 fillRetryTail();
             }

@@ -4,8 +4,11 @@ package dev.sedes.local;
 final class NativeVoiceCapturePolicy {
     static final int SAMPLE_RATE = 24000;
     static final int FRAME_SAMPLES = SAMPLE_RATE / 10;
-    // Matches the former adapter's normalized PCM RMS threshold and 100 ms microphone chunks.
-    static final double SPEECH_RMS = 0.012;
+    static final double START_RMS = 0.012;
+    static final double CONTINUATION_RMS = 0.004;
+
+    // Require a clear onset, then let quieter words reset both the silence and segment pause clocks.
+    static double thresholdRms(boolean started) { return started ? CONTINUATION_RMS : START_RMS; }
     enum End { CONTINUE, NO_SPEECH, SILENCE, MAX_DURATION }
     private final long startSamples, completionSamples, silenceSamples;
     private long samples, intervalStart, firstSpeech = -1, lastSpeech;
@@ -32,8 +35,9 @@ final class NativeVoiceCapturePolicy {
             double normalized = value / 32768.0;
             squares += normalized * normalized; samples++; frameSamples++;
             if (frameSamples == FRAME_SAMPLES) {
-                double energy = squares / frameSamples;
-                boolean speech = energy >= SPEECH_RMS * SPEECH_RMS;
+                double rms = Math.sqrt(squares / frameSamples);
+                double threshold = thresholdRms(firstSpeech >= 0);
+                boolean speech = rms >= threshold;
                 if (speech) {
                     sawSpeech = true;
                     if (firstSpeech < 0) firstSpeech = samples;
@@ -45,7 +49,7 @@ final class NativeVoiceCapturePolicy {
                     else if (firstSpeech >= 0 && samples - firstSpeech >= completionSamples) end = End.MAX_DURATION;
                     else if (firstSpeech >= 0 && samples - lastSpeech >= silenceSamples) end = End.SILENCE;
                 }
-                if (trace != null) trace.frame(samples, Math.sqrt(energy), speech, held, firstSpeech, lastSpeech, end);
+                if (trace != null) trace.frame(samples, rms, threshold, speech, held, firstSpeech, lastSpeech, end);
             }
         }
         return end;

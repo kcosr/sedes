@@ -46,7 +46,7 @@ public class VoiceInputCaptureTest {
         byte[] signal = new byte[4800 * 12];
         ByteBuffer data = ByteBuffer.wrap(signal).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < 2400 * 12; i++)
-            data.putShort((short) (i < 2400 || i / 2400 == 2 ? -394 : 393));
+            data.putShort((short) (i < 2400 ? -394 : i / 2400 == 2 ? -132 : 131));
         int offset = 0;
         while (offset < signal.length) {
             byte[] packet = Arrays.copyOfRange(signal, offset, Math.min(signal.length, offset + 2718));
@@ -78,6 +78,9 @@ public class VoiceInputCaptureTest {
         assertEquals(394 / 32768.0, Double.parseDouble(levels[1].split(",")[3]), 1e-9);
         String[] decisions = read(files, "recording-1/decisions.csv").split("\n");
         assertEquals(12, decisions.length);
+        assertTrue(decisions[1].contains(",0.012,true,false,"));
+        assertTrue(decisions[2].contains(",0.004,false,false,"));
+        assertTrue(decisions[3].contains(",0.004,true,false,"));
         assertTrue(decisions[11].endsWith(",false,false,2400,7200,800,SILENCE"));
         String raw = read(files, "recording-1/timeline.json");
         assertFalse(raw.contains("private-title"));
@@ -85,6 +88,8 @@ public class VoiceInputCaptureTest {
         assertEquals(1100, timeline.getLong("durationMs"));
         assertEquals("SILENCE", timeline.getString("stopReason"));
         assertEquals(800, timeline.getJSONObject("settings").getInt("recognitionEndSilenceMs"));
+        assertEquals(0.012, timeline.getJSONObject("settings").getDouble("startRms"), 0);
+        assertEquals(0.004, timeline.getJSONObject("settings").getDouble("continuationRms"), 0);
     }
 
     @Test public void retainsOnlyTenFreezesOnDisableAndInvalidatesPendingExportsOnClear() throws Exception {

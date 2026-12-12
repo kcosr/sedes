@@ -841,8 +841,12 @@ unavailable; Sedes does not silently switch to a different microphone. Choose
 the route during recording still stops capture and preserves adopted dictation;
 reconnecting does not resume that recording automatically.
 
-Android detects speech and trailing silence
-locally while uploading audio. Ordinary listening still ends at the configured
+Android checks microphone levels locally every 100 ms while uploading audio.
+Once speech starts, quieter words can reset the silence timer and delay a
+transcription break. Steady noise above that lower threshold can also delay
+automatic submission. Tap **Send** to finish manually in a noisy room.
+
+Ordinary listening still ends at the configured
 speech-wait, completion, or silence boundary. Keep listening suspends these
 endpoints. Both modes divide audio at likely pauses and bounded hard cuts, usually
 at most 60 seconds, and assemble final transcripts in order. Quiet audio is kept;

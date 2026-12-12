@@ -61,7 +61,7 @@ final class VoiceInputCapture {
     synchronized boolean current(Export value) { return value.generation == generation; }
 
     private record Packet(long first, long elapsedMs, byte[] pcm) {}
-    private record Decision(long end, long elapsedMs, double rms, boolean speech, boolean held,
+    private record Decision(long end, long elapsedMs, double rms, double thresholdRms, boolean speech, boolean held,
                             long firstSpeech, long lastSpeech, NativeVoiceCapturePolicy.End result) {}
 
     static final class Clip {
@@ -80,7 +80,8 @@ final class VoiceInputCapture {
             this.clock = clock;
             start = clock.getAsLong();
             settings = NativeVoiceJson.object("startedAtEpochMs", System.currentTimeMillis(),
-                "sampleRate", RATE, "speechRms", NativeVoiceCapturePolicy.SPEECH_RMS,
+                "sampleRate", RATE, "startRms", NativeVoiceCapturePolicy.START_RMS,
+                "continuationRms", NativeVoiceCapturePolicy.CONTINUATION_RMS,
                 "frameSamples", NativeVoiceCapturePolicy.FRAME_SAMPLES, "initialKeepListening", held,
                 "provider", config.text("speechProvider"), "model", config.text("sttModel"), "uploadQuality", quality);
             for (String key : new String[]{"recognitionStartTimeoutMs", "recognitionCompletionTimeoutMs",
@@ -101,10 +102,10 @@ final class VoiceInputCapture {
             }
             while (!decisions.isEmpty() && decisions.getFirst().end <= samples - TAIL) decisions.removeFirst();
         }
-        synchronized void frame(long end, double rms, boolean speech, boolean held,
+        synchronized void frame(long end, double rms, double thresholdRms, boolean speech, boolean held,
                                 long firstSpeech, long lastSpeech, NativeVoiceCapturePolicy.End result) {
             if (frozen) return;
-            decisions.addLast(new Decision(end, now(), rms, speech, held, firstSpeech, lastSpeech, result));
+            decisions.addLast(new Decision(end, now(), rms, thresholdRms, speech, held, firstSpeech, lastSpeech, result));
         }
         synchronized void event(String type) { eventAt(type, now(), null); }
         synchronized void segment(String type, long at, long ordinal, long from, long to, String text) {
@@ -180,10 +181,10 @@ final class VoiceInputCapture {
 
             BufferedWriter csv = new BufferedWriter(new OutputStreamWriter(zip, StandardCharsets.UTF_8));
             zip.putNextEntry(new ZipEntry(dir + "decisions.csv"));
-            csv.write("endSample,elapsedMs,rms,speech,held,firstSpeechSample,lastSpeechSample,quietMs,result\n");
+            csv.write("endSample,elapsedMs,rms,thresholdRms,speech,held,firstSpeechSample,lastSpeechSample,quietMs,result\n");
             for (Decision d : decisions) {
                 long quiet = d.firstSpeech < 0 ? -1 : (d.end - d.lastSpeech) * 1000 / RATE;
-                csv.write(d.end + "," + d.elapsedMs + "," + d.rms + "," + d.speech + "," + d.held + "," +
+                csv.write(d.end + "," + d.elapsedMs + "," + d.rms + "," + d.thresholdRms + "," + d.speech + "," + d.held + "," +
                     d.firstSpeech + "," + d.lastSpeech + "," + quiet + "," + d.result + "\n");
             }
             csv.flush();

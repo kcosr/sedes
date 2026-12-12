@@ -671,6 +671,10 @@ User-facing changes are collected here before release. See the
   See [Antigravity modes](docs/operator/backends/antigravity.md).
   ([#237](https://github.com/kcosr/sedes/pull/237))
 
+- Android dictation now counts quieter words after speech starts, reducing
+  early sends and mid-sentence transcription breaks. See
+  [voice input timing](docs/operator/clients/voice.md#audio-queue-and-recovery).
+
 - Local Codex can reconnect on demand after an idle external client fails to
   close gracefully and Sedes confirms the old socket has closed. Unconfirmed
   closure keeps the runtime fenced. See
