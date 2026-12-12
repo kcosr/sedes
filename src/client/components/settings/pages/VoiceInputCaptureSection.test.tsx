@@ -21,6 +21,22 @@ it("only offers sensitive capture when the diagnostic plugin is installed", () =
   expect(capture.status).not.toHaveBeenCalled();
 });
 
+it.each([
+  { enabled: true, count: 0, message: "Capture turned off." },
+  { enabled: false, count: 1, message: "Recordings cleared." },
+])("clears capture with enabled=$enabled and count=$count", async ({ enabled, count, message }) => {
+  let state = { enabled, count };
+  capture.status.mockImplementation(async () => state);
+  capture.clear.mockImplementation(async () => (state = { enabled: false, count: 0 }));
+  render(<VoiceInputCaptureSection />);
+  const clear = screen.getByRole("button", { name: "Clear recordings" });
+  await waitFor(() => expect(clear).toBeEnabled());
+  fireEvent.click(clear);
+  await screen.findByText(message);
+  expect(clear).toBeDisabled();
+  expect(screen.getByRole("switch", { name: "Voice input capture" })).toHaveAttribute("data-state", "unchecked");
+});
+
 it("opts in separately and handles cancellation, save and clear", async () => {
   let state = { enabled: false, count: 0 };
   capture.status.mockImplementation(async () => state);

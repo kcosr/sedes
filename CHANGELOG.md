@@ -138,7 +138,7 @@ User-facing changes are collected here before release. See the
   **Dictation environment**](docs/operator/clients/voice.md#audio-queue-and-recovery).
   Choose Quiet (the default), Everyday or Loud to adjust how much background
   sound keeps dictation open.
-  It shares the switch in **Settings → Voice**.
+  The recording announcement switch also appears in **Settings → Voice**.
 
 - Android debug builds can [capture dictation audio and timing](docs/developer/diagnostics.md#android-voice-input-capture)
   for local analysis. Enable Voice input capture in Diagnostics and export a ZIP using the system file picker.

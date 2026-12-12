@@ -490,9 +490,12 @@ Files you already exported remain at the selected destination.
 This independent opt-in starts off and applies to new Android dictations,
 including auto-listen. It excludes Realtime calls. The process keeps the
 latest ten recordings in memory and up to the last 90 seconds of audio per
-recording. Turning it off freezes the current records. Disconnecting the
-native account or ending the process clears them. **Copy log** never includes
-these recordings. No Sedes server setting or storage permission is required.
+recording. Turning the switch off freezes the current records. A native account
+disconnect, including a temporary authentication failure, or an app process
+exit clears the recordings and turns capture off. Check the switch after
+reconnecting and re-enable capture before reproducing the issue. **Copy log**
+never includes these recordings. No Sedes server setting or storage permission
+is required.
 
 Each folder in the ZIP represents one recording, oldest first.
 

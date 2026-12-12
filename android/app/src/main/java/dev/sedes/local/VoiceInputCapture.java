@@ -34,8 +34,8 @@ final class VoiceInputCapture {
     VoiceInputCapture(LongSupplier clock) { this.clock = clock; }
 
     synchronized void enabled(boolean value) {
-        enabled = value;
-        if (!value) for (Clip clip : clips) clip.freeze();
+        enabled = BuildConfig.DEBUG && value;
+        if (!enabled) for (Clip clip : clips) clip.freeze();
     }
     synchronized void clear() {
         enabled = false;

@@ -51,7 +51,7 @@ export function VoiceInputCaptureSection(): React.JSX.Element | null {
       <SwitchField
         id="voice-input-capture"
         label="Voice input capture"
-        description="Save microphone audio, transcripts and timing for the next dictations, including auto-listen. This stays in memory until you clear it, disconnect or the app process exits."
+        description="Save microphone audio, transcripts and timing in memory, including auto-listen. Disconnecting, losing authentication or exiting the app process clears recordings and turns capture off."
         checked={state?.enabled ?? false}
         disabled={!state || busy}
         onCheckedChange={(enabled) => void action(async () => { setState(await capture.setEnabled({ enabled })); })}
@@ -60,10 +60,10 @@ export function VoiceInputCaptureSection(): React.JSX.Element | null {
         title={state ? `${state.count} of 10 recordings` : "Recordings"}
         description="Keeps the last 90 seconds of audio per recording. Export saves a ZIP with private audio and text. Copy log excludes these recordings."
         actions={<>
-          <Button type="button" variant="outline" disabled={busy || !state?.count}
+          <Button type="button" variant="outline" disabled={busy || (!state?.count && !state?.enabled)}
             onClick={() => void action(async () => {
               setState(await capture.clear());
-              setMessage("Recordings cleared and capture turned off.");
+              setMessage(!state?.enabled ? "Recordings cleared." : state.count ? "Recordings cleared and capture turned off." : "Capture turned off.");
             })}>Clear recordings</Button>
           <Button type="button" variant="outline" disabled={busy || !state?.count}
             onClick={() => void action(async () => {
