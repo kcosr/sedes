@@ -876,7 +876,8 @@ headset microphone is used once Android connects its voice link; recording
 waits up to 5 seconds for that route and otherwise reports that the microphone
 could not be routed.
 
-**Announce recording thread** in **Settings → Voice** is off by default. When
+On Android, **Announce recording thread** is off by default. You can change it
+in the voice quick sheet under **Keep listening by default** or in **Settings → Voice**. When
 on, a new recording started from the headset or notification while idle begins
 with “Replying to {thread title}.” using the current title of the thread that
 will receive it. This also applies to a separate start just after playback ends.

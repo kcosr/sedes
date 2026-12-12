@@ -1,7 +1,8 @@
 import "./voice-sheet.css";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Ear, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
+import { ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
+import { isAndroidClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
 import { navigate, settingsPath, useRoute } from "../app/router.js";
 import { Button } from "../components/ui/button.js";
@@ -120,6 +121,8 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
           <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"
             checked={settings.keepListeningByDefault} locked={locked} onCheckedChange={keepListeningByDefault => update({ keepListeningByDefault })} />
+          {isAndroidClient() && <SwitchRow icon={<Headphones aria-hidden="true" />} label="Announce recording thread" description="On headset or notification starts"
+            checked={settings.announceRecordingThread} locked={locked} onCheckedChange={announceRecordingThread => update({ announceRecordingThread })} />}
           <SwitchRow icon={<Merge aria-hidden="true" />} label="Follow composer mode" description="Use its Steer or Queue choice"
             checked={settings.followComposerMode} locked={locked} onCheckedChange={followComposerMode => update({ followComposerMode })} />
           <SwitchRow icon={<Pin aria-hidden="true" />} label="Pin default thread" description="Use this initial recording target"

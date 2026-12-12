@@ -134,6 +134,9 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- The Android voice quick sheet now includes [**Announce recording thread**](docs/operator/clients/voice.md#audio-queue-and-recovery).
+  It shares the switch in **Settings → Voice**.
+
 - Android debug builds can [capture dictation audio and timing](docs/developer/diagnostics.md#android-voice-input-capture)
   for local analysis. Enable Voice input capture in Diagnostics and export a ZIP using the system file picker.
 
