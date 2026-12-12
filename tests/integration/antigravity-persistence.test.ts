@@ -122,6 +122,57 @@ describe("Antigravity persistence", () => {
     return { database, scope, thread, workspace, connection, settings, inventory, gateway, operations, action, persist, persistImplementation, prepare, acquire, revision, request };
   }
 
+  it.each(["unbound", "bound"] as const)("uses the saved effort and destination policy for an %s model switch", async state => {
+    const f = renameGatewayFixture(state);
+    const { database, scope, thread, settings, connection } = f;
+    const backend = new BackendConfigurationRepository(database).getBackend(scope, "ag");
+    const policy = compileBackendModelPolicy({ type: "denylist", denied: [
+      { modelIds: ["restricted"], reasoningEfforts: ["xhigh"] },
+      { modelIds: ["manual"], reasoningEfforts: ["high"] },
+    ] }, "model_effort");
+    const presentation = new AntigravityThreadPresentation(settings, policy);
+    const base = { provider: connection.id, inputModalities: ["text"] as const };
+    const catalog: BackendCatalog = { commands: [], skills: [], notices: [], models: [
+      { ...base, id: "first", label: "First", supportedReasoningEfforts: ["low", "xhigh"] },
+      { ...base, id: "neon", label: "Neon", supportedReasoningEfforts: ["low", "xhigh"], defaultReasoningEffort: "low" },
+      { ...base, id: "restricted", label: "Restricted", supportedReasoningEfforts: ["high", "xhigh"], defaultReasoningEffort: "high" },
+      { ...base, id: "manual", label: "Manual", supportedReasoningEfforts: ["medium", "high", "low"], defaultReasoningEffort: "high" },
+      { ...base, id: "plain", label: "Plain" },
+    ] };
+    const read = () => presentation.read({
+      scope, applicationThreadId: thread.id, backend: { ...backend, enabled: backend.enabled === 1 }, connection, catalog,
+      effectiveSettings: { model: { provider: connection.id, id: "first" }, thinkingLevel: "low" },
+    });
+    const gateway = new ThreadMutationGateway({
+      ...f.gateway.input,
+      actionPersistence: new Map([["ag", new AntigravityActionPersistence(settings, scope, "ag", policy)]]),
+      runtimes: { acquire: async () => ({ actor: { timeline: { runState: "idle" } }, release: vi.fn() }) } as never,
+      presentation: { read, readCached: async () => ({ ...await read(), inputTargetAvailable: true }) },
+    });
+    const choose = (model: string, effort: string | null) => gateway.mutate(scope, thread.id, {
+      kind: "perform", mutationId: randomUUID(), expectedThreadRevision: settings.target(scope, thread.id).revision,
+      expectedSettingsRevision: settings.get(scope, thread.id).revision,
+      operation: { action: "set_setting", settingId: "model", value: encodeAntigravityModelSetting(connection.id, model, effort) },
+    });
+    try {
+      settings.updateDesired(scope, thread.id, { expectedRevision: 0, now: 242,
+        desired: { modelId: "first", thinkingLevel: "xhigh", modeId: "plan" } });
+      await expect(choose("neon", "low")).rejects.toMatchObject({ code: "invalid_transition" });
+      await choose("neon", "xhigh");
+      expect(settings.get(scope, thread.id)).toMatchObject({ modelId: "neon", thinkingLevel: "xhigh", modeId: "plan" });
+      await choose("restricted", "high");
+      expect(settings.get(scope, thread.id).thinkingLevel).toBe("high");
+      const choices = (await read()).settingDescriptors.find(item => item.id === "model")!.options;
+      expect(choices.map(item => item.label.text).filter(label => label.startsWith("Manual")))
+        .toEqual(["Manual (Medium)", "Manual (Low)"]);
+      await expect(choose("manual", null)).rejects.toMatchObject({ code: "invalid_transition" });
+      await choose("manual", "medium");
+      expect(settings.get(scope, thread.id).thinkingLevel).toBe("medium");
+      await choose("plain", null);
+      expect(settings.get(scope, thread.id)).toMatchObject({ modelId: "plain", thinkingLevel: null, modeId: "plan" });
+    } finally { await gateway.close(); database.close(); }
+  });
+
   it("lets a bound thread replace a removed Auto mode without losing its failed or pending input", async () => {
     const f = renameGatewayFixture("bound");
     const { database, scope, thread, action, settings, connection } = f;

@@ -6314,6 +6314,50 @@ describe("Pi conversation backend driver", () => {
     await handle.close();
   });
 
+  it.each(["preserve", "reset", "clamped"] as const)("checks the SDK model and effort together after a %s switch", async scenario => {
+    const fixture = await workspace();
+    const base = fakeSessionFactory();
+    let model: PiSdkSession["model"] = { provider: "test", id: "model", input: ["text"] };
+    let thinking = "high";
+    const setModel = vi.fn(async (selected: unknown) => {
+      model = selected as typeof model;
+      if (scenario !== "preserve") thinking = "low";
+    });
+    const setThinkingLevel = vi.fn((level: string) => {
+      if (scenario !== "clamped") thinking = level;
+    });
+    const driver = new PiConversationBackendDriver({
+      instance, connection, usage: NO_USAGE_SINK, nativeDiscoveryNamespaceKey: "pi-test-native-namespace",
+      toolProvenanceKey, agentTools: noAgentTools, toolAccessPolicy: fullToolAccessPolicy, sessionDirectory: fixture.sessions,
+      sessionFactory: {
+        async create(input) {
+          return { ...await base.create(input), get model() { return model; }, get thinkingLevel() { return thinking; },
+            availableModels: async () => [{ provider: "test", id: "next", input: ["text"], reasoning: true }],
+            setModel, setThinkingLevel };
+        },
+      },
+    });
+    const created = await driver.create({ scope, workspace: fixture.workspace, applicationThreadId: "sdk-switch",
+      applicationOperationId: "create-switch", source: { kind: "user" } });
+    const handle = await driver.attach({ scope, workspace: fixture.workspace, binding: binding(created.backendConversationId),
+      opaqueBindingDetail: created.opaqueBindingDetail });
+    const request = { action: "set_model", applicationOperationId: "switch-model", provider: "test", modelId: "next", reasoningEffort: "high" } as const;
+    await expect(handle.perform({ ...request, applicationOperationId: "forbidden", reasoningEffort: "max" }))
+      .rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    if (scenario === "clamped") {
+      await expect(handle.perform(request)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
+      await expect(handle.reconcileAction(request)).resolves.toEqual({ outcome: "unknown" });
+      await expect(handle.perform(request)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
+    } else {
+      await expect(handle.perform(request)).resolves.toMatchObject({ accepted: true });
+      await expect(handle.reconcileAction(request)).resolves.toEqual({ outcome: "accepted" });
+      expect(thinking).toBe("high");
+    }
+    expect(setModel).toHaveBeenCalledOnce();
+    expect(setThinkingLevel).toHaveBeenCalledTimes(scenario === "preserve" ? 0 : 1);
+    await handle.close();
+  });
+
   it("permits a model-only staging transition when the target has an admitted effort", async () => {
     const fixture = await workspace();
     const base = fakeSessionFactory();

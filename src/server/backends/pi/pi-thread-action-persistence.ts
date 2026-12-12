@@ -5,11 +5,13 @@ import type {
   ThreadPerformAction,
 } from "../../conversations/thread-mutation-gateway.js";
 import type { PiConversationRepository } from "./pi-conversation-repository.js";
+import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
 import type { ConnectionSettingPreferenceRepository } from "../../db/repositories/connection-setting-preference-repository.js";
 import type { RegisteredBackendActionInput } from "../contracts.js";
 import {
-  decodePiModelSetting,
+  decodePiThreadModelSetting,
+  encodePiModelSetting,
   requirePiThinkingLevel,
 } from "./pi-thread-presentation-provider.js";
 import {
@@ -61,12 +63,15 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
       throw new Error("pi_setting_value_required");
     }
     if (operation.settingId === "model") {
-      const model = decodePiModelSetting(operation.value);
+      const model = decodePiThreadModelSetting(operation.value);
+      if (model.thinkingLevel === null)
+        throw new DomainError("invalid_transition", "Choose an available thinking level for this Pi model.");
       return {
         applicationOperationId,
         action: "set_model",
         provider: model.provider,
         modelId: model.modelId,
+        reasoningEffort: model.thinkingLevel,
       };
     }
     if (operation.settingId === "thinking_level") {
@@ -158,15 +163,12 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
         throw new Error("pi_setting_value_required");
       }
       if (input.operation.settingId === "model") {
-        const model = decodePiModelSetting(input.operation.value);
+        const model = decodePiThreadModelSetting(input.operation.value);
+        if (input.settingsGuard.kind === "proven_applied" && model.thinkingLevel === null)
+          throw new DomainError("invalid_transition", "Choose an available thinking level for this Pi model.");
         modelProvider = model.provider;
         modelId = model.modelId;
-        // Pi clamps thinking when its model changes. The application cannot
-        // safely predict that model-specific result while staging or
-        // recovering the action, so do not retain a potentially incompatible
-        // overlay/default. A subsequent explicit thinking choice establishes
-        // the new preference.
-        thinkingLevel = null;
+        thinkingLevel = model.thinkingLevel;
       } else if (input.operation.settingId === "thinking_level") {
         thinkingLevel = requirePiThinkingLevel(input.operation.value);
       } else {
@@ -220,19 +222,15 @@ export class PiThreadActionPersistence implements ThreadActionPersistenceProvide
           .get(scope.tenantId, scope.principalId, applicationThreadId) as
           { readonly connectionProfileId: string } | undefined;
         if (!target) throw new Error("pi_action_thread_target_missing");
-        this.preferences.save(
-          scope,
-          target.connectionProfileId,
-          input.operation.settingId,
-          input.operation.value,
-          input.now,
-        );
         if (input.operation.settingId === "model") {
-          this.preferences.remove(
-            scope,
-            target.connectionProfileId,
-            "thinking_level",
+          this.preferences.save(
+            scope, target.connectionProfileId, "model", encodePiModelSetting(modelProvider!, modelId!), input.now,
           );
+        }
+        if (thinkingLevel === null) {
+          this.preferences.remove(scope, target.connectionProfileId, "thinking_level");
+        } else {
+          this.preferences.save(scope, target.connectionProfileId, "thinking_level", thinkingLevel, input.now);
         }
       }
     })();

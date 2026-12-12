@@ -19,6 +19,7 @@ import {
   type ClaudeThreadTarget,
 } from "./claude-thread-repository.js";
 import type { ClaudePermissionMode } from "./claude-permission-policy.js";
+import { initialClaudeEffort } from "./claude-model-effort-catalog.js";
 
 export interface ClaudeConnectionDefaults {
   readonly model?: string;
@@ -582,7 +583,7 @@ export function resolveDesiredSettings(
     };
   }
   const efforts = model.supportedReasoningEfforts ?? [];
-  const effort = defaults?.effort ?? model.defaultReasoningEffort;
+  const effort = defaults.effort ?? initialClaudeEffort(model);
   if (efforts.length === 0) {
     return {
       model: model.id,

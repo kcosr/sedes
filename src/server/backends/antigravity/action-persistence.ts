@@ -165,9 +165,7 @@ export class AntigravityActionPersistence implements ThreadActionPersistenceProv
       } else {
         desired = { modelId: current.modelId, thinkingLevel: value, modeId: current.modeId };
       }
-      // A model without an admitted default effort can be staged with its
-      // effort unresolved. Submission still requires a complete live tuple.
-      if ((operation.settingId === "thinking_level" || desired.thinkingLevel !== null) && !antigravityModelIsAllowed(this.modelPolicy, desired)) {
+      if (!antigravityModelIsAllowed(this.modelPolicy, desired)) {
         throw unsupportedAction();
       }
       this.settings.updateDesired(scope, applicationThreadId, { expectedRevision: settingsGuard.expectedRevision, desired, now });

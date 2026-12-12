@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import type {
   ComposerCommandDescriptor,
@@ -5,12 +6,13 @@ import type {
   SettingDescriptor,
 } from "../../../shared/protocol/conversation.js";
 import { reasoningEffortLabel } from "../../../shared/reasoning-effort-label.js";
+import { DomainError } from "../../domain/errors.js";
 import type { PiConversationRepository } from "./pi-conversation-repository.js";
 import type { ThreadBackendPresentationProvider } from "../../conversations/database-thread-application-readers.js";
 import type { ThreadApplicationPresentation } from "../../conversations/thread-application-service.js";
-import { boundDisplayText } from "../../conversations/payload-policy.js";
+import { boundDisplayText, boundSettingOptions } from "../../conversations/payload-policy.js";
 import { BACKEND_BRANDS } from "../contracts.js";
-import type { CompiledBackendModelPolicy } from "../model-policy.js";
+import { preferredModelEffort, type CompiledBackendModelPolicy } from "../model-policy.js";
 
 /** Canonical Pi thinking levels in provider order. */
 export const piThinkingLevels = [
@@ -69,6 +71,23 @@ export function decodePiModelSetting(value: string): {
   return { provider: decoded[0] as string, modelId: decoded[1] as string };
 }
 
+/** Only a thread model action carries its effort through durable replay.
+ * Saved Agents and connection preferences store model identity separately. */
+const threadModel = z.tuple([z.string().min(1).max(240), z.enum(piThinkingLevels).nullable()]);
+
+export function encodePiThreadModelSetting(provider: string, modelId: string, thinkingLevel: string | null): string {
+  return JSON.stringify([encodePiModelSetting(provider, modelId), thinkingLevel]);
+}
+
+export function decodePiThreadModelSetting(value: string) {
+  try {
+    const [identity, thinkingLevel] = threadModel.parse(JSON.parse(value));
+    return { ...decodePiModelSetting(identity), thinkingLevel };
+  } catch {
+    throw new DomainError("invalid_transition", "Choose an available Pi model and thinking level.");
+  }
+}
+
 export class PiThreadPresentationProvider implements ThreadBackendPresentationProvider {
   constructor(
     readonly persistence: Pick<PiConversationRepository, "database" | "getSettings">,
@@ -123,7 +142,7 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
       .flatMap((model) => {
         const supportedReasoningEfforts = this.modelPolicy.filterReasoningEfforts(
           { providerId: model.provider, modelId: model.id },
-          model.supportedReasoningEfforts ?? piThinkingLevels,
+          piThinkingLevels.filter(level => model.supportedReasoningEfforts?.includes(level) ?? true),
         );
         if (supportedReasoningEfforts.length === 0) return [];
         let value: string;
@@ -134,9 +153,8 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
         }
         if (modelValues.has(value)) return [];
         modelValues.add(value);
-        return [{ ...model, supportedReasoningEfforts, value }];
-      })
-      .slice(0, 512);
+        return [{ ...model, supportedReasoningEfforts }];
+      });
     const effectiveModel = input.effectiveSettings?.model;
     const presentedProvider =
       settings.modelProvider ?? effectiveModel?.provider;
@@ -156,7 +174,7 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
     const modelValue = (() => {
       if (!presentedProvider || !presentedModelId) return null;
       try {
-        return encodePiModelSetting(presentedProvider, presentedModelId);
+        return encodePiThreadModelSetting(presentedProvider, presentedModelId, presentedThinkingLevel);
       } catch {
         return null;
       }
@@ -164,7 +182,9 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
     const effectiveModelValue = (() => {
       if (draft || !effectiveProvider || !effectiveModelId) return null;
       try {
-        return encodePiModelSetting(effectiveProvider, effectiveModelId);
+        return effectiveProvider === presentedProvider && effectiveModelId === presentedModelId
+          ? modelValue
+          : encodePiThreadModelSetting(effectiveProvider, effectiveModelId, effectiveThinkingLevel);
       } catch {
         return null;
       }
@@ -180,11 +200,17 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
         modelId: presentedModelId,
         reasoningEffort: presentedThinkingLevel,
       });
-    const modelOptions = models.map((model) => ({
-      value: model.value,
-      label: boundDisplayText(model.label),
-      available: true,
-    }));
+    const modelOptions = models.flatMap(model => {
+      const preferred = preferredModelEffort(model, presentedThinkingLevel);
+      // Drafts have a separate required thinking picker. A bound model change
+      // goes straight to Pi, so require an explicit tuple before dispatch.
+      const levels = preferred ? [preferred] : draft ? [null] : model.supportedReasoningEfforts;
+      return levels.map(level => ({
+        value: encodePiThreadModelSetting(model.provider, model.id, level),
+        label: boundDisplayText(!preferred && level ? `${model.label} (${reasoningEffortLabel(level)})` : model.label),
+        available: true,
+      }));
+    });
     if (
       modelValue &&
       !modelOptions.some(({ value }) => value === modelValue)
@@ -216,7 +242,7 @@ export class PiThreadPresentationProvider implements ThreadBackendPresentationPr
               ),
             }
           : {}),
-        options: modelOptions,
+        options: boundSettingOptions(modelOptions, modelValue),
       },
       {
         id: "thinking_level",

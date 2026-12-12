@@ -653,6 +653,13 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Switching a thread's model keeps a supported reasoning level. **Default**
+  follows the new model. If the saved level is unavailable and the model
+  has no allowed default, the picker asks you to choose a supported level.
+  Finish any pending Claude, Pi or OpenCode model changes before upgrading
+  and refresh open pickers afterward.
+  See [composer settings](docs/user/conversations.md#send-steer-queue-and-stop).
+
 - Antigravity names unavailable settings and keeps unsent messages for
   correction without automatic retries. If the provider drops a saved mode
   such as Auto, choose a replacement on the same thread. A proven unsent

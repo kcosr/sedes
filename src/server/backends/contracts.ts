@@ -693,6 +693,8 @@ export type RegisteredBackendActionInput = {
       readonly action: "set_model";
       readonly provider: string;
       readonly modelId: string;
+      /** Exact effort chosen with this model, validated again at the provider boundary. */
+      readonly reasoningEffort?: string;
     }
   | {
       readonly action: "set_thinking_level";

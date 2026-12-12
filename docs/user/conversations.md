@@ -500,6 +500,14 @@ provides these settings at every width.
 On touch layouts, the Model sheet opens for browsing. Tap **Search models**
 to bring up the keyboard.
 
+When you switch models, Sedes keeps your reasoning level if the new model
+supports it and the backend policy allows it. For example, **Extra High**
+stays selected even if the new model usually starts at **Low**.
+If you chose **Default** or your level is unavailable, Sedes uses the new
+model's allowed default. If the model offers levels without a usable default,
+choose a level alongside the model name or in the required thinking selector.
+Models without a reasoning control need no level.
+
 The composer action changes with thread state and provider capability.
 
 | Action | What it means |

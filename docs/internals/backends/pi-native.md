@@ -134,6 +134,12 @@ retryable. Only a proven mismatch before intent creation permits another
 preparation attempt in the same Send. Steer verifies its target against the
 active turn.
 
+An interactive model change verifies the requested provider, model and
+thinking level together. If the model setter resets the chosen level, Sedes
+checks idle state and policy again before applying that level. A partial
+change requires reconciliation. The model setter alone cannot prove that
+the complete selection took effect.
+
 Main registers its receipt waiter before dispatch. A terminal
 `complete_submission` reply can confirm consumption directly. For an enqueued
 Send, main waits briefly for matching companion evidence, then reads that

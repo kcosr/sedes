@@ -4,9 +4,9 @@ import type {
   ThreadSettingsSnapshot,
 } from "../../../shared/protocol/conversation.js";
 import type { ThreadBackendPresentationProvider } from "../../conversations/database-thread-application-readers.js";
-import { boundDisplayText } from "../../conversations/payload-policy.js";
+import { boundDisplayText, boundSettingOptions } from "../../conversations/payload-policy.js";
 import { BACKEND_BRANDS } from "../contracts.js";
-import type { CompiledBackendModelPolicy } from "../model-policy.js";
+import { preferredModelEffort, type CompiledBackendModelPolicy } from "../model-policy.js";
 import type { GrokModelEffortCatalog } from "./grok-model-effort-catalog.js";
 import { encodeGrokModelSetting } from "./grok-setting-values.js";
 import type { GrokThreadRepository } from "./grok-thread-repository.js";
@@ -67,25 +67,19 @@ export class GrokThreadPresentationProvider implements ThreadBackendPresentation
         settings.effectiveState === "confirmed" &&
         id === settings.effectiveModel,
     );
-    const modelOptions = models.flatMap((model) =>
-      (model.supportedReasoningEfforts ?? []).flatMap((effort) => {
-        try {
-          return [
-            {
-              value: encodeGrokModelSetting(model.id, effort),
-              label: boundDisplayText(
-                model.supportedReasoningEfforts?.length === 1
-                  ? model.label
-                  : `${model.label} (${effortLabel(effort)})`,
-              ),
-              available: true,
-            },
-          ];
-        } catch {
-          return [];
-        }
-      }),
-    );
+    const modelOptions = models.flatMap((model) => {
+      const preferred = preferredModelEffort(model, settings.effort, model.id === settings.model);
+      const choices = preferred ? [preferred] : model.supportedReasoningEfforts;
+      return choices.flatMap((effort) => {
+        const value = safeModelValue(model.id, effort);
+        return value ? [{
+          value,
+          label: boundDisplayText(preferred ? model.label : `${model.label} (${effortLabel(effort)})`),
+          available: true,
+        }] : [];
+      });
+    });
+    const modelAvailable = modelOptions.length > 0;
     const desiredModelValue = safeModelValue(settings.model, settings.effort);
     if (
       desiredModelValue &&
@@ -122,7 +116,7 @@ export class GrokThreadPresentationProvider implements ThreadBackendPresentation
       });
     }
     const unbound = thread.backingState === "unbound";
-    const mutable = unbound && models.length > 0;
+    const mutable = unbound && modelAvailable;
     const boundReason = boundDisplayText(
       "Grok model and effort are fixed when the native conversation is created. Create a new thread to use another selection.",
     );
@@ -143,7 +137,7 @@ export class GrokThreadPresentationProvider implements ThreadBackendPresentation
                 : boundReason,
             }
           : {}),
-        options: modelOptions,
+        options: boundSettingOptions(modelOptions, desiredModelValue),
       },
       {
         id: "thinking_level",

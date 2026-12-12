@@ -331,8 +331,10 @@ function piModelHasAllowedEffort(
     readonly reasoning?: unknown;
     readonly thinkingLevelMap?: unknown;
   },
+  requiredEffort?: string,
 ): boolean {
   return piSupportedThinkingLevels(model).some((reasoningEffort) =>
+    (requiredEffort === undefined || requiredEffort === reasoningEffort) &&
     policy.isSelectionAllowed({
       providerId: model.provider,
       modelId: model.id,
@@ -3521,6 +3523,13 @@ class PiConversationHandle implements ConversationHandle {
           ).revision,
         };
       }
+      if (input.action === "set_model" && input.reasoningEffort !== undefined && priorAction.state === "started") {
+        const prior = await this.reconcileAction(input);
+        if (prior.outcome === "accepted") return { accepted: true };
+        if (prior.outcome !== "not_applied")
+          throw error("submission_unknown", "Pi could not confirm the earlier model and thinking level change.",
+            "pi_model_thinking_unconfirmed", false, true);
+      }
       if (input.action === "rename" && priorAction.state === "started") {
         if (this.#session.sessionName === input.title.replace(/[\r\n]+/g, " ").trim()) {
           return { accepted: true };
@@ -3601,7 +3610,7 @@ class PiConversationHandle implements ConversationHandle {
             id: input.modelId,
             reasoning: model.reasoning,
             thinkingLevelMap: model.thinkingLevelMap,
-          })
+          }, input.reasoningEffort)
         ) {
           throw modelPolicyError();
         }
@@ -3615,7 +3624,22 @@ class PiConversationHandle implements ConversationHandle {
             "invalid_state",
             "Pi did not apply the requested model.",
             "pi_model_not_applied",
+            false,
+            true,
           );
+        }
+        // Pi can reset thinking on model selection. The model has already
+        // changed, so an incomplete tuple cannot be retried as a clean failure.
+        if (input.reasoningEffort !== undefined && this.#session.thinkingLevel !== input.reasoningEffort) {
+          try {
+            assertPiModelPolicy(this.#modelPolicy, this.#session.model, input.reasoningEffort);
+            if (!this.#session.isIdle) throw new Error("pi_session_busy");
+            this.#session.setThinkingLevel(input.reasoningEffort);
+            if (this.#session.thinkingLevel !== input.reasoningEffort) throw new Error("pi_thinking_level_unsupported");
+          } catch (cause) {
+            throw error("submission_unknown", "Pi changed the model but could not confirm its thinking level.",
+              "pi_model_thinking_unconfirmed", false, true, cause);
+          }
         }
       } else if (input.action === "set_thinking_level") {
         if (!this.#session.isIdle) throw new Error("pi_session_busy");
@@ -3738,10 +3762,12 @@ class PiConversationHandle implements ConversationHandle {
     ) {
       return { outcome: "accepted" };
     }
+    if (input.action === "set_model" && this.#session.model?.provider === input.provider &&
+        this.#session.model.id === input.modelId) {
+      return input.reasoningEffort === undefined || this.#session.thinkingLevel === input.reasoningEffort
+        ? { outcome: "accepted" } : { outcome: "unknown" };
+    }
     if (
-      (input.action === "set_model" &&
-        this.#session.model?.provider === input.provider &&
-        this.#session.model.id === input.modelId) ||
       (input.action === "set_thinking_level" &&
         this.#session.thinkingLevel === input.level) ||
       (input.action === "set_tool_access" &&

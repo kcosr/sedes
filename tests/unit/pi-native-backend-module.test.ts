@@ -11,7 +11,7 @@ import { PiNativeError, type PiNativePort, type PiNativeInspection } from "../..
 import { BackendRuntimeControlRejectedError } from "../../src/server/backends/runtime-control.js";
 import { PiNativeConversationDriver, serializePiNativeBindingDetail } from "../../src/server/backends/pi/native/driver/driver.js";
 import { PiConversationRepository } from "../../src/server/backends/pi/pi-conversation-repository.js";
-import { encodePiModelSetting } from "../../src/server/backends/pi/pi-thread-presentation-provider.js";
+import { encodePiModelSetting, encodePiThreadModelSetting } from "../../src/server/backends/pi/pi-thread-presentation-provider.js";
 import { ConversationCreationTransaction } from "../../src/server/backends/saved-agent-adapter.js";
 import type { AgentBackendInstance, AgentConnectionProfile, BackendCatalog } from "../../src/server/backends/contracts.js";
 import type { BackendModuleConfigurationInput, BackendModuleRuntime, BackendModuleRuntimeContext } from "../../src/server/backends/module.js";
@@ -636,6 +636,40 @@ describe("native Pi scoped persistence", () => {
     })).toThrow();
   });
 
+  it("carries the chosen native thinking level through a bound model change and requires an explicit unsupported replacement", async () => {
+    const target = fixture();
+    const runtime = target.createRuntime();
+    const thread = target.createThread("native-model-switch");
+    runtime.threadPersistence.initializeNewThread(target.scope, thread, target.connection, catalog);
+    target.bindings.bindDiscoveredConversation(target.scope, thread, { backendConversationId: "session", now: 500 });
+    const options = async (models: BackendCatalog["models"]) => (await runtime.presentation.read({
+      scope: target.scope, applicationThreadId: thread, backend: target.instance,
+      connection: target.connection, catalog: { ...catalog, models }, workspace: {} as never,
+    })).settingDescriptors.find(({ id }) => id === "model")!.options.filter(option => option.available);
+    const destination = catalog.models[1]!;
+    const incompatible = { ...destination, supportedReasoningEfforts: ["off", "high"] };
+    expect((await options([incompatible])).map(option => option.label.text)).toEqual(["preferred (Off)", "preferred (High)"]);
+    expect((await options([{ ...incompatible, defaultReasoningEffort: "high" }]))[0]!.value)
+      .toBe(encodePiThreadModelSetting("provider", "preferred", "high"));
+    const value = (await options([{ ...destination, defaultReasoningEffort: "high" }]))[0]!.value;
+    const operation = { action: "set_setting", settingId: "model", value } as const;
+    expect(() => runtime.actionPersistence.driverAction({ ...operation,
+      value: JSON.stringify(["invalid-model", "low"]) }, "invalid")).toThrow(/Choose an available Pi model/);
+    expect(() => runtime.actionPersistence.driverAction({ ...operation,
+      value: encodePiThreadModelSetting("provider", "preferred", null) }, "omitted")).toThrow(/thinking level/);
+    expect(runtime.actionPersistence.driverAction(operation, "switch")).toMatchObject({
+      action: "set_model", provider: "provider", modelId: "preferred", reasoningEffort: "low",
+    });
+    const threadRevision = new InventoryRepository(target.database).getThread(target.scope, thread).thread.revision;
+    target.repository.syncObservedSettingsForBoundThread(target.scope, thread, {
+      modelProvider: "provider", modelId: "preferred", thinkingLevel: "high",
+    });
+    runtime.actionPersistence.persistAccepted(target.scope, thread, { mutationId: "switch", expectedThreadRevision: threadRevision,
+      settingsGuard: { kind: "proven_applied" }, operation, now: 600 });
+    expect(target.repository.getSettings(target.scope, thread)).toMatchObject({ modelId: "preferred", thinkingLevel: "low" });
+    expect(target.preferences.find(target.scope, target.connection.id, "thinking_level")?.value).toBe("low");
+  });
+
   it("uses native settings for presentation and automation, rejecting SDK presentation targets", async () => {
     const target = fixture();
     const runtime = target.createRuntime();
@@ -644,7 +678,7 @@ describe("native Pi scoped persistence", () => {
     const input = { scope: target.scope, applicationThreadId: thread, backend: target.instance,
       connection: target.connection, catalog, workspace: {} as never };
     const presentation = await runtime.presentation.read(input);
-    expect(presentation.settings.values).toContainEqual({ id: "model", desiredValue: encodePiModelSetting("provider", "configured"), effectiveValue: null, applicationState: "draft" });
+    expect(presentation.settings.values).toContainEqual({ id: "model", desiredValue: encodePiThreadModelSetting("provider", "configured", "low"), effectiveValue: null, applicationState: "draft" });
     await expect(runtime.presentation.read({ ...input, backend: { ...target.instance, kind: "pi" }, connection: target.sdkConnection }))
       .rejects.toThrow("pi_thread_presentation_target_invalid");
     expect(() => runtime.automationExecutionPolicy.assertCanAutomate(target.scope, thread)).not.toThrow();

@@ -4942,6 +4942,22 @@ Pi SDK, native Pi, and Antigravity. Labels are display text. Retain exact
 catalog values in options and apply policy to those values. Claude, Grok, and
 OpenCode retain their own effort presentation.
 
+For an interactive thread model switch, resolve the desired effort against
+the destination's policy-filtered catalog with `preferredModelEffort`. Carry
+an exact compatible choice across models. Resolve **Default**, an unset level
+or an incompatible level to the destination's admitted default. If no default
+is confirmed, require a choice among the admitted levels. Never infer a
+switch default from list order, an earlier native observation or a clamped
+value. A model without a configurable effort axis needs no effort.
+
+The browser sends one opaque model option. Preserve the selected pair through
+revision checks, persistence and any provider reconciliation. Codex,
+Antigravity and Claude stage next-turn selections. Grok only allows draft
+changes. Pi SDK and native Pi can leave a draft's required thinking selector
+open and must verify the complete selection on bound changes. OpenCode uses
+reviewed variants and its native Default choice. Keep model identities for
+Saved Agents and connection preferences independent of thread picker values.
+
 Catalog projection and authoritative mutation checks must compile and consume
 the same policy semantics. Filter every advertised model/effort selection, do
 not fabricate configured-but-unavailable values, and do not substitute another

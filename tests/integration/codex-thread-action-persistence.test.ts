@@ -120,6 +120,7 @@ afterEach(() => {
 
 function fixture(
   input: {
+    readonly modelPolicy?: typeof catalogModelPolicy;
     readonly imported?: boolean;
     readonly unbound?: boolean;
     readonly enabledAutomation?: boolean;
@@ -161,7 +162,7 @@ function fixture(
       settings,
       featureMutations,
       executionPolicy,
-      modelPolicy: catalogModelPolicy,
+      modelPolicy: input.modelPolicy ?? catalogModelPolicy,
       defaultExecutionPolicyByConnectionId: new Map([
         [codexProfile.id, readOnlyPolicy],
       ]),
@@ -264,6 +265,54 @@ const migratedFixture = databaseSnapshotFixture((imported: boolean, unbound: boo
 });
 
 describe("Codex interactive action persistence", () => {
+  it.each([false, true])("keeps an admitted effort on a model switch and labels unresolved choices (unbound=%s)", async unbound => {
+    const modelPolicy = compileBackendModelPolicy({ type: "denylist", denied: [
+      { modelIds: ["restricted", "manual"], reasoningEfforts: ["high"] },
+    ] }, "model_effort");
+    const current = fixture({ unbound, modelPolicy });
+    const { settings, scope, codexThreadId, codexProfile } = current;
+    const backend = current.configurations.getBackend(scope, "codex-primary");
+    const original = settings.find(scope, codexThreadId)!;
+    settings.updateDesired(scope, codexThreadId, {
+      expectedRevision: original.revision,
+      desired: { ...original.desired!, reasoningEffort: "high", serviceTier: "fast" }, now: 390,
+    });
+    const provider = new CodexThreadPresentationProvider({ settings, executionPolicy, modelPolicy });
+    const model = { provider: codexProfile.id, inputModalities: ["text"] as const,
+      supportedReasoningEfforts: ["low", "high", "xhigh"], defaultReasoningEffort: "low",
+      serviceTiers: { offered: [{ selection: "fast" }], defaultSelection: "standard" } as const };
+    const presentation = await provider.read({
+      scope, applicationThreadId: codexThreadId,
+      backend: { ...backend, enabled: backend.enabled === 1 }, connection: { ...codexProfile, enabled: codexProfile.enabled === 1 },
+      workspace: { authorityRevision: 0, canonicalPath: "/tmp/codex-actions", summary: {
+        id: current.workspace.id, environmentId: codexProfile.executionEnvironmentId, displayName: "Codex actions",
+        displayPath: "/tmp/codex-actions", availability: "available", trustState: "trusted", revision: 0,
+      } },
+      catalog: { commands: [], skills: [], notices: [], models: [
+        { ...model, id: "gpt-5.6-codex", label: "Original" },
+        { ...model, id: "compatible", label: "Compatible" },
+        { ...model, id: "restricted", label: "Restricted" },
+        { ...model, id: "manual", label: "Manual", defaultReasoningEffort: "high" },
+      ] },
+    });
+    const options = presentation.settingDescriptors.find(item => item.id === "model")!.options;
+    expect(options.map(option => [option.label.text, option.value])).toEqual([
+      ["Original", encodeCodexModelSetting("gpt-5.6-codex", "high", ["fast"], "standard")],
+      ["Compatible", encodeCodexModelSetting("compatible", "high", ["fast"], "standard")],
+      ["Restricted", encodeCodexModelSetting("restricted", "low", ["fast"], "standard")],
+      ["Manual (Low)", encodeCodexModelSetting("manual", "low", ["fast"], "standard")],
+      ["Manual (Extra High)", encodeCodexModelSetting("manual", "xhigh", ["fast"], "standard")],
+    ]);
+    current.persistence.persistAccepted(scope, codexThreadId, {
+      mutationId: randomUUID(), expectedThreadRevision: current.inventory.getThread(scope, codexThreadId).thread.revision,
+      settingsGuard: { kind: "staged", expectedRevision: presentation.settings.revision },
+      operation: { action: "set_setting", settingId: "model", value: options[1]!.value }, now: 400,
+    });
+    expect(settings.find(scope, codexThreadId)?.desired).toEqual({
+      ...readOnlyPolicy, model: "compatible", reasoningEffort: "high", serviceTier: "fast",
+    });
+  });
+
   it.each([false, true])("offers model, reasoning, speed, and permissions with enabled automation (unbound=%s)", async (unbound) => {
     const current = fixture({ enabledAutomation: true, unbound });
     const backend = current.configurations.getBackend(current.scope, "codex-primary");

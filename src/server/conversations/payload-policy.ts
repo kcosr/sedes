@@ -42,6 +42,19 @@ export const DEFAULT_PAYLOAD_LIMITS: PayloadLimits = {
 export const MAX_LIVE_PROGRESS_BYTES = 8 * 1024;
 export const MAXIMUM_BROWSER_ITEM_BYTES = MAXIMUM_BROWSER_ENTITY_BYTES;
 
+/** A model can expand into several explicit effort choices. Keep the current
+ * selection visible even when that expansion reaches the setting option limit. */
+export function boundSettingOptions<T extends { readonly value: string }>(
+  options: T[], selectedValue: string | null,
+): T[] {
+  const limit = 512;
+  if (options.length <= limit) return options;
+  const visible = options.slice(0, limit);
+  const selected = options.findIndex(option => option.value === selectedValue);
+  if (selected >= limit) visible[limit - 1] = options[selected]!;
+  return visible;
+}
+
 /** Preserve authoritative chat text exactly within the message contract. */
 export function preserveMessageText(value: string): MessageText {
   const result = { text: value };

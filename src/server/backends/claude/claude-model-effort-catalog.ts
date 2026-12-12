@@ -1,8 +1,27 @@
+import { z } from "zod";
 import type { BackendModelDescriptor } from "../contracts.js";
+import { preferredModelEffort } from "../model-policy.js";
+import type { ClaudeDesiredSettings } from "./claude-thread-repository.js";
 
-interface ModelEffortSelection {
-  readonly supported: ReadonlySet<string>;
-  readonly defaultEffort?: string;
+const modelSetting = z.tuple([z.string().min(1).max(240), z.string().min(1).max(120).nullable()]);
+
+export function encodeClaudeModelSetting(modelId: string, effort: string | null): string {
+  return JSON.stringify(modelSetting.parse([modelId, effort]));
+}
+
+/** Claude's SDK advertises ordered choices without a default. Only new
+ * draft and Saved Agent initialization use the first admitted effort. */
+export function initialClaudeEffort(model: BackendModelDescriptor): string | undefined {
+  return model.defaultReasoningEffort ?? model.supportedReasoningEfforts?.[0];
+}
+
+export function claudeModelChoices(model: BackendModelDescriptor, current: ClaudeDesiredSettings) {
+  const efforts = model.supportedReasoningEfforts ?? [];
+  if (!efforts.length) return [{ effort: null, explicit: false }];
+  const preferred = preferredModelEffort(model, current.effort, model.id === current.model);
+  return preferred
+    ? [{ effort: preferred, explicit: false }]
+    : efforts.map(effort => ({ effort, explicit: true }));
 }
 
 const MAXIMUM_CACHED_THREAD_CATALOGS = 1_024;
@@ -14,7 +33,7 @@ const MAXIMUM_CACHED_THREAD_CATALOGS = 1_024;
 export class ClaudeModelEffortCatalog {
   readonly #byThreadTarget = new Map<
     string,
-    ReadonlyMap<string, ModelEffortSelection>
+    ReadonlyMap<string, BackendModelDescriptor>
   >();
 
   replace(
@@ -22,17 +41,10 @@ export class ClaudeModelEffortCatalog {
     connectionProfileId: string,
     models: readonly BackendModelDescriptor[],
   ): void {
-    const selections = new Map<string, ModelEffortSelection>();
+    const selections = new Map<string, BackendModelDescriptor>();
     for (const model of models.slice(0, 512)) {
       if (model.provider !== connectionProfileId) continue;
-      const efforts = model.supportedReasoningEfforts ?? [];
-      const defaultEffort = model.defaultReasoningEffort;
-      selections.set(model.id, {
-        supported: new Set(efforts),
-        ...(defaultEffort && efforts.includes(defaultEffort)
-          ? { defaultEffort }
-          : {}),
-      });
+      selections.set(model.id, model);
     }
     const key = `${connectionProfileId}\0${applicationThreadId}`;
     this.#byThreadTarget.delete(key);
@@ -48,17 +60,18 @@ export class ClaudeModelEffortCatalog {
   resolve(
     applicationThreadId: string,
     connectionProfileId: string,
-    modelId: string,
-    currentEffort: string | null,
-  ): string | null | undefined {
+    value: string,
+    current: ClaudeDesiredSettings,
+  ): { model: string; effort: string | null } | undefined {
+    let modelId: string, effort: string | null;
+    try {
+      [modelId, effort] = modelSetting.parse(JSON.parse(value));
+    } catch { return undefined; }
     const selection = this.#byThreadTarget
       .get(`${connectionProfileId}\0${applicationThreadId}`)
       ?.get(modelId);
-    if (!selection) return undefined;
-    if (selection.supported.size === 0) return null;
-    return currentEffort && selection.supported.has(currentEffort)
-      ? currentEffort
-      : selection.defaultEffort;
+    if (!selection || !claudeModelChoices(selection, current).some(choice => choice.effort === effort)) return;
+    return { model: modelId, effort };
   }
 
   allows(
@@ -71,7 +84,7 @@ export class ClaudeModelEffortCatalog {
       this.#byThreadTarget
         .get(`${connectionProfileId}\0${applicationThreadId}`)
         ?.get(modelId)
-        ?.supported.has(effort) === true
+        ?.supportedReasoningEfforts?.includes(effort) === true
     );
   }
 }

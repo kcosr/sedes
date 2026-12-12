@@ -2,7 +2,7 @@ import { claudeSteerOperationsMigration } from "../../src/server/db/migrations/1
 import { claudeTaskLifecycleMigration } from "../../src/server/db/migrations/100-claude-task-lifecycle.js";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { ClaudeModelEffortCatalog } from "../../src/server/backends/claude/claude-model-effort-catalog.js";
+import { ClaudeModelEffortCatalog, encodeClaudeModelSetting } from "../../src/server/backends/claude/claude-model-effort-catalog.js";
 import { ClaudeThreadActionPersistence } from "../../src/server/backends/claude/claude-thread-action-persistence.js";
 import { ClaudeThreadRepository } from "../../src/server/backends/claude/claude-thread-repository.js";
 import { ClaudeThreadPresentationProvider } from "../../src/server/backends/claude/claude-thread-presentation-provider.js";
@@ -23,6 +23,33 @@ const permissionPolicy = {
   ],
 } as const;
 
+const presentationTarget = {
+  scope,
+  applicationThreadId,
+  backend: {
+    id: backendInstanceId,
+    tenantId: scope.tenantId,
+    kind: "claude_agent_sdk",
+    label: "Claude",
+    enabled: true,
+    configurationRevision: 1,
+    protocolRelease: "0.2.27",
+  },
+  connection: {
+    id: connectionProfileId,
+    tenantId: scope.tenantId,
+    ownerPrincipalId: scope.principalId,
+    templateId: connectionProfileId,
+    kind: "claude_agent_sdk",
+    backendInstanceId,
+    executionEnvironmentId: "local",
+    label: "Claude Local",
+    enabled: true,
+    configurationRevision: 1,
+  },
+  workspace: {} as never,
+} as const;
+
 afterEach(() => {
   for (const database of databases.splice(0)) database.close();
 });
@@ -32,6 +59,7 @@ function fixture(
   policy:
     | typeof permissionPolicy
     | { readonly allowedModes: readonly ["default"] } = permissionPolicy,
+  modelPolicy = compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
 ) {
   const database = new Database(":memory:");
   databases.push(database);
@@ -136,7 +164,7 @@ function fixture(
     settings,
     modelEfforts,
     policy,
-    compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
+    modelPolicy,
   );
   return { database, settings, modelEfforts, persistence };
 }
@@ -208,7 +236,8 @@ describe("ClaudeThreadActionPersistence", () => {
       },
     ]);
 
-    setModel(persistence, "claude-opus-5");
+    expect(() => setModel(persistence, encodeClaudeModelSetting("claude-opus-5", "low"))).toThrow(/validated effort/);
+    setModel(persistence, encodeClaudeModelSetting("claude-opus-5", "high"));
 
     expect(settings.get(scope, applicationThreadId)).toMatchObject({
       model: "claude-opus-5",
@@ -217,20 +246,20 @@ describe("ClaudeThreadActionPersistence", () => {
     });
   });
 
-  it("uses the model default when the prior effort is unsupported", () => {
-    const { database, settings, modelEfforts, persistence } = fixture("xhigh");
+  it.each(["xhigh", "default"])("uses the model default when the prior effort is %s", effort => {
+    const { database, settings, modelEfforts, persistence } = fixture(effort);
     modelEfforts.replace(applicationThreadId, connectionProfileId, [
       {
         provider: connectionProfileId,
         id: "claude-opus-5",
         label: "Claude Opus 5",
         inputModalities: ["text"],
-        supportedReasoningEfforts: ["medium", "high"],
+        supportedReasoningEfforts: ["default", "medium", "high"],
         defaultReasoningEffort: "high",
       },
     ]);
 
-    setModel(persistence, "claude-opus-5");
+    setModel(persistence, encodeClaudeModelSetting("claude-opus-5", "high"));
 
     expect(settings.get(scope, applicationThreadId)).toMatchObject({
       model: "claude-opus-5",
@@ -259,7 +288,7 @@ describe("ClaudeThreadActionPersistence", () => {
       },
     ]);
 
-    setModel(persistence, "claude-opus-5");
+    setModel(persistence, encodeClaudeModelSetting("claude-opus-5", null));
     expect(settings.get(scope, applicationThreadId)).toMatchObject({
       model: "claude-opus-5",
       effort: null,
@@ -303,30 +332,7 @@ describe("ClaudeThreadActionPersistence", () => {
       permissionPolicy,
       compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
     ).read({
-      scope,
-      applicationThreadId,
-      backend: {
-        id: backendInstanceId,
-        tenantId: scope.tenantId,
-        kind: "claude_agent_sdk",
-        label: "Claude",
-        enabled: true,
-        configurationRevision: 1,
-        protocolRelease: "0.2.27",
-      },
-      connection: {
-        id: connectionProfileId,
-        tenantId: scope.tenantId,
-        ownerPrincipalId: scope.principalId,
-        templateId: connectionProfileId,
-        kind: "claude_agent_sdk",
-        backendInstanceId,
-        executionEnvironmentId: "local",
-        label: "Claude Local",
-        enabled: true,
-        configurationRevision: 1,
-      },
-      workspace: {} as never,
+      ...presentationTarget,
       catalog: {
         models: [
           {
@@ -351,15 +357,15 @@ describe("ClaudeThreadActionPersistence", () => {
       presentation.settings.values.find(({ id }) => id === "model"),
     ).toEqual({
       id: "model",
-      desiredValue: "claude-sonnet-5",
-      effectiveValue: effectiveModel,
+      desiredValue: encodeClaudeModelSetting("claude-sonnet-5", "low"),
+      effectiveValue: encodeClaudeModelSetting(effectiveModel, effectiveEffort),
       applicationState: "pending_next_turn",
     });
     expect(
       presentation.settingDescriptors.find(({ id }) => id === "model")?.options,
     ).toEqual([
       {
-        value: "claude-sonnet-5",
+        value: encodeClaudeModelSetting("claude-sonnet-5", "low"),
         label: { text: "Claude Sonnet 5" },
         available: true,
       },
@@ -377,6 +383,43 @@ describe("ClaudeThreadActionPersistence", () => {
     const changed = await readPresentation();
     expect(changed.revision).not.toBe(presentation.revision);
     expect(changed.backend.accountUsageModelKeys).toEqual(["claude:fable-5-2", "claude:fable"]);
+    settings.confirmEffectiveModel(scope, applicationThreadId, {
+      expectedRevision: 3, model: "claude-fable-5-2", queryGeneration: 1, now: 5,
+    });
+    const updated = await readPresentation();
+    expect(updated.settings.values.find(item => item.id === "model")?.applicationState).toBe("effective");
+    expect(updated.settings.values.find(item => item.id === "thinking_level")?.applicationState).toBe("pending_next_turn");
+  });
+
+  it("requires an explicit admitted effort on a bound switch when policy removes the preference and default", async () => {
+    const policy = compileBackendModelPolicy({
+      type: "denylist", denied: [{ modelIds: ["opus"], reasoningEfforts: ["high"] }],
+    }, "model_effort");
+    const { database, settings, modelEfforts, persistence } = fixture("high", permissionPolicy, policy);
+    database.prepare("UPDATE application_threads SET backing_state = 'bound'").run();
+    const presentation = new ClaudeThreadPresentationProvider(settings, modelEfforts, permissionPolicy, policy);
+    const read = () => presentation.read({
+      ...presentationTarget,
+      catalog: {
+        models: [
+          { provider: connectionProfileId, id: "claude-sonnet-5", label: "Sonnet", inputModalities: ["text"],
+            supportedReasoningEfforts: ["high", "low"] },
+          { provider: connectionProfileId, id: "opus", label: "Opus", inputModalities: ["text"],
+            supportedReasoningEfforts: ["low", "medium", "high"], defaultReasoningEffort: "high" },
+          { provider: connectionProfileId, id: "m".repeat(241), label: "Too long", inputModalities: ["text"] },
+        ],
+        commands: [], skills: [], notices: [],
+      },
+    });
+    const options = (await read()).settingDescriptors[0]!.options;
+    expect(options.map(option => option.label.text)).toEqual(["Sonnet", "Opus (Low)", "Opus (Medium)"]);
+    expect(() => setModel(persistence, encodeClaudeModelSetting("opus", "high"))).toThrow(/validated effort/);
+    expect(() => setModel(persistence, encodeClaudeModelSetting("opus", null))).toThrow(/validated effort/);
+    setModel(persistence, options[2]!.value);
+    expect(settings.get(scope, applicationThreadId)).toMatchObject({ model: "opus", effort: "medium" });
+    const changed = await read();
+    expect(changed.settings.values[0]?.desiredValue).toBe(options[2]!.value);
+    expect(changed.settingDescriptors[1]?.options.map(option => option.value)).toEqual(["low", "medium"]);
   });
 
   it("mutates the allowlisted permission mode through the durable feature boundary", async () => {

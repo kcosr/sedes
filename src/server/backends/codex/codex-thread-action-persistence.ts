@@ -897,7 +897,7 @@ export class CodexThreadActionPersistence implements ThreadActionPersistenceProv
                   ...this.#defaultExecutionPolicy(target),
                 }),
                 model: model.modelId,
-                reasoningEffort: model.defaultReasoningEffort,
+                reasoningEffort: model.reasoningEffort,
                 // A retained speed survives only when the new model offers
                 // it; otherwise Standard, never a quieter cost change.
                 serviceTier: current.desired

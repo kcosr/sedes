@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import type { SettingDescriptor, ThreadSettingsSnapshot } from "../../../shared/protocol/conversation.js";
 import { reasoningEffortLabel } from "../../../shared/reasoning-effort-label.js";
 import type { ThreadBackendPresentationProvider } from "../../conversations/database-thread-application-readers.js";
-import { boundDisplayText } from "../../conversations/payload-policy.js";
+import { boundDisplayText, boundSettingOptions } from "../../conversations/payload-policy.js";
 import type { ThreadApplicationPresentation } from "../../conversations/thread-application-service.js";
 import { BACKEND_BRANDS } from "../contracts.js";
-import type { CompiledBackendModelPolicy } from "../model-policy.js";
+import { preferredModelEffort, type CompiledBackendModelPolicy } from "../model-policy.js";
 import {
   antigravityAvailableModels, antigravityCatalogAllowsSelection, antigravityModelIsAllowed, encodeAntigravityModelSetting,
 } from "./model-selection.js";
@@ -38,14 +38,19 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
     const effectiveModel = input.catalog?.models.find(model => model.provider === input.connection.id && model.id === effective?.model?.id);
     const desiredModelValue = desired.modelId ? encodeAntigravityModelSetting(input.connection.id, desired.modelId, desired.thinkingLevel) : null;
     const effectiveModelValue = effective?.model ? encodeAntigravityModelSetting(input.connection.id, effective.model.id, effective.thinkingLevel ?? null) : null;
-    for (const model of models.slice(0, 511)) {
-      const effort = model.id === desired.modelId && antigravityCatalogAllowsSelection(models, desired)
-        ? desired.thinkingLevel : model.defaultReasoningEffort ?? null;
-      modelOptions.push({
-        value: encodeAntigravityModelSetting(input.connection.id, model.id, effort),
-        label: boundDisplayText(model.label),
-        available: true,
-      });
+    for (const model of models.slice(0, 512)) {
+      const preferred = preferredModelEffort(model, desired.thinkingLevel, model === desiredModel);
+      // Only a pristine session proves a native default. If a different
+      // model needs an explicit choice, offer its admitted pairs directly.
+      const choices = preferred ? [preferred] : model.supportedReasoningEfforts?.length
+        ? model.supportedReasoningEfforts : [null];
+      for (const effort of choices) {
+        modelOptions.push({
+          value: encodeAntigravityModelSetting(input.connection.id, model.id, effort),
+          label: boundDisplayText(!preferred && effort ? `${model.label} (${reasoningEffortLabel(effort)})` : model.label),
+          available: true,
+        });
+      }
     }
     for (const effort of (desiredModel?.supportedReasoningEfforts ?? []).slice(0, 511)) {
       effortOptions.push({ value: effort, label: boundDisplayText(reasoningEffortLabel(effort)), available: true });
@@ -58,7 +63,7 @@ export class AntigravityThreadPresentation implements ThreadBackendPresentationP
       settingValue("model", desiredModelValue, effectiveModelValue, unbound, effective !== undefined),
     ];
     const descriptors: SettingDescriptor[] = [
-      descriptor("model", "Model", unbound, editable && models.length > 0, modelOptions,
+      descriptor("model", "Model", unbound, editable && models.length > 0, boundSettingOptions(modelOptions, desiredModelValue),
         input.catalog ? "No Antigravity models allowed by this backend policy are available." : "The Antigravity model catalog is unavailable."),
     ];
     if (effortOptions.length > 0 || effective?.thinkingLevel !== undefined) {

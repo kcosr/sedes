@@ -363,18 +363,15 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
         readonly permissionMode: typeof current.permissionMode;
       };
       if (input.operation.settingId === "model") {
-        if (value.length < 1 || value.length > 240) {
-          throw modelPolicyRejected();
-        }
-        const effort = this.modelEfforts.resolve(
+        const selection = this.modelEfforts.resolve(
           applicationThreadId,
           current.connectionProfileId,
           value,
-          current.effort,
+          current,
         );
         if (
-          effort === undefined ||
-          !isModelEffortAllowed(this.modelPolicy, value, effort)
+          !selection ||
+          !isModelEffortAllowed(this.modelPolicy, selection.model, selection.effort)
         ) {
           throw new DomainError(
             "invalid_transition",
@@ -382,8 +379,7 @@ export class ClaudeThreadActionPersistence implements ThreadActionPersistencePro
           );
         }
         desired = {
-          model: value,
-          effort,
+          ...selection,
           permissionMode: current.permissionMode,
         };
       } else {
@@ -468,13 +464,6 @@ function isModelEffortAllowed(
   return effort === null
     ? policy.isModelWithoutReasoningEffortAllowed({ modelId })
     : policy.isSelectionAllowed({ modelId, reasoningEffort: effort });
-}
-
-function modelPolicyRejected(): DomainError {
-  return new DomainError(
-    "invalid_transition",
-    "This model or reasoning effort is not allowed by the backend policy.",
-  );
 }
 
 function fingerprint(parts: readonly unknown[]): string {

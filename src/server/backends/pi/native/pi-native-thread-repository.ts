@@ -528,10 +528,8 @@ export class PiNativeThreadRepository {
       current.modelId === input.modelId &&
       current.thinkingLevel === null
     ) {
-      // A Sedes model action deliberately clears the durable effort because
-      // Pi may clamp the live session to a model-specific value. Keep that
-      // staged state unresolved until an explicit thinking-level action
-      // establishes the desired tuple.
+      // An unresolved thinking level requires an explicit choice. The live
+      // session may have silently clamped to a different level.
       return false;
     }
     if (

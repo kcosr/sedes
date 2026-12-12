@@ -7,7 +7,7 @@ import type {
 } from "../../../shared/protocol/conversation.js";
 import type { ThreadBackendPresentationProvider } from "../../conversations/database-thread-application-readers.js";
 import type { ThreadApplicationPresentation } from "../../conversations/thread-application-service.js";
-import { boundDisplayText } from "../../conversations/payload-policy.js";
+import { boundDisplayText, boundSettingOptions } from "../../conversations/payload-policy.js";
 import { BACKEND_BRANDS } from "../contracts.js";
 import { compiledProviderFeatureRegistry } from "../../provider-features/compiled-provider-feature-registry.js";
 import type { ClaudePermissionPolicy } from "./claude-permission-policy.js";
@@ -16,7 +16,7 @@ import {
   claudePermissionActionIds,
   type ClaudePermissionsStateV1,
 } from "./claude-permissions-feature.js";
-import type { ClaudeModelEffortCatalog } from "./claude-model-effort-catalog.js";
+import { claudeModelChoices, encodeClaudeModelSetting, type ClaudeModelEffortCatalog } from "./claude-model-effort-catalog.js";
 import { claudeAccountUsageModelKeys } from "./claude-account-usage-projection.js";
 import type { ClaudeThreadRepository } from "./claude-thread-repository.js";
 import type { CompiledBackendModelPolicy } from "../model-policy.js";
@@ -97,12 +97,18 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
       ({ provider, id }) =>
         provider === input.connection.id && id === effectiveModelId,
     );
-    const modelOptions = catalogModels.map((model) => ({
-      value: model.id,
-      label: boundDisplayText(model.label),
-      available: true,
-    }));
-    const desiredModelValue = safeModelSettingValue(settings.model);
+    const modelOptions = catalogModels.flatMap((model) =>
+      claudeModelChoices(model, settings).flatMap(({ effort, explicit }) => {
+        const value = safeModelSettingValue(model.id, effort);
+        return value ? [{
+          value,
+          label: boundDisplayText(explicit && effort ? `${model.label} (${effortLabel(effort)})` : model.label),
+          available: true,
+        }] : [];
+      }),
+    );
+    const modelAvailable = modelOptions.length > 0;
+    const desiredModelValue = safeModelSettingValue(settings.model, settings.effort);
     if (
       desiredModelValue &&
       !modelOptions.some(({ value }) => value === desiredModelValue)
@@ -140,8 +146,8 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
         id: "model",
         label: boundDisplayText("Model"),
         requiredForFirstSubmission: true,
-        available: catalogModels.length > 0,
-        ...(catalogModels.length === 0
+        available: modelAvailable,
+        ...(!modelAvailable
           ? {
               unavailableReason: boundDisplayText(
                 catalogKnown
@@ -152,7 +158,7 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
               ),
             }
           : {}),
-        options: modelOptions,
+        options: boundSettingOptions(modelOptions, desiredModelValue),
       },
       {
         id: "thinking_level",
@@ -173,7 +179,8 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
     ];
 
     const unbound = thread.backingState === "unbound";
-    const effectiveModelValue = safeModelSettingValue(effectiveModelId);
+    const effectiveModelValue = safeModelSettingValue(effectiveModelId,
+      settings.effectiveEffortState === "confirmed" ? settings.effectiveEffort : null);
     const normalizedSettings: ThreadSettingsSnapshot = {
       revision: settings.revision,
       values: [
@@ -183,8 +190,8 @@ export class ClaudeThreadPresentationProvider implements ThreadBackendPresentati
           effectiveValue: effectiveModelValue,
           applicationState: settingState(
             unbound,
-            desiredModelValue,
-            effectiveModelValue ?? undefined,
+            settings.model,
+            effectiveModelId ?? undefined,
           ),
         },
         {
@@ -303,8 +310,15 @@ function settingState(
 
 function safeModelSettingValue(
   model: string | null | undefined,
+  effort: string | null,
 ): string | null {
-  return model && model.length <= 240 ? model : null;
+  if (!model) return null;
+  try {
+    const value = encodeClaudeModelSetting(model, effort);
+    return value.length <= 1_024 ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 function isModelEffortAllowed(

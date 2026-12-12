@@ -112,7 +112,7 @@ function submissionRecoveryBusy(): BackendError {
 }
 function fingerprint(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 function nativeOperationBase(operationId: string): string {
-  return operationId.replace(/:(?:prepare:\d+|dispatch|complete|begin|clear|abort|end|policy|tools)$/, "");
+  return operationId.replace(/:(?:prepare:\d+|dispatch|complete|begin|clear|abort|end|policy|tools|thinking)$/, "");
 }
 function preparationAttempt(operationId: string, submissionId: string): number | undefined {
   const prefix = `${submissionId}:prepare:`;
@@ -1888,12 +1888,35 @@ class PiNativeConversationHandle implements ConversationHandle {
   async perform(input: RegisteredBackendActionInput): Promise<BackendActionResult> {
     return this.#guardMutation(input.applicationOperationId, boundary => this.#perform(input, boundary));
   }
+  #actionIds(input: RegisteredBackendActionInput, receipt?: string | null): string[] {
+    const id = input.applicationOperationId;
+    if (input.action === "set_tool_access") return [`${id}:policy`, `${id}:tools`];
+    if (input.action === "set_model" && receipt && object(JSON.parse(receipt)).thinkingDispatched === true)
+      return [id, `${id}:thinking`];
+    return [id];
+  }
+  #modelApplied(input: Extract<RegisteredBackendActionInput, { action: "set_model" }>): boolean {
+    const model = object(this.#state.model);
+    return model.provider === input.provider && model.id === input.modelId;
+  }
+  #modelSelectionApplied(input: Extract<RegisteredBackendActionInput, { action: "set_model" }>): boolean {
+    return this.#modelApplied(input) && (input.reasoningEffort === undefined || this.#state.thinkingLevel === input.reasoningEffort);
+  }
+  #recordAction(input: RegisteredBackendActionInput, ids: readonly string[], capabilityRevision: string): BackendActionResult {
+    const result = { accepted: true as const, capabilityRevision };
+    // A lost ACK must be able to release exactly the retained child writes on replay.
+    this.#record(input.applicationOperationId, "completed", input.action === "set_model" && ids.length === 2
+      ? { ...result, thinkingDispatched: true } : result);
+    return result;
+  }
   async #perform(input: RegisteredBackendActionInput, boundary: NativeMutationBoundary): Promise<BackendActionResult> {
     this.#assertMutation();
     const prior = this.#prepare(input.applicationOperationId, "action", input);
     if (prior.state === "completed" && prior.receiptJson) {
-      await this.#acknowledge(input.action === "set_tool_access" ? [`${input.applicationOperationId}:policy`, `${input.applicationOperationId}:tools`] : [input.applicationOperationId]);
-      this.#throwNegativeReceipt(prior); return JSON.parse(prior.receiptJson) as BackendActionResult;
+      await this.#acknowledge(this.#actionIds(input, prior.receiptJson));
+      this.#throwNegativeReceipt(prior);
+      const { thinkingDispatched: _dispatched, ...result } = JSON.parse(prior.receiptJson);
+      return result as BackendActionResult;
     }
     if (prior.state !== "prepared") throw reject("pi_native_action_unresolved", undefined, true);
     await this.#refresh(false);
@@ -1922,7 +1945,10 @@ class PiNativeConversationHandle implements ConversationHandle {
       if (input.action === "rename") command = { type: "set_session_name", name: input.title };
       else if (input.action === "compact") command = { type: "compact", ...(input.instructions ? { customInstructions: input.instructions } : {}) };
       else if (input.action === "set_model") {
-        if (!this.driver.options.modelPolicy.isSelectionAllowed({ providerId: input.provider, modelId: input.modelId, reasoningEffort: string(this.#state.thinkingLevel) ?? "off" })) throw reject("pi_native_model_policy_denied");
+        const catalog = nativeCatalog(await rpc(this.port, this.attachment, { type: "get_available_models" }), this.driver.options.modelPolicy);
+        const matches = catalog.models.filter(model => model.provider === input.provider && model.id === input.modelId);
+        if (matches.length !== 1 || (input.reasoningEffort !== undefined && !matches[0]!.supportedReasoningEfforts?.includes(input.reasoningEffort)))
+          throw reject("pi_native_model_policy_denied", "Choose an available Pi model and thinking level.");
         command = { type: "set_model", provider: input.provider, modelId: input.modelId };
       } else {
         const model = object(this.#state.model);
@@ -1938,13 +1964,26 @@ class PiNativeConversationHandle implements ConversationHandle {
         });
     }
     await this.#refresh(true);
-    if ((input.action === "set_model" && (object(this.#state.model).provider !== input.provider || object(this.#state.model).id !== input.modelId)) ||
+    const ids = this.#actionIds(input);
+    if (input.action === "set_model" && this.#modelApplied(input) &&
+        input.reasoningEffort !== undefined && this.#state.thinkingLevel !== input.reasoningEffort) {
+      // Pi can reset the level on set_model. Keep both outcomes until the
+      // entire tuple is proved. A failed second write cannot undo the first.
+      if (this.#state.isIdle !== true || !this.driver.options.modelPolicy.isSelectionAllowed({
+        providerId: input.provider, modelId: input.modelId, reasoningEffort: input.reasoningEffort,
+      })) throw reject("pi_native_settings_not_applied", "Pi changed the model but could not apply its thinking level.", true);
+      const id = `${input.applicationOperationId}:thinking`;
+      ids.push(id);
+      this.#record(input.applicationOperationId, "sent", { thinkingDispatched: true });
+      await rpc(this.port, this.attachment, { type: "set_thinking_level", level: input.reasoningEffort }, id, this.#lifetime.signal);
+      await this.#refresh(true);
+    }
+    if ((input.action === "set_model" && !this.#modelSelectionApplied(input)) ||
         (input.action === "set_thinking_level" && this.#state.thinkingLevel !== input.level))
       throw reject("pi_native_settings_not_applied", "Pi did not apply the requested setting.", true);
     const document = capabilities(this.#settings, this.#state, Boolean(this.driver.options.outputArtifacts));
-    const result = { accepted: true as const, capabilityRevision: document.revision };
-    this.#record(input.applicationOperationId, "completed", result);
-    await this.#acknowledge(input.action === "set_tool_access" ? [`${input.applicationOperationId}:policy`, `${input.applicationOperationId}:tools`] : [input.applicationOperationId]);
+    const result = this.#recordAction(input, ids, document.revision);
+    await this.#acknowledge(ids);
     this.#emit({ type: "capabilities_changed", capabilities: document });
     this.driver.options.settings.syncObserved?.(this.input.scope, this.binding.applicationThreadId, document.effectiveSettings);
     return result;
@@ -1957,13 +1996,14 @@ class PiNativeConversationHandle implements ConversationHandle {
     const prior = this.#prepare(input.applicationOperationId, "action", input);
     if (prior.state === "completed") return { outcome: this.#completedOutcome(prior) };
     if (prior.state === "prepared") return { outcome: "not_applied" };
-    const ids = input.action === "set_tool_access" ? [`${input.applicationOperationId}:policy`, `${input.applicationOperationId}:tools`] : [input.applicationOperationId];
+    const ids = this.#actionIds(input, prior.receiptJson);
     const outcomes = await Promise.all(ids.map(operationId => this.#outcome(operationId)));
     if (outcomes.every(result => result?.status === "completed")) {
       boundary.phase = "dispatched";
       if (input.action === "set_tool_access") this.#settings = { ...this.#settings, toolMode: input.mode as PiNativeSettings["toolMode"] };
       await this.#refresh(true);
-      this.#record(input.applicationOperationId, "completed", { accepted: true, capabilityRevision: capabilities(this.#settings, this.#state, Boolean(this.driver.options.outputArtifacts)).revision });
+      if (input.action === "set_model" && !this.#modelSelectionApplied(input)) return { outcome: "unknown" };
+      this.#recordAction(input, ids, capabilities(this.#settings, this.#state, Boolean(this.driver.options.outputArtifacts)).revision);
       await this.#acknowledge(ids);
       return { outcome: "accepted" };
     }

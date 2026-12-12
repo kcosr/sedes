@@ -55,6 +55,7 @@ describe("Claude desired thread settings", () => {
             inputModalities: ["text"],
             isDefault: true,
             supportedReasoningEfforts: ["low"],
+            defaultReasoningEffort: "high",
           },
         ]),
         { permissionMode: "default" },

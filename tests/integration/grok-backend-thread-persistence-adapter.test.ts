@@ -76,7 +76,7 @@ afterEach(() => {
 });
 
 describe("Grok backend thread persistence adapter", () => {
-  it("validates catalog defaults and persists one exact scoped native binding", async () => {
+  function draftFixture() {
     const { database, scope } = savedAgentDatabase();
     openDatabases.push(database);
     const repository = new BackendConfigurationRepository(database);
@@ -178,6 +178,54 @@ describe("Grok backend thread persistence adapter", () => {
       workspace: {} as never,
       catalog,
     };
+    return { database, scope, thread, workspace, connection, bindings, adapter, catalog, presentationInput, modelEfforts, modelPolicy, presentationProvider };
+  }
+
+  it.each([
+    { current: "low", fallback: "high", expected: ["low"] },
+    { current: "default", fallback: "high", expected: ["high"] },
+    { current: "xhigh", fallback: "high", expected: ["high"] },
+    { current: "xhigh", fallback: undefined, expected: ["low", "high", "default"] },
+    { current: "medium", fallback: "medium", expected: ["low", "high", "default"] },
+  ])("switches Grok draft models from $current with advertised default $fallback", async ({ current, fallback, expected }) => {
+    const { database, scope, thread, connection, adapter, presentationInput, modelEfforts } = draftFixture();
+    const policy = compileBackendModelPolicy({
+      type: "denylist", denied: [{ modelIds: ["next"], reasoningEfforts: ["medium"] }],
+    }, "model_effort");
+    const presentation = new GrokThreadPresentationProvider(adapter.settings, modelEfforts, policy);
+    const actions = new GrokThreadActionPersistence(database, scope, connection.backendInstanceId, adapter.settings, modelEfforts, policy);
+    adapter.settings.updateDesired(scope, thread.id, {
+      desired: { model: "grok-build", effort: current }, expectedRevision: 0, now: 221,
+    });
+    const read = () => presentation.read({
+      ...presentationInput, catalog: {
+        ...presentationInput.catalog,
+        models: [
+          { ...presentationInput.catalog.models[0]!, supportedReasoningEfforts: [current] },
+          { provider: connection.id, id: "next", label: "Next", inputModalities: ["text"],
+            supportedReasoningEfforts: ["low", "medium", "high", "default"], defaultReasoningEffort: fallback },
+        ],
+      },
+    });
+    const options = (await read()).settingDescriptors[0]!.options;
+    expect(options[0]).toMatchObject({ available: true, value: encodeGrokModelSetting("grok-build", current) });
+    expect(options.slice(1).map(option => option.value)).toEqual(expected.map(effort => encodeGrokModelSetting("next", effort)));
+    expect(options.slice(1).map(option => option.label.text)).toEqual(expected.length === 1
+      ? ["Next"] : ["Next (Low)", "Next (High)", "Next (Default)"]);
+    const revision = new InventoryRepository(database).getThread(scope, thread.id).thread.revision;
+    const choose = (value: string) => actions.persistAccepted(scope, thread.id, {
+      mutationId: "switch", expectedThreadRevision: revision, settingsGuard: { kind: "staged", expectedRevision: 1 },
+      operation: { action: "set_setting", settingId: "model", value }, now: 222,
+    });
+    expect(() => choose(encodeGrokModelSetting("next", "medium"))).toThrow(/unavailable/);
+    if (expected.length === 1) expect(() => choose(encodeGrokModelSetting("next", "default"))).toThrow(/unavailable/);
+    choose(options[1]!.value);
+    expect(adapter.settings.get(scope, thread.id)).toMatchObject({ model: "next", effort: expected[0] });
+    expect((await read()).settings.values[0]?.desiredValue).toBe(options[1]!.value);
+  });
+
+  it("validates catalog defaults and persists one exact scoped native binding", async () => {
+    const { database, scope, thread, workspace, connection, bindings, adapter, catalog, presentationInput, modelEfforts, modelPolicy, presentationProvider } = draftFixture();
     const draftPresentation =
       await presentationProvider.read(presentationInput);
     expect(draftPresentation.settingDescriptors).toMatchObject([

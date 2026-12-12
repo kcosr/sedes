@@ -21,7 +21,8 @@ export class OpenCodeThreadActionPersistence implements ThreadActionPersistenceP
     if (operation.action !== "set_setting" || operation.value === null) throw unavailable();
     if (operation.settingId === "model") {
       const selection = decodeOpenCodeModelSetting(operation.value);
-      return { action: "set_model", applicationOperationId, provider: selection.connectionId, modelId: selection.modelId };
+      return { action: "set_model", applicationOperationId, provider: selection.connectionId,
+        modelId: selection.modelId, reasoningEffort: selection.reasoningEffort };
     }
     if (operation.settingId === "thinking_level" && validEffort(operation.value)) return { action: "set_thinking_level", applicationOperationId, level: operation.value };
     throw unavailable();
@@ -47,7 +48,7 @@ export class OpenCodeThreadActionPersistence implements ThreadActionPersistenceP
         if (operation.settingId === "model") {
           const selected = decodeOpenCodeModelSetting(operation.value);
           if (selected.connectionId !== current.connectionProfileId) throw unavailable();
-          desired = decodeOpenCodeModelId(selected.modelId);
+          desired = openCodeSelectionSchema.parse({ ...decodeOpenCodeModelId(selected.modelId), variant: selected.reasoningEffort });
         } else if (operation.settingId === "thinking_level" && current.desired && validEffort(operation.value)) {
           desired = openCodeSelectionSchema.parse({ ...current.desired, variant: operation.value });
         } else throw unavailable();

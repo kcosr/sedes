@@ -29,6 +29,7 @@ import { PiConversationRepository } from "../../src/server/backends/pi/pi-conver
 import { PiThreadActionPersistence } from "../../src/server/backends/pi/pi-thread-action-persistence.js";
 import {
   encodePiModelSetting,
+  encodePiThreadModelSetting,
   PiThreadPresentationProvider,
 } from "../../src/server/backends/pi/pi-thread-presentation-provider.js";
 import { ThreadInventoryService } from "../support/schema9/thread-inventory-service.js";
@@ -765,6 +766,43 @@ describe("Pi backend thread persistence adapter", () => {
     ).not.toThrow();
   });
 
+  it.each([
+    { current: "high", advertised: ["low", "high"], defaultLevel: "low", expected: "high" },
+    { current: "max", advertised: ["low", "high"], defaultLevel: "low", expected: "low" },
+    { current: "high", advertised: ["low", "high"], defaultLevel: "low", denied: "high", expected: "low" },
+    { current: "max", advertised: ["low", "high"], defaultLevel: "high", denied: "high", expected: null },
+    { current: "max", advertised: ["low", "high"], expected: null },
+  ])("stages a Pi model switch from $current with allowed default $defaultLevel, excluding $denied", async ({ current, advertised, defaultLevel, denied, expected }) => {
+    const target = fixture();
+    const { id } = target.bindings.createUnboundThread(target.scope, {
+      workspaceId: target.workspaceId, connectionProfileId: target.connection.id, title: "Switch model", now: 300,
+    });
+    target.pi.initializeSettings(target.scope, id, { modelProvider: "before", modelId: "id", thinkingLevel: current, toolMode: "full" });
+    const policy = compileBackendModelPolicy(denied
+      ? { type: "denylist", denied: [{ providerIds: ["after"], reasoningEfforts: [denied] }] }
+      : { type: "catalog" }, "provider_model_effort");
+    const presentation = new PiThreadPresentationProvider(target.pi, policy);
+    const read = () => presentation.read({
+      scope: target.scope, applicationThreadId: id, connection: target.connection, workspace: {} as never,
+      backend: { id: "pi-primary", tenantId: target.scope.tenantId, kind: "pi", label: "Pi", enabled: true,
+        configurationRevision: 0, protocolRelease: "0.86.0" },
+      catalog: { models: [{ provider: "after", id: "id", label: "After", inputModalities: ["text"],
+        supportedReasoningEfforts: advertised, ...(defaultLevel ? { defaultReasoningEffort: defaultLevel } : {}) }],
+        commands: [], skills: [], notices: [] },
+    });
+    const option = (await read()).settingDescriptors.find(setting => setting.id === "model")!.options.find(option => option.available)!;
+    expect(option.value).toBe(encodePiThreadModelSetting("after", "id", expected));
+    const persistence = new PiThreadActionPersistence(target.pi, target.preferences, target.connection.backendInstanceId);
+    persistence.persistAccepted(target.scope, id, {
+      mutationId: "save-model", expectedThreadRevision: 0, settingsGuard: { kind: "staged", expectedRevision: 0 },
+      operation: { action: "set_setting", settingId: "model", value: option.value }, now: 400,
+    });
+    expect(target.pi.getSettings(target.scope, id)).toMatchObject({ modelProvider: "after", modelId: "id", thinkingLevel: expected });
+    expect(target.preferences.find(target.scope, target.connection.id, "model")?.value).toBe(encodePiModelSetting("after", "id"));
+    expect(target.preferences.find(target.scope, target.connection.id, "thinking_level")?.value).toBe(expected ?? undefined);
+    expect((await read()).automationAllowed).toBe(expected !== null);
+  });
+
   it("saves an accepted model as the connection preference", () => {
     const target = fixture();
     const threadId = "thread-save-preference";
@@ -788,7 +826,7 @@ describe("Pi backend thread persistence adapter", () => {
       operation: {
         action: "set_setting",
         settingId: "model",
-        value,
+        value: encodePiThreadModelSetting("openai", "gpt-test", null),
       },
       now: 400,
     });
@@ -823,7 +861,7 @@ describe("Pi backend thread persistence adapter", () => {
       thinkingLevel: "max",
       toolMode: "full",
     });
-    const value = encodePiModelSetting("provider-b", "model-b");
+    const value = encodePiThreadModelSetting("provider-b", "model-b", null);
 
     new PiThreadActionPersistence(
       target.pi,
@@ -881,7 +919,7 @@ describe("Pi backend thread persistence adapter", () => {
       operation: {
         action: "set_setting",
         settingId: "model",
-        value: encodePiModelSetting("provider-b", "model-b"),
+        value: encodePiThreadModelSetting("provider-b", "model-b", null),
       },
       now: 400,
     });
@@ -1189,7 +1227,7 @@ describe("Pi backend thread persistence adapter", () => {
 
     expect(presentation.settings.values).toContainEqual({
       id: "model",
-      desiredValue: encodePiModelSetting("openai", "gpt-effective"),
+      desiredValue: encodePiThreadModelSetting("openai", "gpt-effective", null),
       effectiveValue: null,
       applicationState: "draft",
     });
@@ -1202,10 +1240,10 @@ describe("Pi backend thread persistence adapter", () => {
         .find(({ id }) => id === "model")
         ?.options.find(
           ({ value }) =>
-            value === encodePiModelSetting("openai", "gpt-effective"),
+            value === encodePiThreadModelSetting("openai", "gpt-effective", null),
         ),
     ).toEqual({
-      value: encodePiModelSetting("openai", "gpt-effective"),
+      value: encodePiThreadModelSetting("openai", "gpt-effective", null),
       label: { text: "OpenAI / GPT Effective" },
       available: true,
     });
@@ -1235,7 +1273,7 @@ describe("Pi backend thread persistence adapter", () => {
       operation: {
         action: "set_setting",
         settingId: "model",
-        value: encodePiModelSetting("fireworks", "kimi-k3-fast"),
+        value: encodePiThreadModelSetting("fireworks", "kimi-k3-fast", null),
       },
       now: 400,
     });
@@ -1372,7 +1410,7 @@ describe("Pi backend thread persistence adapter", () => {
         .find(({ id }) => id === "model")
         ?.options.find(
           ({ value }) =>
-            value === encodePiModelSetting("fireworks", "kimi-k3-fast"),
+            value === encodePiThreadModelSetting("fireworks", "kimi-k3-fast", null),
         ),
     ).toMatchObject({ available: true });
     expect(
@@ -1452,7 +1490,7 @@ describe("Pi backend thread persistence adapter", () => {
         .find(({ id }) => id === "model")
         ?.options.find(
           ({ value }) =>
-            value === encodePiModelSetting("fireworks", "kimi-k3-fast"),
+            value === encodePiThreadModelSetting("fireworks", "kimi-k3-fast", "high"),
         )?.label.text,
     ).toContain("not allowed by backend policy");
     expect(

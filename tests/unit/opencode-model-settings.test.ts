@@ -117,10 +117,12 @@ describe("OpenCode native model catalog", () => {
     expect(read.catalog.models[0]).toMatchObject({ provider: connection.id, isDefault: true, inputModalities: ["text", "image"], supportedReasoningEfforts: ["default", "low", "high"] });
   });
   it("rejects noncanonical and oversized model IDs and connection setting tokens", () => {
-    const id = qualifiedOpenCodeModelId(selection); const token = encodeOpenCodeModelSetting(connection.id, id);
-    expect(decodeOpenCodeModelSetting(token)).toEqual({ connectionId: connection.id, modelId: id });
+    const id = qualifiedOpenCodeModelId(selection); const token = encodeOpenCodeModelSetting(connection.id, id, "low");
+    expect(decodeOpenCodeModelSetting(token)).toEqual({ connectionId: connection.id, modelId: id, reasoningEffort: "low" });
     for (const invalid of [id + "=", "ocm_" + Buffer.from('[ "provider", "native-model" ]').toString("base64url"), "ocm_%%%", qualifiedOpenCodeModelId({ providerID: "x", id: "y" }) + "\n"]) expect(() => decodeOpenCodeModelId(invalid)).toThrow();
-    for (const invalid of [token + "=", token + "\n", "ocms_%%%", "ocms_" + Buffer.from('["connection","plain"]')]) expect(() => decodeOpenCodeModelSetting(invalid)).toThrow();
+    for (const invalid of [token + "=", token + "\n", "ocms_%%%", "ocms_" + Buffer.from(JSON.stringify([connection.id, id])).toString("base64url")])
+      expect(() => decodeOpenCodeModelSetting(invalid)).toThrow();
+    expect(() => encodeOpenCodeModelSetting(connection.id, id, "x".repeat(121))).toThrow();
     expect(() => qualifiedOpenCodeModelId({ providerID: "x".repeat(240), id: "model" })).toThrow();
     expect(() => qualifiedOpenCodeModelId({ providerID: "bad\ud800", id: "model" })).toThrow();
   });
@@ -236,18 +238,52 @@ describe("OpenCode desired settings authority", () => {
       .toEqual({ title: "New title", revision: 2 });
     expect(database.prepare("SELECT inventory_generation FROM principal_generations").get()).toEqual({ inventory_generation: 1 });
   });
-  it("rejects wrong connection tokens and resets variant when selecting a model", () => {
+  it("rejects wrong connection tokens and persists a confirmed variant with the model", () => {
     const { settings, actions } = fixture();
     settings.updateDesired(scope, "thread", { expectedRevision: 0, desired: { ...selection, variant: "low" }, now: 1 });
     const modelId = qualifiedOpenCodeModelId(selection);
-    const operation = { action: "set_setting", settingId: "model", value: encodeOpenCodeModelSetting("other", modelId) } as const;
+    const operation = { action: "set_setting", settingId: "model", value: encodeOpenCodeModelSetting("other", modelId, "low") } as const;
     expect(actions.driverAction(operation, "op")).toMatchObject({ action: "set_model", provider: "other", modelId });
     expect(() => actions.persistAccepted(scope, "thread", { mutationId: "op", expectedThreadRevision: 0, settingsGuard: { kind: "staged", expectedRevision: 1 }, operation, now: 2 })).toThrow();
     expect(settings.get(scope, "thread").revision).toBe(1);
-    actions.persistAccepted(scope, "thread", { mutationId: "op2", expectedThreadRevision: 0, settingsGuard: { kind: "proven_applied" }, operation: { ...operation, value: encodeOpenCodeModelSetting(connection.id, modelId) }, now: 3 });
-    expect(settings.get(scope, "thread").desired).toEqual(selection);
+    actions.persistAccepted(scope, "thread", { mutationId: "op2", expectedThreadRevision: 0, settingsGuard: { kind: "proven_applied" }, operation: { ...operation, value: encodeOpenCodeModelSetting(connection.id, modelId, "low") }, now: 3 });
+    expect(settings.get(scope, "thread").desired).toEqual({ ...selection, variant: "low" });
     expect(() => actions.driverAction({ action: "rename", title: " " }, "rename")).toThrow();
     expect(actions.driverAction({ action: "compact" }, "compact")).toEqual({ action: "compact", applicationOperationId: "compact" });
+  });
+  it.each([
+    { current: "high", destination: "high", expected: "high" },
+    { current: "native-effort", destination: "native-effort", expected: "native-effort" },
+    { current: "high", destination: "low", expected: "default" },
+    { current: "default", destination: "high", expected: "default" },
+  ])("stages the exact advertised effort $expected on a switch from $current to a model supporting $destination", async ({ current, destination, expected }) => {
+    const { settings, actions, presentation } = fixture();
+    settings.updateDesired(scope, "thread", { expectedRevision: 0, desired: { ...selection, variant: current }, now: 1 });
+    const to = { providerID: "second", id: "other-model" };
+    const read = await catalog([nativeModel({ variants: [{ id: current, settings: { reasoningEffort: current } }] }),
+      nativeModel({ ...to, variants: [{ id: destination, settings: { reasoningEffort: destination } }] })]);
+    const displayed = await presentation.read({ scope, applicationThreadId: "thread", connection, workspace, catalog: read.catalog,
+      backend: { id: backendInstanceId, tenantId: scope.tenantId, kind: "opencode", label: "OpenCode", enabled: true, configurationRevision: 1, protocolRelease: OPENCODE_RELEASE } });
+    const option = displayed.settingDescriptors.find(setting => setting.id === "model")!.options[1]!;
+    expect(option.available).toBe(true);
+    const operation = { action: "set_setting", settingId: "model", value: option.value } as const;
+    expect(actions.driverAction(operation, "op")).toEqual({ action: "set_model", applicationOperationId: "op",
+      provider: connection.id, modelId: qualifiedOpenCodeModelId(to), reasoningEffort: expected });
+    actions.persistAccepted(scope, "thread", { mutationId: "op", expectedThreadRevision: 0,
+      settingsGuard: { kind: "staged", expectedRevision: displayed.settings.revision }, operation, now: 3 });
+    expect(settings.get(scope, "thread").desired).toEqual(expected === "default" ? to : { ...to, variant: expected });
+  });
+  it("asks for an explicit effort if neither the current effort nor a destination default is available", async () => {
+    const { settings, presentation } = fixture();
+    settings.updateDesired(scope, "thread", { expectedRevision: 0, desired: { ...selection, variant: "high" }, now: 1 });
+    const read = await catalog([nativeModel(), nativeModel({ id: "other-model" })]);
+    const models = read.catalog.models.map(model => model.isDefault ? model
+      : { ...model, supportedReasoningEfforts: ["low", "medium"], defaultReasoningEffort: undefined });
+    const displayed = await presentation.read({ scope, applicationThreadId: "thread", connection, workspace, catalog: { ...read.catalog, models },
+      backend: { id: backendInstanceId, tenantId: scope.tenantId, kind: "opencode", label: "OpenCode", enabled: true, configurationRevision: 1, protocolRelease: OPENCODE_RELEASE } });
+    const options = displayed.settingDescriptors.find(setting => setting.id === "model")!.options.slice(1);
+    expect(options.map(option => decodeOpenCodeModelSetting(option.value).reasoningEffort)).toEqual(["low", "medium"]);
+    expect(options.map(option => option.label.text)).toEqual([expect.stringContaining("(Low)"), expect.stringContaining("(Medium)")]);
   });
   it("presents desired and effective selections independently with stable desired revision", async () => {
     const { database, settings, persistence, presentation } = fixture(); const read = await catalog([decodedModel(nativeModel(), "http")]);
@@ -266,6 +302,10 @@ describe("OpenCode desired settings authority", () => {
     const after = await presentation.read(args);
     expect(after.settings.revision).toBe(before.settings.revision); expect(after.revision).not.toBe(before.revision);
     expect(after.settings.values.find(value => value.id === "thinking_level")).toMatchObject({ desiredValue: "default", effectiveValue: "low", applicationState: "pending_next_turn" });
+    const model = after.settings.values.find(value => value.id === "model")!;
+    expect(model.applicationState).toBe("effective");
+    expect(model.desiredValue).toBe(encodeOpenCodeModelSetting(connection.id, qualifiedOpenCodeModelId(selection), "default"));
+    expect(model.effectiveValue).toBe(encodeOpenCodeModelSetting(connection.id, qualifiedOpenCodeModelId(selection), "low"));
     expect(after.nextTurnSettingIds).toEqual([]);
   });
   it("captures explicit default in Saved Agents and validates against a fresh target catalog", async () => {
