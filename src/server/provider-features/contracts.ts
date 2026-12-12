@@ -19,7 +19,8 @@ import type {
  * quietness; every other application, provider, scope, and recovery gate
  * remains authoritative. A quiet action may request disconnected recovery
  * visibility when its mutation can prove that the provider session has stopped.
- * It may also keep undispatched input queued through that same fence.
+ * A quiet action may separately opt into preserving undispatched queued
+ * input. Dispatching or uncertain delivery still blocks the change.
  */
 export type ProviderFeatureConcurrency =
   | { readonly kind: "quiet_thread"; readonly allowDisconnected?: true; readonly allowUndispatchedQueue?: true }

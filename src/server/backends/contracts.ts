@@ -498,6 +498,8 @@ export type SubmissionReconciliation =
   | {
       readonly status: "not_accepted";
       readonly retryable: boolean;
+      /** Exact transport proof that no prompt was sent for this operation. */
+      readonly delivery?: "not_sent";
       readonly diagnostic?: BoundedDisplayText;
     }
   /** Tracking is terminal, but prior consumption is unknown. Never auto-retry. */
@@ -943,6 +945,9 @@ export interface BackendErrorShape {
   readonly crossedSubmissionBoundary: boolean;
   readonly safeMessage: string;
   readonly backendCode?: string;
+  /** Positive evidence that the operation never reached the provider.
+   * For submit, this concerns only the prompt, independently of creation. */
+  readonly delivery?: "not_sent";
   /**
    * Normalized proof that an exact-target Steer was rejected before provider
    * acceptance because that target is no longer active. Application delivery
@@ -964,6 +969,7 @@ export class BackendError extends Error implements BackendErrorShape {
   readonly retryable: boolean;
   readonly crossedSubmissionBoundary: boolean;
   readonly backendCode?: string;
+  readonly delivery?: BackendErrorShape["delivery"];
   readonly steerRejectionReason?: BackendErrorShape["steerRejectionReason"];
   readonly forkRestart?: BackendErrorShape["forkRestart"];
   readonly projectionRecovery?: BackendErrorShape["projectionRecovery"];
@@ -987,6 +993,7 @@ export class BackendError extends Error implements BackendErrorShape {
     this.retryable = input.retryable;
     this.crossedSubmissionBoundary = input.crossedSubmissionBoundary;
     this.backendCode = input.backendCode;
+    this.delivery = input.delivery;
     this.steerRejectionReason = input.steerRejectionReason;
     this.forkRestart = input.forkRestart;
     this.projectionRecovery = input.projectionRecovery;

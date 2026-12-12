@@ -163,7 +163,7 @@ function createRuntime(
   const agentTools = new AntigravityAgentToolService({ facade: context.agentTools, cli: context.agentToolCli,
     sourceCapabilities: context.agentToolSourceCapabilities, remote: context.environmentOperations.environmentKind !== "local" });
   const threadPersistence = new AntigravityThreadPersistence({
-    scope, backendInstanceId: instance.id, settings, modelPolicy: prepared.modelPolicy,
+    scope, backendInstanceId: instance.id, settings, modelPolicy: prepared.modelPolicy, modeCatalog,
     defaultsForConnection: id => {
       const templateId = profileFor(id)?.templateId;
       if (templateId === undefined) return;

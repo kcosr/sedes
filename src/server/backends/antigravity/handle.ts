@@ -19,7 +19,7 @@ import { type AntigravityAttachment, type AntigravityCommand, type AntigravityEv
 import { buildAntigravityPrompt } from "./submission.js";
 import { settleObservedAntigravityArchive } from "./archive-preparation.js";
 import { AntigravityUsage } from "./usage.js";
-import { antigravityFailureError, antigravityReadError, antigravityTransportError } from "./errors.js";
+import { antigravityFailureError, antigravityReadError, antigravitySettingDiagnostic, antigravitySettingRejection, antigravityTransportError } from "./errors.js";
 import { attachmentDiagnostic } from "../../diagnostics/attachment-diagnostics.js";
 
 const receiptPollIntervalMs = 1_000;
@@ -107,7 +107,7 @@ export class AntigravityHandle implements ConversationHandle {
   get scope() { return { binding: this.detail, key: this.driver.input.correlationKey }; }
   get identity() { return { sessionId: this.detail.sessionId, cwd: this.detail.canonicalWorkspacePath }; }
   async initialize(): Promise<void> {
-    if (!this.#loading && !this.#disconnected) this.driver.input.modeCatalog?.observe(this.#setup);
+    if (!this.#loading && !this.#disconnected) this.driver.input.modeCatalog.observe(this.#setup);
     // Control is independent of transcript acquisition and revoked on owner loss.
     if (!this.#disconnected) this.attached.onControlReady?.({ generation: this.attachment.generation, lifetime: this.#control.signal,
       interrupt: input => this.interrupt(input), reconcileInterrupt: input => this.reconcileInterrupt(input) });
@@ -590,6 +590,7 @@ export class AntigravityHandle implements ConversationHandle {
     this.releaseOperationTracking(operationId);
   }
   releaseOperationTracking(operationId: string): void {
+    if (this.#pendingSubmit === operationId) this.#pendingSubmit = undefined;
     this.#acknowledgedOperations.add(operationId);
     this.#steersAwaitingHistoryRead.delete(operationId);
     this.#activePromptIds.delete(operationId);
@@ -633,13 +634,12 @@ export class AntigravityHandle implements ConversationHandle {
       throw unavailable("Antigravity could not confirm the requested settings. The prompt was not sent.");
     const settings = this.driver.input.settings.get(this.attached.scope, this.binding.applicationThreadId);
     this.#assertSelection(settings.modelId ?? antigravityConfigValue(this.#setup, "model"),
-      settings.thinkingLevel ?? antigravityConfigValue(this.#setup, "thought_level"));
+      settings.thinkingLevel ?? antigravityConfigValue(this.#setup, "thought_level"), antigravitySettingRejection);
     for (const [category, requested] of [["model", settings.modelId], ["thought_level", settings.thinkingLevel], ["mode", settings.modeId]] as const) {
-      if (!requested || antigravityConfigValue(this.#setup, category) === requested) continue;
-      const option = antigravityConfigOption(this.#setup, category);
-      const configId = option?.id;
-      if (!configId) throw unsupported("The selected Antigravity setting is unavailable.");
-      if (!antigravitySelectOptions(option).some(value => value.value === requested)) throw unsupported("The selected Antigravity setting is unavailable.");
+      if (!requested) continue;
+      const option = this.#selector(category, requested, antigravitySettingRejection);
+      if (option.currentValue === requested) continue;
+      const configId = option.id;
       // An external native setting change can require applying the same desired
       // revision again. It is a new setter invocation, not a replay of an old
       // acknowledged result from before that external change.
@@ -653,11 +653,20 @@ export class AntigravityHandle implements ConversationHandle {
       } catch { throw unavailable("Antigravity could not confirm the requested settings. The prompt was not sent."); }
     }
     const model = antigravityConfigValue(this.#setup, "model"), effort = antigravityConfigValue(this.#setup, "thought_level");
-    this.#assertSelection(model, effort);
+    this.#assertSelection(model, effort, antigravitySettingRejection);
   }
-  #assertSelection(model: string | undefined, effort: string | undefined): void {
-    if (!model || !(effort ? this.driver.input.modelPolicy.isSelectionAllowed({ modelId: model, reasoningEffort: effort }) :
-      this.driver.input.modelPolicy.isModelWithoutReasoningEffortAllowed({ modelId: model }))) throw unsupported("The selected Antigravity model is excluded by policy.");
+  #selector(category: "model" | "thought_level" | "mode", requested: string, reject = unsupported) {
+    const option = antigravityConfigOption(this.#setup, category);
+    if (!option?.id || option.type !== "select") throw reject(antigravitySettingDiagnostic(category, requested, "selector"));
+    if (!antigravitySelectOptions(option).some(value => value.value === requested))
+      throw reject(antigravitySettingDiagnostic(category, requested, "value"));
+    return option;
+  }
+  #assertSelection(model: string | undefined, effort: string | undefined, reject = unsupported): void {
+    if (!model) throw reject("Antigravity has no current model. Choose an available model.");
+    if (!(effort ? this.driver.input.modelPolicy.isSelectionAllowed({ modelId: model, reasoningEffort: effort }) :
+      this.driver.input.modelPolicy.isModelWithoutReasoningEffortAllowed({ modelId: model })))
+      throw reject("Choose an Antigravity model and reasoning effort allowed by this backend.");
   }
   async #applyConfigResult(operationId: string, outcome: AntigravityOutcome): Promise<void> {
     if (outcome.status !== "completed" || this.#appliedSetters.has(operationId) || !this.#requestedSetters.has(operationId)) return;
@@ -687,7 +696,7 @@ export class AntigravityHandle implements ConversationHandle {
   #applySetup(setup: AntigravitySetup): void {
     const before = this.#capabilities();
     this.#setup = setup;
-    if (!this.#loading) this.driver.input.modeCatalog?.observe(this.#setup);
+    if (!this.#loading) this.driver.input.modeCatalog.observe(this.#setup);
     const capabilities = this.#capabilities();
     if (JSON.stringify(before) !== JSON.stringify(capabilities)) this.#emit({ type: "capabilities_changed", capabilities });
   }
@@ -756,10 +765,8 @@ export class AntigravityHandle implements ConversationHandle {
     if (input.action !== "set_model" && input.action !== "set_thinking_level") throw unsupported("This action is unavailable for Antigravity.");
     if (this.#projection.snapshot.runState !== "idle") throw unsupported("Wait for Antigravity to settle before changing settings.");
     if (input.action === "set_model" && input.provider !== this.driver.connection.id) throw unsupported("The model belongs to a different connection.");
-    const option = antigravityConfigOption(this.#setup, input.action === "set_model" ? "model" : "thought_level");
-    const configId = option?.id;
     const value = input.action === "set_model" ? input.modelId : input.level;
-    if (!configId || !antigravitySelectOptions(option).some(option => option.value === value)) throw unsupported("The selected native setting is unavailable.");
+    const configId = this.#selector(input.action === "set_model" ? "model" : "thought_level", value).id;
     this.#assertSelection(input.action === "set_model" ? value : antigravityConfigValue(this.#setup, "model"),
       input.action === "set_thinking_level" ? value : antigravityConfigValue(this.#setup, "thought_level"));
     await this.#request(input.applicationOperationId, { type: "set_config", origin: "thread_action", configId, value });
@@ -809,10 +816,7 @@ export class AntigravityHandle implements ConversationHandle {
     const { acknowledged, pending } = await this.driver.acknowledgeAbandonedOperations(this.binding.applicationThreadId,
       this.attachment.handleId, candidates, signal);
     for (const id of pending) { this.#receiptPolledAt.set(id, now); this.#receipts.set(id, { status: "pending" }); }
-    for (const id of acknowledged) {
-      this.releaseOperationTracking(id);
-      if (this.#pendingSubmit === id) this.#pendingSubmit = undefined;
-    }
+    for (const id of acknowledged) this.releaseOperationTracking(id);
   }
   async close(): Promise<void> {
     if (this.#closeComplete) return;

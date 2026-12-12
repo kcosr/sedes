@@ -6,6 +6,8 @@ import type { RequestScope } from "../../identity/identity-provider.js";
 import type { AgentConnectionProfile, BackendCatalog } from "../contracts.js";
 import type { CompiledBackendModelPolicy } from "../model-policy.js";
 import { parseAntigravityBinding, serializeAntigravityBinding, type AntigravityBinding } from "./binding.js";
+import { antigravitySettingDiagnostic } from "./errors.js";
+import type { AntigravityModeCatalog } from "./mode-catalog.js";
 import { antigravityAvailableModels, antigravityCatalogAllowsSelection, antigravitySettingsForDefaults } from "./model-selection.js";
 import { AntigravityThreadRepository, type AntigravityDesiredSettings } from "./thread-repository.js";
 
@@ -18,6 +20,7 @@ export class AntigravityThreadPersistence implements BackendThreadPersistenceAda
     readonly backendInstanceId: string;
     readonly nativeNamespaceKey: string;
     readonly modelPolicy: CompiledBackendModelPolicy;
+    readonly modeCatalog: AntigravityModeCatalog;
     readonly defaultsForConnection: (connectionId: string) => AntigravityConnectionDefaults | undefined;
     readonly now?: () => number;
   }) {
@@ -63,9 +66,16 @@ export class AntigravityThreadPersistence implements BackendThreadPersistenceAda
   validateInitialization(scope: RequestScope, applicationThreadId: string, catalog: BackendCatalog): void {
     this.#assertThread(scope, applicationThreadId);
     const settings = this.input.settings.get(scope, applicationThreadId);
+    const reason = this.input.modeCatalog.unavailableReason(settings.modeId);
+    if (reason) throw new DomainError("invalid_transition", reason);
     const models = antigravityAvailableModels(catalog, settings.connectionProfileId, this.input.modelPolicy);
+    if (settings.modelId && !models.some(model => model.id === settings.modelId)) {
+      throw new DomainError("invalid_transition", antigravitySettingDiagnostic("model", settings.modelId, "value"));
+    }
     if (!antigravityCatalogAllowsSelection(models, settings)) {
-      throw new DomainError("invalid_transition", "Choose an available Antigravity model and reasoning effort before starting this thread.");
+      throw new DomainError("invalid_transition", settings.modelId && settings.thinkingLevel
+        ? antigravitySettingDiagnostic("thought_level", settings.thinkingLevel, "value")
+        : "Choose an available Antigravity model and reasoning effort before starting this thread.");
     }
   }
 

@@ -73,6 +73,18 @@ The preference is saved for that thread and applied before its next prompt.
 choice; it does not restore the target's initial default. The menu describes a
 next-turn preference, not confirmation of a currently active permission mode.
 
+If a saved mode such as Auto disappears, select an advertised replacement or
+**Keep native mode** explicitly. Update the target default separately for new
+threads. Sedes checks the saved mode before starting a session when it has
+current catalog evidence. A rejection at this point leaves the draft in place.
+
+If the attached session rejects a setting before the prompt is sent, Sedes
+names the setting and keeps the message as **Not sent**. On an idle thread
+you can change the mode while later messages remain queued. Choose **Restore**
+on the unsent message to return it to the composer, then send it again in
+the same session. Restoring or dismissing the failed message releases later
+queued work. If delivery remains uncertain, resolve recovery before retrying.
+
 Saved Agents inherit the target's mode default and can override it with a
 qualified mode the target currently advertises. If the target stops advertising
 the selected mode, the editor marks it unavailable and the Saved Agent cannot

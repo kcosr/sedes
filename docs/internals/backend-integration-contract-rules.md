@@ -3982,6 +3982,17 @@ Sedes thread and one provider-native conversation under the exact target,
 environment, and workspace. Partial success must be recoverable without
 creating duplicate provider conversations.
 
+For a provider-assigned session already bound before the first prompt, keep
+creation and delivery evidence separate. A deterministic, typed settings
+rejection before dispatch or an exact `not_sent` reconciliation can settle
+the thread as bound while aborting only the first input. Verify the scoped
+creation provenance and submission attempt, save the binding detail and
+retain a consumed composer input as a failed, restorable queue item in one
+transaction. Never claim acceptance, repeat creation or overwrite a newer
+draft. Diagnostics or missing history alone cannot authorize that transition.
+Antigravity supplies these proofs. Pi SDK, Pi, Codex, Claude, Grok and OpenCode
+retain their existing first-submission recovery contracts.
+
 A same-settings configuration copy is ordinary unbound draft creation, not an
 import, binding, or fork. Scope, workspace, target, and configuration are
 derived from the authorized source on the server. Every compiled backend must

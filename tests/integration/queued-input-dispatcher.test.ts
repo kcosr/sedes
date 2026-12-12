@@ -5158,6 +5158,34 @@ describe("QueuedInputDispatcher", () => {
     } finally { fixture.database.close(); }
   });
 
+  it("keeps a rejected setting and later input in order without scheduling another attempt", async () => {
+    const fixture = createFixture();
+    const repository = new QueuedInputRepository(fixture.database);
+    const [threadId] = fixture.threadIds;
+    const gateway = new FakeGateway();
+    const scheduler = new ManualScheduler();
+    const { dispatcher } = createDispatcher(repository, gateway, { now: { value: 600 }, scheduler });
+    try {
+      enqueueUser(fixture, repository, threadId, "first", 500);
+      enqueueUser(fixture, repository, threadId, "second", 510);
+      gateway.submitBehaviors.push(new BackendError({
+        category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+        delivery: "not_sent", safeMessage: "The saved mode is unavailable.",
+      }));
+      await dispatcher.recover(fixture.scope);
+      expect(repository.listActive(fixture.scope, threadId)).toMatchObject([
+        { id: "first", text: "text-first", state: "failed", failureReason: "not_sent",
+          diagnostic: "The saved mode is unavailable.", nextAttemptAt: null, retryCount: 0, invalidStateRequeues: 0 },
+        { id: "second", text: "text-second", state: "pending" },
+      ]);
+      expect(gateway.submitted).toHaveLength(1);
+      expect(scheduler.scheduled.filter(task => !task.cancelled)).toHaveLength(0);
+    } finally {
+      await dispatcher.close();
+      fixture.database.close();
+    }
+  });
+
   it("distinguishes clean terminal failure and supports acknowledge, explicit retry, and cancellation", async () => {
     const fixture = createFixture();
     try {

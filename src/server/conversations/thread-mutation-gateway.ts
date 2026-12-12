@@ -2232,22 +2232,29 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
         ),
       };
     }
-    if (result.status === "aborted") return { status: "aborted" };
+    // A provisionally bound first send can return the consumed composer
+    // input as a durable, unsent queue row. Replay that same receipt.
+    const unsent = result.status === "aborted" && result.attempt.provisionalBackendConversationId
+      ? this.input.queue.findAdmittedInput(scope, applicationThreadId, operation.mutationId) : undefined;
     if (publish) {
       this.#ownDetachedPublication(async () => {
         await this.#publishThreadSnapshot(scope, applicationThreadId);
         await this.#changed(scope, applicationThreadId);
       });
     }
+    if (result.status === "aborted" && !unsent) {
+      if (result.settingsRejection) throw new DomainError("invalid_transition", result.settingsRejection);
+      return { status: "aborted" };
+    }
     return {
-      status: "delivery_accepted",
-      operationId: operation.mutationId,
+      ...(unsent ? { status: "delivery_queued" as const, queuedInputId: unsent.id }
+        : { status: "delivery_accepted" as const, operationId: operation.mutationId }),
       resolvedDeliveryMode: "submit",
       threadRevision: this.input.inventory.getThread(scope, applicationThreadId)
         .thread.revision,
       draft: clearedDeliveryDraft(
         operation.expectedDraftRevision + 1,
-        this.#now(),
+        unsent?.createdAt ?? this.#now(),
       ),
     };
   }
@@ -3510,8 +3517,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
       runtimeDisposition !== "retired" && concurrency?.kind === "concurrent" && concurrency.queuedInput;
     const canRetireDisconnected = runtimeDisposition === "retired" &&
       concurrency?.kind === "quiet_thread" && concurrency.allowDisconnected === true;
-    const allowUndispatchedQueue = runtimeDisposition === "retired" &&
-      concurrency?.kind === "quiet_thread" && concurrency.allowUndispatchedQueue === true;
+    const allowUndispatchedQueue = concurrency?.kind === "quiet_thread" && concurrency.allowUndispatchedQueue === true;
     if (
       aggregate.thread.availability !== "available" ||
       aggregate.inventory.inventoryState === "archived" ||

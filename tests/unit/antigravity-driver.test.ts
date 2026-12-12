@@ -8,6 +8,7 @@ import type { AgentBackendInstance, AgentConnectionProfile, AttachConversationIn
 import type { ValidatedWorkspace } from "../../src/server/execution/contracts.js";
 import { ANTIGRAVITY_PROTOCOL_RELEASE } from "../../src/server/backends/antigravity/release-profile.js";
 import { AntigravityDriver } from "../../src/server/backends/antigravity/driver.js";
+import { AntigravityModeCatalog } from "../../src/server/backends/antigravity/mode-catalog.js";
 import { AntigravityError, type AntigravityArchiveOperation, type AntigravityAttachment, type AntigravityEvent, type AntigravityOutcome, type AntigravityPort } from "../../src/server/backends/antigravity/port.js";
 import type { AntigravityNativeHistory } from "../../src/server/backends/antigravity/native-schema.js";
 import { compileBackendModelPolicy, type BackendModelPolicy } from "../../src/server/backends/model-policy.js";
@@ -70,8 +71,8 @@ function fixture(policy: BackendModelPolicy = { type: "catalog" }, usage?: Usage
     stop: vi.fn(async () => {}), close: vi.fn(async () => {}),
   };
   const desired = { backendInstanceId: instance.id, connectionProfileId: connection.id, executionEnvironmentId: connection.executionEnvironmentId,
-    revision: 0, modelId: "model", thinkingLevel: "low", modeId: null, skipToolPermissions: false };
-  const driver = new AntigravityDriver({ instance, connection, scope, port, settings: { get: () => desired, assertConnection: vi.fn() },
+    revision: 0, modelId: "model", thinkingLevel: "low", modeId: null as string | null, skipToolPermissions: false };
+  const driver = new AntigravityDriver({ instance, connection, scope, port, modeCatalog: new AntigravityModeCatalog(), settings: { get: () => desired, assertConnection: vi.fn() },
     modelPolicy: compileBackendModelPolicy(policy, "model_effort"), nativeNamespaceKey: "namespace", correlationKey: Buffer.alloc(32, 7), usage });
   disposals.push(() => driver.close());
   const attached: AttachConversationInput = { scope, workspace, binding: { tenantId: scope.tenantId, ownerPrincipalId: scope.principalId,
@@ -744,7 +745,8 @@ describe("Antigravity driver authority and projection", () => {
     const f = fixture(); const handle = await f.driver.attach(f.attached);
     vi.mocked(f.port.request).mockResolvedValueOnce({ status: "failed", failure: { code: "rejected", delivery: "not_sent" } });
     vi.mocked(f.port.acknowledgeOperation).mockRejectedValueOnce(new AntigravityError("carrier_lost", "sent_outcome_unknown"));
-    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "rejected", crossedSubmissionBoundary: false, retryable: true });
+    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "rejected", crossedSubmissionBoundary: false,
+      delivery: "not_sent", retryable: true });
     vi.mocked(f.port.readHistory).mockRejectedValue(new Error("private native path"));
     await expect(handle.establishProjection({ signal: new AbortController().signal })).rejects.toMatchObject({ category: "unavailable", crossedSubmissionBoundary: false });
   });
@@ -807,6 +809,78 @@ describe("Antigravity driver authority and projection", () => {
     expect(f.port.readHistory).toHaveBeenCalledTimes(1);
     await reader.close(); await expect(reader.usage()).rejects.toMatchObject({ category: "unavailable" });
   });
+  it.each(["cached", "in flight"] as const)("keeps newer mode evidence when the probe is %s and blocks creation after Auto disappears", async timing => {
+    const f = fixture(), workspace = f.attached.workspace;
+    f.desired.modeId = "auto";
+    const probe = structuredClone(f.attachment.setup);
+    probe.session.configOptions!.push({ type: "select", category: "mode", id: "mode", name: "Mode", currentValue: "default",
+      options: [{ value: "default", name: "Default" }, { value: "auto", name: "Auto" }] });
+    vi.mocked(f.port.catalog).mockResolvedValueOnce(probe);
+    const catalog = f.driver.catalog({ scope, workspace });
+    if (timing === "cached") {
+      await catalog;
+      expect(f.driver.input.modeCatalog.allows("auto")).toBe(true);
+    }
+    f.attachment.setup.session.configOptions!.push({ type: "select", category: "mode", id: "mode", name: "Mode", currentValue: "default",
+      options: [{ value: "default", name: "Default" }, { value: "accept-edits", name: "Accept edits" }, { value: "plan", name: "Plan" }] });
+    f.driver.input.modeCatalog.observe(f.attachment.setup);
+    await catalog;
+    await f.driver.catalog({ scope, workspace });
+    expect(f.port.catalog).toHaveBeenCalledOnce();
+    expect(f.driver.input.modeCatalog.modes).toEqual(["default", "accept-edits", "plan"]);
+    const create = { scope, workspace, applicationThreadId: "thread", applicationOperationId: "creation", creationCorrelation: "create-token",
+      source: { kind: "user" as const } };
+    await expect(f.driver.create(create)).rejects.toMatchObject({
+      category: "rejected", retryable: false, crossedSubmissionBoundary: false, delivery: "not_sent",
+      safeMessage: expect.stringContaining('mode "auto" is unavailable'),
+    });
+    expect(f.port.create).not.toHaveBeenCalled();
+    expect(f.desired.modeId).toBe("auto");
+    f.desired.modeId = "plan";
+    await expect(f.driver.create(create)).resolves.toMatchObject({ backendConversationId: identity.sessionId });
+    expect(f.port.create).toHaveBeenCalledOnce();
+  });
+  it("leaves an expired mode observation to live validation", async () => {
+    const f = fixture();
+    f.desired.modeId = "auto";
+    f.driver.input.modeCatalog.observe(f.attachment.setup);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
+    await expect(f.driver.create({ scope, workspace: f.attached.workspace, applicationThreadId: "thread", applicationOperationId: "creation",
+      creationCorrelation: "create-token", source: { kind: "user" } })).resolves.toMatchObject({ backendConversationId: identity.sessionId });
+    const handle = await f.driver.attach(f.attached);
+    await expect(handle.submit(submit)).rejects.toMatchObject({ safeMessage: expect.stringContaining('no mode selector for "auto"') });
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["model", "model", "model"], ["thought_level", "thinking level", "low"], ["mode", "mode", "auto"],
+  ] as const)("identifies an absent %s selector before dispatch", async (category, label, value) => {
+    const f = fixture();
+    f.attachment.setup.session.configOptions = f.attachment.setup.session.configOptions!.filter(option => option.category !== category);
+    f.desired.modeId = "auto";
+    const handle = await f.driver.attach(f.attached);
+    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+      delivery: "not_sent", safeMessage: expect.stringContaining(`no ${label} selector for "${value}"`) });
+    expect(f.port.request).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["modelId", "model", "retired-model"], ["thinkingLevel", "thinking level", "xhigh"], ["modeId", "mode", "auto"],
+  ] as const)("identifies an unavailable %s value and accepts an explicit correction on the same session", async (field, label, value) => {
+    const f = fixture();
+    f.attachment.setup.session.configOptions!.push({ type: "select", category: "mode", id: "mode", name: "Mode", currentValue: "auto",
+      options: [{ value: "default", name: "Default" }, { value: "plan", name: "Plan" }] });
+    const previous = { ...f.desired };
+    f.desired[field] = value;
+    const handle = await f.driver.attach(f.attached);
+    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+      delivery: "not_sent", safeMessage: expect.stringContaining(`${label} "${value}" is unavailable`) });
+    expect(f.port.request).not.toHaveBeenCalled();
+    expect(f.desired[field]).toBe(value);
+    Object.assign(f.desired, previous);
+    await expect(handle.submit(submit)).resolves.toMatchObject({ accepted: true });
+    expect(f.port.create).not.toHaveBeenCalled();
+    expect(f.port.attach).toHaveBeenCalledOnce();
+    expect(vi.mocked(f.port.request).mock.calls.map(([input]) => input.command.type)).toEqual(["prompt"]);
+  });
   it("acknowledges creation only after binding and preserves exact live/passive identities", async () => {
     const f = fixture();
     await f.driver.create({ scope, workspace: f.attached.workspace, applicationThreadId: "thread", applicationOperationId: "creation", creationCorrelation: "create-token", source: { kind: "user" } });
@@ -830,7 +904,8 @@ describe("Antigravity driver authority and projection", () => {
   it("checks model policy before any new provider effect, including direct action invocation", async () => {
     const f = fixture({ type: "allowlist", allowed: [{ modelIds: ["other"] }] });
     const handle = await f.driver.attach(f.attached);
-    await expect(handle.submit(submit)).rejects.toMatchObject({ crossedSubmissionBoundary: false });
+    await expect(handle.submit(submit)).rejects.toMatchObject({ category: "rejected", retryable: false, crossedSubmissionBoundary: false,
+      delivery: "not_sent", safeMessage: "Choose an Antigravity model and reasoning effort allowed by this backend." });
     await expect(handle.perform({ applicationOperationId: "model-change", action: "set_model", provider: "connection", modelId: "model" })).rejects.toMatchObject({ crossedSubmissionBoundary: false });
     await expect(handle.steer({ ...submit, target: { kind: "conversation" } })).rejects.toMatchObject({ crossedSubmissionBoundary: false });
     expect(f.port.request).not.toHaveBeenCalled();
@@ -849,6 +924,40 @@ describe("Antigravity driver authority and projection", () => {
     await expect(handle.submit(submit)).rejects.toMatchObject({ crossedSubmissionBoundary: false });
     expect(f.port.request).toHaveBeenCalledTimes(1);
     await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken })).resolves.toMatchObject({ status: "unresolved" });
+  });
+  it.each(["not_sent", "rejected", "sent_outcome_unknown", "missing"] as const)(
+    "only reports proof of non-dispatch for an exact not-sent receipt (%s)", async delivery => {
+      const f = fixture();
+      if (delivery === "missing") vi.mocked(f.port.outcome).mockRejectedValueOnce(new AntigravityError("antigravity_operation_unknown"));
+      else f.receipts.set("send", { status: "failed", failure: { code: "failed", delivery } });
+      const result = await f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken });
+      if (delivery === "not_sent") expect(result).toEqual({ status: "not_accepted", retryable: true, delivery: "not_sent" });
+      else if (delivery === "rejected") expect(result).toEqual({ status: "not_accepted", retryable: false });
+      else expect(result).toMatchObject({ status: "unresolved" });
+      expect(f.port.request).not.toHaveBeenCalled();
+    });
+  it("does not use a not-sent receipt from another native session", async () => {
+    const f = fixture();
+    vi.mocked(f.port.attachExisting).mockResolvedValueOnce({ ...f.attachment, sessionId: "other" });
+    f.receipts.set("send", { status: "failed", failure: { code: "failed", delivery: "not_sent" } });
+    await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken }))
+      .resolves.toMatchObject({ status: "unresolved" });
+    expect(f.port.outcome).not.toHaveBeenCalled();
+    expect(f.port.acknowledgeOperation).not.toHaveBeenCalled();
+  });
+  it("releases a pending submission when its retained receipt proves non-dispatch after a lost reply", async () => {
+    const f = fixture(), handle = await f.driver.attach(f.attached);
+    vi.mocked(f.port.request).mockRejectedValueOnce(new AntigravityError("carrier_lost", "sent_outcome_unknown"));
+    await expect(handle.submit(submit)).rejects.toMatchObject({ crossedSubmissionBoundary: true });
+    expect(handle.retirementBlocked).toBe(true);
+    f.receipts.set("send", { status: "failed", failure: { code: "failed", delivery: "not_sent" } });
+    await expect(f.driver.reconcileSubmission({ ...f.attached, applicationOperationId: "send", reconciliationToken: submit.reconciliationToken }))
+      .resolves.toMatchObject({ status: "not_accepted", delivery: "not_sent" });
+    expect(handle.retirementBlocked).toBe(false);
+    await expect(handle.captureSubmissionRetryAnchor()).resolves.toBe(f.native.revision);
+    await expect(handle.submit({ ...submit, applicationOperationId: "retry", mutationId: "retry" })).resolves.toMatchObject({ accepted: true });
+    expect(f.port.attach).toHaveBeenCalledOnce();
+    expect(f.port.create).not.toHaveBeenCalled();
   });
   it("returns unconsumed Stop inputs only after exact host drain proof, including absent native rows", async () => {
     const f = fixture();

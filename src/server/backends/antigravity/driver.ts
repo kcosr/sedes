@@ -12,14 +12,15 @@ import { BackendError, type AgentBackendInstance, type AgentConnectionProfile, t
   type PrepareConversationArchiveInput, type ReconcileSubmissionInput, type ReleaseConversationResidencyInput, type SubmissionReconciliation } from "../contracts.js";
 import type { CompiledBackendModelPolicy } from "../model-policy.js";
 import { parseAntigravityBinding, serializeAntigravityBinding, type AntigravityBinding } from "./binding.js";
-import { antigravityCapabilities, antigravityCatalog } from "./catalog.js";
+import { ANTIGRAVITY_CATALOG_TTL_MS, antigravityCapabilities, antigravityCatalog } from "./catalog.js";
+import type { AntigravityModeCatalog } from "./mode-catalog.js";
 import { AntigravityHandle } from "./handle.js";
 import { antigravityHistoryPage, antigravityWindowSnapshot, locateAntigravityTurn, projectAntigravityHistory } from "./history.js";
 import { AntigravityError, type AntigravityOutcome, type AntigravityHistory, type AntigravityPort, type AntigravitySetup } from "./port.js";
 import { antigravityReconciliationTag, inspectAntigravityInput } from "./submission.js";
 import type { AntigravityThreadRepository } from "./thread-repository.js";
 import type { AntigravityAgentToolService, AntigravityToolSource } from "./agent-tools.js";
-import { antigravityReadError, antigravityTransportError } from "./errors.js";
+import { antigravityReadError, antigravitySettingRejection, antigravityTransportError } from "./errors.js";
 
 import type { AntigravityAccountUsageSource } from "./account-usage-source.js";
 
@@ -41,7 +42,7 @@ export interface AntigravityDriverInput {
   };
   readonly archiveReceipts?: Pick<AntigravityArchiveReceipts, "apply" | "creationBound">;
   readonly agentTools?: AntigravityAgentToolService;
-  readonly modeCatalog?: { observe(setup: AntigravitySetup): void };
+  readonly modeCatalog: AntigravityModeCatalog;
   readonly executionEnvironmentVariables?: (applicationThreadId: string) => EnvironmentVariableOverrides;
   readonly isOperationAbandoned?: (applicationThreadId: string, operationId: string) => boolean;
 }
@@ -91,9 +92,12 @@ export class AntigravityDriver implements ConversationBackendDriver {
   }
   async catalog(context: BackendCatalogContext) {
     this.assertScope(context.scope);
-    if (!this.#catalog || this.#catalog.expires <= Date.now()) this.#catalog = {
-      setup: await this.input.port.catalog({ cwd: context.workspace.canonicalPath }).catch(error => { throw antigravityReadError(error); }), expires: Date.now() + 60_000 };
-    this.input.modeCatalog?.observe(this.#catalog.setup);
+    if (!this.#catalog || this.#catalog.expires <= Date.now()) {
+      const observe = this.input.modeCatalog.beginProbe();
+      const setup = await this.input.port.catalog({ cwd: context.workspace.canonicalPath }).catch(error => { throw antigravityReadError(error); });
+      observe(setup);
+      this.#catalog = { setup, expires: Date.now() + ANTIGRAVITY_CATALOG_TTL_MS };
+    }
     return antigravityCatalog(this.#catalog.setup, this.connection.id, this.input.modelPolicy);
   }
   async discover(input: DiscoverConversationsInput) {
@@ -153,6 +157,10 @@ export class AntigravityDriver implements ConversationBackendDriver {
     this.input.settings.assertConnection(input.scope, input.applicationThreadId, this.connection);
     if (input.requestedBackendConversationId !== undefined || !input.creationCorrelation) throw unsupported("Antigravity assigns its own session identity.");
     const launch = await this.#launch(input.applicationThreadId, input.workspace.summary.id);
+    // A session update can revoke a mode after the first-input preflight.
+    const { modeId } = this.input.settings.get(input.scope, input.applicationThreadId);
+    const reason = this.input.modeCatalog.unavailableReason(modeId);
+    if (reason) throw antigravitySettingRejection(reason);
     const identity = await this.input.port.create({ cwd: input.workspace.canonicalPath, operationId: input.applicationOperationId,
       ...launch, ...(input.title ? { title: input.title } : {}) })
       .catch(error => { throw antigravityTransportError(error); });
@@ -257,6 +265,7 @@ export class AntigravityDriver implements ConversationBackendDriver {
     let operationMissing = false;
     try {
       retained = await this.input.port.attachExisting(identity);
+      if (retained && (retained.sessionId !== identity.sessionId || retained.cwd !== identity.cwd)) return unresolved;
       if (retained) receipt = await this.input.port.outcome({ handleId: retained.handleId, operationId });
     } catch (error) { operationMissing = error instanceof AntigravityError && error.code === "antigravity_operation_unknown"; }
     const cancelled = receipt?.status === "completed" && !!receipt.cancelledAtNativeRevision && (receipt.result as { stopReason?: string })?.stopReason === "cancelled";
@@ -266,12 +275,15 @@ export class AntigravityDriver implements ConversationBackendDriver {
     const acknowledge = async () => {
       if (!retained) return;
       await this.input.port.acknowledgeOperation({ handleId: retained.handleId, operationId });
-      for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId) handle.releaseOperationTracking(operationId);
+      for (const handle of this.handles) if (handle.attachment.handleId === retained.handleId &&
+        handle.attachment.generation === retained.generation) handle.releaseOperationTracking(operationId);
     };
     try {
       if (receipt?.status === "failed" && receipt.failure.delivery !== "sent_outcome_unknown") {
         await acknowledge();
-        return { status: "not_accepted", retryable: receipt.failure.delivery === "not_sent" };
+        return receipt.failure.delivery === "not_sent"
+          ? { status: "not_accepted", retryable: true, delivery: "not_sent" }
+          : { status: "not_accepted", retryable: false };
       }
       if (cancelled && history) {
         await acknowledge();

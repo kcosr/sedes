@@ -160,6 +160,7 @@ export type LifecycleRecoveryResult = {
 export type LifecycleAbortedResult = {
   readonly status: "aborted";
   readonly attempt: ConversationCreationAttemptRecord;
+  readonly settingsRejection?: string;
 };
 
 export type FirstSendResult =
@@ -1487,6 +1488,15 @@ export class ConversationLifecycleService {
       }
       return this.#finalizeRecoveredAcceptance(scope, attempt, acceptedAt);
     }
+    if (result.status === "not_accepted" && result.delivery === "not_sent" &&
+        this.#registry.creationIdentity(resolved.connection).bindBeforeFirstSubmission) {
+      // Verify and settle the exact attempt before releasing its actor. A
+      // late receipt must not clear a newer retry's delivery snapshot.
+      const aborted = this.#returnUnsentFirstInput(scope, attempt,
+        result.diagnostic?.text ?? "The first message was not sent. Restore it to send it again.");
+      await this.#actors.reconcileRetainedUnsentInput(scope, applicationThreadId, attempt.mutationId);
+      return aborted;
+    }
     if (result.status === "not_accepted" && result.retryable) {
       let authorized;
       try {
@@ -1765,6 +1775,9 @@ export class ConversationLifecycleService {
       }
     } catch (error) {
       acquired.release();
+      if (isProvenUnsent(error) && this.#registry.creationIdentity(resolved.connection).bindBeforeFirstSubmission) {
+        return this.#returnUnsentFirstInput(scope, attempt, diagnostic(error));
+      }
       const recovered = this.#bindings.database
         .transaction(() => {
           const refreshed = this.#creation.refreshRecoveryRequired(
@@ -1979,7 +1992,8 @@ export class ConversationLifecycleService {
             now: this.#now(),
           },
         );
-        return this.#abortedResult(scope, aborted);
+        const result = this.#abortedResult(scope, aborted);
+        return isProvenUnsent(error) && !error.retryable ? { ...result, settingsRejection: diagnostic(error) } : result;
       }
       if (expected === "recovery_required") {
         return {
@@ -2269,6 +2283,9 @@ export class ConversationLifecycleService {
       }
     } catch (error) {
       acquired.release();
+      if (isProvenUnsent(error) && this.#registry.creationIdentity(resolved.connection).bindBeforeFirstSubmission) {
+        return this.#returnUnsentFirstInput(scope, attempt, diagnostic(error));
+      }
       return this.#requireRecovery(
         scope,
         attempt.applicationThreadId,
@@ -2465,6 +2482,24 @@ export class ConversationLifecycleService {
       }
       return { status: "bound" as const, binding };
     })();
+  }
+
+  #returnUnsentFirstInput(
+    scope: RequestScope,
+    attempt: ConversationCreationAttemptRecord,
+    reason: string,
+  ): LifecycleAbortedResult {
+    const { applicationThreadId, provisionalOpaqueBindingDetail } = attempt;
+    const aborted = this.#bindings.database.transaction(() => {
+      if (!provisionalOpaqueBindingDetail || this.#completion.find(scope, applicationThreadId, attempt.mutationId)) {
+        throw new DomainError("conflict", "The first submission cannot be returned as unsent.");
+      }
+      const result = this.#creation.abortUnsentFirstInput(scope, attempt, reason.slice(0, 500), this.#now());
+      this.#persistenceForThread(scope, applicationThreadId)
+        .saveBoundBindingDetail(scope, applicationThreadId, provisionalOpaqueBindingDetail);
+      return result;
+    }).immediate();
+    return this.#abortedResult(scope, aborted);
   }
 
   #requireRecovery(
@@ -2730,6 +2765,11 @@ function operationKey(
     applicationThreadId,
     operationId,
   ]);
+}
+
+function isProvenUnsent(error: unknown): boolean {
+  return error instanceof BackendError && error.category === "rejected" &&
+    !error.crossedSubmissionBoundary && error.delivery === "not_sent";
 }
 
 function diagnostic(error: unknown): string {

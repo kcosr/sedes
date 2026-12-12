@@ -43,6 +43,23 @@ preference. Clearing the preference leaves the current native mode unchanged.
 The feature deliberately reports desired state only, with no inferred effective
 permission classification. Other backends do not advertise this feature.
 
+The runtime shares mode evidence across its targets. A completed catalog
+probe or a loaded session supplies 60 seconds of preflight evidence. Reusing
+cached models does not refresh the mode observation, and a probe that started
+before a newer observation cannot overwrite it. The first input checks this
+evidence before consuming the draft and again before native creation. The
+attached session validates every requested selector and value before dispatch.
+Missing selectors and unavailable values identify the requested setting and
+end automatic retries. Mode changes remain revision-checked on idle threads
+with undispatched input. Dispatching or uncertain work still blocks the change.
+
+The provider assigns the session before the first prompt. A typed settings
+rejection before dispatch, or a retained failure receipt proving `not_sent`
+for that exact operation during reconciliation, lets Sedes finish binding
+the existing session and return the composer input as **Not sent**. The
+original delivery never receives an acceptance record. An absent operation,
+empty history or a diagnostic string alone cannot establish non-dispatch.
+
 The `antigravity.permissions@1` feature saves the thread's permission launch
 override using the same scoped settings revision. New threads start with native
 permissions. Creation and attachment pass the thread choice to the authorized

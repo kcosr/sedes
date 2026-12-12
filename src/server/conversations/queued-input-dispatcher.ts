@@ -1752,6 +1752,7 @@ export class QueuedInputDispatcher {
           {
             expectedState: "dispatching",
             retryable: error.retryable,
+            failureReason: error.delivery,
             diagnostic: safeDiagnostic(error.safeMessage),
             now: this.#clock.now(),
             retryPolicy: this.#retryPolicy,
