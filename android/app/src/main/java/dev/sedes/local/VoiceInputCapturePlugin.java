@@ -12,7 +12,6 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
@@ -77,15 +76,12 @@ public final class VoiceInputCapturePlugin extends Plugin {
         ContentResolver resolver = getContext().getApplicationContext().getContentResolver();
         new Thread(() -> {
             try {
-                if (!capture.current(snapshot)) throw new IOException("Capture cleared");
-                try (OutputStream out = resolver.openOutputStream(destination, "wt")) {
-                    if (out == null) throw new IOException("Cannot write ZIP");
-                    snapshot.write(new BufferedOutputStream(out));
-                }
-                if (!capture.current(snapshot)) throw new IOException("Capture cleared");
+                capture.save(snapshot, new VoiceInputCapture.Document() {
+                    @Override public OutputStream open() throws IOException { return resolver.openOutputStream(destination, "wt"); }
+                    @Override public void delete() throws IOException { DocumentsContract.deleteDocument(resolver, destination); }
+                });
                 call.resolve(new JSObject().put("saved", true));
             } catch (Exception error) {
-                try { DocumentsContract.deleteDocument(resolver, destination); } catch (Exception ignored) {}
                 call.reject("Voice diagnostics could not be saved.");
             } finally {
                 pending.compareAndSet(snapshot, null);

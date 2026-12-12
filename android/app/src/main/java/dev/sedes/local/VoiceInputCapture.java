@@ -1,5 +1,6 @@
 package dev.sedes.local;
 
+import java.io.BufferedOutputStream;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -59,6 +60,26 @@ final class VoiceInputCapture {
         return new Export(generation, copies);
     }
     synchronized boolean current(Export value) { return value.generation == generation; }
+
+    interface Document {
+        OutputStream open() throws IOException;
+        void delete() throws IOException;
+    }
+
+    // The picker may have created a document even if Clear ran before the worker started.
+    void save(Export snapshot, Document document) throws IOException {
+        try {
+            if (!current(snapshot)) throw new IOException("Capture cleared");
+            try (OutputStream out = document.open()) {
+                if (out == null) throw new IOException("Cannot write ZIP");
+                snapshot.write(new BufferedOutputStream(out));
+            }
+            if (!current(snapshot)) throw new IOException("Capture cleared");
+        } catch (IOException | RuntimeException failure) {
+            try { document.delete(); } catch (Exception ignored) {}
+            throw failure;
+        }
+    }
 
     private record Packet(long first, long elapsedMs, byte[] pcm) {}
     private record Decision(long end, long elapsedMs, double rms, double thresholdRms, boolean speech, boolean held,

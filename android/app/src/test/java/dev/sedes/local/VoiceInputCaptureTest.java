@@ -119,6 +119,48 @@ public class VoiceInputCaptureTest {
         assertEquals(0, capture.status().getInt("count"));
     }
 
+    @Test public void savesOnlyCurrentCapturesAndCleansUpCancelledOrFailedDocuments() throws Exception {
+        VoiceInputCapture capture = new VoiceInputCapture(() -> 1);
+        class Document implements VoiceInputCapture.Document {
+            boolean opened, deleted, clearWhileWriting, fail;
+            final ByteArrayOutputStream bytes = new ByteArrayOutputStream() {
+                @Override public void write(byte[] data, int offset, int length) {
+                    super.write(data, offset, length);
+                    if (clearWhileWriting) capture.clear();
+                }
+            };
+            @Override public ByteArrayOutputStream open() throws IOException {
+                opened = true;
+                if (fail) throw new IOException("Provider unavailable");
+                return bytes;
+            }
+            @Override public void delete() { deleted = true; }
+        }
+        capture.enabled(true);
+        capture.start(NativeVoiceSettings.defaults(), false, "original", NativeVoiceEnvironment.Preset.QUIET);
+        VoiceInputCapture.Export snapshot = capture.snapshot();
+        Document saved = new Document();
+        capture.save(snapshot, saved);
+        assertTrue(saved.bytes.size() > 0);
+        assertFalse(saved.deleted);
+
+        Document failed = new Document();
+        failed.fail = true;
+        assertThrows(IOException.class, () -> capture.save(snapshot, failed));
+        assertTrue(failed.deleted);
+
+        Document interrupted = new Document();
+        interrupted.clearWhileWriting = true;
+        assertThrows(IOException.class, () -> capture.save(snapshot, interrupted));
+        assertTrue(interrupted.bytes.size() > 0);
+        assertTrue(interrupted.deleted);
+
+        Document expired = new Document();
+        assertThrows(IOException.class, () -> capture.save(snapshot, expired));
+        assertFalse(expired.opened);
+        assertTrue(expired.deleted);
+    }
+
     @Test public void heldCaptureExportsTailWithOriginalSampleOffsets() throws Exception {
         VoiceInputCapture capture = new VoiceInputCapture(() -> 1);
         capture.enabled(true);

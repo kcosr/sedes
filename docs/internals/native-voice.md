@@ -92,8 +92,12 @@ the preset and revision in a separate encrypted device preference. The
 `setDictationEnvironment` command checks the connection generation and
 environment revision. Electron reports null and rejects the command.
 Android freezes the preset at arming for endpointing, segmentation and
-diagnostics. A saved dictation retry uses the current preset for any unsealed
-tail and preserves sealed ranges.
+diagnostics. On retry, Android can use the current device preset to split
+the unsealed tail of a saved dictation. This lets the user correct a poor
+noise setting before retrying. The recording has already ended, so changing
+the preset can move segment boundaries but cannot cut off the microphone
+or discard recorded samples. Sealed ranges and the saved recognition
+timeouts stay fixed. The encrypted recording format stays unchanged.
 
 Client protocol 206 and native voice bridge v24 carry the selected call target.
 Thread targets include the selected thread ID and retain client delegation and

@@ -849,7 +849,9 @@ counts quieter words down to 0.004. Try **Everyday** (0.005) if light noise
 keeps resetting the silence timer, or **Loud** (0.008) for louder surroundings.
 The two higher thresholds are provisional and can miss soft words. Switch back
 to Quiet if speech cuts off early. The setting also affects transcription
-breaks. It leaves the silence interval and Realtime calls unchanged.
+breaks. Retrying a saved recording uses the current setting to split any
+audio that had no segment boundary yet. Existing segments stay intact.
+The setting leaves the silence interval and Realtime calls unchanged.
 Tap **Send** to finish manually if background sound keeps dictation open.
 
 Ordinary listening still ends at the configured
