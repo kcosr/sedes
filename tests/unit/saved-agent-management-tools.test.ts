@@ -470,19 +470,19 @@ describe("Saved Agent canonical tools", () => {
     expect(updateAgent).not.toHaveBeenCalled();
   });
 
-  it("publishes only strict thread.create@6 saved-Agent and Custom branches", () => {
+  it("publishes only strict thread.create@7 saved-Agent and Custom branches", () => {
     const registry = new AgentToolRegistry();
     registry.register(
       createThreadCreateToolDefinition({ createThread: vi.fn() }),
     );
     expect(
-      registry.validatesInput("thread.create", 6, {
+      registry.validatesInput("thread.create", 7, {
         title: "Review",
         configuration: { kind: "saved_agent", agentId },
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.create", 6, {
+      registry.validatesInput("thread.create", 7, {
         title: "Review",
         configuration: {
           kind: "custom",
@@ -492,20 +492,25 @@ describe("Saved Agent canonical tools", () => {
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.create", 6, {
+      registry.validatesInput("thread.create", 7, {
         title: "Legacy",
         targetId,
       }),
     ).toBe(false);
-    expect(registry.validatesInput("thread.create", 6, {
+    expect(registry.validatesInput("thread.create", 7, {
       title: "No old inline policy", configuration: {kind:"custom", targetId, sedesTools:{enabled:true}},
     })).toBe(false);
-    expect(registry.validatesInput("thread.create", 6, {
+    expect(registry.validatesInput("thread.create", 7, {
       title:"Review", toolPolicySelection:{kind:"policy_set",policySetId:agentId},
       configuration:{kind:"saved_agent",agentId},
     })).toBe(true);
-    expect(() => registry.get("thread.create", 4)).toThrow();
-    expect(registry.get("thread.create", 6).execution.maximumInputBytes).toBe(
+    for (const groupWithCaller of [true, false, "true"]) {
+      expect(registry.validatesInput("thread.create", 7, {
+        title: "Review", configuration: { kind: "saved_agent", agentId }, groupWithCaller,
+      })).toBe(typeof groupWithCaller === "boolean");
+    }
+    expect(() => registry.get("thread.create", 6)).toThrow();
+    expect(registry.get("thread.create", 7).execution.maximumInputBytes).toBe(
       256 * 1_024,
     );
 
@@ -522,7 +527,7 @@ describe("Saved Agent canonical tools", () => {
       },
     };
     expect(
-      registry.validatesInput("thread.create", 6, largestCustomRequest),
+      registry.validatesInput("thread.create", 7, largestCustomRequest),
     ).toBe(true);
     const serializedBytes = Buffer.byteLength(
       JSON.stringify(largestCustomRequest),
@@ -530,7 +535,7 @@ describe("Saved Agent canonical tools", () => {
     );
     expect(serializedBytes).toBeGreaterThan(4_096);
     expect(serializedBytes).toBeLessThan(
-      registry.get("thread.create", 6).execution.maximumInputBytes,
+      registry.get("thread.create", 7).execution.maximumInputBytes,
     );
   });
 

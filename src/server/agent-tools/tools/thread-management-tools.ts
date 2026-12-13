@@ -29,6 +29,7 @@ import {
   sharedAdapters,
   targetIdentifierSchema,
   threadAttentionOutputProperties,
+  threadCreationOutputProperties,
   threadGroupIdToolSchema,
   threadGroupMembershipToolSchema,
   threadSnoozeOutputProperties,
@@ -57,6 +58,8 @@ export type ThreadListInput = {
   readonly scope?: AgentThreadListScope;
   readonly query?: string;
   readonly groupId?: string | null;
+  readonly createdByMe?: boolean;
+  readonly createdByThreadId?: string;
   readonly lifecycle?: AgentThreadSummary["lifecycle"];
   readonly lastActivityAfter?: string;
   readonly hasAutomation?: boolean;
@@ -67,6 +70,7 @@ export type ThreadListInput = {
 export type ThreadCreateInput = {
   readonly title: string;
   readonly workspaceId?: string;
+  readonly groupWithCaller?: boolean;
   readonly toolPolicySelection?: ToolPolicySelection;
   readonly toolPresentation?: AgentToolPresentation;
   readonly configuration:
@@ -161,6 +165,7 @@ const threadItemSchema = Type.Object(
     }),
     ...threadSnoozeOutputProperties,
     ...threadAttentionOutputProperties,
+    ...threadCreationOutputProperties,
     activity: Type.String({
       enum: ["idle", "running", "waiting_for_input"],
       maxLength: 17,
@@ -169,7 +174,7 @@ const threadItemSchema = Type.Object(
     group: threadGroupMembershipToolSchema,
     pinned: Type.Boolean({ description: "Whether this thread is pinned for the current user." }),
   },
-  { additionalProperties: false, maxProperties: 15 },
+  { additionalProperties: false, maxProperties: 17 },
 );
 
 const threadListScopeSchema = Type.Union(
@@ -251,6 +256,13 @@ export function createThreadListToolDefinition(
           groupId: Type.Optional(Type.Union([threadGroupIdToolSchema, Type.Null()], {
             description: "Match one Group UUID. Use null for ungrouped threads. Omit to include all Groups and ungrouped threads.",
           })),
+          createdByMe: Type.Optional(Type.Boolean({
+            description: "True selects direct children of this calling thread. Omit createdByThreadId when true.",
+          })),
+          createdByThreadId: Type.Optional(Type.String({
+            ...identifierSchema,
+            description: "Match threads created directly by this accessible thread ID.",
+          })),
           lifecycle: Type.Optional(
             Type.String({
               enum: threadInventoryStateSchema.options,
@@ -290,7 +302,7 @@ export function createThreadListToolDefinition(
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 9,
+          maxProperties: 11,
         },
       ),
     ),
@@ -331,6 +343,12 @@ export function createThreadListToolDefinition(
       cli: { command: threadListManifest.id },
     },
     async execute(input, context) {
+      if (input.createdByMe && (input.createdByThreadId !== undefined || context.subject.kind !== "thread_agent")) {
+        throw new CanonicalAgentToolRequestError(
+          "invalid_input",
+          "createdByMe requires a calling thread and cannot be combined with createdByThreadId.",
+        );
+      }
       if (typeof input.groupId === "string") threadGroupIdSchema.parse(input.groupId);
       const lastActivityAfter =
         input.lastActivityAfter === undefined
@@ -453,6 +471,9 @@ export function createThreadCreateToolDefinition(
         {
           title: threadTitleSchema,
           workspaceId: Type.Optional(identifierSchema),
+          groupWithCaller: Type.Optional(Type.Boolean({
+            description: "Join the calling thread's Group or create one from its title. Omit for automatic grouping when granted, false to opt out, true to require grouping.",
+          })),
           toolPolicySelection: Type.Optional(toolPolicySelectionToolSchema),
           toolPresentation: Type.Optional(agentToolPresentationToolSchema),
           configuration: Type.Union([
@@ -477,7 +498,7 @@ export function createThreadCreateToolDefinition(
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 5,
+          maxProperties: 6,
         },
       ),
     ),
@@ -512,7 +533,7 @@ export function createThreadCreateToolDefinition(
       pi: {
         name: "sedes_thread_create",
         label: "Create Sedes thread",
-        promptSnippet: "Create an empty Sedes draft thread.",
+        promptSnippet: "Use saved_agent.list to choose a preset, create a grouped draft, then use thread.send.",
       },
       mcp: { name: "sedes_thread_create" },
       http: { invocation: "inline" },

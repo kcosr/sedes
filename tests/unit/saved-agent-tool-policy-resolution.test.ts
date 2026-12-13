@@ -171,7 +171,7 @@ function fixture(input: {
       }),
     } as never,
     lifecycle: {createServerDraft} as never,
-    toolPolicies: { database, initialize: initialized, getDurable: () => sourcePolicy } as never,
+    toolPolicies: { database, initialize: initialized, get: () => sourcePolicy, getDurable: () => sourcePolicy } as never,
     toolEligibility: {
       eligibleToolIds: input.eligibleToolIds ?? new Set(),
       presentationOptions: (_backendKind, environmentKind) =>

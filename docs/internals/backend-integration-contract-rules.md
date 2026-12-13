@@ -4727,6 +4727,12 @@ project and environment filters before SQL pagination and data materialization.
 Thread-created child/Agent policies cannot increase the parent's tool set or
 scope. Principal Tool clients retain their independent environment allowlists.
 
+All seven backends use the same principal-owned thread creation records and
+Group memberships. Automatic grouping must check the initiating thread's
+grants and commit with the draft. Creator discovery must enforce visibility
+of the creator separately from visibility of the child, including when
+filtering before pagination. Group membership never grants access.
+
 Named sets, scope defaults and selections are principal-owned. The effective
 policy is resolved and fenced transactionally at creation, stored as independent
 thread state, and copied intact by user forks. Agent and Tool-client forks

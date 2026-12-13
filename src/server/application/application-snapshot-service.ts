@@ -677,7 +677,8 @@ export class ApplicationSnapshotPublicationBoundary {
       groupedCrossing ||
         moved ||
         selectionChanged ||
-        (!prior && structure?.isFork) ||
+        // A grouped draft also changed group totals and potentially the caller.
+        (!prior && (structure?.isFork || thread?.groupId != null)) ||
         (!thread && hub.projection!.referencesThread(id)),
     );
   }

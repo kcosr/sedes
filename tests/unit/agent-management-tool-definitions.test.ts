@@ -19,6 +19,7 @@ import {
   createThreadListToolDefinition,
   createThreadSearchSummariesToolDefinition,
 } from "../../src/server/agent-tools/tools/thread-management-tools.js";
+import { createThreadStatusToolDefinition } from "../../src/server/agent-tools/tools/thread-status-tool.js";
 import { createEnvironmentListToolDefinition } from "../../src/server/agent-tools/tools/environment-list-tool.js";
 import { createWorkspaceListToolDefinition } from "../../src/server/agent-tools/tools/workspace-list-tool.js";
 import { createWorkspaceOpenToolDefinition } from "../../src/server/agent-tools/tools/workspace-open-tool.js";
@@ -66,10 +67,10 @@ describe("agent management tool definitions", () => {
       "task.update",
     ]);
     expect(registry.get("workspace.list", 5).schemaVersion).toBe(5);
-    expect(registry.get("thread.list", 13).schemaVersion).toBe(13);
-    expect(() => registry.get("thread.list", 12)).toThrow();
-    expect(registry.get("thread.create", 6).schemaVersion).toBe(6);
-    expect(() => registry.get("thread.create", 5)).toThrow();
+    expect(registry.get("thread.list", 14).schemaVersion).toBe(14);
+    expect(() => registry.get("thread.list", 13)).toThrow();
+    expect(registry.get("thread.create", 7).schemaVersion).toBe(7);
+    expect(() => registry.get("thread.create", 6)).toThrow();
     expect(registry.get("task.list", 5).schemaVersion).toBe(5);
     expect(() => registry.get("task.list", 4)).toThrow();
     for (const id of ["task.get", "task.create", "task.update"] as const) {
@@ -128,6 +129,57 @@ describe("agent management tool definitions", () => {
     );
   });
 
+  it("accepts one creator filter and forwards it with the trusted caller", async () => {
+    const listThreads = vi.fn().mockResolvedValue({ items: [] });
+    const definition = createThreadListToolDefinition({ listThreads } as unknown as AgentManagementService);
+    const registry = new AgentToolRegistry();
+    registry.register(definition);
+    const context = invocationContext();
+    for (const input of [{ createdByMe: true }, { createdByThreadId: "another-thread" }]) {
+      expect(registry.validatesInput("thread.list", 14, input)).toBe(true);
+      await definition.execute(input, context);
+      expect(listThreads).toHaveBeenLastCalledWith(
+        { tenantId: context.tenantId, principalId: context.principalId },
+        context.defaults.workspaceId,
+        { ...input, scope: { kind: "default_environment" }, pageSize: 50 },
+        context.environmentAuthority,
+        context.abortSignal,
+      );
+    }
+    expect(registry.validatesInput("thread.list", 14, { createdByMe: "yes" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 14, { createdByThreadId: "" })).toBe(false);
+    await expect(definition.execute({ createdByMe: true, createdByThreadId: "other" }, context))
+      .rejects.toMatchObject({ code: "invalid_input" });
+    expect(listThreads).toHaveBeenCalledTimes(2);
+  });
+
+  it("publishes bounded creator and saved Agent information in status and list", () => {
+    const registry = new AgentToolRegistry();
+    registry.register(createThreadListToolDefinition(service));
+    registry.register(createThreadStatusToolDefinition({ readThreadStatus: async () => undefined }));
+    const status = {
+      backend: "codex_app_server", activity: "idle", lifecycle: "active", pinned: false, group: null,
+      savedAgent: { id: "10000000-0000-4000-8000-000000000012", name: "Neon" },
+    };
+    const summary = {
+      ...status, id: "child", title: "Review", lastActivityAt: "2026-12-01T00:00:00Z",
+      workspace: { id: "workspace-a", label: "Project" }, environment: { id: "env-a", label: "Local" },
+      automations: {
+        totalCount: 0, enabledCount: 0, pausedCount: 0, exhaustedCount: 0,
+        inFlightCount: 0, attentionCount: 0, revision: 0,
+      },
+    };
+    for (const [createdBy, valid] of [
+      [{ kind: "thread", threadId: "caller", title: "Review owner" }, true],
+      [{ kind: "principal_client" }, true],
+      [{ kind: "principal_client", clientId: "private" }, false],
+      [{ kind: "thread", threadId: "caller" }, false],
+    ] as const) {
+      expect(registry.validatesOutput("thread.status", 10, { ...status, threadId: summary.id, createdBy })).toBe(valid);
+      expect(registry.validatesOutput("thread.list", 14, { items: [{ ...summary, createdBy }] })).toBe(valid);
+    }
+  });
+
   it("forwards the unseen update filter and validates wake details in thread list results", async () => {
     const wake = {
       wokeAt: "2026-11-30T00:00:00.000Z",
@@ -156,8 +208,8 @@ describe("agent management tool definitions", () => {
     const registry = new AgentToolRegistry();
     registry.register(definition);
     const context = invocationContext();
-    expect(registry.validatesInput("thread.list", 13, { hasUnseenUpdate: false })).toBe(true);
-    expect(registry.validatesInput("thread.list", 13, { hasUnseenUpdate: "true" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 14, { hasUnseenUpdate: false })).toBe(true);
+    expect(registry.validatesInput("thread.list", 14, { hasUnseenUpdate: "true" })).toBe(false);
     await expect(definition.execute({ hasUnseenUpdate: true }, context)).resolves.toEqual({ items: [item] });
     expect(listThreads).toHaveBeenCalledWith(
       { tenantId: context.tenantId, principalId: context.principalId },
@@ -166,8 +218,8 @@ describe("agent management tool definitions", () => {
       context.environmentAuthority,
       context.abortSignal,
     );
-    expect(registry.validatesOutput("thread.list", 13, { items: [item] })).toBe(true);
-    expect(registry.validatesOutput("thread.list", 13, {
+    expect(registry.validatesOutput("thread.list", 14, { items: [item] })).toBe(true);
+    expect(registry.validatesOutput("thread.list", 14, {
       items: [{ ...item, wake: { ...wake, reminderText: "X".repeat(1_001) } }],
     })).toBe(false);
   });
@@ -227,7 +279,7 @@ describe("agent management tool definitions", () => {
     ).toBe(false);
     expect(registry.validatesInput("environment.list", 1, {})).toBe(true);
     expect(
-      registry.validatesInput("thread.list", 13, {
+      registry.validatesInput("thread.list", 14, {
         scope: { kind: "all_allowed_environments" },
         query: "user docs",
         groupId: "10000000-0000-4000-8000-000000000001",
@@ -236,18 +288,18 @@ describe("agent management tool definitions", () => {
         hasAutomation: false,
       }),
     ).toBe(true);
-    expect(registry.validatesInput("thread.list", 13, { groupId: null })).toBe(true);
-    expect(registry.validatesInput("thread.list", 13, { groupId: "a group name" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 14, { groupId: null })).toBe(true);
+    expect(registry.validatesInput("thread.list", 14, { groupId: "a group name" })).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 13, { lifecycle: "settled" }),
+      registry.validatesInput("thread.list", 14, { lifecycle: "settled" }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.list", 13, {
+      registry.validatesInput("thread.list", 14, {
         scope: { kind: "workspace" },
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 13, { titleFilter: "obsolete" }),
+      registry.validatesInput("thread.list", 14, { titleFilter: "obsolete" }),
     ).toBe(false);
     expect(
       registry.validatesInput("environment.list", 1, { environmentId: "x" }),
@@ -630,7 +682,7 @@ describe("agent management tool definitions", () => {
     };
     await definition.execute({ title: " \n ", configuration }, context);
     await definition.execute(
-      { title: "  Review\nnext\r\nline  ", configuration },
+      { title: "  Review\nnext\r\nline  ", configuration, groupWithCaller: false },
       context,
     );
 
@@ -660,6 +712,7 @@ describe("agent management tool definitions", () => {
       { tenantId: "tenant-1", principalId: "principal-1" },
       {
         title: "Review next line",
+        groupWithCaller: false,
         workspaceId: "source-workspace",
         configuration,
         executionWorkspace: { kind: "direct" },
@@ -791,6 +844,8 @@ describe("agent management tool definitions", () => {
         context,
       ),
     ).rejects.toMatchObject({ name: "ZodError" });
+    await expect(definition.execute({ createdByMe: true }, context))
+      .rejects.toMatchObject({ code: "invalid_input" });
     await expect(definition.execute({ groupId: "x".repeat(36) }, context))
       .rejects.toMatchObject({ name: "ZodError" });
     expect(listThreads).toHaveBeenCalledTimes(1);

@@ -13,6 +13,7 @@ import type {
 import { CANONICAL_AGENT_TOOL_MANIFEST } from "../registry/canonical-agent-tool-manifest.js";
 import {
   threadAttentionOutputProperties,
+  threadCreationOutputProperties,
   threadGroupMembershipToolSchema,
   threadSnoozeOutputProperties,
 } from "./management-tool-schemas.js";
@@ -52,6 +53,7 @@ export const threadStatusToolContract = {
         }),
         ...threadSnoozeOutputProperties,
         ...threadAttentionOutputProperties,
+        ...threadCreationOutputProperties,
         activity: Type.String({
           maxLength: 17,
           enum: ["idle", "running", "waiting_for_input"],
@@ -62,7 +64,7 @@ export const threadStatusToolContract = {
       {
         $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
         additionalProperties: false,
-        maxProperties: 10,
+        maxProperties: 12,
       },
     ),
   ),
@@ -79,7 +81,7 @@ export const threadStatusToolContract = {
     idempotency: "not_applicable",
     progress: "none",
     maximumInputBytes: 1_024,
-    maximumOutputBytes: 8_192,
+    maximumOutputBytes: 24 * 1_024,
     concurrencyClass: "thread_status_read",
     uncertainExternalOutcome: false,
   },

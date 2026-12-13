@@ -328,7 +328,8 @@ empty Groups. Grant `thread.set_group` to let it move a thread into an
 existing Group or remove it, including while the thread is archived. Grant
 `thread_group.create` separately to let it create a named Group with one
 thread as its first member. To find the threads it can access in a Group, the
-agent uses the Group filter on `thread.list`.
+agent uses the Group filter on `thread.list`. With these assignment and creation
+grants, `thread.create` can also [group delegated work automatically](provider-features.md#delegate-work-to-another-thread).
 
 ## Stack related rows
 

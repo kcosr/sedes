@@ -1381,6 +1381,28 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
     expect(hub.state).toBe("closed");
   });
 
+  it("publishes a new grouped draft, caller assignment and group totals together", async () => {
+    const groupId = "40000000-0000-4000-8000-000000000001";
+    const summaries = [durableSummary("caller", 1)];
+    const groups: NormalizedApplicationSnapshot["groups"][number][] = [];
+    const service = incrementalSnapshots({ summaries, groups });
+    const boundary = new ApplicationSnapshotPublicationBoundary(service, new ScopedApplicationEventHubs());
+    const hub = boundary.hub(scope);
+    const events: string[] = [];
+    hub.subscribe(({ event }) => events.push(event.type));
+    await boundary.checkpoint(scope, hub);
+    groups.push({ id: groupId, name: "Review", revision: 0, memberCount: 2, activeMemberCount: 2 });
+    summaries[0] = { ...summaries[0]!, groupId, groupAssignmentRevision: 1 };
+    summaries.push({ ...durableSummary("draft", 1), backingState: "unbound", groupId, groupAssignmentRevision: 1 });
+    boundary.handoffThreadChange(scope, "draft");
+    await boundary.flush();
+    expect(events).toEqual(["snapshot", "snapshot"]);
+    const current = hub.currentCheckpoint()!.event.snapshot;
+    expect(current.groups).toEqual(groups);
+    expect(current.threads.map(thread => thread.groupId)).toEqual([groupId, groupId]);
+    await boundary.close();
+  });
+
   it("coalesces one grouped bulk archive page into a structural replacement", async () => {
     const groupId = "40000000-0000-4000-8000-000000000001";
     const summaries = Array.from({ length: 100 }, (_, index) => ({

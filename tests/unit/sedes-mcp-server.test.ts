@@ -217,7 +217,7 @@ describe("sedes mcp server", () => {
       inputSchema: { type: "object", additionalProperties: false },
       outputSchema: { type: "object", required: ["activity", "backend", "group", "lifecycle", "pinned", "threadId"] },
       annotations: { readOnlyHint: true, openWorldHint: false },
-      _meta: { "sedes/toolId": "thread.status", "sedes/schemaVersion": 9 },
+      _meta: { "sedes/toolId": "thread.status", "sedes/schemaVersion": 10 },
     });
     expect(status.inputSchema).not.toHaveProperty("$schema");
     expect(status.outputSchema).not.toHaveProperty("$schema");
@@ -268,7 +268,7 @@ describe("sedes mcp server", () => {
     expect(client.invoke).toHaveBeenCalledWith(
       {
         toolId: "thread.status",
-        schemaVersion: 9,
+        schemaVersion: 10,
         requestId: "tool-request-1",
         input: { threadId },
       },
@@ -418,18 +418,18 @@ describe("sedes mcp server", () => {
       arguments: { action: "describe", toolIds: ["thread.status"] },
     });
     expect(described.structuredContent).toMatchObject({
-      tools: [{ id: "thread.status", schemaVersion: 9 }],
+      tools: [{ id: "thread.status", schemaVersion: 10 }],
     });
 
     const read = await mcp.callTool({
       name: "sedes_read",
-      arguments: { toolId: "thread.status", schemaVersion: 9, input: { threadId } },
+      arguments: { toolId: "thread.status", schemaVersion: 10, input: { threadId } },
     });
     expect(read.structuredContent).toMatchObject({ threadId, lifecycle: "active" });
 
     const wrongLane = await mcp.callTool({
       name: "sedes_act",
-      arguments: { toolId: "thread.status", schemaVersion: 9, input: { threadId } },
+      arguments: { toolId: "thread.status", schemaVersion: 10, input: { threadId } },
     });
     expect(wrongLane.isError).toBe(true);
     expect((wrongLane.content as { text: string }[])[0]!.text).toContain("sedes_read");

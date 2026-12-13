@@ -5,6 +5,7 @@ import {
   TASK_FILE_MAX_PATH_BYTES,
   TASK_QUERY_MAX_CHARACTERS,
 } from "../../../shared/protocol/tasks.js";
+import { SAVED_AGENT_NAME_MAX_CHARACTERS } from "../../../shared/protocol/saved-agents.js";
 import { inventoryWakeReasons } from "../../db/repositories/inventory-repository.js";
 import { AGENT_TOOL_JSON_SCHEMA_DIALECT } from "../schema/canonical-json-schema.js";
 import { CanonicalAgentToolRequestError } from "../invocation/canonical-agent-tool-request-error.js";
@@ -28,6 +29,26 @@ export const threadGroupSummaryToolSchema = Type.Object(
 export const threadGroupMembershipToolSchema = Type.Union([threadGroupSummaryToolSchema, Type.Null()], {
   description: "The current user's Group for this thread, or null when ungrouped.",
 });
+export const threadCreationOutputProperties = {
+  createdBy: Type.Optional(Type.Union([
+    Type.Object({
+      kind: Type.String({ enum: ["thread"], maxLength: 6 }),
+      threadId: identifierSchema,
+      title: threadTitleSchema,
+    }, { additionalProperties: false, maxProperties: 3 }),
+    Type.Object({
+      kind: Type.String({ enum: ["principal_client"], maxLength: 16 }),
+    }, { additionalProperties: false, maxProperties: 1 }),
+  ], { description: "Tool caller that created this draft, when recorded and visible." })),
+  savedAgent: Type.Optional(Type.Object({
+    id: Type.String({ minLength: 36, maxLength: 36 }),
+    name: Type.String({ minLength: 1, maxLength: SAVED_AGENT_NAME_MAX_CHARACTERS }),
+  }, {
+    additionalProperties: false,
+    maxProperties: 2,
+    description: "Saved Agent ID and name at thread creation, when recorded.",
+  })),
+};
 export const threadSnoozeOutputProperties = {
   snoozedUntil: Type.Optional(
     Type.String({

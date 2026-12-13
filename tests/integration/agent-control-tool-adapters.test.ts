@@ -628,7 +628,7 @@ describe("agent control tools through canonical adapters", () => {
           toolId,
           schemaVersion:
             toolId === "thread.create"
-              ? 6
+              ? 7
               : toolId === "thread.messages"
                 ? 6
                 : toolId === "thread.send"
@@ -679,7 +679,7 @@ describe("agent control tools through canonical adapters", () => {
       )
       .send({
         toolId: "thread.status",
-        schemaVersion: 9,
+        schemaVersion: 10,
         requestId: "status-parent",
         input: { threadId: targetThreadId },
       })

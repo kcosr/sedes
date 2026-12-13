@@ -551,18 +551,18 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.status": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.status",
-    schemaVersion: 9,
+    schemaVersion: 10,
     description:
-      "Returns a Sedes thread's lifecycle, activity, pin state, Group membership, snooze details, and any unacknowledged completion or wake.",
+      "Returns a Sedes thread's lifecycle, activity, Group, pin state, snooze, unseen updates, and available creator and saved Agent details.",
     catalog: { groupId: "threads", label: "Thread status", order: 10 },
     effects: { application: "read", modelUsage: "none", external: "none" },
   }),
   "thread.list": manifestEntry({
     environmentAuthority: { kind: "scoped_query", resource: "thread" },
     id: "thread.list",
-    schemaVersion: 13,
+    schemaVersion: 14,
     description:
-      "Searches admitted Sedes threads with lifecycle, activity, pin state, Group membership, snooze details, and any unacknowledged completion or wake. Use hasUnseenUpdate to filter by pending updates. Filter by groupId, or use null for ungrouped threads. Defaults to the caller's configured environment with newest activity first.",
+      "Find threads by title, Group, activity, unseen updates or creator. Use createdByMe to find your previous delegations and thread.send to follow up. Includes available creator and saved Agent details. Defaults to the caller's environment, newest activity first.",
     catalog: { groupId: "threads", label: "List threads", order: 20 },
     effects: { application: "read", modelUsage: "none", external: "none" },
   }),
@@ -582,9 +582,9 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       inputField: "workspaceId",
     },
     id: "thread.create",
-    schemaVersion: 6,
+    schemaVersion: 7,
     description:
-      "Creates an unbound Sedes draft thread without sending a prompt or starting model work.",
+      "Create a draft. Use saved_agent.list to find an agentId. Omit workspaceId for the current workspace and targetId for the only compatible saved Agent target. Thread agents group the draft with the caller by default when permitted. Use thread.send to start work or follow up on an existing thread.",
     catalog: { groupId: "threads", label: "Create thread", order: 30 },
     effects: { application: "write", modelUsage: "none", external: "none" },
   }),
