@@ -381,6 +381,13 @@ early, its remaining selected sections may follow it.
 
 ### Listening after a reply
 
+When another agent [requests a result](../../user/provider-features.md#delegate-work-to-another-thread),
+the turn that consumes that request skips automatic speech, announcements,
+summary playback and auto-listen. You can still play the reply manually.
+Questions, approvals, scripts and summary generation keep their normal behavior.
+The caller's reply follows its own settings. A one-way handoff with
+`callback: false` leaves automatic voice enabled as configured.
+
 Automatic recognition requires **Speak then listen**, **Auto-listen**, and a
 still-current eligible target. In Input mode only completions listen
 afterward. Progress, partial answers, approvals, blocking input, and nonblocking questions are

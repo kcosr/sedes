@@ -8,6 +8,7 @@ import { ConversationCreationProvenanceRepository } from "./conversation-creatio
 export type RoutedTurnPolicy = {
   readonly routed: boolean;
   readonly quiet: boolean;
+  readonly callbackBound?: true;
 };
 
 /** Only server-admitted input evidence can suppress a recipient turn or authorize onward routing. */
@@ -25,13 +26,32 @@ export function notificationTurnPolicy(
       : undefined;
   const ids = trusted?.inputOperationIds ?? [];
   const root = trusted?.firstInput?.operationId;
-  return classifyInputs(turnInputs(database, scope, threadId, {
+  const policy = classifyInputs(turnInputs(database, scope, threadId, {
     turnId,
     observedTurnId: turnId ?? trusted?.sourceTurnId,
     ids,
     correlations,
     includeUnsettled: !root && !correlations.length,
   }), root);
+  // Routing also considers unsettled sends. Only an exact match can silence voice:
+  // another callback may be queued for a later turn in this same thread.
+  if (!turnId) return policy;
+  const callback = prepareCached(database, `
+    SELECT 1 FROM thread_completion_callbacks c
+    LEFT JOIN submission_completion_observations o
+      ON o.tenant_id = c.tenant_id AND o.owner_principal_id = c.owner_principal_id
+      AND o.application_thread_id = c.target_thread_id AND o.operation_id = c.target_operation_id
+    WHERE c.tenant_id = @tenant AND c.owner_principal_id = @principal AND c.target_thread_id = @thread
+      AND c.state IN ('registered', 'materialized')
+      AND (o.application_turn_id = @turn OR (o.application_turn_id IS NULL AND (
+        c.target_operation_id IN (SELECT value FROM json_each(@ids))
+        OR o.backend_correlation IN (SELECT value FROM json_each(@correlations)))))
+    LIMIT 1
+  `).get({
+    tenant: scope.tenantId, principal: scope.principalId, thread: threadId, turn: turnId,
+    ids: JSON.stringify(ids), correlations: JSON.stringify(correlations),
+  });
+  return callback ? { ...policy, callbackBound: true } : policy;
 }
 
 type InputProvenance = {

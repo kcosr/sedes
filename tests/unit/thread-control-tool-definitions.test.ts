@@ -162,7 +162,7 @@ describe("thread control tool definitions", () => {
       registry.list().map(({ id, schemaVersion }) => [id, schemaVersion]),
     ).toEqual([
       ["thread.messages", 6],
-      ["thread.send", 4],
+      ["thread.send", 5],
       ["thread.fork", 1],
       ["thread.archive", 2],
       ["thread.restore", 1],
@@ -384,7 +384,7 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 4, {
+      registry.validatesInput("thread.send", 5, {
         threadId: "thread-1",
         message: "",
       }),
@@ -450,28 +450,28 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 4, {
+      registry.validatesInput("thread.send", 5, {
         threadId: "thread-1",
         message: "run",
         sourceThreadId: "not-public",
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.send", 4, {
+      registry.validatesInput("thread.send", 5, {
         threadId: "thread-1",
         message: "run",
         callback: true,
       }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.send", 4, {
+      registry.validatesInput("thread.send", 5, {
         threadId: "thread-1",
         message: "run",
         callback: "yes",
       }),
     ).toBe(false);
     expect(
-      registry.validatesOutput("thread.send", 4, {
+      registry.validatesOutput("thread.send", 5, {
         status: "delivery_accepted",
         deliveryMode: "submit",
         operationId: "operation-1",
@@ -644,27 +644,47 @@ describe("thread control tool definitions", () => {
     );
   });
 
-  it("distinguishes callback continuation from fire-and-forget send language", () => {
-    const definition = createThreadSendToolDefinition(services());
-    const input = definition.inputSchema as unknown as {
-      properties: { callback: { description?: string } };
+  it("defaults callbacks only for cross-thread agents and respects explicit choices", async () => {
+    const value = services();
+    const send = createThreadSendToolDefinition(value);
+    const target = { threadId: "target-thread", message: "Review." };
+    const client: TrustedToolInvocationContext = {
+      ...context(),
+      subject: { kind: "principal_client", clientId: "client-1", credentialGeneration: 1 },
+      defaults: { kind: "principal_client", environmentId: "environment-1" },
     };
+    for (const invocation of [context(), client]) {
+      for (const threadId of ["target-thread", "controller-thread"]) {
+        for (const callback of [undefined, false, true]) {
+          await send.execute({ ...target, threadId, ...(callback === undefined ? {} : { callback }) }, invocation);
+          // Forward explicit true even for ineligible callers so the gateway rejects it.
+          expect(value.conversations.sendDirect).toHaveBeenLastCalledWith(
+            expect.anything(), expect.objectContaining({
+              callback: callback ?? (invocation.subject.kind === "thread_agent" && threadId === target.threadId),
+            }),
+          );
+        }
+      }
+    }
+  });
 
-    expect(input.properties.callback.description).toContain(
-      "automatically receives",
-    );
-    expect(input.properties.callback.description).toContain(
-      "without waiting for that turn to finish",
-    );
-    expect(input.properties.callback.description).toContain(
-      "fire-and-forget",
-    );
-    expect(definition.adapters.pi?.promptSnippet).toContain(
-      "Set callback true",
-    );
-    expect(definition.adapters.pi?.promptSnippet).toContain(
-      "fire-and-forget",
-    );
+  it("offers nonblocking guidance only for confirmed callback admissions", async () => {
+    const value = services();
+    const send = createThreadSendToolDefinition(value);
+    const run = () => send.execute({ threadId: "target-thread", message: "Review." }, context());
+    const direct = vi.mocked(value.conversations.sendDirect);
+    await expect(run()).resolves.not.toHaveProperty("callbackGuidance");
+    const ids = { operationId: "operation-1", callbackId: "callback-1" };
+    direct.mockResolvedValueOnce({ ...ids, status: "recovery_required", retryable: false });
+    await expect(run()).resolves.not.toHaveProperty("callbackGuidance");
+    direct.mockResolvedValueOnce({ status: "aborted", operationId: ids.operationId });
+    await expect(run()).resolves.not.toHaveProperty("callbackGuidance");
+    for (const deliveryMode of ["submit", "steer", "queue"] as const) {
+      direct.mockResolvedValueOnce({ ...ids, status: "delivery_accepted", deliveryMode });
+      await expect(run()).resolves.toMatchObject({
+        ...ids, deliveryMode, callbackGuidance: expect.stringMatching(/automatically.*cleanup.*without polling/),
+      });
+    }
   });
 
   it("passes trusted scope, controller identity, mutation identity, and defaults only below the public contract", async () => {
@@ -698,7 +718,7 @@ describe("thread control tool definitions", () => {
         },
         targetThreadId: "target-thread",
         message: "Continue.",
-        callback: false,
+        callback: true,
         mutationId: "mutation-1",
         environmentAuthority: invocation.environmentAuthority,
       },
@@ -792,7 +812,7 @@ describe("thread control tool definitions", () => {
       canonical.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 4,
+          schemaVersion: 5,
           requestId: "oversized-multibyte",
           input: { threadId: "target-thread", message: "😀".repeat(20_000) },
         },
@@ -805,7 +825,7 @@ describe("thread control tool definitions", () => {
       canonical.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 4,
+          schemaVersion: 5,
           requestId: "maximum-ascii",
           input: { threadId: "target-thread", message: "a".repeat(65_536) },
         },

@@ -212,6 +212,35 @@ configured default thread. They also accept a specific thread within scope.
 Pin and Group changes can also apply to archived threads. Both `thread.status`
 and `thread.list` show the thread's pin and current Group.
 
+### Delegate work to another thread
+
+For example, ask an agent to have a saved Agent review a change and report
+back. The caller can find the preset with `saved_agent.list`, create a draft
+with `thread.create`, then start work with `thread.send`.
+The current workspace and its sole compatible target are enough. If there
+are several compatible targets, the caller must select one.
+
+Results return to the calling thread automatically. The caller can finish
+other work or cleanup and end its turn. Sedes starts a new turn for the
+result if the caller is idle. The reviewer's turn stays quiet and the caller's
+reply follows its usual voice settings. For a one-way handoff, ask the agent
+to send with `callback: false`. The receiving thread then uses its usual voice
+settings and the caller receives no automatic report.
+
+By default a thread agent with `thread.set_group` adds its draft to the
+caller's Group. If the caller has no Group, it also needs `thread_group.create`
+to group both threads under the caller's title. A matching name gets a numeric
+suffix. These are ordinary [Groups](organize-work.md#create-and-use-groups)
+whose names can be visible across projects. Set `groupWithCaller: false` to
+leave the draft separate. Set it to `true` to require grouping or fail the
+creation. Without the relevant grants, the default is a separate draft.
+
+For follow-ups, use `thread.list` with `createdByMe: true` to find threads the
+caller created, or `createdByThreadId` to find another accessible thread's
+delegations. Search across allowed environments when the work was on a
+different host. Both `thread.list` and `thread.status` can show the creator
+and the saved Agent used. Send to the existing thread ID to keep its context.
+
 Delegated work is evaluated under the destination thread's own policy. An
 agent cannot give a newly created thread broader tools or scope than its own.
 See the [Agent-tools contract](../internals/agent-tools.md) for the complete

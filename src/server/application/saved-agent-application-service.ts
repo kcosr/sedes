@@ -1,4 +1,5 @@
 import { assertToolPolicyWithinCaller } from "../agent-tools/application/assert-tool-policy-within-caller.js";
+import { CanonicalAgentToolRequestError } from "../agent-tools/invocation/canonical-agent-tool-request-error.js";
 import type { PrincipalAgentToolClientRepository } from "../db/repositories/principal-agent-tool-client-repository.js";
 import type { ToolPolicyService } from "../tool-policies/tool-policy-service.js";
 import type { ResolvedToolPolicy, ToolPolicySelection, ToolPolicyResolutionIssue } from "../../shared/protocol/tool-policies.js";
@@ -52,6 +53,7 @@ import type {
   ThreadAgentToolPolicyRecord,
   ThreadAgentToolPolicyRepository,
 } from "../db/repositories/thread-agent-tool-policy-repository.js";
+import { ThreadGroupRepository } from "../db/repositories/thread-group-repository.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
 import type { SavedAgentRepository } from "../db/repositories/saved-agent-repository.js";
 import type { SavedAgentService } from "../domain/saved-agent-service.js";
@@ -573,11 +575,17 @@ export class SavedAgentApplicationService {
 
   async createThread(
     scope: RequestScope,
-    request: CreateThreadRequest,
+    request: CreateThreadRequest & { readonly groupWithCaller?: boolean },
     caller: SavedAgentCreationCallerContext,
     signal?: AbortSignal,
   ): Promise<CreateThreadResult> {
     if (caller.kind === "agent_tool" && caller.initiator.kind === "principal_client") {
+      if (request.groupWithCaller) {
+        throw new CanonicalAgentToolRequestError(
+          "invalid_input",
+          "Setting groupWithCaller to true requires a calling thread. Omit it when using a Tool client.",
+        );
+      }
       const authority = caller.environmentAuthority;
       if (authority.callerKind !== "principal_client" ||
         authority.defaults.kind !== "principal_client" ||
@@ -664,6 +672,7 @@ export class SavedAgentApplicationService {
           }
           workspaceInitialization.initializeApplicationThread?.({transaction, applicationThreadId, target, now});
           this.input.toolPolicies.initialize(scope, applicationThreadId, {...policy, policySet: resolved.policySet ?? null, now});
+          this.#initializeCallerGroup(scope, caller, request.groupWithCaller, transaction, applicationThreadId, now);
         },
       }, signal);
       this.input.publications.handoffThreadChange(scope, created.applicationThreadId);
@@ -827,18 +836,15 @@ export class SavedAgentApplicationService {
               );
             }
           },
-          initializeAgentTools: ({
-                  transaction,
-                  applicationThreadId,
-                  now,
-                }) => {
-                  transaction.assertActive();
-                  this.input.toolPolicies.initialize(
-                    scope,
-                    applicationThreadId,
-                    { ...resolved.toolPolicy, policySet: resolved.resolvedToolPolicy.policySet ?? null, now },
-                  );
-                },
+          initializeAgentTools: ({ transaction, applicationThreadId, now }) => {
+            transaction.assertActive();
+            this.input.toolPolicies.initialize(
+              scope,
+              applicationThreadId,
+              { ...resolved.toolPolicy, policySet: resolved.resolvedToolPolicy.policySet ?? null, now },
+            );
+            this.#initializeCallerGroup(scope, caller, request.groupWithCaller, transaction, applicationThreadId, now);
+          },
         },
       },
       signal,
@@ -852,6 +858,56 @@ export class SavedAgentApplicationService {
       workspaceId: request.workspaceId,
       targetId: resolved.connectionProfileId,
     };
+  }
+
+  /** Called after the caller policy revision and destination are fenced, inside draft creation. */
+  #initializeCallerGroup(
+    scope: RequestScope,
+    caller: SavedAgentCreationCallerContext,
+    groupWithCaller: boolean | undefined,
+    transaction: ConversationCreationTransaction,
+    threadId: string,
+    now: number,
+  ): void {
+    if (groupWithCaller === false || caller.kind !== "agent_tool" || caller.initiator.kind !== "thread_agent") return;
+    const { sourceThreadId } = caller.initiator;
+    const policy = this.input.toolPolicies.get(scope, sourceThreadId);
+    const groups = new ThreadGroupRepository(transaction.database);
+    const assignment = policy.enabled && policy.enabledToolIds.includes("thread.set_group")
+      ? groups.getAssignment(scope, sourceThreadId)
+      : undefined;
+    if (!assignment || (!assignment.groupId && !policy.enabledToolIds.includes("thread_group.create"))) {
+      if (groupWithCaller) {
+        const missing = assignment ? "thread_group.create" : "thread.set_group";
+        throw new CanonicalAgentToolRequestError(
+          "permission_denied",
+          `Grouping requires ${missing}. Set groupWithCaller to false to create a separate draft.`,
+        );
+      }
+      return;
+    }
+
+    // The caller can move to another project during asynchronous target resolution.
+    const source = this.input.inventory.getThread(scope, sourceThreadId).thread;
+    const defaults = caller.environmentAuthority.defaults;
+    if (defaults.kind !== "thread_agent" || source.workspaceId !== defaults.workspaceId ||
+        source.environmentId !== defaults.environmentId || source.projectId !== defaults.projectId) {
+      throw new DomainError("conflict", "The calling thread changed while the draft was created.");
+    }
+    const mutationId = caller.mutationId;
+    if (assignment.groupId) {
+      groups.assign(scope, threadId, { groupId: assignment.groupId, expectedRevision: 0, mutationId, now });
+    } else {
+      groups.createAndAssign(scope, sourceThreadId, {
+        name: groups.availableName(scope, source.title),
+        members: [
+          { threadId: sourceThreadId, expectedRevision: assignment.revision },
+          { threadId, expectedRevision: 0 },
+        ],
+        mutationId,
+        now,
+      });
+    }
   }
 
   async createThreadFromSettings(

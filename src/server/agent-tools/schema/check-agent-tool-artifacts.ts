@@ -33,6 +33,12 @@ const artifactUrls = Object.freeze(
 );
 const historicalArtifactHashes: Readonly<Record<string, string>> =
   Object.freeze({
+    "thread.create.v6.json":
+      "22a259cce5bc58c3d7e821b8177259cc4c79aae1efe6028a2e77e912d73936a2",
+    "thread.list.v13.json":
+      "bb3966ceb4b71ae5b89867988d4756eb1e4858d1823aedc3287657855f549a6f",
+    "thread.status.v9.json":
+      "9149e7d38dd7a736d1417c73ac44998c6ec7953371582e562634f567d6cece3e",
     "thread.status.v8.json":
       "7b83cf68d75a0e8f6316e3e0a1d1cb926f902c9a75eaf69a91c89b0c9ce700a4",
     "thread.list.v12.json":
@@ -53,6 +59,8 @@ const historicalArtifactHashes: Readonly<Record<string, string>> =
       "50cec86d7d5aa6d865c7be6ed5fda0a1042d475b72b39702fc52a63471621534",
     "thread.messages.v5.json":
       "5dae8cd480de85c410ccf9405d442559a25145d097db34ad4e11c3bdf3c159df",
+    "thread.send.v4.json":
+      "8195c12ba4c9358865248541e163c27c307af27a5fc1fc49568831b114943553",
     "thread.send.v3.json":
       "5c0766fcc19a3a82bf5b2fb7f75eb7f09880f9803dab01c4e4d86401b5303bad",
     "thread.send.v2.json":

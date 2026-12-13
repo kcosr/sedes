@@ -261,13 +261,17 @@ export class NotificationService {
     if (!settings.enabled || settings.silenced || this.input.repository.readThreadPlayback(scope, threadId) ||
         settings.delivery[source.event].voice === "none" ||
         (source.event === "turn.completed" && !settings.assistantResultPhases.includes("final"))) return;
-    if (this.input.routedPolicy?.(scope, threadId, source.applicationTurnId, source.backendCorrelations).quiet) return;
+    const voiceAllowed = () => {
+      const policy = this.input.routedPolicy?.(scope, threadId, source.applicationTurnId, source.backendCorrelations);
+      return !policy?.quiet && !policy?.callbackBound;
+    };
+    if (!voiceAllowed()) return;
     const authority = captureAuthority();
     if (!authority) return;
     const publication = new EarlyReplyPublication(scope, threadId, source.applicationTurnId, source.applicationItemId,
       source.event, generation, replyId, settings.assistantResultPhases,
       recipients, authority, source.progressParkRevision, () => this.input.repository.readDispatch(scope).generation === generation &&
-        !this.input.routedPolicy?.(scope,threadId,source.applicationTurnId,source.backendCorrelations).quiet &&
+        voiceAllowed() &&
         (source.event !== "turn.progress" || this.#progressCurrent(scope, threadId, source.progressParkRevision)),
       () => { if (this.#earlyReplies.get(key) === publication) this.#earlyReplies.delete(key); });
     this.#earlyReplies.set(key, publication);
@@ -487,23 +491,33 @@ export class NotificationService {
       if (dispatch.settings.silenced) { decision("silenced"); return; }
       const channels = dispatch.settings.delivery[event.event];
       if (expectedGeneration !== undefined && dispatch.generation !== expectedGeneration) return;
-      const independent = event.event === "thread.woke" || event.event.startsWith("automation.") || event.event === "turn.summary_published";
+      const independent = event.event === "thread.woke" || event.event.startsWith("automation.");
       const canDeliverVoice = provenance === "live" && this.#subscriberCount(scope) > 0;
       const playback = canDeliverVoice && event.thread
         ? this.input.repository.readThreadPlayback(scope, event.thread.id) : undefined;
       // A presentation override can enable speech, but cannot grant microphone authority.
       const configuredVoice = channels.voice === "none" && overrideSelectsReplyEvent(event.event, playback) ? "speak" : channels.voice;
       let policy: RoutedTurnPolicy | undefined;
+      let suppressTurnVoice = false;
       const needsTurnPolicy = provenance === "live" && ((dispatch.recipientClaimed && channels.sendToThread) ||
         (configuredVoice !== "none" && canDeliverVoice));
       if (!independent && needsTurnPolicy && event.thread && this.input.routedPolicy) {
-        try { policy = this.input.routedPolicy(scope,event.thread.id,event.turn?.id,correlations); }
-        catch { policy = {routed:true,quiet:true}; }
+        try {
+          const turn = this.input.routedPolicy(scope, event.thread.id, event.turn?.id, correlations);
+          suppressTurnVoice = turn.callbackBound === true;
+          if (event.event !== "turn.summary_published") policy = turn;
+        } catch {
+          policy = { routed: true, quiet: true };
+          suppressTurnVoice = true;
+        }
       }
       if (provenance === "live" && dispatch.recipientClaimed && !policy?.routed) {
         this.#routeRecipient(scope, event, eventKey, dispatch, responseVoice?.userInputRevision ?? null);
       }
-      const quietReply = policy?.quiet && ["turn.completed","turn.progress","turn.partial"].includes(event.event);
+      // A callback belongs to the consuming turn, including a later summary. Withhold
+      // the whole voice envelope so even listen-only clients stay idle.
+      const quietReply = (suppressTurnVoice && event.event.startsWith("turn.")) ||
+        (policy?.quiet && ["turn.completed","turn.progress","turn.partial"].includes(event.event));
       const voice = quietReply ? "none" : policy?.quiet && configuredVoice === "speakThenListen" ? "speak" : configuredVoice;
       const script = this.#canQueueScript(channels.script);
       const superseded = event.event.startsWith("turn.") && responseVoice?.superseded === true;

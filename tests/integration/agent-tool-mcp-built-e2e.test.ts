@@ -356,7 +356,7 @@ sourceAuthority, testAgentToolExecutionAuthority),
         name: "sedes_read",
         arguments: {
           toolId: "thread.status",
-          schemaVersion: 9,
+          schemaVersion: 10,
           input: { threadId: source.thread.id },
         },
       });

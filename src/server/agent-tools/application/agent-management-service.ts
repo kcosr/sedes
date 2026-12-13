@@ -55,6 +55,13 @@ import {
   type AgentThreadSnoozeFields,
 } from "./thread-snooze-presentation.js";
 import {
+  projectThreadCreation,
+  threadCreationColumns,
+  threadCreationJoins,
+  type AgentThreadCreationFields,
+  type AgentThreadCreationRow,
+} from "./thread-creation-read.js";
+import {
   projectThreadGroup,
   threadGroupMembershipJoins,
   type AgentThreadGroup,
@@ -97,7 +104,7 @@ export type AgentWorkspaceListScope =
 
 export type AgentThreadActivity = "idle" | "running" | "waiting_for_input";
 
-export interface AgentThreadSummary extends AgentThreadSnoozeFields, AgentThreadAttentionFields {
+export interface AgentThreadSummary extends AgentThreadSnoozeFields, AgentThreadAttentionFields, AgentThreadCreationFields {
   readonly id: string;
   readonly title: string;
   readonly lastActivityAt: string;
@@ -407,6 +414,8 @@ export class AgentManagementService {
       readonly lastActivityAfter?: string;
       readonly hasAutomation?: boolean;
       readonly hasUnseenUpdate?: boolean;
+      readonly createdByMe?: boolean;
+      readonly createdByThreadId?: string;
       readonly cursor?: string;
       readonly pageSize: number;
     },
@@ -415,6 +424,12 @@ export class AgentManagementService {
   ): Promise<AgentManagementPage<AgentThreadSummary>> {
     throwIfAborted(signal);
     requireThreadResourceScope(environmentAuthority);
+    if (request.createdByMe && (request.createdByThreadId !== undefined ||
+        environmentAuthority.defaults.kind !== "thread_agent")) {
+      throw new DomainError("bad_request", "createdByMe requires a calling thread and cannot be combined with createdByThreadId.");
+    }
+    const creatorId = request.createdByMe ? environmentAuthority.defaults.threadId : request.createdByThreadId;
+    const creation = threadCreationJoins(environmentAuthority);
     const requestedScope = request.scope ?? {
       kind: "default_environment" as const,
     };
@@ -464,6 +479,8 @@ export class AgentManagementService {
       request.lastActivityAfter ?? null,
       request.hasAutomation ?? null,
       request.hasUnseenUpdate ?? null,
+      request.createdByMe ?? false,
+      request.createdByThreadId ?? null,
       request.pageSize,
     ]);
     const after = request.cursor
@@ -488,6 +505,10 @@ export class AgentManagementService {
     if (environmentAuthority.resourceScope && !environmentAuthority.resourceScope.allowOtherProjects) {
       conditions.push(`EXISTS (SELECT 1 FROM workspaces AS location WHERE location.tenant_id=thread.tenant_id AND location.owner_principal_id=thread.owner_principal_id AND location.id=thread.workspace_id AND location.project_id=?)`);
       parameters.push(environmentAuthority.defaults.projectId);
+    }
+    if (creatorId !== undefined) {
+      conditions.push("creator.id = ?");
+      parameters.push(creatorId);
     }
     if (request.query !== undefined) {
       conditions.push("instr(lower(thread.title), lower(?)) > 0");
@@ -532,6 +553,7 @@ export class AgentManagementService {
             principal.inventory_state AS inventoryState,
             principal.snoozed_until AS snoozedUntil,
             ${agentThreadAttentionColumns},
+            ${threadCreationColumns},
             thread.workspace_id AS workspaceId,
             thread.environment_id AS environmentId,
             backend.kind AS backend, workspace.display_name AS workspaceLabel,
@@ -542,6 +564,7 @@ export class AgentManagementService {
             AND principal.principal_id = thread.owner_principal_id
             AND principal.thread_id = thread.id
           ${threadGroupMembershipJoins}
+          ${creation.sql}
           INNER JOIN agent_backend_instances AS backend
             ON backend.tenant_id = thread.tenant_id
             AND backend.id = thread.backend_instance_id
@@ -558,7 +581,7 @@ export class AgentManagementService {
           LIMIT ?
         `,
       )
-      .all(...parameters, request.pageSize + 1) as Array<ThreadGroupMembershipRow & AgentThreadAttentionRow & {
+      .all(...creation.parameters, ...parameters, request.pageSize + 1) as Array<ThreadGroupMembershipRow & AgentThreadAttentionRow & AgentThreadCreationRow & {
       readonly id: string;
       readonly sort: number;
       readonly pinned: number;
@@ -611,6 +634,7 @@ export class AgentManagementService {
           lifecycle: row.inventoryState,
           ...projectAgentThreadSnooze(row),
           ...projectAgentThreadAttention(row),
+          ...projectThreadCreation(row),
           pinned: row.pinned === 1,
           group: projectThreadGroup(row),
           activity: activity(runState),

@@ -83,12 +83,12 @@ User-facing changes are collected here before release. See the
   independent project/environment limits: queries filter to scope and direct
   outside requests are denied. Legacy thread-only policies are disabled for
   review rather than broadened. Saved Agent `list/get/options/create/update`
-  contracts advance to version 7 and thread-create to version 6. Agent context
-  advances to version 5, thread status to version 9, and thread listing to version 13.
+  contracts advance to version 7 and thread-create to version 7. Agent context
+  advances to version 5, thread status to version 10, and thread listing to version 14.
   Thread state changes and summary searches use version 2.
   Automation tools that return thread inventory advance to `list@3` and
   `get/create/update/set_state@4`. See [agent tool contracts](docs/internals/agent-tools.md#catalog-and-effects).
-  Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. Thread send advances to version 4 and reports its admission mode. See [tool policy sets](docs/user/tool-policies.md).
+  Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. `thread.send@5` reports its admission mode and defaults to callbacks between threads. Set `callback: false` for a one-way handoff. See [tool policy sets](docs/user/tool-policies.md).
   ([#96](https://github.com/kcosr/sedes/pull/96), [#112](https://github.com/kcosr/sedes/pull/112), [#116](https://github.com/kcosr/sedes/pull/116), [#142](https://github.com/kcosr/sedes/pull/142), [#156](https://github.com/kcosr/sedes/pull/156))
   ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182), [#224](https://github.com/kcosr/sedes/pull/224))
 
@@ -133,6 +133,12 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Agents can [group delegated threads](docs/user/provider-features.md#delegate-work-to-another-thread)
+  with the caller, filter by creator, and see which saved Agent started a thread.
+  Turns that return a callback skip automatic speech and auto-listen. The
+  caller's reply follows its own voice settings.
+  ([#241](https://github.com/kcosr/sedes/pull/241))
 
 - Android's [**Large voice controls**](docs/operator/clients/voice.md#targeting-and-controls)
   add easy-to-tap buttons above the voice bar for recording, listening and playback.

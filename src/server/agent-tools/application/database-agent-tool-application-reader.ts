@@ -28,6 +28,12 @@ import {
   type AgentThreadAttentionRow,
 } from "./thread-attention-read.js";
 import {
+  projectThreadCreation,
+  threadCreationColumns,
+  threadCreationJoins,
+  type AgentThreadCreationRow,
+} from "./thread-creation-read.js";
+import {
   projectThreadGroup,
   threadGroupMembershipJoins,
   type ThreadGroupMembershipRow,
@@ -109,6 +115,7 @@ export class DatabaseAgentToolApplicationReader
       projectId: current.projectId,
       workspaceId: current.workspaceId,
     });
+    const creation = threadCreationJoins(environmentAuthority);
     const row = this.database
       .prepare(
         `
@@ -116,6 +123,7 @@ export class DatabaseAgentToolApplicationReader
             thread_group.id AS groupId, thread_group.name AS groupName,
             principal.inventory_state AS inventoryState,
             principal.snoozed_until AS snoozedUntil,
+            ${threadCreationColumns},
             ${agentThreadAttentionColumns}
           FROM application_threads AS thread
           JOIN thread_principal_state AS principal
@@ -123,6 +131,7 @@ export class DatabaseAgentToolApplicationReader
             AND principal.principal_id = thread.owner_principal_id
             AND principal.thread_id = thread.id
           ${threadGroupMembershipJoins}
+          ${creation.sql}
           JOIN agent_backend_instances AS backend
             ON backend.tenant_id = thread.tenant_id
             AND backend.id = thread.backend_instance_id
@@ -130,8 +139,8 @@ export class DatabaseAgentToolApplicationReader
             AND thread.id = ?
         `,
       )
-      .get(scope.tenantId, scope.principalId, threadId) as
-      | (ThreadGroupMembershipRow & AgentThreadAttentionRow & {
+      .get(...creation.parameters, scope.tenantId, scope.principalId, threadId) as
+      | (ThreadGroupMembershipRow & AgentThreadAttentionRow & AgentThreadCreationRow & {
           readonly backendKind: BackendKind;
           readonly pinned: 0 | 1;
           readonly inventoryState: ThreadStatusResult["lifecycle"];
@@ -147,6 +156,7 @@ export class DatabaseAgentToolApplicationReader
       lifecycle: row.inventoryState,
       ...projectAgentThreadSnooze(row),
       ...projectAgentThreadAttention(row),
+      ...projectThreadCreation(row),
       activity: activity(snapshot.thread.runState),
     };
   }

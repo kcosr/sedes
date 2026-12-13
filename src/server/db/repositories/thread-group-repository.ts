@@ -228,6 +228,21 @@ export class ThreadGroupRepository {
     return row;
   }
 
+  /** Choose a fresh name in the draft transaction. A matching title never implies membership. */
+  availableName(scope: RequestScope, title: string): string {
+    const base = title.normalize("NFKC").replaceAll("\0", "").trim() || "New group";
+    const taken = this.database.prepare(
+      "SELECT 1 FROM thread_groups WHERE tenant_id = ? AND principal_id = ? AND name_key = ?",
+    );
+    for (let index = 1; ; index++) {
+      const suffix = index === 1 ? "" : ` (${index})`;
+      // Respect the UTF-16 limit without splitting a supplementary character.
+      const prefix = base.slice(0, 120 - suffix.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+      const name = prefix + suffix;
+      if (!taken.get(scope.tenantId, scope.principalId, threadGroupNameKey(name))) return name;
+    }
+  }
+
   createAndAssign(
     scope: RequestScope,
     threadId: string,

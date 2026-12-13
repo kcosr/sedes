@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { DatabaseApplicationThreadSummaryReader } from "../../src/server/application/database-application-summary-reader.js";
 import type { ConversationActorEvent } from "../../src/server/conversations/conversation-actor.js";
 import { notificationTurnPolicy } from "../../src/server/db/repositories/notification-turn-policy.js";
+import { ThreadCompletionCallbackDispatcher } from "../../src/server/conversations/thread-completion-callback-dispatcher.js";
+import { ThreadCompletionCallbackRepository } from "../../src/server/db/repositories/thread-completion-callback-repository.js";
 import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import {
   SubmissionCompletionRepository,
@@ -118,6 +120,88 @@ async function fixture(observeNotifications = true) {
 }
 
 describe("live completion notification provenance", { timeout: 30_000 }, () => {
+  it("keeps a callback turn quiet through materialization, but speaks the caller and a subsequent handoff", async () => {
+    const current = await fixture();
+    const { harness: h, notifications, executor, completions } = current;
+    const { scope, database } = h;
+    const callbacks = new ThreadCompletionCallbackRepository(database);
+    const dispatcher = new ThreadCompletionCallbackDispatcher({
+      callbacks, inventory: h.inventoryRepository, repository: h.queueRepository,
+      gateway: h.mutations.input.queueGateway, queue: h.queueDispatcher,
+    });
+    try {
+      const caller = await current.send();
+      const target = (await h.lifecycle.createServerDraft(scope, {
+        workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title: "Reviewer", initialText: "",
+      })).applicationThreadId;
+      const frames: string[] = [];
+      notifications.subscribe(scope, frame => frames.push(frame));
+      notifications.mutateThreadPlayback(scope, 0, {
+        threadId: target, override: { readAloud: "messages", announceEvents: true },
+      });
+      const send = (callback: boolean) => h.mutations.sendDirect(scope, {
+        initiator: { kind: "thread_agent", sourceThreadId: caller, sourceWorkspaceId: h.workspaceRecord.id },
+        targetThreadId: target, mutationId: randomUUID(), message: "Review this.", callback,
+      });
+      const delegated = await send(true);
+      if (delegated.status !== "delivery_accepted" || !delegated.callbackId) throw new Error("Missing callback");
+      await vi.waitFor(() => expect(callbacks.listReadyForMaterialization(scope)).toHaveLength(1));
+      await Promise.all(current.publications);
+      const turn = completions.get(scope, target, delegated.operationId).applicationTurnId!;
+      expect(notificationTurnPolicy(database, scope, target, turn)).toMatchObject({ callbackBound: true, routed: false });
+      expect(executor.mock.calls.some(([call]) => call.payload.turn?.id === turn)).toBe(true);
+      expect(voiceFrames(frames)).toEqual([]);
+      await dispatcher.deliverReady(scope);
+      await vi.waitFor(() => expect(voiceFrames(frames)).toMatchObject([{ payload: { thread: { id: caller } } }]));
+      expect(callbacks.get(scope, delegated.callbackId).state).toBe("materialized");
+      expect(notificationTurnPolicy(database, scope, target, turn).callbackBound).toBe(true);
+      const handoff = await send(false);
+      await vi.waitFor(() => {
+        expect(voiceFrames(frames).map(frame => frame.payload.thread?.id)).toEqual([caller, target]);
+        expect(voiceFrames(frames)[1]!.payload.turn?.id).toBe(completions.get(scope, target, handoff.operationId).applicationTurnId);
+      });
+    } finally {
+      await dispatcher.close();
+      await current.close();
+    }
+  });
+
+  it("requires same-scope turn evidence before suppressing a callback, including before finalization", async () => {
+    const current = await fixture();
+    const { harness: h, completions } = current;
+    const { scope, database } = h;
+    const draft = async (title: string) => (await h.lifecycle.createServerDraft(scope, {
+      workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title, initialText: "",
+    })).applicationThreadId;
+    try {
+      const caller = await draft("Caller");
+      const target = await current.send();
+      const operationId = randomUUID();
+      const callbacks = new ThreadCompletionCallbackRepository(database);
+      const { callback } = callbacks.register(scope, {
+        callerThreadId: caller, targetThreadId: target, targetOperationId: operationId, registeredAt: Date.now(),
+      });
+      const active = { ...h.actors.observeInputRuntime(scope, target)!, authoritative: true,
+        sourceTurnId: "active", inputOperationIds: ["root", operationId] };
+      const policy = (who = scope, thread = target, turn = "active", evidence = active) =>
+        notificationTurnPolicy(database, who, thread, turn, evidence).callbackBound;
+      expect(policy()).toBe(true);
+      expect(policy(scope, target, "unrelated")).toBeUndefined();
+      expect(policy(scope, caller)).toBeUndefined();
+      expect(policy({ ...scope, principalId: "other" })).toBeUndefined();
+      expect(policy({ ...scope, tenantId: "other" })).toBeUndefined();
+      expect(policy(scope, target, "active", { ...active, authoritative: false })).toBeUndefined();
+      completions.recordAccepted(scope, target, { operationId, acceptedAt: Date.now(), backendCorrelation: "steer" });
+      const correlated = (...ids: string[]) => notificationTurnPolicy(database, scope, target, "active", undefined, ids);
+      expect(correlated().callbackBound).toBeUndefined();
+      expect(correlated("root").callbackBound).toBeUndefined();
+      expect(correlated("root", "steer").callbackBound).toBe(true);
+      callbacks.cancelRegistered(scope, callback.id, {
+        cancelledAt: Date.now(), reason: "Cancelled", cancellationMutationId: randomUUID(),
+      });
+      expect(correlated("steer").callbackBound).toBeUndefined();
+    } finally { await current.close(); }
+  });
   it("delivers browser and voice-input completions when only their thread enables playback", async () => {
     const current = await fixture();
     const { harness: h, notifications, completions } = current;

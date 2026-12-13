@@ -164,7 +164,7 @@ function invokeRemoteThreadStatus(
     adapter: "cli",
     request: {
       toolId: "thread.status",
-      schemaVersion: 9,
+      schemaVersion: 10,
       requestId: "cross-environment-request",
       input: { threadId: "remote-thread" },
     },
@@ -276,7 +276,7 @@ firstAuthority, testAgentToolExecutionAuthority);
         adapter: "http",
         request: {
           toolId: "thread.status",
-          schemaVersion: 9,
+          schemaVersion: 10,
           requestId: "pre-restart-active-work",
           input: { threadId: thread.thread.id },
         },
@@ -701,7 +701,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.status",
-          schemaVersion: 9,
+          schemaVersion: 10,
           requestId: "status-request",
           input: { threadId: thread.thread.id },
         })
@@ -739,7 +739,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.status",
-          schemaVersion: 9,
+          schemaVersion: 10,
           requestId: "snoozed-status-request",
           input: { threadId: thread.thread.id },
         })
@@ -786,7 +786,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
       await associated(request(app).post("/api/agent-tool-invocations"))
         .send({
           toolId: "thread.send",
-          schemaVersion: 4,
+          schemaVersion: 5,
           requestId: "send-request",
           input: { threadId: thread.thread.id, message: "Independent input" },
         })
@@ -851,7 +851,7 @@ sourceAuthority, testAgentToolExecutionAuthority);
         }),
       );
       expect(canonical.registry.get("thread.messages", 6)).toBeDefined();
-      expect(canonical.registry.get("thread.send", 4)).toBeDefined();
+      expect(canonical.registry.get("thread.send", 5)).toBeDefined();
       expect(canonical.registry.get("thread.fork", 1)).toBeDefined();
 
       await expect(
