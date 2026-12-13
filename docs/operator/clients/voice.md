@@ -658,10 +658,11 @@ the background, on another viewed thread, in TUI, or in historical Chat use
 native submission, preserving the composer. Saved dictation can still be added explicitly through its recovery
 controls.
 
-On Android, open the Voice quick sheet and turn on **Large voice controls**
-to add buttons above the compact voice bar. On wider screens the bar's double
-chevron toggles the same setting. It starts off and is saved on this device
-across connections. The panel stays in place in Input and Speak modes. Tap
+On Android, tap the double chevron on the voice bar to show or hide
+**Large voice controls** above it. If the bar is crowded during recording
+or playback, the chevron returns when voice is idle. Large controls start
+off and the device remembers your choice across connections.
+The panel stays in place in Input and Speak modes. Tap
 **Record** when idle. While listening, use **Keep listening**, **Cancel** or
 **Send**. During playback, use **Stop**, **Record reply** or **Next** when
 available. The compact bar still handles thread selection. When a recording

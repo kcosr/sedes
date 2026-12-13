@@ -295,9 +295,12 @@ test("large Android controls stay docked through idle, queued playback and recor
   const bar = page.getByRole("group", { name: "Voice controls", exact: true });
   const toggle = bar.getByRole("switch", { name: "Large voice controls" });
   const tiles = page.getByRole("group", { name: "Large voice controls" });
+  await page.setViewportSize({ width: 320, height: 720 });
   await expect(toggle).not.toBeChecked();
   await toggle.tap();
   await expect(toggle).toBeChecked();
+  await expectNoPageOverflow(page);
+  await page.setViewportSize({ width: 486, height: 1000 });
   const record = tiles.getByRole("button", { name: "Start voice recording" });
   await expect(record).toBeEnabled();
   const panel = (await tiles.boundingBox())!;
@@ -380,17 +383,13 @@ test("large Android controls stay docked through idle, queued playback and recor
   await capture(page, testInfo, "large-voice-landscape.png");
 
   await page.setViewportSize({ width: 360, height: 720 });
-  await expect(toggle).toBeHidden();
+  await expect(toggle).toBeChecked();
   await expect(tiles.getByRole("button", { name: "Cancel voice recording" })).toBeEnabled();
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "large-voice-narrow.png");
-  await bar.getByRole("button", { name: "Open voice controls" }).tap();
-  const sheet = page.getByRole("dialog", { name: "Voice", exact: true });
-  const setting = sheet.getByRole("switch", { name: "Large voice controls" });
-  await expect(setting).toBeChecked();
-  await setting.tap();
+  await toggle.tap();
+  await expect(toggle).not.toBeChecked();
   await expect(tiles).toBeHidden();
-  await page.keyboard.press("Escape");
   await expect(bar.locator(".voice-card-sub")).toHaveText("Listening");
   await expect(bar.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-pressed", "true");
 });

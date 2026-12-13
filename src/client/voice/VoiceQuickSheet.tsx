@@ -1,6 +1,6 @@
 import "./voice-sheet.css";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Maximize2, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
+import { ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { isAndroidClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
@@ -13,7 +13,6 @@ import { SegmentedControl, SegmentedControlItem } from "../components/ui/segment
 import { Separator } from "../components/ui/separator.js";
 import { Switch } from "../components/ui/switch.js";
 import { cn } from "../lib/utils.js";
-import { useLargeVoiceControls } from "./voice-bar-preference.js";
 import { useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import { canEnableVoice, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
@@ -39,7 +38,7 @@ const lockedClass = "aria-disabled:cursor-not-allowed aria-disabled:opacity-(--d
 /** With the card gone (Off while the bar is hidden), closing returns focus to the view the card sat under; not the composer, whose focus raises the keyboard. */
 const viewFocus = () => document.getElementById(MOBILE_DRAWER_CONTENT_ID) ?? Array.from(document.querySelectorAll<HTMLElement>(".application-workspace, .settings-content")).find(element => !element.closest("[inert], [hidden]"));
 
-/** Quick voice settings from the voice card's caret. Native settings go through the store, as in Settings → Voice. */
+/** Quick voice settings from the voice card's caret. Every write goes through the store, as in Settings → Voice. */
 export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawer }: {
   store: NativeVoiceStore;
   threads: readonly NormalizedApplicationThreadSummary[];
@@ -48,7 +47,6 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
   closeDrawer?: () => void;
 }): React.JSX.Element {
   const state = useVoiceState(store);
-  const [largeControls, setLargeControls] = useLargeVoiceControls();
   const [picker, setPicker] = useState<"default" | "start" | null>(null);
   const pickerGeneration = useRef<number | null>(null);
   const route = useRoute();
@@ -131,8 +129,6 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
         </div>}
         <div className="-mx-3 -mt-2 flex flex-col">
           {!realtime && <>
-          {isAndroidClient() && <SwitchRow icon={<Maximize2 aria-hidden="true" />} label="Large voice controls" description="Show large buttons above the voice bar on this device"
-            checked={largeControls} onCheckedChange={setLargeControls} />}
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
           <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"

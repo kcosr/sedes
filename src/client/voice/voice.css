@@ -69,10 +69,16 @@
   border-color: var(--info);
 }
 
-/* With three playback actions this leaves at least 176px for Speaking
-   and the queue count. The quick sheet offers the same switch at every width. */
+/* Always offer the size switch at idle. In a crowded row, keep room
+   for the queue count during playback and the phase during recording. */
 @container voice-dock (width < 414px) {
-  .voice-card-button.voice-card-size {
+  .voice-card:not([data-input-actions]) .voice-card-size:has(+ .voice-card-actions > :nth-child(3)) {
+    display: none;
+  }
+}
+
+@container voice-dock (width < 330px) {
+  .voice-card-size:has(+ .voice-card-actions > :nth-child(3)) {
     display: none;
   }
 }
