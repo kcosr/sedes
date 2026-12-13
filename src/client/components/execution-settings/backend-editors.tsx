@@ -116,9 +116,9 @@ export const backendEditors: Record<BackendKind, BackendEditorRegistration> = {
     renderTarget: props => props.value.kind === "antigravity_acp" ? <AntigravityTargetEditor {...props} value={props.value} /> : unsupportedEditor(),
     summarizeTarget: value => {
       if (value.kind !== "antigravity_acp") return "";
-      const { modelId, thinkingLevel, modeId } = value.moduleConfiguration.defaults;
+      const { modelId, thinkingLevel, modeId, skipToolPermissions } = value.moduleConfiguration.defaults;
       return [modelId ?? "Native default model", thinkingLevel && `Reasoning ${reasoningEffortLabel(thinkingLevel)}`,
-        modeId && `Mode ${modeId}`].filter(Boolean).join(" · ");
+        modeId && `Mode ${modeId}`, skipToolPermissions && "Skip tool permission prompts"].filter(Boolean).join(" · ");
     },
     describeConnection: value => value.kind === "antigravity" ? [
       { label: "Runs", value: "Antigravity CLI on the execution host" },
@@ -450,6 +450,9 @@ function AntigravityTargetEditor({ value, onChange, errors, disabled }: EditorPr
       <TextField label="Default mode identifier" layout="stacked" mono disabled={disabled} value={defaults.modeId ?? ""} error={error("modeId")}
         onChange={modeId => update({ ...defaults, modeId: modeId || undefined })} />
     </div>
+    <SwitchField label="Skip tool permission prompts" checked={defaults.skipToolPermissions ?? false} disabled={disabled} error={error("skipToolPermissions")}
+      description="In new threads, Antigravity and its subagents can run commands and edit files as the host account without asking. Use only on an isolated host."
+      onCheckedChange={skipToolPermissions => update({ ...defaults, skipToolPermissions })} />
   </>;
 }
 

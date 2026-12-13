@@ -796,7 +796,9 @@ execution environment. Install stable `agy` 1.5.14 or a newer stable
 major-1 release and sign in under the selected execution account. One enabled
 Antigravity backend per environment may serve multiple targets. Set an optional
 absolute executable and native profile path in the backend editor. Configure
-target defaults from that runtime's advertised model and reasoning options.
+each connection's model, reasoning and mode defaults from the runtime's
+advertised options. The separate [tool permission default](backends/antigravity.md#tool-permissions)
+can allow new threads to run commands and edit files without prompting.
 The reference CLI is 1.5.18. Remote execution requires `antigravity_runtime` capability 10.
 When a migration disables competing Antigravity backends on a local host, open
 each candidate in **Settings → Backends**. **Confirm retirement** is available

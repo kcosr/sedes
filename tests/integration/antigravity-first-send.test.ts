@@ -5,6 +5,7 @@ import { AntigravityHost } from "../../src/server/backends/antigravity/host/nati
 import { AntigravityError, type AntigravitySetup } from "../../src/server/backends/antigravity/port.js";
 import { AntigravityThreadPersistence } from "../../src/server/backends/antigravity/thread-persistence.js";
 import { startProductionApplication } from "../../src/server/production-application.js";
+import { configurationSnapshotSchema } from "../../src/shared/protocol/configuration-admin.js";
 import { AntigravityProductionFixture } from "../support/antigravity-production-fixture.js";
 
 const options = {
@@ -13,6 +14,39 @@ const options = {
 };
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+it("snapshots the connection's permission choice when each draft is created and launches with that choice", async () => {
+  const fixture = await AntigravityProductionFixture.create({ startApplication: startProductionApplication });
+  try {
+    const setDefault = async (skipToolPermissions: boolean) => {
+      const { configuration, revision } = configurationSnapshotSchema.parse(await fixture.json("/api/configuration"));
+      const target = configuration.targets.find(item => item.id === fixture.targetTemplateId);
+      if (target?.kind !== "antigravity_acp") throw new Error("Missing Antigravity fixture target");
+      target.moduleConfiguration.defaults.skipToolPermissions = skipToolPermissions;
+      await fixture.json("/api/configuration", "PUT", { mutationId: randomUUID(), expectedRevision: revision, configuration });
+    };
+    const permission = async (id: string) => (await fixture.thread(id)).providerFeatures
+      .find(({ ref }) => ref.featureId === "antigravity.permissions")?.state;
+
+    const native = await fixture.createThread();
+    await setDefault(true);
+    const skipped = await fixture.createThread();
+    expect(await permission(native)).toMatchObject({ entries: [{ key: { text: "skipToolPermissions" }, value: false }] });
+    await setDefault(false);
+    const another = await fixture.createThread();
+    expect(await permission(another)).toMatchObject({ entries: [{ key: { text: "skipToolPermissions" }, value: false }] });
+    expect(await permission(skipped)).toMatchObject({ entries: [{ key: { text: "skipToolPermissions" }, value: true }] });
+    await fixture.send(skipped, "permission");
+    await vi.waitFor(async () => {
+      const snapshot = await fixture.thread(skipped);
+      expect(snapshot.queue).toEqual([]);
+      expect(snapshot.runState).toBe("idle");
+      expect(Object.values(snapshot.itemsById)).toContainEqual(expect.objectContaining({
+        kind: "assistant_message", markdown: expect.objectContaining({ text: "Permission skipped." }),
+      }));
+    }, { timeout: 5000 });
+  } finally { await fixture.close(); }
+}, 30_000);
 
 // The offline ACP peer offers Default and Plan. Let its probe advertise
 // Auto until fresher evidence arrives from an actual session.

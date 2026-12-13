@@ -101,7 +101,7 @@ describe("Antigravity persistence", () => {
     const bindings = new ConversationBindingRepository(database);
     const thread = bindings.createUnboundThread(scope, { workspaceId: workspace.id, connectionProfileId: connection.id, title: "Original", now: 230 });
     const settings = new AntigravityThreadRepository(database);
-    settings.initialize(scope, thread.id, connection, { modelId: null, thinkingLevel: null, modeId: null }, 230);
+    settings.initialize(scope, thread.id, connection, { modelId: null, thinkingLevel: null, modeId: null, skipToolPermissions: false }, 230);
     if (backingState === "bound") bindings.bindDiscoveredConversation(scope, thread.id, { backendConversationId: randomUUID(), now: 240 });
     else database.prepare("UPDATE application_threads SET backing_state = ? WHERE id = ?").run(backingState, thread.id);
     const action = new AntigravityActionPersistence(settings, scope, "ag", compileBackendModelPolicy({ type: "catalog" }, "model_effort"));
@@ -663,7 +663,7 @@ describe("Antigravity persistence", () => {
           supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "provider-specific"], defaultReasoningEffort: "low" },
       ], commands: [], skills: [], notices: [] };
       persistence.initializeNewThread(scope, thread.id, connection, catalog);
-      expect(settings.get(scope, thread.id)).toMatchObject({ modelId: "model-a", thinkingLevel: "low", revision: 0 });
+      expect(settings.get(scope, thread.id)).toMatchObject({ modelId: "model-a", thinkingLevel: "low", skipToolPermissions: false, revision: 0 });
       persistence.validateInitialization(scope, thread.id, catalog);
 
       const other = { ...scope, principalId: randomUUID() };
@@ -790,9 +790,11 @@ describe("Antigravity persistence", () => {
       });
       const thread = draft("Permission thread");
       const settings = new AntigravityThreadRepository(database);
-      const initial = { modelId: "model-a", thinkingLevel: "low", modeId: "auto" };
+      const initial = { modelId: "model-a", thinkingLevel: "low", modeId: "auto", skipToolPermissions: false };
       settings.initialize(scope, thread.id, connection, initial, 230);
-      expect(settings.get(scope, thread.id)).toMatchObject({ ...initial, skipToolPermissions: false, revision: 0 });
+      expect(() => settings.initialize(scope, thread.id, connection, { ...initial, skipToolPermissions: true }, 231))
+        .toThrow(/already initialized differently/);
+      expect(settings.get(scope, thread.id)).toMatchObject({ ...initial, revision: 0 });
 
       const policy = compileBackendModelPolicy({ type: "catalog" }, "model_effort");
       const action = new AntigravityActionPersistence(settings, scope, "ag", policy);
@@ -837,7 +839,7 @@ describe("Antigravity persistence", () => {
       expect(settings.get(scope, thread.id)).toMatchObject({ skipToolPermissions: true, modeId: null, revision: 2 });
       const other = draft("Another thread");
       settings.initialize(scope, other.id, connection, initial, 235);
-      expect(settings.get(scope, other.id)).toMatchObject({ ...initial, skipToolPermissions: false, revision: 0 });
+      expect(settings.get(scope, other.id)).toMatchObject({ ...initial, revision: 0 });
 
       await expect(action.performProviderFeature(scope, thread.id, enable)).resolves.toEqual(accepted);
       await expect(action.performProviderFeature(scope, other.id, enable)).rejects.toMatchObject({ code: "conflict" });
@@ -906,9 +908,10 @@ describe("Antigravity persistence", () => {
       ], commands: [], skills: [], notices: [] };
       const settings = new AntigravityThreadRepository(database);
       const modes = new AntigravityModeCatalog();
+      const defaults = { modelId: "model-a", thinkingLevel: "xhigh", modeId: "plan", skipToolPermissions: true };
       const persistence = new AntigravityThreadPersistence({ scope, backendInstanceId: connection.backendInstanceId, modeCatalog: modes,
         settings, modelPolicy: compileBackendModelPolicy({ type: "catalog" }, "model_effort"),
-        defaultsForConnection: () => ({ modelId: "model-a", thinkingLevel: "xhigh", modeId: "plan" }),
+        defaultsForConnection: () => defaults,
         nativeNamespaceKey: "antigravity:test", now: () => 240 });
       const adapter = new AntigravitySavedAgentAdapter(persistence, modes);
       const agents = new SavedAgentService(new SavedAgentRepository(database),
@@ -930,6 +933,7 @@ describe("Antigravity persistence", () => {
       })();
 
       advertise("default", "plan", "future-provider-mode");
+      expect(() => resolutionInput([{ id: "skip_tool_permissions", value: "true" }])).toThrow(/unavailable/);
       expect(() => resolutionInput([{ id: "mode", value: "future-provider-mode" }])).toThrow(/unavailable/);
       expect(() => adapter.resolve(resolutionInput([{ id: "mode", value: "auto" }]))).toThrow(/mode is unavailable/);
       expect(() => adapter.prepareResolutionContext({ ...context, scope: { ...scope, principalId: randomUUID() } })).toThrow(/does not match/);
@@ -954,10 +958,23 @@ describe("Antigravity persistence", () => {
       const saved = agents.create(scope, { name: "Mode override", backendTypeId: "antigravity", backendOverrides: input.overrides.overrides });
       expect(saved.backendOverrides.map(item => item.id)).toEqual(["mode", "model", "reasoning_effort"]);
       const threadId = initialize(resolved);
-      expect(settings.get(scope, threadId)).toMatchObject({ modelId: "model-a", thinkingLevel: "high", modeId: "default" });
+      expect(settings.get(scope, threadId)).toMatchObject({
+        modelId: "model-a", thinkingLevel: "high", modeId: "default", skipToolPermissions: true, revision: 0,
+      });
+      const imported = bindings.createUnboundThread(scope, {
+        workspaceId: workspace.id, connectionProfileId: connection.id, title: "Imported", now: 241,
+      });
+      persistence.initializeThread(scope, imported.id, connection);
+      expect(settings.get(scope, imported.id)).toMatchObject({
+        modelId: null, thinkingLevel: null, modeId: null, skipToolPermissions: false, revision: 0,
+      });
       const capture = adapter.captureThreadConfiguration({ scope, connection, applicationThreadId: threadId });
       expect(capture.overrides).toEqual(saved.backendOverrides);
-      expect(adapter.resolve(resolutionInput(capture.overrides)).value).toEqual(resolved.value);
+      defaults.skipToolPermissions = false;
+      const copiedSettings = adapter.resolve(resolutionInput(capture.overrides));
+      expect(copiedSettings.value).toEqual(resolved.value);
+      expect(settings.get(scope, initialize(copiedSettings))).toMatchObject({ skipToolPermissions: false, revision: 0 });
+      expect(settings.get(scope, threadId).skipToolPermissions).toBe(true);
 
       advertise("plan");
       expect(agents.get(scope, saved.id).backendOverrides).toEqual(saved.backendOverrides);

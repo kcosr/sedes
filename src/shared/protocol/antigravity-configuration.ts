@@ -19,6 +19,7 @@ export const antigravityConnectionDefaultsSchema = z.strictObject({
   modelId: identifier(240).optional(),
   thinkingLevel: identifier(120).optional(),
   modeId: identifier(120).optional(),
+  skipToolPermissions: z.boolean().optional(),
 });
 
 export const antigravityConnectionConfigurationSchema = z.strictObject({

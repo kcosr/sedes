@@ -10,8 +10,11 @@ export interface AntigravityDesiredSettings {
   readonly modeId: string | null;
 }
 
-export interface AntigravityThreadSettings extends AntigravityDesiredSettings {
+export interface AntigravityInitialSettings extends AntigravityDesiredSettings {
   readonly skipToolPermissions: boolean;
+}
+
+export interface AntigravityThreadSettings extends AntigravityInitialSettings {
   readonly revision: number;
   readonly backendInstanceId: string;
   readonly connectionProfileId: string;
@@ -57,7 +60,7 @@ export class AntigravityThreadRepository {
     return target;
   }
 
-  initialize(scope: RequestScope, applicationThreadId: string, connection: AgentConnectionProfile, desired: AntigravityDesiredSettings, now: number): AntigravityThreadSettings {
+  initialize(scope: RequestScope, applicationThreadId: string, connection: AgentConnectionProfile, desired: AntigravityInitialSettings, now: number): AntigravityThreadSettings {
     const target = this.assertConnection(scope, applicationThreadId, connection);
     validateDesired(desired);
     return this.database.transaction(() => {
@@ -65,15 +68,15 @@ export class AntigravityThreadRepository {
         INSERT INTO antigravity_thread_settings(
           tenant_id, owner_principal_id, application_thread_id, backend_instance_id,
           connection_profile_id, execution_environment_id, desired_model_id,
-          desired_thinking_level, desired_mode_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          desired_thinking_level, desired_mode_id, skip_tool_permissions, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (tenant_id, owner_principal_id, application_thread_id) DO NOTHING
       `).run(scope.tenantId, scope.principalId, applicationThreadId, target.backendInstanceId,
         target.connectionProfileId, target.executionEnvironmentId, desired.modelId,
-        desired.thinkingLevel, desired.modeId, now, now);
+        desired.thinkingLevel, desired.modeId, desired.skipToolPermissions ? 1 : 0, now, now);
       const current = this.get(scope, applicationThreadId);
       if (current.modelId !== desired.modelId || current.thinkingLevel !== desired.thinkingLevel ||
-        current.modeId !== desired.modeId) {
+        current.modeId !== desired.modeId || current.skipToolPermissions !== desired.skipToolPermissions) {
         throw new DomainError("conflict", "The Antigravity thread settings were already initialized differently.");
       }
       return current;

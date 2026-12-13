@@ -22,7 +22,7 @@ const typeId = "antigravity";
 const schemaVersion = 1;
 const envelope = { backendTypeId: typeId, schemaVersion } as const;
 const modeSchema = z.enum(ANTIGRAVITY_MODES);
-const overrideSchema = antigravityConnectionDefaultsSchema.extend({ modeId: modeSchema.optional() });
+const overrideSchema = antigravityConnectionDefaultsSchema.omit({ skipToolPermissions: true }).extend({ modeId: modeSchema.optional() });
 const preparedSchema = z.strictObject({ defaults: antigravityConnectionDefaultsSchema, modes: z.array(modeSchema) });
 type ResolveInput = Parameters<SavedAgentBackendAdapter["resolve"]>[0];
 
@@ -110,7 +110,7 @@ export class AntigravitySavedAgentAdapter implements SavedAgentBackendAdapter {
     assertEnvelope(input.resolved);
     const desired = parseOverrides(normalizedAgentConfigurationOverridesSchema.parse(input.resolved.normalizedValues));
     assertModeAvailable(desired.modeId, this.modes.modes);
-    this.persistence.initializeResolvedNewThread(input.scope, input.applicationThreadId, input.connection, desired);
+    this.persistence.initializeConfiguredThread(input.scope, input.applicationThreadId, input.connection, () => desired);
   }
 
   #selection(input: ResolveInput) {

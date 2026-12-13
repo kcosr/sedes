@@ -58,6 +58,7 @@ const keyLabels: Record<string, string> = {
   reasoningEffort: "Default reasoning effort", effortId: "Reasoning effort identifier", sandboxMode: "Default filesystem access",
   networkAccess: "Default network access", approvalPolicy: "Default approval policy", approvalReviewer: "Default approval reviewer",
   permissionPolicy: "Permission policy", allowedModes: "Allowed permission modes", permissionMode: "Default permission mode",
+  skipToolPermissions: "Skip tool permission prompts",
   initializationTimeoutMs: "Initialization timeout", configDirectory: "Claude configuration directory",
   webSearch: "Research provider", defaultTargetId: "Default connection",
 };

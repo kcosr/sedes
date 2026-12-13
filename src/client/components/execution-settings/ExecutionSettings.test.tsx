@@ -889,6 +889,44 @@ describe("execution configuration administration", () => {
     });
   });
 
+  it("opts in to skipping Antigravity tool prompts per connection for new threads", async () => {
+    const api = renderAt("/settings/backends/~new");
+    fireEvent.change(await screen.findByLabelText("Execution environment"), { target: { value: remoteId } });
+    fireEvent.change(screen.getByLabelText("Backend type"), { target: { value: "antigravity" } });
+    fireEvent.change(screen.getByLabelText("Backend name"), { target: { value: "Remote Antigravity" } });
+    const skip = screen.getByRole("switch", { name: "Skip tool permission prompts" });
+    expect(skip).not.toBeChecked();
+    expect(skip).toHaveAccessibleDescription(/In new threads, Antigravity and its subagents can run commands and edit files/u);
+    fireEvent.click(skip);
+    fireEvent.change(screen.getByLabelText("Default mode identifier"), { target: { value: "accept-edits" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save backend" }));
+    await waitFor(() => expect(api.saveConfiguration).toHaveBeenCalledOnce());
+    const saved = api.saveConfiguration.mock.calls[0]![0].configuration;
+    expect(saved.targets[0]!.moduleConfiguration.defaults).toEqual({ modeId: "accept-edits", skipToolPermissions: true });
+    expect(saved.targets[1]!.moduleConfiguration.defaults).toEqual({});
+    expect(api.configurationLifecycle).not.toHaveBeenCalled();
+  });
+
+  it("restores native Antigravity permissions while preserving the connection's catalog defaults", async () => {
+    const document = configuration();
+    const backend = backendEditors.antigravity.createBackend("custom-antigravity");
+    backend.label = "Custom Antigravity";
+    const connection = backendEditors.antigravity.createTarget("custom-target", backend.id, localId);
+    if (connection.kind !== "antigravity_acp") throw new Error("Expected Antigravity");
+    const catalog = { modelId: "custom", thinkingLevel: "high", modeId: "accept-edits" };
+    connection.moduleConfiguration.defaults = { ...catalog, skipToolPermissions: true };
+    document.backends.push(backend);
+    document.targets.push(connection);
+    const api = renderAt(`/settings/backends/${backend.id}/edit`, controls(document));
+    const skip = await screen.findByRole("switch", { name: "Skip tool permission prompts" });
+    expect(skip).toBeChecked();
+    fireEvent.click(skip);
+    fireEvent.click(screen.getByRole("button", { name: "Save backend" }));
+    await waitFor(() => expect(api.saveConfiguration).toHaveBeenCalledOnce());
+    expect(api.saveConfiguration.mock.calls[0]![0].configuration.targets[0]!.moduleConfiguration.defaults).toEqual({ ...catalog, skipToolPermissions: false });
+  });
+
   it.each([localId, remoteId, linuxOutboundId])("creates Pi on %s with host-local native settings", async environmentId => {
     const api = controls(configurationWithOutbound());
     renderAt("/settings/backends", api);
