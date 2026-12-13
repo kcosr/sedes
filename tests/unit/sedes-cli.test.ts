@@ -1068,7 +1068,7 @@ describe("Sedes CLI", () => {
       await expect(
         client.invoke({
           toolId: "thread.send",
-          schemaVersion: 4,
+          schemaVersion: 5,
           requestId: "request-post-delivery",
           input: { threadId: targetThreadId, message: "Continue" },
         }),
@@ -1113,7 +1113,7 @@ describe("Sedes CLI", () => {
       await expect(
         client.invoke({
           toolId: "thread.send",
-          schemaVersion: 4,
+          schemaVersion: 5,
           requestId: `request-bodyless-${status}`,
           input: { threadId: targetThreadId, message: "Continue" },
         }),
@@ -1162,7 +1162,7 @@ describe("Sedes CLI", () => {
       const pending = client.invoke(
         {
           toolId: "thread.send",
-          schemaVersion: 4,
+          schemaVersion: 5,
           requestId: "request-cancelled",
           input: { threadId: targetThreadId, message: "Continue" },
         },

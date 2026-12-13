@@ -130,9 +130,8 @@ Principal clients have no source thread or active-turn lease. They never see
 the source-only `agent.context` or delivery-bound `turn.publish_summary` operation and cannot create or expand other
 Tool clients. Every other advertised operation uses the same canonical schema,
 effects, revisions, receipts, recovery, and provenance as its thread-agent
-counterpart. In particular, they may invoke `thread.send@4` only in its
-fire-and-forget form: `callback: true` requires a trusted calling thread and is
-rejected when the caller is a principal Tool client.
+counterpart. Their `thread.send@5` calls are one-way by default. Sedes
+rejects explicit `callback: true` without a trusted calling thread.
 
 ## Resource scope
 
@@ -1209,10 +1208,10 @@ Streaming partials and non-message activity are not returned, and text-final
 completion does not imply turn success or idleness. Continuation pages omit
 `activeTurn` and remain fixed to their settled-history snapshot.
 
-After a send, pass its `operationId` as `afterOperationId` to
+For an explicit progress check, pass the send's `operationId` as `afterOperationId` to
 `thread.messages` for the same recipient. This reads completed user and assistant
 messages after that input, including questions the recipient finishes while its
-turn is running. Omit the cursor and page size. Repeat the read for new messages.
+turn is running. Omit the cursor and page size. Callbacks deliver results automatically.
 A pending send returns `conflict` with `retryable` set to `true`. A failed
 Submit with unknown outcome returns `not_found` with `retryable` set to
 `false`. A failed Steer with unknown outcome stays retryable while its
@@ -1228,14 +1227,18 @@ be recovered.
 
 `turn.publish_summary` is a thread-agent tool. A recipient supplies the admitted delivery ID and a summary text or a `use_original` outcome. The grant is scoped to that recipient, principal and exact source turn. Only terminal turn notifications and manual footer sends can grant publication. A grant does not confer history access. An explicitly retried queued notification retains its original grant. A first send that aborts before provider acceptance revokes its grant and restores any preceding eligible delivery. An uncertain first send reports that recovery is required. Ordinary events sent to a thread never request a callback.
 
-`thread.send@4` returns an operation ID and `deliveryMode` on admission.
+`thread.send@5` returns an operation ID and `deliveryMode` on admission.
 **Submit** starts a turn. A busy recipient uses its saved **Steer** or **Queue**
 preference. Sedes queues the input when it cannot reliably steer or an earlier
 input must go first. The receipt describes how Sedes admitted the input.
 An uncertain or aborted send has no confirmed mode.
 
-Set `callback: true` to receive the terminal outcome in the authenticated
-calling thread. Omit it or set it to `false` for fire-and-forget delivery.
+Sends from one thread agent to another thread default to `callback: true`.
+Set `callback: false` for a one-way handoff. Self-sends and principal Tool
+clients default to one-way delivery and reject explicit `true`. An accepted
+send with a `callbackId` includes `callbackGuidance`. The caller can finish
+independent work or cleanup and end its turn without waiting for the result.
+
 Several sends from the same caller that reach the same recipient turn produce
 one report, including when the turn fails or is interrupted. If a backend reopens
 a completed turn and produces a different terminal reply, that completion can
@@ -1278,7 +1281,7 @@ presentation.
 
 ### Durable callback lifecycle
 
-A `callback: true` send registers a principal-scoped callback obligation for
+A send with a callback registers a principal-scoped callback obligation for
 the exact target operation in the same database transaction that durably admits
 the send, so an admitted send never leaves an unregistered obligation and an
 aborted first send cancels its registration. The obligation follows the

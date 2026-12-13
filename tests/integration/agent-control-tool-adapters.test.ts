@@ -632,7 +632,7 @@ describe("agent control tools through canonical adapters", () => {
               : toolId === "thread.messages"
                 ? 6
                 : toolId === "thread.send"
-                  ? 4
+                  ? 5
                 : 1,
           requestId,
           input,
@@ -655,7 +655,6 @@ describe("agent control tools through canonical adapters", () => {
     await invoke("send-parent", "thread.send", {
       threadId: targetThreadId,
       message: "Inspect the implementation",
-      callback: true,
     })
       .expect(200)
       .expect(({ body }) =>
@@ -664,6 +663,7 @@ describe("agent control tools through canonical adapters", () => {
           output: {
             status: "delivery_accepted",
             deliveryMode: "submit",
+            callbackGuidance: expect.stringContaining("automatically"),
             callbackId:
               "callback-019196f7-a0a8-7bc4-a89b-8cf013978430",
           },
@@ -725,7 +725,11 @@ describe("agent control tools through canonical adapters", () => {
     await invoke("send-child", "thread.send", {
       threadId: childThreadId,
       message: "Try the alternate approach",
-    }).expect(200);
+      callback: false,
+    }).expect(200).expect(({ body }) => {
+      expect(body.output).not.toHaveProperty("callbackId");
+      expect(body.output).not.toHaveProperty("callbackGuidance");
+    });
     expect(value.turns.get(childThreadId)).toHaveLength(2);
     expect(value.drafts.get(targetThreadId)).toBe("unfinished human draft");
   });
@@ -735,7 +739,7 @@ describe("agent control tools through canonical adapters", () => {
     const sourceThreadId = sourceThreadIds.codex_app_server;
     const input = {
       toolId: "thread.send",
-      schemaVersion: 4,
+      schemaVersion: 5,
       requestId: "denial-check",
       input: { threadId: targetThreadId, message: "Do not deliver" },
     };

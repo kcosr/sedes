@@ -385,7 +385,7 @@ export function createThreadMessagesToolDefinition(
 
 export function createThreadSendToolDefinition(
   services: AgentThreadControlToolServices,
-): AgentToolDefinition<ThreadSendToolInput, AgentThreadDirectSendResult> {
+): AgentToolDefinition<ThreadSendToolInput, AgentThreadDirectSendResult & { readonly callbackGuidance?: string }> {
   return {
     ...sendManifest,
     inputSchema: normalizeCanonicalAgentToolSchema(
@@ -400,7 +400,7 @@ export function createThreadSendToolDefinition(
           callback: Type.Optional(
             Type.Boolean({
               description:
-                "When true, the calling thread automatically receives one terminal report for the consuming turn, even if several sends steer it. The send returns its admission result without waiting for that turn to finish. Omit or set false for fire-and-forget delivery. Available only to thread-agent callers.",
+                "Defaults to true when a thread agent sends to another thread. The result returns automatically once per consuming turn, even for multiple steers. Set false for a one-way handoff with normal voice playback. Tool clients and self-sends must omit this or set it to false.",
             }),
           ),
         },
@@ -419,16 +419,17 @@ export function createThreadSendToolDefinition(
             maxLength: 17,
           }),
           operationId: Type.String({ minLength: 1, maxLength: 160,
-            description: "Stable send operation. Use it with thread.messages and the target threadId to read the consuming turn." }),
+            description: "Stable send operation for an explicit progress check with thread.messages." }),
           deliveryMode: Type.Optional(Type.String({ enum: ["submit", "steer", "queue"], maxLength: 6,
             description: "Present on delivery_accepted. Submit starts a turn, Steer targets the current turn, and Queue waits to start a turn. Reports durable admission, which can precede model consumption." })),
           retryable: Type.Optional(Type.Boolean()),
           callbackId: Type.Optional(targetIdentifierSchema),
+          callbackGuidance: Type.Optional(Type.String({ minLength: 1, maxLength: 320 })),
         },
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 5,
+          maxProperties: 6,
         },
       ),
     ),
@@ -450,13 +451,13 @@ export function createThreadSendToolDefinition(
         name: "sedes_thread_send",
         label: "Send Sedes thread message",
         promptSnippet:
-          "Send a message to a Sedes thread. Check deliveryMode for Submit, Steer, or Queue and use operationId with thread.messages to read the consuming turn. Set callback true for one terminal report per consuming turn, or omit it for fire-and-forget delivery.",
+          "Send to another Sedes thread. Results return automatically by default, so no polling or waiting is needed. Set callback to false for a one-way handoff.",
       },
       mcp: { name: "sedes_thread_send" },
       http: { invocation: "inline" },
       cli: { command: sendManifest.id },
     },
-    execute(request, context) {
+    async execute(request, context) {
       const initiator: ToolInitiator =
         context.subject.kind === "thread_agent" &&
         context.defaults.kind === "thread_agent"
@@ -470,17 +471,22 @@ export function createThreadSendToolDefinition(
             : (() => {
                 throw new Error("agent_tool_caller_context_mismatch");
               })();
-      return services.conversations.sendDirect(
+      const result = await services.conversations.sendDirect(
         { tenantId: context.tenantId, principalId: context.principalId },
         {
           initiator,
           targetThreadId: request.threadId,
           message: threadSendMessageSchema.parse(request.message),
-          callback: request.callback === true,
+          callback: request.callback ?? (initiator.kind === "thread_agent" && initiator.sourceThreadId !== request.threadId),
           mutationId: context.mutationId,
           environmentAuthority: context.environmentAuthority,
         },
       );
+      if (result.status !== "delivery_accepted" || !result.callbackId) return result;
+      return {
+        ...result,
+        callbackGuidance: "The result will return to this thread automatically and start a new turn if idle. Continue any independent work or cleanup. When you’re done, you can end your turn without polling, sleeping, or waiting for the result.",
+      };
     },
   };
 }

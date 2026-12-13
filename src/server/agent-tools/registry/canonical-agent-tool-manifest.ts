@@ -615,9 +615,9 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.send": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.send",
-    schemaVersion: 4,
+    schemaVersion: 5,
     description:
-      "Sends to an idle thread or uses its Steer/Queue preference while busy. Reports the delivery mode on admission. Request a callback for one terminal report per consuming turn to your calling thread, or read subsequent messages using the returned operationId.",
+      "Starts a turn or uses the busy thread’s Steer/Queue preference. When sending from one thread to another, the result returns automatically by default. No polling or waiting is needed. Set callback to false for a one-way handoff.",
     catalog: {
       groupId: "threads",
       label: "Send message (starts model work)",

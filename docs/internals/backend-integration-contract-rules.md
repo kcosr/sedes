@@ -3324,7 +3324,13 @@ An adapter may qualify a provider-started reply for **Turn completed → Send to
 
 Pi SDK, native Pi and Codex can Steer the exact active turn. Claude, OpenCode and Antigravity target the conversation and correlate the consuming turn from native input evidence. Grok uses Queue. All seven support exact settled-history reads. Six expose normalized phase evidence for summary selection. Grok supplies settled unclassified assistant text. The recipient publishes through its ordinary enabled tool presentation. The source and recipient can use different backends.
 
-`thread.send@4` completion callbacks are application-owned one-shot consumers.
+`thread.send@5` completion callbacks are application-owned one-shot consumers.
+Across all seven backends, the canonical tool defaults callbacks on for sends
+between different threads. Explicit `callback: false` selects a one-way handoff.
+Only exact input or completion evidence for a registered or materialized
+callback suppresses automatic voice for the consuming turn, from early speech
+through published summaries. A pending send for a later turn cannot silence the
+current turn. Scripts, recipient routing, and the caller's own reply remain independent.
 Each calling thread receives one report per authoritative consuming turn, including a failed or interrupted turn. A reopened turn can report a changed terminal outcome or answer. Selection prioritizes the final reply over intermediary progress. Registration is atomic with admission of the exact send and is authorized only
 for an authenticated thread-agent caller; a principal Tool client has no
 calling thread and fails closed for `callback: true`. Delivery returns to the

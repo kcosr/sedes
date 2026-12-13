@@ -216,9 +216,16 @@ and `thread.list` show the thread's pin and current Group.
 
 For example, ask an agent to have a saved Agent review a change and report
 back. The caller can find the preset with `saved_agent.list`, create a draft
-with `thread.create`, then start work with `thread.send` and `callback: true`.
+with `thread.create`, then start work with `thread.send`.
 The current workspace and its sole compatible target are enough. If there
 are several compatible targets, the caller must select one.
+
+Results return to the calling thread automatically. The caller can finish
+other work or cleanup and end its turn. Sedes starts a new turn for the
+result if the caller is idle. The reviewer's turn stays quiet and the caller's
+reply follows its usual voice settings. For a one-way handoff, ask the agent
+to send with `callback: false`. The receiving thread then uses its usual voice
+settings and the caller receives no automatic report.
 
 By default a thread agent with `thread.set_group` adds its draft to the
 caller's Group. If the caller has no Group, it also needs `thread_group.create`

@@ -88,7 +88,7 @@ User-facing changes are collected here before release. See the
   Thread state changes and summary searches use version 2.
   Automation tools that return thread inventory advance to `list@3` and
   `get/create/update/set_state@4`. See [agent tool contracts](docs/internals/agent-tools.md#catalog-and-effects).
-  Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. Thread send advances to version 4 and reports its admission mode. See [tool policy sets](docs/user/tool-policies.md).
+  Thread-message transcripts advance to version 6, identify automatic follow-ups, and support reads after a specific send. `thread.send@5` reports its admission mode and defaults to callbacks between threads. Set `callback: false` for a one-way handoff. See [tool policy sets](docs/user/tool-policies.md).
   ([#96](https://github.com/kcosr/sedes/pull/96), [#112](https://github.com/kcosr/sedes/pull/112), [#116](https://github.com/kcosr/sedes/pull/116), [#142](https://github.com/kcosr/sedes/pull/142), [#156](https://github.com/kcosr/sedes/pull/156))
   ([#163](https://github.com/kcosr/sedes/pull/163), [#182](https://github.com/kcosr/sedes/pull/182), [#224](https://github.com/kcosr/sedes/pull/224))
 
@@ -136,6 +136,8 @@ User-facing changes are collected here before release. See the
 
 - Agents can [group delegated threads](docs/user/provider-features.md#delegate-work-to-another-thread)
   with the caller, filter by creator, and see which saved Agent started a thread.
+  Turns that return a callback skip automatic speech and auto-listen. The
+  caller's reply follows its own voice settings.
   ([#241](https://github.com/kcosr/sedes/pull/241))
 
 - Android's [**Large voice controls**](docs/operator/clients/voice.md#targeting-and-controls)

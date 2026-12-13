@@ -546,6 +546,7 @@ describe("AgentToolRegistry", () => {
         "thread.list.v13.json",
         "thread.status.v9.json",
         "thread.create.v6.json",
+        "thread.send.v4.json",
         "thread.set_state.v1.json",
         "thread.search_summaries.v1.json",
         "removed.tool.v1.json",

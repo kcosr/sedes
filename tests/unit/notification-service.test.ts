@@ -72,6 +72,7 @@ function fixture(
     .mockResolvedValue(success),
   onError?: (message: string) => void,
   route?: NotificationService["input"]["route"],
+  routedPolicy?: NotificationService["input"]["routedPolicy"],
 ) {
   const database = new Database(":memory:");
   database.pragma("foreign_keys = ON");
@@ -98,6 +99,7 @@ function fixture(
     now: () => now,
     ...(onError ? { onError } : {}),
     ...(route ? { route } : {}),
+    ...(routedPolicy ? { routedPolicy } : {}),
   });
   disposals.push(
     () => {
@@ -390,6 +392,34 @@ describe("notification settings and passive hooks", () => {
     const [voice] = voiceFrames(frames);
     expect(voice).toMatchObject({ userInputRevision: 12, payload: { event: "turn.completed" } });
     expect(voice).not.toHaveProperty("recognitionTarget");
+  });
+
+  it("withholds automatic voice for callback turns, preserving scripts, summary routing and questions", async () => {
+    const route = vi.fn();
+    const { service, executor } = fixture(undefined, undefined, route, () => ({
+      routed: false, quiet: false, callbackBound: true,
+    }));
+    const delivery = scriptDelivery(["turn.completed", "turn.failed", "turn.interrupted", "turn.partial", "turn.progress"]);
+    delivery["turn.completed"].sendToThread = true;
+    delivery["turn.partial"].voice = "speak";
+    service.update(scope, { ...config, recipientThreadId: earlyThreadId, delivery });
+    const frames: string[] = [];
+    service.subscribe(scope, frame => frames.push(frame));
+    for (const outcome of ["completed", "failed", "interrupted"] as const) {
+      await emitFresh(service, scope, { ...event(), event: `turn.${outcome}`, turn: { id: "turn", outcome } }, outcome, "live");
+    }
+    await emitFresh(service, scope, progress(), "progress", "live");
+    await emitFresh(service, scope, { ...progress(), event: "turn.partial",
+      progress: { phase: "partial", itemId: "partial", text: "Partial answer" } }, "partial", "live");
+    await emitFresh(service, scope, { ...event(), event: "turn.summary_published", summaryText: "Short answer" }, "summary", "live");
+    await vi.waitFor(() => expect(executor).toHaveBeenCalledTimes(5));
+    expect(route).toHaveBeenCalledOnce();
+    expect(voiceFrames(frames)).toEqual([]);
+    await service.emit(scope, {
+      event: "question.requested", occurredAt: event().occurredAt, title: "Question", message: "Example",
+      thread: { id: "thread", title: "Example" }, question: { id: "question", questionCount: 1 },
+    }, "question", "live");
+    expect(voiceFrames(frames)).toMatchObject([{ payload: { event: "question.requested" } }]);
   });
 
   it("fails turn voice closed when the early freshness capture is unavailable while retaining its script", async () => {
@@ -1708,6 +1738,22 @@ describe("early reply publication", () => {
   function enableEarly(service: NotificationService) {
     service.update(scope, {...config, assistantResultPhases: ["final", "unclassified"]});
   }
+  it("checks for a consuming callback at early capture and again before publishing speech", () => {
+    let callback = true;
+    const { service } = fixture(undefined, undefined, undefined, () => ({
+      routed: false, quiet: false, ...(callback ? { callbackBound: true } : {}),
+    }));
+    enableEarly(service);
+    const listener = native(service);
+    expect(service.captureEarlyReply(scope, threadId, source, () => authority)).toBeUndefined();
+    expect(service.captureEarlyReply(scope, threadId, { ...source, event: "turn.progress" }, () => authority)).toBeUndefined();
+    callback = false;
+    const publication = service.captureEarlyReply(scope, threadId, source, () => authority)!;
+    callback = true;
+    publication.observe(opening, []);
+    expect(listener.replies()).toEqual([]);
+  });
+
   it("prevents early playback in overridden threads while inherited threads can open immediately", () => {
     const { service } = fixture();
     enableEarly(service);
