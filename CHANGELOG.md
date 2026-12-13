@@ -155,7 +155,7 @@ User-facing changes are collected here before release. See the
   threads. The default is off. Existing threads keep their saved choice and
   can switch policies from Thread actions after work settles. See
   [Antigravity tool permissions](docs/operator/backends/antigravity.md#tool-permissions).
-  ([#225](https://github.com/kcosr/sedes/pull/225), [#226](https://github.com/kcosr/sedes/pull/226))
+  ([#225](https://github.com/kcosr/sedes/pull/225), [#226](https://github.com/kcosr/sedes/pull/226), [#239](https://github.com/kcosr/sedes/pull/239))
 
 - Agents can find threads with unacknowledged completions or wake notices.
   Thread reads include the wake time, reason, and saved reminder for pending
