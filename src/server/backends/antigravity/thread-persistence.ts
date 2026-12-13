@@ -37,22 +37,28 @@ export class AntigravityThreadPersistence implements BackendThreadPersistenceAda
 
   initializeThread(scope: RequestScope, applicationThreadId: string, connection: AgentConnectionProfile): void {
     // Native history or setup is authoritative for an imported conversation.
-    this.initializeResolvedNewThread(scope, applicationThreadId, connection, {
-      modelId: null, thinkingLevel: null, modeId: null,
-    });
+    this.assertConnection(scope, connection);
+    this.input.settings.initialize(scope, applicationThreadId, connection, {
+      modelId: null, thinkingLevel: null, modeId: null, skipToolPermissions: false,
+    }, this.input.now?.() ?? Date.now());
   }
 
   initializeNewThread(scope: RequestScope, applicationThreadId: string, connection: AgentConnectionProfile, catalog: BackendCatalog): void {
+    this.initializeConfiguredThread(scope, applicationThreadId, connection, defaults => {
+      const models = antigravityAvailableModels(catalog, connection.id, this.input.modelPolicy);
+      return antigravitySettingsForDefaults(models, defaults);
+    });
+  }
+
+  initializeConfiguredThread(scope: RequestScope, applicationThreadId: string, connection: AgentConnectionProfile,
+    resolve: (defaults: AntigravityConnectionDefaults) => AntigravityDesiredSettings): void {
     this.assertConnection(scope, connection);
     const defaults = this.input.defaultsForConnection(connection.id);
     if (!defaults) throw targetMismatch();
-    const models = antigravityAvailableModels(catalog, connection.id, this.input.modelPolicy);
-    this.initializeResolvedNewThread(scope, applicationThreadId, connection, antigravitySettingsForDefaults(models, defaults));
-  }
-
-  initializeResolvedNewThread(scope: RequestScope, applicationThreadId: string, connection: AgentConnectionProfile, desired: AntigravityDesiredSettings): void {
-    this.assertConnection(scope, connection);
-    this.input.settings.initialize(scope, applicationThreadId, connection, desired, this.input.now?.() ?? Date.now());
+    // Only the target connection supplies the initial permission choice, including for Saved Agents and copies.
+    this.input.settings.initialize(scope, applicationThreadId, connection, {
+      ...resolve(defaults), skipToolPermissions: defaults.skipToolPermissions === true,
+    }, this.input.now?.() ?? Date.now());
   }
 
   initializeForkThread(): never {

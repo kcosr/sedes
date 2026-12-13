@@ -15,7 +15,7 @@ native database paths, protobuf records, or session identifiers.
 
 Installation configuration selects executable/runtime compatibility. Principal
 configuration selects the backend, connection, environment, model policy, and
-defaults. A thread owns its desired model/reasoning/mode settings and opaque binding.
+defaults. A thread owns its desired model, reasoning, mode, permission policy and opaque binding.
 Native credentials, provider configuration, and transcript files belong to the
 execution host. Bindings and submission signatures include tenant, principal,
 backend, connection, execution environment, native namespace, workspace and
@@ -65,8 +65,13 @@ An absent operation, empty history or a diagnostic string alone cannot
 establish non-dispatch.
 
 The `antigravity.permissions@1` feature saves the thread's permission launch
-override using the same scoped settings revision. New threads start with native
-permissions. Creation and attachment pass the thread choice to the authorized
+override using the same scoped settings revision. When creating a thread,
+Sedes copies the selected connection's `defaults.skipToolPermissions` into
+the thread settings once. An absent or false value selects native permissions.
+Saved Agents and settings copies use the destination connection's policy.
+They cannot carry a permission override from a different thread or connection.
+Imports retain native permissions. Later connection changes never rewrite
+thread settings. Creation and attachment pass the thread choice to the authorized
 execution host. Each ACP session reports its launch choice, and a
 retained process with a different choice cannot accept new input. Fresh flagged
 attachments require readable, settled native history before loading a session.

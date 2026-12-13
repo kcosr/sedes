@@ -52,7 +52,8 @@ configured protocol release `1.5.18`. Connection configuration accepts:
   "defaults": {
     "modelId": "gemini-3.8-flash",
     "thinkingLevel": "low",
-    "modeId": "default"
+    "modeId": "default",
+    "skipToolPermissions": false
   }
 }
 ```
@@ -92,14 +93,20 @@ start a thread with that selection.
 
 ### Tool permissions
 
+In **Settings → Backends**, edit an Antigravity connection and enable
+**Skip tool permission prompts** to start new threads on that connection
+with prompts skipped. This also applies to new threads created from Saved
+Agents. The default is off. It is independent of the mode, including
+**Accept edits**. Changing the default leaves existing threads alone.
+Imported native conversations start with native permissions.
+
 On a settled thread, open **Thread actions > Antigravity permissions** and choose
 **Skip tool permission prompts**. Sedes closes that thread's ACP process and
 reopens the same native conversation with `--dangerously-skip-permissions` on
 the next attachment. The ACP process and its native subagents can run commands
 and edit files as the execution account without prompting. Use this option on
 an isolated execution host. Choose **Use native permission policy** to reopen
-under the host's normal Antigravity policy. New and imported threads start
-with native policy.
+under the host's normal Antigravity policy.
 
 Wait for running turns, background work, approvals, and unresolved deliveries
 to settle before switching. Enabling the override also requires queued work to settle.

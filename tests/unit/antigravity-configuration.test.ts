@@ -59,6 +59,17 @@ describe("Antigravity administration", () => {
     expect(prepared.nativeStores).toEqual([]);
   });
 
+  it("accepts a boolean tool permission default only on Antigravity connections", () => {
+    for (const skipToolPermissions of [false, true]) {
+      const defaults = { modeId: "accept-edits", skipToolPermissions };
+      expect(antigravityConnectionConfigurationSchema.parse({ defaults })).toEqual({ defaults });
+      expect(antigravityModuleConfigurationSchema.safeParse({ skipToolPermissions }).success).toBe(false);
+    }
+    for (const skipToolPermissions of [1, "true", null]) {
+      expect(antigravityConnectionConfigurationSchema.safeParse({ defaults: { skipToolPermissions } }).success).toBe(false);
+    }
+  });
+
   it("denies target mismatches and Windows outbound admission", () => {
     const document = configuration("outbound");
     document.executionEnvironments = [{ id: environmentId, label: "Windows", kind: "outbound", platform: "win32", pairingId,

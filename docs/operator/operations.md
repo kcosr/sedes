@@ -678,6 +678,12 @@ each thread’s inventory state in the confirmation preview. Deploy the server
 and clients together. Existing sidecars compatible with protocol 209 servers
 also work with this change. See [stack actions](../user/organize-work.md#stack-related-rows).
 
+Client protocol 211 adds the [Antigravity tool permission default](backends/antigravity.md#tool-permissions).
+Deploy matching server and clients. No database migration or new sidecar
+capability is needed. Before reverting to an older server, remove the
+`skipToolPermissions` field from Antigravity connection defaults, even
+when its value is false. Older servers reject that field.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

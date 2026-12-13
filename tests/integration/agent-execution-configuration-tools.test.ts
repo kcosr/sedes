@@ -210,6 +210,31 @@ describe("agent execution configuration",()=>{
     expect(f.reconcile).not.toHaveBeenCalled();
   });
 
+  it("edits the Antigravity permission default independently of mode and sibling connections", async () => {
+    const f = fixture();
+    const added = await f.create("antigravity");
+    const backendId = added.backendId!;
+    const configurationTargetId = added.connections![0]!.configurationTargetId;
+    const change = (defaults: Record<string, unknown>) => f.call("backend.configure", {
+      ...f.mutation(), backendId,
+      connections: { update: [{ configurationTargetId, changes: { moduleConfiguration: { defaults } } }] },
+    });
+    await f.call("backend.configure", { ...f.mutation(), backendId, connections: { create: [{ label: "Second" }] } });
+    await change({ modeId: "accept-edits" });
+    await change({ skipToolPermissions: true });
+    f.restart();
+    const check = async (skipToolPermissions: boolean) => {
+      const { connections } = await f.call("backend.get", { backendId });
+      expect(connections).toEqual([
+        expect.objectContaining({ configurationTargetId, moduleConfiguration: { defaults: { modeId: "accept-edits", skipToolPermissions } } }),
+        expect.objectContaining({ label: "Second", moduleConfiguration: { defaults: {} } }),
+      ]);
+    };
+    await check(true);
+    await change({ skipToolPermissions: false });
+    await check(false);
+  });
+
   it("keeps connection collections and names stable while adding/updating/removing exact IDs",async()=>{
     const f=fixture();const added=await f.create("claude_agent_sdk");
     await f.call("backend.configure",{...f.mutation(),backendId:added.backendId,connections:{create:[{label:"Second"}]}});

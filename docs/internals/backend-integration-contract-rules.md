@@ -907,8 +907,13 @@ call work. The server snapshots it alongside the Responses model at call
 reservation. The preference API rejects unsupported model and effort pairs.
 Default-thread calls use the existing per-thread agent settings.
 
-Client protocol 208 removes the Antigravity backend permission opt-in from
-execution configuration. Threads select the permission policy between turns.
+Client protocol 211 adds an optional Antigravity connection default for
+skipping tool permission prompts on newly created threads. Resolve this
+policy from the principal's destination connection when creating the thread,
+including creation from a Saved Agent or copied settings. Imports use native
+permissions. Existing threads keep their own policy and can change it between
+turns. The backend-wide permission gate removed in protocol 208 stays absent.
+Pi SDK, native Pi, Codex, Claude, Grok and OpenCode reject this connection field.
 
 Client protocol 197 returns `queue_steer_in_progress` for a queued-input Steer
 that the backend host still tracks or the provider has staged. The client

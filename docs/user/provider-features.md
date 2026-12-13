@@ -608,6 +608,9 @@ The background work indicator can show native commands, timers, and subagents
 that continue after the prompt finishes. When cancellation is uncertain, Sedes
 shows that state and blocks further input until it can prove the Stop result.
 
+Each connection can set [whether new threads skip tool permission prompts](../operator/backends/antigravity.md#tool-permissions).
+To change the policy for one idle thread, use **Thread actions → Antigravity permissions**.
+
 See the [Antigravity operator guide](../operator/backends/antigravity.md).
 
 ## Why a control can disappear
