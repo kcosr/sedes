@@ -191,8 +191,9 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await expect(tile.locator(".voice-card-menu-mark")).toBeVisible();
   await expect(tile.locator(".lucide-mic")).toBeVisible();
   const body = toolbar.getByRole("button", { name: `Open thread: ${title}` });
-  const assertVisualFocusOrder = async () => {
-    const controls = [tile, body, change, targetThisThread, keep, cancel, send];
+  const assertVisualFocusOrder = async (withSizeSwitch = false) => {
+    const size = toolbar.getByRole("switch", { name: "Large voice controls" });
+    const controls = [tile, body, change, ...(withSizeSwitch ? [size] : []), targetThisThread, keep, cancel, send];
     let previous: Awaited<ReturnType<typeof tile.boundingBox>> = null;
     await tile.focus();
     for (const [index, control] of controls.entries()) {
@@ -237,7 +238,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     }
     return controlGaps[state] = {
       titleTarget: targetBox ? targetBox.x - titleBox!.x - titleBox!.width : null,
-      textActions: (shortcutBox ?? keepBox)!.x - bodyBox!.x - bodyBox!.width,
+      textActions: (await toolbar.locator(".voice-card-size").boundingBox() ?? shortcutBox ?? keepBox)!.x - bodyBox!.x - bodyBox!.width,
       targetKeep: shortcutBox ? keepBox!.x - shortcutBox.x - shortcutBox.width : null,
       keepCancel: cancelBox!.x - keepBox!.x - keepBox!.width,
       cancelSend: sendBox!.x - cancelBox!.x - cancelBox!.width,
@@ -358,7 +359,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
     await page.setViewportSize({ width, height: 780 });
     await publishVoiceState(page, { active });
     await assertSafeKeepToggle();
-    await assertVisualFocusOrder();
+    await assertVisualFocusOrder(width === 1280);
     if (width === 360) {
       await measureRow("heldListening360", 4);
       const cardBox = (await toolbar.boundingBox())!;
@@ -380,9 +381,14 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await expect(cancel).toBeEnabled();
   await expect(send).toBeEnabled();
   await measureRow("heldListening480", 4);
+  await expect(toolbar.getByRole("switch", { name: "Large voice controls" })).toBeHidden();
   expect(await measureControlGaps("heldListening480")).toEqual({ titleTarget: 2, textActions: 4, targetKeep: 4, keepCancel: 4, cancelSend: 4 });
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-held-listening-wider.png");
+  await page.setViewportSize({ width: 500, height: 780 });
+  await expect(toolbar.getByRole("switch", { name: "Large voice controls" })).toBeVisible();
+  await assertVisualFocusOrder(true);
+  expect(await measureControlGaps("heldListening500")).toEqual({ titleTarget: 2, textActions: 4, targetKeep: 4, keepCancel: 4, cancelSend: 4 });
   await page.setViewportSize({ width: 320, height: 780 });
 
   // Native disables retargeting while a Keep listening change is pending.
@@ -439,6 +445,12 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await measureRow("reconnecting480", 4);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-reconnecting-wider.png");
+  await page.setViewportSize({ width: 500, height: 780 });
+  await expect(toolbar.getByRole("switch", { name: "Large voice controls" })).toBeVisible();
+  await expect(reconnectingHint).toBeVisible();
+  expect((await toolbar.locator(".voice-card-text").boundingBox())!.width).toBeGreaterThanOrEqual(200);
+  expect(await toolbar.locator(".voice-card-sub").evaluate(status => status.scrollWidth <= status.clientWidth)).toBe(true);
+  await expectNoPageOverflow(page);
   await page.setViewportSize({ width: 320, height: 780 });
   await expect(composer).toHaveText(draft);
   for (const [width, held] of [[320, false], [320, true], [360, false], [360, true], [1280, false], [1280, true]] as const) {

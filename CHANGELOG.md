@@ -134,6 +134,10 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Android's [**Large voice controls**](docs/operator/clients/voice.md#targeting-and-controls)
+  add easy-to-tap buttons above the voice bar for recording, listening and playback.
+  Turn them on in the Voice quick sheet or with the double chevron on wider screens.
+
 - The Android voice quick sheet now includes [**Announce recording thread** and
   **Dictation environment**](docs/operator/clients/voice.md#audio-queue-and-recovery).
   Choose Quiet (the default), Everyday or Loud to adjust how much background

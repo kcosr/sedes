@@ -1,6 +1,6 @@
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
-import { ArrowUp, AudioLines, ChevronDown, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AudioLines, ChevronDown, ChevronsDown, ChevronsUp, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, parseRoute, settingsPath, useRoute } from "../app/router.js";
 import { openThreadRoute, requestThreadChatPanel } from "../workspace-panels/thread-panel-navigation.js";
@@ -13,7 +13,7 @@ import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js
 import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
 import { voiceDestinationChoices } from "./voice-destination-choices.js";
-import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useLargeVoiceControls, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
 import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecoveryLabel, recordingRecoveryStatus, recordingRecoveryTitle, savedRecording } from "./VoiceRecordingRecovery.js";
@@ -47,6 +47,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
   const [showWhenOff] = useShowVoiceBarWhenOff();
+  const [largeControls, setLargeControls] = useLargeVoiceControls();
   const [picker, setPicker] = useState<"start" | "retarget" | "next" | null>(null);
   const pickerAnchor = useRef<HTMLDivElement>(null);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
@@ -270,6 +271,89 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     }}><ChevronDown aria-hidden="true" /></button> : null;
   const openButton = opens ? <button type="button" className="voice-card-open" aria-label={`Open thread: ${cardTitle ?? "Untitled thread"}`}
     onClick={event => { if (!repeatsLastAction(event)) openCardThread(); }} /> : null;
+  const canExpand = android && isSpeechMode(settings.audioMode);
+  const sendProgress = phase === "recognizing" || phase === "submitting" || phase === "recovering" ? phaseLabel(phase) : undefined;
+  // Both surfaces use the same native commands, identifiers, and availability.
+  // Target selection and recovery actions belong only to the compact bar.
+  const speechActions = (large: boolean) => {
+    const buttonClass = large ? "voice-large-action" : "voice-card-button";
+    // Keep the composer out of the previous tap area if a send needs recovery.
+    const reviewLabel = showingRecovery ? "Review saved dictation" : "Review voice settings";
+    const review = large && (showingRecovery || needsStorageRetry || missingRecovery || resumable)
+      ? <button key="attention" type="button" className={buttonClass} title={reviewLabel} onClick={() => setSheet(true)}>
+        <Settings2 aria-hidden="true" />{reviewLabel}
+      </button> : null;
+    if (showingRecovery) return review;
+    const progress = large ? sendProgress : undefined;
+    return <>
+      {inputActions ? <button ref={large ? undefined : keepButton} type="button" className={large ? "voice-large-action" : "voice-card-button voice-card-keep"} aria-label="Keep listening" title={keepBlocked ?? "Keep listening"}
+        aria-pressed={capture?.keepListening ?? false} aria-disabled={state.pending || !recordingTools || !native.actions.canSetKeepListening || undefined}
+        aria-describedby={keepBlocked ? `${statusId}-keep-blocked` : undefined} onClick={() => {
+          if (state.pending || !recordingTools || !native.actions.canSetKeepListening) return;
+          const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id, enabled: !capture.keepListening };
+          act(() => store.plugin.setKeepListening(command));
+        }}><InfinityIcon strokeWidth={1.8} aria-hidden="true" />{large && "Keep listening"}</button>
+        : showNext && (!large || speaking) ? <button key={idleTargetAction ? "target" : "next"} type="button" className={buttonClass}
+          aria-label={idleTargetAction ? viewedThreadAvailable ? targetThisThreadLabel : "Release voice target" : "Next voice interaction"}
+          title={idleTargetAction ? viewedThreadAvailable ? "This thread" : "Release voice target" : "Next"}
+          disabled={state.pending || !(native.actions.canSkip && active || idleTargetAction)} onClick={event => {
+            if (store.getSnapshot().pending) return;
+            if (idleTargetAction && document.visibilityState === "hidden") return;
+            if (idleTargetsViewedThread) {
+              const current = store.getSnapshot().native;
+              const currentRoute = parseRoute(window.location.pathname);
+              if (!current || !viewedThread || current.connectionGeneration !== native.connectionGeneration ||
+                  current.idleTargetRevision !== native.idleTargetRevision || current.phase !== "idle" || current.active !== null ||
+                  !isSpeechMode(current.settings.audioMode) || !current.actions.canStart || savedRecording(current) !== null ||
+                  currentRoute.name !== "thread" || currentRoute.threadId !== threadId ||
+                  voiceRecordingTarget(threads, current, threadId)?.threadId === threadId) return;
+            }
+            const actionKind = idleTargetAction ? "target" : "next";
+            if (lastActionPress.current?.kind !== actionKind && repeatsLastAction(event)) return;
+            lastActionPress.current = { kind: actionKind, bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
+            if (native.actions.canSkip && active) {
+              const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
+              act(() => store.plugin.skipCurrentPlayback(command));
+            } else if (idleNavigation && native.retainedVoiceTarget) {
+              const command = { expectedConnectionGeneration: native.connectionGeneration, expectedRetainedRevision: native.retainedVoiceTarget.revision };
+              act(() => store.plugin.releaseRetainedVoiceTarget(command));
+            } else if (idleTargetsViewedThread && viewedThread) {
+              const command = { expectedConnectionGeneration: native.connectionGeneration,
+                threadId: viewedThread.id, threadTitle: threadTitle ?? undefined };
+              act(() => store.plugin.setNextRecordingTarget(command));
+            }
+          }}>{idleTargetAction ? <Locate strokeWidth={1.8} aria-hidden="true" /> : <SkipForward strokeWidth={1.8} aria-hidden="true" />}{large && "Next"}</button> : null}
+      {active !== null ? <button type="button" className={buttonClass} data-stop={large || undefined} aria-label={cancels ? "Cancel voice recording" : "Stop voice interaction"}
+        title={cancels ? "Cancel" : "Stop"} disabled={!native.actions.canStop || !active} onClick={event => {
+          if (!active || !native.actions.canStop) return;
+          lastActionPress.current = { kind: "stop", bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
+          const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
+          void (speaking ? store.stopPlayback(command) : store.stopInteraction(command)).catch(() => undefined);
+        }}>{cancels ? <X strokeWidth={1.8} aria-hidden="true" /> : <span className="voice-card-stop" aria-hidden="true" />}{large && (cancels ? "Cancel" : "Stop")}</button> : null}
+      {inputActions ? <button key="send" type="button" className={buttonClass}
+        aria-label={progress ?? "Send voice recording"} title={progress ?? "Send"}
+        disabled={state.pending || !recordingTools || !native.actions.canSend} onClick={() => {
+          if (!recordingTools || !native.actions.canSend) return;
+          const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id };
+          act(() => store.plugin.sendRecording(command));
+        }}>{recordingTools ? <ArrowUp strokeWidth={1.8} aria-hidden="true" /> : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}{large && (progress ?? "Send")}</button>
+        : review ? review
+        : needsStorageRetry ? <button type="button" className="voice-card-button" aria-label="Retry voice connection" title="Retry voice connection"
+          aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
+        : missingRecovery ? <button type="button" className="voice-card-button" aria-label="Open voice settings" title="Open voice settings" onClick={openVoiceSettings}><Settings2 aria-hidden="true" /></button>
+        : resumable ? <button type="button" className="voice-card-button" aria-label="Resume voice" title="Resume voice" disabled={state.pending}
+          onClick={() => { void resumeVoice(store).catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
+        : speaking ? <button key="reply" type="button" className={buttonClass} aria-label="Record reply" title="Record reply"
+          disabled={state.pending || !native.actions.canRecordDuringPlayback || !active} onClick={() => {
+            if (!active || !native.actions.canRecordDuringPlayback) return;
+            const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
+            act(() => store.plugin.recordDuringPlayback(command));
+          }}><Mic strokeWidth={1.8} aria-hidden="true" />{large && "Record reply"}</button>
+        : <button type="button" className={buttonClass} aria-label={startLabel} disabled={off || state.pending || (busy && !failed)} onClick={start}
+          title={off ? "Voice is off" : native.actions.canStart ? startLabel : cardReadiness(native.readiness)}>
+          {!large && settings.keepListeningByDefault ? <InfinityIcon strokeWidth={1.8} aria-hidden="true" /> : <Mic strokeWidth={1.8} aria-hidden="true" />}{large && "Record"}</button>}
+    </>;
+  };
   const text = <span className="voice-card-text">
     {!closeDrawer && openButton}
     <span className="voice-card-heading">{renderLine(line1, "voice-card-title")}{targetControl}</span>
@@ -277,6 +361,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   </span>;
   return <>
     {!off || showWhenOff || showingRecovery || needsStorageRetry || state.uncertainInputWarning ? <div className="voice-dock" data-drawer-target={closeDrawer && opens ? "" : undefined}>
+      {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
@@ -288,6 +373,11 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         <div className="voice-card-body">
           {text}
         </div>
+        {canExpand && <button type="button" className="voice-card-button voice-card-size" role="switch"
+          aria-label="Large voice controls" aria-checked={largeControls} title={largeControls ? "Hide large voice controls" : "Show large voice controls"}
+          onClick={event => { if (!repeatsLastAction(event)) setLargeControls(!largeControls); }}>
+          {largeControls ? <ChevronsDown aria-hidden="true" /> : <ChevronsUp aria-hidden="true" />}
+        </button>}
         <div className="voice-card-actions">
           {realtime ? <RealtimeVoiceActions store={store} native={native} pending={state.pending} view={realtime} /> : showingRecovery ? <>
             {resumable && (saved.hasUnrecognizedAudio || saved.canRetryRecognition) ? <button type="button" className="voice-card-button" aria-label="Resume voice" title="Resume voice"
@@ -324,70 +414,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
                   if (shortcutRetarget.current === command) shortcutRetarget.current = null;
                 });
               }}><Locate strokeWidth={1.8} aria-hidden="true" /></button> : null}
-            {inputActions ? <button ref={keepButton} type="button" className="voice-card-button voice-card-keep" aria-label="Keep listening" title={keepBlocked ?? "Keep listening"}
-              aria-pressed={capture?.keepListening ?? false} aria-disabled={state.pending || !recordingTools || !native.actions.canSetKeepListening || undefined}
-              aria-describedby={keepBlocked ? `${statusId}-keep-blocked` : undefined} onClick={() => {
-                if (state.pending || !recordingTools || !native.actions.canSetKeepListening) return;
-                const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id, enabled: !capture.keepListening };
-                act(() => store.plugin.setKeepListening(command));
-              }}><InfinityIcon strokeWidth={1.8} aria-hidden="true" /></button>
-              : showNext ? <button key={idleTargetAction ? "target" : "next"} type="button" className="voice-card-button"
-                aria-label={idleTargetAction ? viewedThreadAvailable ? targetThisThreadLabel : "Release voice target" : "Next voice interaction"}
-                title={idleTargetAction ? viewedThreadAvailable ? "This thread" : "Release voice target" : "Next"}
-                disabled={state.pending || !(native.actions.canSkip && active || idleTargetAction)} onClick={event => {
-                  if (store.getSnapshot().pending) return;
-                  if (idleTargetAction && document.visibilityState === "hidden") return;
-                  if (idleTargetsViewedThread) {
-                    const current = store.getSnapshot().native;
-                    const currentRoute = parseRoute(window.location.pathname);
-                    if (!current || !viewedThread || current.connectionGeneration !== native.connectionGeneration ||
-                        current.idleTargetRevision !== native.idleTargetRevision || current.phase !== "idle" || current.active !== null ||
-                        !isSpeechMode(current.settings.audioMode) || !current.actions.canStart || savedRecording(current) !== null ||
-                        currentRoute.name !== "thread" || currentRoute.threadId !== threadId ||
-                        voiceRecordingTarget(threads, current, threadId)?.threadId === threadId) return;
-                  }
-                  const actionKind = idleTargetAction ? "target" : "next";
-                  if (lastActionPress.current?.kind !== actionKind && repeatsLastAction(event)) return;
-                  lastActionPress.current = { kind: actionKind, bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
-                  if (native.actions.canSkip && active) {
-                    const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
-                    act(() => store.plugin.skipCurrentPlayback(command));
-                  } else if (idleNavigation && native.retainedVoiceTarget) {
-                    const command = { expectedConnectionGeneration: native.connectionGeneration, expectedRetainedRevision: native.retainedVoiceTarget.revision };
-                    act(() => store.plugin.releaseRetainedVoiceTarget(command));
-                  } else if (idleTargetsViewedThread && viewedThread) {
-                    const command = { expectedConnectionGeneration: native.connectionGeneration,
-                      threadId: viewedThread.id, threadTitle: threadTitle ?? undefined };
-                    act(() => store.plugin.setNextRecordingTarget(command));
-                  }
-                }}>{idleTargetAction ? <Locate strokeWidth={1.8} aria-hidden="true" /> : <SkipForward strokeWidth={1.8} aria-hidden="true" />}</button> : null}
-            {active !== null ? <button type="button" className="voice-card-button" aria-label={cancels ? "Cancel voice recording" : "Stop voice interaction"}
-              title={cancels ? "Cancel" : "Stop"} disabled={!native.actions.canStop || !active} onClick={event => {
-                if (!active || !native.actions.canStop) return;
-                lastActionPress.current = { kind: "stop", bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
-                const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
-                void (speaking ? store.stopPlayback(command) : store.stopInteraction(command)).catch(() => undefined);
-              }}>{cancels ? <X strokeWidth={1.8} aria-hidden="true" /> : <span className="voice-card-stop" aria-hidden="true" />}</button> : null}
-            {inputActions ? <button type="button" className="voice-card-button" aria-label="Send voice recording" title="Send"
-              disabled={state.pending || !recordingTools || !native.actions.canSend} onClick={() => {
-                if (!recordingTools || !native.actions.canSend) return;
-                const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id };
-                act(() => store.plugin.sendRecording(command));
-              }}>{recordingTools ? <ArrowUp strokeWidth={1.8} aria-hidden="true" /> : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}</button>
-              : needsStorageRetry ? <button type="button" className="voice-card-button" aria-label="Retry voice connection" title="Retry voice connection"
-                aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
-              : missingRecovery ? <button type="button" className="voice-card-button" aria-label="Open voice settings" title="Open voice settings" onClick={openVoiceSettings}><Settings2 aria-hidden="true" /></button>
-              : resumable ? <button type="button" className="voice-card-button" aria-label="Resume voice" title="Resume voice" disabled={state.pending}
-                onClick={() => { void resumeVoice(store).catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
-              : speaking ? <button type="button" className="voice-card-button" aria-label="Record reply" title="Record reply"
-                disabled={state.pending || !native.actions.canRecordDuringPlayback || !active} onClick={() => {
-                  if (!active || !native.actions.canRecordDuringPlayback) return;
-                  const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
-                  act(() => store.plugin.recordDuringPlayback(command));
-                }}><Mic strokeWidth={1.8} aria-hidden="true" /></button>
-              : <button type="button" className="voice-card-button" aria-label={startLabel} disabled={off || state.pending || (busy && !failed)} onClick={start}
-                title={off ? "Voice is off" : native.actions.canStart ? startLabel : cardReadiness(native.readiness)}>
-                {settings.keepListeningByDefault ? <InfinityIcon strokeWidth={1.8} aria-hidden="true" /> : <Mic strokeWidth={1.8} aria-hidden="true" />}</button>}
+            {speechActions(false)}
           </>}
         </div>
         {/* Idle navigation stays quiet; active target changes remain live so retargeting is confirmed. */}
@@ -426,6 +453,30 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} layer={closeDrawer ? "over-dialog" : "dialog"} />
   </>;
 }
+function LargeVoiceControls({ children }: { children: ReactNode }) {
+  // Record can become Send under a finger, and the last Next can become Stop.
+  // Only block repeat taps that land on a different action in the same spot.
+  const lastTap = useRef<{ button: Element; at: number; bounds: DOMRect } | null>(null);
+  // Chromium can redirect a tap in the grid gap to the nearest button.
+  const startedInGap = useRef(false);
+  return <div className="voice-large-controls" role="group" aria-label="Large voice controls" onPointerDownCapture={event => {
+    startedInGap.current = event.pointerType === "touch" &&
+      document.elementFromPoint(event.clientX, event.clientY) === event.currentTarget;
+  }} onClickCapture={event => {
+    if (!event.detail || !(event.target instanceof Element)) return;
+    const button = event.target.closest("button");
+    if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
+    const last = lastTap.current;
+    if (startedInGap.current || (last && button !== last.button && event.timeStamp - last.at < 500 &&
+        event.clientX >= last.bounds.left && event.clientX <= last.bounds.right &&
+        event.clientY >= last.bounds.top && event.clientY <= last.bounds.bottom)) {
+      event.stopPropagation();
+      return;
+    }
+    lastTap.current = { button, at: event.timeStamp, bounds: button.getBoundingClientRect() };
+  }}>{children}</div>;
+}
+
 function subscribeDocumentVisibility(listener: () => void): () => void {
   document.addEventListener("visibilitychange", listener);
   return () => { document.removeEventListener("visibilitychange", listener); };

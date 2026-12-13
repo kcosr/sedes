@@ -69,6 +69,149 @@
   border-color: var(--info);
 }
 
+/* With three playback actions this leaves at least 176px for Speaking
+   and the queue count. The quick sheet offers the same switch at every width. */
+@container voice-dock (width < 414px) {
+  .voice-card-button.voice-card-size {
+    display: none;
+  }
+}
+
+/* A recording aimed at another thread adds a fourth compact action.
+   Keep 200px for the full Listening · Reconnecting status at that size. */
+@container voice-dock (width < 482px) {
+  .voice-card-size:has(+ .voice-card-actions > :nth-child(4)) {
+    display: none;
+  }
+}
+
+.voice-card-size[aria-checked="true"] {
+  background: var(--info-soft);
+  border-color: var(--info-border);
+  color: var(--info);
+}
+
+/* Reserve the same space through idle, playback, recording and submission.
+   Short viewports use horizontal labels to leave room for the composer. */
+.voice-large-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: var(--space-2);
+  max-width: var(--measure);
+  height: clamp(116px, min(53cqi, 26dvh), 260px);
+  margin: 0 auto var(--space-2);
+  container-type: size;
+}
+
+.voice-large-action {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: var(--text-page);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+  touch-action: manipulation;
+}
+
+.voice-large-action svg {
+  width: min(12cqi, 21cqh);
+  height: min(12cqi, 21cqh);
+}
+
+.voice-large-action[aria-pressed="true"] {
+  color: var(--info);
+  background: var(--info-soft);
+  border-color: var(--info);
+}
+
+.voice-large-action[data-stop] {
+  color: var(--destructive);
+  background: var(--destructive-soft);
+  border-color: var(--destructive-border);
+}
+
+.voice-large-action .voice-card-stop {
+  width: 15cqh;
+  height: 15cqh;
+}
+
+.voice-large-action[data-stop]:first-child,
+.voice-large-action:last-child {
+  grid-column: 1 / -1;
+}
+
+.voice-large-action:last-child {
+  flex-direction: row;
+  gap: var(--space-2);
+  background: var(--info);
+  color: var(--background);
+  font-size: var(--text-display);
+}
+
+.voice-large-action:last-child svg {
+  width: min(10cqi, 18cqh);
+  height: min(10cqi, 18cqh);
+}
+
+.voice-large-action:only-child {
+  grid-row: 1 / -1;
+  flex-direction: column;
+}
+
+.voice-large-action:only-child svg {
+  width: 32cqh;
+  height: 32cqh;
+}
+
+.voice-large-action:is(:disabled, [aria-disabled="true"]) {
+  opacity: var(--disabled-opacity);
+  cursor: not-allowed;
+}
+
+.voice-large-action:active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(0.98);
+}
+
+@container (height < 180px) {
+  .voice-large-action:not(:last-child) {
+    flex-direction: row;
+    font-size: var(--text-ui);
+  }
+}
+
+/* A wide dock can place all actions side by side in landscape.
+   Leave room for the navigation, composer and compact bar on short screens. */
+@container voice-dock (width >= 500px) and (width > 120dvh) {
+  .voice-large-controls {
+    display: flex;
+    height: clamp(48px, 100dvh - 312px, 120px);
+    margin-bottom: var(--space-1);
+  }
+
+  .voice-large-controls .voice-large-action {
+    flex: 1;
+    flex-direction: row;
+    font-size: var(--text-title);
+  }
+
+  .voice-large-controls .voice-large-action svg {
+    width: var(--icon-lg);
+    height: var(--icon-lg);
+  }
+
+  .voice-large-action .voice-card-stop {
+    width: var(--icon-sm);
+    height: var(--icon-sm);
+  }
+}
+
 /* The title and status open the thread; the inline chevron has its own
    tap area above that overlay and chooses a recording destination. */
 .voice-card-body {
@@ -89,7 +232,7 @@
 }
 
 /* With the mobile drawer up, the Open thread button covers the dock. Keep
-   controls above it and let taps through the gaps between them. */
+   controls above it. Only the compact row lets taps through its gaps. */
 .voice-dock[data-drawer-target] {
   position: relative;
 }
@@ -102,6 +245,8 @@
   z-index: auto;
 }
 
+.voice-dock[data-drawer-target] .voice-large-controls,
+.voice-dock[data-drawer-target] .voice-card-size,
 .voice-dock[data-drawer-target] .voice-card-tile,
 .voice-dock[data-drawer-target] .voice-card-actions {
   position: relative;

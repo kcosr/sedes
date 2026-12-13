@@ -658,6 +658,17 @@ the background, on another viewed thread, in TUI, or in historical Chat use
 native submission, preserving the composer. Saved dictation can still be added explicitly through its recovery
 controls.
 
+On Android, open the Voice quick sheet and turn on **Large voice controls**
+to add buttons above the compact voice bar. On wider screens the bar's double
+chevron toggles the same setting. It starts off and is saved on this device
+across connections. The panel stays in place in Input and Speak modes. Tap
+**Record** when idle. While listening, use **Keep listening**, **Cancel** or
+**Send**. During playback, use **Stop**, **Record reply** or **Next** when
+available. The compact bar still handles thread selection. When a recording
+needs recovery, **Review saved dictation** opens the Voice quick sheet.
+**Review voice settings** opens that sheet for storage and resume issues.
+Turning the panel off leaves recording and playback alone.
+
 The voice card under the composer appears while voice is connected and set to
 Input or Speak, and whenever the selected connection has saved dictation. Wherever no composer is shown, including read-only threads
 and pages without a thread, it sits on its own with a top margin and divider.
