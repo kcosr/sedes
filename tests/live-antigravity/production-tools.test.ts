@@ -13,7 +13,7 @@ it.skipIf(topology === "ssh" && process.env.SEDES_LIVE_ANTIGRAVITY_SSH !== "1").
   `qualifies scoped %s Sedes tools through the ${topology} stock CLI and production application`, async surface => {
   const selected = gate();
   const f = await AntigravityProductionFixture.create({ topology, executablePath: selected.executablePath, geminiDirectory: selected.geminiDirectory,
-    defaults: { modelId: selected.modelId, thinkingLevel: selected.thinkingLevel, modeId: "auto" } });
+    defaults: { modelId: selected.modelId, thinkingLevel: selected.thinkingLevel, modeId: "default" } });
   try {
     const policy = await f.json("/api/tool-policies", "POST", { name: "Read this test thread", enabledToolIds: ["thread.status"],
       resourceScope: { allowOtherEnvironments: false, allowOtherProjects: false } }) as { policySet: { id: string } };
