@@ -1,3 +1,4 @@
+import { openCodeFixtureOwnerBytes } from "../helpers/opencode-launch-lease.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, readdir, writeFile, rm, link, symlink, unlink, rename } from "node:fs/promises";
@@ -42,7 +43,7 @@ async function makeStale(f: Awaited<ReturnType<typeof fixture>>) {
   await f.lifecycle.acquire();
   const filename = await ownerFile(f.root), record = JSON.parse(await readFile(filename, "utf8"));
   record.process.pid = 2_000_000_000;
-  await writeFile(filename, JSON.stringify(record));
+  await writeFile(filename, openCodeFixtureOwnerBytes(record));
   return inspectOpenCodeRuntimeOwner(f.target);
 }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -214,11 +215,22 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
   });
   it("rejects an identified launch copied to a different lease", async () => {
     const f = await fixture(), { pid } = await killedOwner(f, "owned", "live");
-    const other = await fixture(), { record } = await makeStale(other);
+    const other = await fixture();
+    await makeStale(other);
+    const record = JSON.parse(await readFile(await ownerFile(other.root), "utf8"));
     const launch = (await inspectOpenCodeRuntimeOwner(f.target)).record.launch;
     await writeFile(await ownerFile(other.root), JSON.stringify({ ...record, launch }));
     await expect(other.lifecycle.acquire()).rejects.toThrow("recovery_required");
     expect(alive(pid!)).toBe(true);
+  });
+  it.each(["live", "armed"] as const)("cannot recover a record whose %s launch was replaced with null", async mode => {
+    const f = await fixture();
+    await killedOwner(f, "owned", mode);
+    const owner = await ownerFile(f.root);
+    const record = JSON.parse(await readFile(owner, "utf8"));
+    await writeFile(owner, JSON.stringify({ ...record, launch: null }));
+    await expect(inspectOpenCodeRuntimeOwner(f.target)).rejects.toThrow("opencode_runtime_owner_recovery_required");
+    await expect(f.lifecycle.acquire()).rejects.toThrow("opencode_runtime_owner_recovery_required");
   });
   it("never moves a replacement lease when another reclaimer wins after the last verification", async () => {
     const f = await fixture("external"), inspected = await makeStale(f);
@@ -247,7 +259,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
     const f = await fixture("external"); await makeStale(f);
     const filename = await ownerFile(f.root), record = JSON.parse(await readFile(filename, "utf8"));
     record.process.pid = process.pid; record.process.startTime = String(BigInt(record.process.startTime) - 1n);
-    await writeFile(filename, JSON.stringify(record));
+    await writeFile(filename, openCodeFixtureOwnerBytes(record));
     const signal = vi.spyOn(process, "kill"); const lease = await f.lifecycle.acquire();
     expect(signal).not.toHaveBeenCalled(); expect(alive(process.pid)).toBe(true); await lease.release();
   });
@@ -259,13 +271,13 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
     if (kind === "namespace") { record.process.pidNamespace = "pid:[123]"; record.lifetime.pidNamespace = "pid:[123]"; }
     if (kind === "clock") record.lifetime.boottimeOffset.seconds = "1";
     if (kind === "token") record.token = "11111111-1111-4111-8111-111111111111";
-    if (kind === "inode") { await rename(filename, `${filename}.old`); await writeFile(filename, JSON.stringify(record), { mode: 0o600 }); await unlink(`${filename}.old`); }
-    else await writeFile(filename, JSON.stringify(record));
+    if (kind === "inode") { await rename(filename, `${filename}.old`); await writeFile(filename, openCodeFixtureOwnerBytes(record), { mode: 0o600 }); await unlink(`${filename}.old`); }
+    else await writeFile(filename, openCodeFixtureOwnerBytes(record));
     const latest = await inspectOpenCodeRuntimeOwner(f.target);
     await expect(recoverOpenCodeRuntimeOwner({ authorityKey: f.target.authorityKey, ownershipDirectory: f.root,
       expectedInspectionFingerprint: ["inode", "token"].includes(kind) ? inspected.fingerprint : latest.fingerprint,
       terminateOwnedGroup: true })).rejects.toThrow();
-    expect(await readFile(filename, "utf8")).toBe(JSON.stringify(record));
+    expect(await readFile(filename, "utf8")).toBe(openCodeFixtureOwnerBytes(record));
   });
 
   it.each(["legacy", "partial", "oversized", "hardlink", "symlink", "remnant"] as const)("preserves %s owner evidence without recovery guesses", async kind => {

@@ -98,8 +98,7 @@ type OpenCodeLaunchKind = z.infer<typeof launchKind>;
 const launchSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("armed"), kind: launchKind }),
   z.strictObject({ state: z.literal("identified"), kind: launchKind,
-    group: z.strictObject({ pid: z.number().int().min(2).max(2_147_483_647), startTime: z.string().regex(/^(?:0|[1-9][0-9]{0,19})$/u) }),
-    digest: z.string().regex(/^[a-f0-9]{64}$/u) }),
+    group: z.strictObject({ pid: z.number().int().min(2).max(2_147_483_647), startTime: z.string().regex(/^(?:0|[1-9][0-9]{0,19})$/u) }) }),
 ]);
 const ownerIdentitySchema = z.strictObject({
   version: z.literal(2), token: z.uuid(), authorityKey: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -109,21 +108,22 @@ const ownerIdentitySchema = z.strictObject({
   lifetime: z.custom<SidecarTargetLifetime>(sidecarProcessOwnership.validLifetime),
   installationId: z.string().min(1).max(160).nullable(),
 });
-// Bind recorded signal authority to this exact lease, including its service
-// and target. A copied or partially rewritten launch must fail inspection.
-function launchDigest(owner: z.infer<typeof ownerIdentitySchema>, kind: OpenCodeLaunchKind, group: OwnedProcessGroup["identity"]) {
-  return createHash("sha256").update(JSON.stringify([owner.token, owner.authorityKey, owner.hostIncarnation,
-    owner.installationId, owner.process, owner.lifetime, kind, group.pid, group.startTime])).digest("hex");
-}
 const ownerSchema = ownerIdentitySchema.extend({ launch: launchSchema.nullable() }).refine(record => {
   if (record.process.pid > 2_147_483_647 || !sidecarProcessOwnership.lifetimeMatchesProcess(record.lifetime, record.process) ||
       (record.ownership === "external" && record.launch !== null)) return false;
   const launch = record.launch;
   return launch?.state !== "identified" || (launch.group.pid !== record.process.pid &&
-    BigInt(launch.group.startTime) >= BigInt(record.process.startTime) &&
-    launch.digest === launchDigest(record, launch.kind, launch.group));
+    BigInt(launch.group.startTime) >= BigInt(record.process.startTime));
 });
 export type OpenCodeRuntimeOwnerRecord = z.infer<typeof ownerSchema>;
+
+// Bind every launch state to this lease, including an armed launch or a
+// verified empty one. Losing the entire launch field must not erase proof
+// that the lease is still in use. The private lock supplies access control.
+function ownerBytes(record: OpenCodeRuntimeOwnerRecord): string {
+  const digest = createHash("sha256").update(JSON.stringify(record)).digest("hex");
+  return JSON.stringify({ ...record, digest });
+}
 export interface OpenCodeRuntimeOwnerInspection {
   readonly record: OpenCodeRuntimeOwnerRecord;
   /** Exact file/directory inode, token and bytes; required by explicit recovery. */
@@ -157,7 +157,10 @@ async function readOwner(target: ReturnType<typeof ownerTarget>, filename = "own
       const bytes = Buffer.alloc(OWNER_MAXIMUM_BYTES + 1);
       const { bytesRead } = await descriptor.read(bytes, 0, bytes.length, 0);
       if (bytesRead > OWNER_MAXIMUM_BYTES || BigInt(bytesRead) !== metadata.size) throw new Error();
-      const serialized = bytes.subarray(0, bytesRead).toString("utf8"), record = ownerSchema.parse(JSON.parse(serialized));
+      const serialized = bytes.subarray(0, bytesRead).toString("utf8");
+      const { digest: _digest, ...fields } = JSON.parse(serialized);
+      const record = ownerSchema.parse(fields);
+      if (ownerBytes(record) !== serialized) throw new Error();
       if (record.authorityKey !== target.authorityKey || record.authorityKey !== openCodeRuntimeAuthorityKey(record.authority)) throw new Error();
       const currentDirectory = await lstat(directory, { bigint: true }), currentOwner = await lstat(path.join(directory, filename), { bigint: true });
       if (currentDirectory.dev !== identity.dev || currentDirectory.ino !== identity.ino ||
@@ -285,7 +288,7 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
       try { identity = await lstat(lock, { bigint: true }); }
       catch { throw new OpenCodeRuntimeError("opencode_runtime_owner_initialization_unproved"); }
       const owner = path.join(lock, "owner.json");
-      const serialized = JSON.stringify(record);
+      const serialized = ownerBytes(record);
       let ownerIdentity: BigIntStats | undefined;
       try {
         const descriptor = await open(owner, "wx", 0o600);
@@ -333,7 +336,7 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
       let inspection: OpenCodeRuntimeOwnerInspection = { record, fingerprint: ownerFingerprint(identity, ownerIdentity!, serialized) };
       const publish = async (launch: OpenCodeRuntimeOwnerRecord["launch"]) => {
         const next = ownerSchema.parse({ ...record, launch });
-        const bytes = JSON.stringify(next);
+        const bytes = ownerBytes(next);
         if (Buffer.byteLength(bytes) > OWNER_MAXIMUM_BYTES) throw new OpenCodeRuntimeError("opencode_runtime_owner_write_failed");
         const temporary = `${lock}.pending-${randomUUID()}`;
         const directory = await open(lock, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -390,7 +393,7 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
               // The sidecar samples the direct child before any await. Let
               // both writes settle before a failed launch can clear either.
               return recording = Promise.allSettled([sidecar?.recordSpawn(owned.identity.pid), publish({
-                state: "identified", kind, group: owned.identity, digest: launchDigest(record, kind, owned.identity),
+                state: "identified", kind, group: owned.identity,
               })]).then(results => {
                 if (results.some(result => result.status === "rejected")) throw new OpenCodeRuntimeError("opencode_runtime_owner_write_failed");
               });

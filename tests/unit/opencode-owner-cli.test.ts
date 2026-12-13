@@ -1,3 +1,4 @@
+import { openCodeFixtureOwnerBytes } from "../helpers/opencode-launch-lease.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -37,7 +38,7 @@ async function staleOwner(f: Awaited<ReturnType<typeof fixture>>) {
   await f.lifecycle.acquire();
   const owner = path.join(f.root, (await readdir(f.root)).find(name => name.endsWith(".lock"))!, "owner.json");
   const record = JSON.parse(await readFile(owner, "utf8")); record.process.pid = 2_000_000_000;
-  await writeFile(owner, JSON.stringify(record));
+  await writeFile(owner, openCodeFixtureOwnerBytes(record));
   return { owner, fingerprint: (await inspectOpenCodeRuntimeOwner(f.target)).fingerprint };
 }
 async function killedOwner(f: Awaited<ReturnType<typeof fixture>>) {
@@ -129,7 +130,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode host owner recovery", ()
   it("requires a current fingerprint and preserves malformed records", async () => {
     const f = await fixture(), { owner, fingerprint } = await staleOwner(f);
     const record = JSON.parse(await readFile(owner, "utf8")); record.hostIncarnation = "changed";
-    await writeFile(owner, JSON.stringify(record));
+    await writeFile(owner, openCodeFixtureOwnerBytes(record));
     const stale = await run(["recover", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root, "--expected-inspection", fingerprint]);
     expect(stale.code).toBe(1); expect(stale.stderr).toContain("recovery_changed");
     await writeFile(owner, '{"partial":');
