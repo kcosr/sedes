@@ -1,3 +1,4 @@
+import { unlinkSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { Server, connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -46,6 +47,26 @@ async function setup(options: { readonly onStopped?: () => Promise<void>; readon
 }
 
 describe("persistent sidecar management service", () => {
+  it.skipIf(process.platform === "win32")("closes a bound endpoint that disappears before admission opens", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "sd-bind-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const endpointPath = path.join(directory, "s");
+    const registry = new PersistentSidecarServiceRegistry({ scope, configuration, buildId: "build-a",
+      artifactSha256: "a".repeat(64), runtimeWireVersion: SIDECAR_WIRE_VERSION });
+    const attached = vi.fn();
+    const server = new PersistentSidecarServiceServer({ registry, endpointPath, onRuntimeAttachment: attached,
+      receipts: new PersistentSidecarManagementReceipts(path.join(directory, "receipts")), onStopped: async () => {} });
+    const listen = vi.spyOn(Server.prototype, "listen");
+    const opening = server.listen();
+    const endpoint = listen.mock.contexts[0] as Server;
+    listen.mockRestore();
+    endpoint.prependOnceListener("listening", () => unlinkSync(endpointPath));
+    await expect(opening).rejects.toMatchObject({ code: "ENOENT" });
+    expect(endpoint.listening).toBe(false);
+    expect(attached).not.toHaveBeenCalled();
+    await server.closed;
+  });
+
   it("keeps serving after the listening endpoint reports an accept failure", async () => {
     const listen = vi.spyOn(Server.prototype, "listen");
     const { request } = await setup();

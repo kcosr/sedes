@@ -498,8 +498,8 @@ async function main(): Promise<void> {
   serviceRegistry.register({ resourceId: "composer-attachments", kind: "transfer", snapshot: () => composerAttachments.snapshot(), stop: () => composerAttachments.stop() });
   try { await server.listen(); }
   catch (error) {
-    // No endpoint was exposed and no resource work was admitted, so this
-    // incarnation retires truthfully instead of demanding ownership recovery.
+    // The endpoint admits no work until startup has completed.
+    await launchLedger?.finish();
     await recordPersistentSidecar(input.scope, serviceRegistry.serviceIncarnation, "stopped").catch(() => undefined);
     throw error;
   }
