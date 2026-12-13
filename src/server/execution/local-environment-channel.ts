@@ -17,7 +17,10 @@ import { connect as createTlsConnection, type TLSSocket } from "node:tls";
 import type { IPty } from "node-pty";
 import type { SidecarLaunchIntent, SidecarLaunchRecorder } from "../sidecar/sidecar-launch-ledger.js";
 import {
+  assertOwnedProcessGroupTarget,
+  assertUnverifiedPtyGroupGone,
   captureOwnedProcessGroup,
+  captureOwnedPtyGroup,
   destroyOwnedProcessPipes,
   stopUnverifiedProcess,
   type OwnedProcessGroup,
@@ -310,6 +313,7 @@ function samePrivateUnixFilesystemSnapshot(
 }
 
 type OwnedProcessLaunch = Parameters<ExecutionEnvironmentChannelProvider["openOwnedProcess"]>[1];
+type OwnedPtyLaunch = Parameters<NonNullable<ExecutionEnvironmentChannelProvider["openOwnedPty"]>>[1];
 
 export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChannelProvider {
   readonly scope: RequestScope;
@@ -318,9 +322,8 @@ export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChan
   readonly #privateUnixChannels =
     new Set<EnvironmentPrivateUnixStreamChannel>();
   readonly #assuredTcpChannels = new Set<EnvironmentAssuredTcpStreamChannel>();
-  readonly #ownedPtyChannels = new Set<EnvironmentOwnedPtyChannel>();
   readonly #ownedProcesses = new Set<Pick<EnvironmentOwnedProcessChannel, "close">>();
-  readonly #openingProcesses = new Set<Promise<EnvironmentOwnedProcessChannel>>();
+  readonly #openingProcesses = new Set<Promise<unknown>>();
   #closing?: Promise<void>;
   readonly #environment: Readonly<Record<string, string | undefined>>;
   readonly #launchRecorder?: Pick<SidecarLaunchRecorder, "armOwnedProcess" | "markUnsupported">;
@@ -514,13 +517,16 @@ export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChan
     return this.#openOwnedProcess(scope, input, signal, false);
   }
 
-  async #openOwnedProcess(
+  #openOwnedProcess(
     scope: EnvironmentChannelScope,
     input: OwnedProcessLaunch,
     signal: AbortSignal,
     managedWorker: boolean,
   ): Promise<EnvironmentOwnedProcessChannel> {
-    const opening = this.#launchOwnedProcess(scope, input, signal, managedWorker);
+    return this.#trackOpening(this.#launchOwnedProcess(scope, input, signal, managedWorker));
+  }
+
+  async #trackOpening<T>(opening: Promise<T>): Promise<T> {
     this.#openingProcesses.add(opening);
     try { return await opening; }
     finally { this.#openingProcesses.delete(opening); }
@@ -660,17 +666,17 @@ export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChan
     }
   }
 
-  async openOwnedPty(
+  openOwnedPty(
     scope: EnvironmentChannelScope,
-    input: {
-      readonly prepared: PreparedEnvironmentOwnedProcess;
-      readonly arguments: readonly string[];
-      readonly environment: Readonly<Record<string, string>>;
-      readonly initialSize: EnvironmentPtySize;
-      readonly terminalType: string;
-      readonly cleanup: EnvironmentOwnedProcessCleanupPolicy;
-      readonly assertLaunchAdmission?: () => void;
-    },
+    input: OwnedPtyLaunch,
+    signal: AbortSignal,
+  ): Promise<EnvironmentOwnedPtyChannel> {
+    return this.#trackOpening(this.#launchOwnedPty(scope, input, signal));
+  }
+
+  async #launchOwnedPty(
+    scope: EnvironmentChannelScope,
+    input: OwnedPtyLaunch,
     signal: AbortSignal,
   ): Promise<EnvironmentOwnedPtyChannel> {
     this.#assertScope(scope);
@@ -686,7 +692,11 @@ export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChan
     if (signal.aborted) throw signal.reason;
     let pty: IPty;
     try {
+      // Check support before spawning. Unix node-pty exposes only a PID.
+      if (process.platform !== "win32") assertOwnedProcessGroupTarget();
       const { spawn: spawnPty } = await import("node-pty");
+      this.#assertScope(scope);
+      signal.throwIfAborted();
       if (this.#launchRecorder) {
         input.assertLaunchAdmission?.();
         await this.#launchRecorder.markUnsupported("owned_pty");
@@ -710,22 +720,26 @@ export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChan
     } catch (error) {
       throw new Error("environment_owned_pty_spawn_failed", { cause: error });
     }
-    let channel!: EnvironmentOwnedPtyChannel;
-    channel = new LocalOwnedPtyChannel({
+    const unix = process.platform === "win32" ? undefined : captureOwnedPtyGroup(pty.pid);
+    // Attach byte and exit handlers before yielding to PTY setup.
+    const channel = new LocalOwnedPtyChannel({
       scope,
       prepared: input.prepared,
       pty,
       cleanup: input.cleanup,
-      onClosed: () => this.#ownedPtyChannels.delete(channel),
+      unix,
+      onClosed: channel => this.#ownedProcesses.delete(channel),
     });
-    this.#ownedPtyChannels.add(channel);
-    if (signal.aborted || this.#closed) {
-      await channel.close("environment_owned_pty_open_aborted");
-      throw signal.aborted
-        ? signal.reason
-        : new Error("execution_environment_channel_unavailable");
+    this.#ownedProcesses.add(channel);
+    try {
+      await unix?.catch(cause => { throw new Error("environment_owned_pty_identity_unavailable", { cause }); });
+      signal.throwIfAborted();
+      this.#assertScope(scope);
+      return channel;
+    } catch (error) {
+      await channel.close("environment_owned_pty_open_failed");
+      throw error;
     }
-    return channel;
   }
 
   async openPrivateUnixStream(
@@ -924,12 +938,6 @@ export class LocalEnvironmentChannelProvider implements ExecutionEnvironmentChan
       channel.destroyClient("execution_environment_channel_closed");
     }
     this.#assuredTcpChannels.clear();
-    for (const channel of this.#ownedPtyChannels) {
-      void channel
-        .close("execution_environment_channel_closed")
-        .catch(() => undefined);
-    }
-    this.#ownedPtyChannels.clear();
     for (const identity of this.#activeSecrets) {
       revokeEnvironmentSecretIdentity(identity);
     }
@@ -1656,8 +1664,8 @@ class LocalOwnedPtyChannel implements EnvironmentOwnedPtyChannel {
   readonly #pty: IPty;
   readonly #cleanup: EnvironmentOwnedProcessCleanupPolicy;
   readonly #output: PausablePtyByteQueue;
-  readonly #onClosed: () => void;
-  readonly #processGroupId: number;
+  readonly #onClosed: (channel: LocalOwnedPtyChannel) => void;
+  readonly #unix?: Promise<OwnedProcessGroup | undefined>;
   #acceptingWrites = true;
   #closedSettled = false;
   #closePromise: Promise<void> | undefined;
@@ -1667,14 +1675,15 @@ class LocalOwnedPtyChannel implements EnvironmentOwnedPtyChannel {
     readonly prepared: PreparedEnvironmentOwnedProcess;
     readonly pty: IPty;
     readonly cleanup: EnvironmentOwnedProcessCleanupPolicy;
-    readonly onClosed: () => void;
+    readonly onClosed: (channel: LocalOwnedPtyChannel) => void;
+    readonly unix: Promise<OwnedProcessGroup | undefined> | undefined;
   }) {
-    if (!Number.isSafeInteger(input.pty.pid) || input.pty.pid <= 0) {
-      killPty(input.pty, "SIGKILL");
+    if (process.platform === "win32" && (!Number.isSafeInteger(input.pty.pid) || input.pty.pid <= 0)) {
+      input.pty.kill();
       throw new Error("environment_owned_pty_identity_unavailable");
     }
     this.#pty = input.pty;
-    this.#processGroupId = input.pty.pid;
+    this.#unix = input.unix;
     this.#cleanup = input.cleanup;
     this.#onClosed = input.onClosed;
     this.identity = createEnvironmentOwnedPtyIdentity({
@@ -1703,7 +1712,6 @@ class LocalOwnedPtyChannel implements EnvironmentOwnedPtyChannel {
       this.#closedSettled = true;
       this.#acceptingWrites = false;
       this.#output.end();
-      this.#onClosed();
       resolveClosed(
         Object.freeze({
           reason: "exit" as const,
@@ -1712,6 +1720,9 @@ class LocalOwnedPtyChannel implements EnvironmentOwnedPtyChannel {
         }),
       );
     });
+    // onExit describes the terminal leader only. Keep the channel registered
+    // until all remaining members of its verified private group are gone.
+    void this.closed.then(() => this.#close()).catch(() => undefined);
   }
 
   async write(
@@ -1770,46 +1781,46 @@ class LocalOwnedPtyChannel implements EnvironmentOwnedPtyChannel {
   }
 
   close(_reason: string): Promise<void> {
-    this.#closePromise ??= this.#performClose();
-    return this.#closePromise;
+    return this.#close();
+  }
+
+  #close(): Promise<void> {
+    return this.#closePromise ??= this.#performClose().then(
+      () => this.#onClosed(this),
+      cause => {
+        this.#closePromise = undefined;
+        if (isOwnedProcessCleanupUncertain(cause)) throw cause;
+        throw new Error("environment_owned_process_cleanup_unconfirmed", { cause });
+      },
+    );
   }
 
   async #performClose(): Promise<void> {
     this.#acceptingWrites = false;
-    const processGroupId = this.#processGroupId;
-    if (process.platform === "win32") {
-      killPty(this.#pty, "SIGKILL");
-      if (
-        !(await waitForPromise(this.closed, this.#cleanup.killMilliseconds))
-      ) {
-        throw new Error("environment_owned_pty_close_deadline_exceeded");
+    if (this.#unix) {
+      let group: OwnedProcessGroup | undefined;
+      try {
+        group = await this.#unix;
+      } catch {
+        // node-pty's Unix kill() signals a bare PID after asynchronous reap.
+        // A failed capture never authorizes it or a later group recapture.
+        await this.#waitForExit();
+        assertUnverifiedPtyGroupGone(this.#pty.pid);
+        return;
       }
-      return;
+      if (group) {
+        group.signal("SIGHUP");
+        await group.stop(this.#cleanup);
+      }
+    } else if (process.platform === "win32") {
+      if (!this.#closedSettled) this.#pty.kill();
+    } else {
+      throw new Error("environment_owned_process_ownership_unavailable");
     }
-    if (processGroupExists(processGroupId)) {
-      signalProcessGroup(processGroupId, "SIGHUP");
-      await waitForProcessGroupGone(
-        processGroupId,
-        this.#cleanup.gracefulCloseMilliseconds,
-      );
-    }
-    if (processGroupExists(processGroupId)) {
-      signalProcessGroup(processGroupId, "SIGTERM");
-      await waitForProcessGroupGone(
-        processGroupId,
-        this.#cleanup.terminateMilliseconds,
-      );
-    }
-    if (processGroupExists(processGroupId)) {
-      signalProcessGroup(processGroupId, "SIGKILL");
-      await waitForProcessGroupGone(
-        processGroupId,
-        this.#cleanup.killMilliseconds,
-      );
-    }
-    if (processGroupExists(processGroupId)) {
-      throw new Error("environment_owned_pty_process_group_survived");
-    }
+    await this.#waitForExit();
+  }
+
+  async #waitForExit(): Promise<void> {
     if (!(await waitForPromise(this.closed, this.#cleanup.killMilliseconds))) {
       throw new Error("environment_owned_pty_close_deadline_exceeded");
     }
@@ -2142,49 +2153,6 @@ function processClosure(
         cause,
       }),
     );
-  });
-}
-
-function signalProcessGroup(
-  processGroupId: number,
-  signal: NodeJS.Signals,
-): void {
-  if (processGroupId <= 0) return;
-  try {
-    process.kill(-processGroupId, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
-}
-
-function processGroupExists(processGroupId: number): boolean {
-  if (processGroupId <= 0) return false;
-  try {
-    process.kill(-processGroupId, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-function killPty(pty: IPty, signal: NodeJS.Signals): void {
-  if (process.platform === "win32") pty.kill();
-  else pty.kill(signal);
-}
-
-async function waitForProcessGroupGone(
-  processGroupId: number,
-  timeoutMilliseconds: number,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMilliseconds;
-  while (processGroupExists(processGroupId) && Date.now() < deadline) {
-    await delay(10);
-  }
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
   });
 }
 

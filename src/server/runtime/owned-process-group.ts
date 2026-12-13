@@ -38,7 +38,7 @@ function assertPid(pid: number | undefined): asserts pid is number {
   }
 }
 
-function assertTarget(): void {
+export function assertOwnedProcessGroupTarget(): void {
   if (process.platform === "darwin") return;
   if (process.platform !== "linux" || statfsSync("/proc").type !== 0x9fa0) throw unavailable();
   const ids = /^NSpid:[ \t]+([0-9\t ]+)$/mu.exec(readFileSync("/proc/self/status", "utf8"))?.[1];
@@ -80,7 +80,7 @@ export function captureOwnedProcessGroup(child: ChildProcess): OwnedProcessGroup
   try {
     const pid = child.pid;
     assertPid(pid);
-    assertTarget();
+    assertOwnedProcessGroupTarget();
     const leader = readProcessEntrySync(pid);
     if (!leader || leader.parentPid !== process.pid || reaped(child)) throw unavailable();
     const group = new ProcessGroup({ pid, startTime: leader.startTime }, child);
@@ -94,9 +94,45 @@ export function captureOwnedProcessGroup(child: ChildProcess): OwnedProcessGroup
   }
 }
 
+/**
+ * node-pty may return from forkpty before the child has called setsid, and
+ * its native wait thread can reap before JS receives onExit. Bind the first
+ * parent and start observation before waiting for that same child to finish
+ * terminal setup. An already empty launch never acquires signal authority.
+ */
+export async function captureOwnedPtyGroup(pid: number): Promise<OwnedProcessGroup | undefined> {
+  assertPid(pid);
+  assertOwnedProcessGroupTarget();
+  let startTime: string | undefined;
+  let group: ProcessGroup | undefined;
+  const ready = await waitUntil(1_000, () => {
+    const leader = readProcessEntrySync(pid);
+    if (!leader) {
+      if (deliver(pid, 0)) throw unavailable();
+      assertUnverifiedPtyGroupGone(pid);
+      return true;
+    }
+    startTime ??= leader.startTime;
+    if (leader.pid !== pid || leader.parentPid !== process.pid || leader.startTime !== startTime) throw unavailable();
+    if (leader.processGroupId !== pid) return false;
+    assertPrivate(leader, pid);
+    group = new ProcessGroup({ pid, startTime });
+    group.monitorRegistration();
+    return true;
+  });
+  if (!ready) throw unavailable();
+  return group;
+}
+
+/** After node-pty reports exit, an unverified launch can only prove absence. */
+export function assertUnverifiedPtyGroupGone(pid: number): void {
+  assertPid(pid);
+  if (deliver(-pid, 0)) throw unavailable();
+}
+
 /** The verified direct owner hands a nested launch to its own supervisor over authenticated IPC. */
 export function registerOwnedProcessGroup(identity: OwnedProcessGroupIdentity, parentPid: number): OwnedProcessGroup {
-  assertTarget();
+  assertOwnedProcessGroupTarget();
   const group = new ProcessGroup(identity);
   const { pid, startTime } = group.identity;
   const leader = readProcessEntrySync(pid);
@@ -116,7 +152,7 @@ export function recoverOwnedProcessGroup(identity: OwnedProcessGroupIdentity): O
   // Only the Linux recovery path records these exact kernel start ticks.
   // Darwin's durable evidence uses libproc, never second-resolution ps times.
   if (process.platform !== "linux") throw unavailable();
-  assertTarget();
+  assertOwnedProcessGroupTarget();
   return new ProcessGroup(identity);
 }
 

@@ -670,6 +670,104 @@ describe("LocalEnvironmentChannelProvider", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")("joins PTY cleanup after onExit with a surviving group member", async () => {
+    const provider = providerFor(scope);
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: "/bin/sh", workingDirectory: path.dirname(process.execPath),
+    });
+    const channel = await provider.openOwnedPty(scope, {
+      prepared,
+      arguments: ["-c", "trap '' HUP TERM; sleep 15 & printf '%s\\n' \"$!\"; IFS= read -r value; exit 0"],
+      environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    ownedPtyChannels.push(channel);
+    const first = await channel.bytes[Symbol.asyncIterator]().next();
+    const child = Number(Buffer.from(first.value!).toString().trim());
+    const group = processTable.readProcessEntrySync(child)!.processGroupId;
+    expect(group).not.toBe(child);
+    const signal = vi.spyOn(process, "kill");
+    await channel.write(Buffer.from("exit\n"));
+    await expect(channel.closed).resolves.toMatchObject({ reason: "exit", exitCode: 0 });
+    await provider.close();
+    expect(processExists(child)).toBe(false);
+    expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([
+      [-group, "SIGHUP"], [-group, "SIGTERM"], [-group, "SIGKILL"],
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("retains a failed PTY capture after onExit until group absence is proven", async () => {
+    const provider = providerFor(scope);
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: "/bin/sh", workingDirectory: path.dirname(process.execPath),
+    });
+    vi.spyOn(processTable, "readProcessEntrySync").mockImplementation(() => { throw new Error("stat denied"); });
+    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    await expect(provider.openOwnedPty(scope, {
+      prepared, arguments: ["-c", "exit 0"], environment: {},
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, new AbortController().signal)).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    await expect(provider.close()).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    signal.mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
+    await provider.close();
+    expect(signal.mock.calls.every(([pid, value]) => pid < -1 && value === 0)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("finishes private session setup before cleaning a cancelled PTY open", async () => {
+    const provider = providerFor(scope);
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: "/bin/sh", workingDirectory: path.dirname(process.execPath),
+    });
+    const controller = new AbortController();
+    const read = processTable.readProcessEntrySync;
+    let leader!: number;
+    vi.spyOn(processTable, "readProcessEntrySync").mockImplementationOnce(pid => {
+      leader = pid;
+      controller.abort(new Error("pty_cancelled"));
+      return { ...read(pid)!, processGroupId: process.pid, sessionId: process.pid };
+    });
+    const kill = process.kill;
+    const signal = vi.spyOn(process, "kill").mockImplementation((pid, value) => {
+      if (value !== 0 && pid !== -leader) throw new Error("unexpected_signal_target");
+      return kill(pid, value);
+    });
+    await expect(provider.openOwnedPty(scope, {
+      prepared, arguments: ["-c", "exec sleep 15"], environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, controller.signal)).rejects.toThrow("pty_cancelled");
+    await provider.close();
+    expect(processExists(leader)).toBe(false);
+    expect(signal).toHaveBeenCalledWith(-leader, "SIGHUP");
+    expect(signal).not.toHaveBeenCalledWith(-process.pid, "SIGHUP");
+  });
+
+  it.skipIf(process.platform === "win32")("joins pending PTY admission without launching after environment close", async () => {
+    let release!: () => void, started!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const pending = new Promise<void>(resolve => { started = resolve; });
+    const markUnsupported = vi.fn(async () => { started(); await blocked; });
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported, armOwnedProcess: vi.fn() } });
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: process.execPath, workingDirectory: path.dirname(process.execPath),
+    });
+    const assertLaunchAdmission = vi.fn();
+    const opening = provider.openOwnedPty(scope, {
+      prepared, assertLaunchAdmission, arguments: ["--version"], environment: {},
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    await pending;
+    let closed = false;
+    const closing = provider.close().then(() => { closed = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(closed).toBe(false);
+    release();
+    await expect(opening).rejects.toThrow("environment_owned_pty_spawn_failed");
+    await closing;
+    expect(markUnsupported).toHaveBeenCalledWith("owned_pty");
+    expect(assertLaunchAdmission).toHaveBeenCalledOnce();
+  });
+
   it.skipIf(process.platform === "win32")(
     "cleans up active PTYs when the environment owner closes",
     async () => {
@@ -693,7 +791,7 @@ describe("LocalEnvironmentChannelProvider", () => {
     ownedPtyChannels.push(channel);
     await channel.bytes[Symbol.asyncIterator]().next();
 
-    provider.close();
+    await provider.close();
 
     await expect(channel.closed).resolves.toMatchObject({ reason: "exit" });
     },

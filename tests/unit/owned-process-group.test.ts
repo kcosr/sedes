@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   captureOwnedProcessGroup,
+  captureOwnedPtyGroup,
   destroyOwnedProcessPipes,
   recoverOwnedProcessGroup,
   registerOwnedProcessGroup,
@@ -102,6 +103,43 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect(() => captureOwnedProcessGroup(child)).toThrow("environment_owned_process_ownership_unavailable");
     await stopUnverifiedProcess(child, 1_000);
     expect(child.signalCode).toBe("SIGKILL");
+    expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([]);
+  });
+
+  it("waits for PTY session setup and retires permanently on later PID reuse", async () => {
+    const pid = 42_000;
+    const leader = { pid, parentPid: process.pid, processGroupId: pid, sessionId: pid, startTime: "20", exited: false };
+    const read = vi.spyOn(processes, "readProcessEntrySync")
+      .mockReturnValueOnce({ ...leader, processGroupId: process.pid, sessionId: process.pid })
+      .mockReturnValue(leader);
+    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    const group = await captureOwnedPtyGroup(pid);
+    expect(group?.identity).toEqual({ pid, startTime: leader.startTime });
+    read.mockReturnValueOnce({ ...leader, startTime: "21" });
+    expect(group?.signal("SIGHUP")).toBe(false);
+    await group!.stop(cleanup);
+    expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([]);
+  });
+
+  it("refuses a replacement during PTY setup and an already reaped leader with unverified survivors", async () => {
+    const pid = 42_000;
+    const leader = { pid, parentPid: process.pid, processGroupId: pid, sessionId: pid, startTime: "20", exited: false };
+    const read = vi.spyOn(processes, "readProcessEntrySync")
+      .mockReturnValueOnce({ ...leader, parentPid: process.pid + 1 })
+      .mockReturnValueOnce({ ...leader, processGroupId: process.pid })
+      .mockReturnValueOnce({ ...leader, startTime: "21" })
+      .mockReturnValue(undefined);
+    let present = true;
+    const signal = vi.spyOn(process, "kill").mockImplementation(target => {
+      if (target === -pid && present) return true;
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    await expect(captureOwnedPtyGroup(pid)).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    await expect(captureOwnedPtyGroup(pid)).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    expect(read).toHaveBeenCalledTimes(3);
+    await expect(captureOwnedPtyGroup(pid)).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    present = false;
+    await expect(captureOwnedPtyGroup(pid)).resolves.toBeUndefined();
     expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([]);
   });
 
