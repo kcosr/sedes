@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useLargeVoiceControls, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 
 const key = "sedes-device-voice-bar-when-off";
 afterEach(() => {
@@ -40,4 +40,19 @@ describe("show voice bar when off", () => {
     act(() => result.current[1](true));
     expect(result.current[0]).toBe(true);
   });
+});
+
+it("stores the large controls separately and refreshes only the changed preference", () => {
+  const largeKey = "sedes-device-large-voice-controls";
+  const large = renderHook(() => useLargeVoiceControls());
+  const show = renderHook(() => useShowVoiceBarWhenOff());
+  act(() => large.result.current[1](true));
+  expect(localStorage.getItem(largeKey)).toBe("true");
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(show.result.current[0]).toBe(false);
+  act(() => show.result.current[1](true));
+  localStorage.clear();
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: largeKey })));
+  expect(large.result.current[0]).toBe(false);
+  expect(show.result.current[0]).toBe(true);
 });

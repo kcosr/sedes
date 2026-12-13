@@ -282,6 +282,118 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
   await capture(page, testInfo, "voice-stop-without-default-480.png");
 });
 
+test("large Android controls stay docked through idle, queued playback and recording", async ({ page }, testInfo) => {
+  const workspace = path.join(loadE2ERunContext().workspacesDirectory, "large-voice-controls");
+  await mkdir(workspace, { recursive: true });
+  await installVoiceFixture(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openWorkspaceDirectory(page, workspace);
+  const pathToThread = await createDraftThread(page, "Review the release notes");
+  const threadId = pathToThread.split("/").at(-1)!;
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 486, height: 1000 });
+  const bar = page.getByRole("group", { name: "Voice controls", exact: true });
+  const toggle = bar.getByRole("switch", { name: "Large voice controls" });
+  const tiles = page.getByRole("group", { name: "Large voice controls" });
+  await page.setViewportSize({ width: 320, height: 720 });
+  await expect(toggle).not.toBeChecked();
+  await toggle.tap();
+  await expect(toggle).toBeChecked();
+  await expectNoPageOverflow(page);
+  await page.setViewportSize({ width: 486, height: 1000 });
+  const record = tiles.getByRole("button", { name: "Start voice recording" });
+  await expect(record).toBeEnabled();
+  const panel = (await tiles.boundingBox())!;
+  const compact = (await bar.boundingBox())!;
+  expect(panel.y + panel.height).toBeLessThan(compact.y);
+  expect(compact.height).toBe(60);
+  expect(await record.boundingBox()).toEqual(panel);
+  await capture(page, testInfo, "large-voice-idle.png");
+
+  const base = voiceFixtureState();
+  await publishVoiceState(page, { phase: "speaking", queue: { ...base.queue, count: 12, bytes: 1024 },
+    active: { id: "large", eventKind: "turn.completed", threadId, threadTitle: "Review the release notes",
+      recognitionThreadId: null, recognitionThreadTitle: null, automatic: true, recording: null },
+    actions: { ...base.actions, canStop: true, canRecordDuringPlayback: true, canStart: false, canSkip: true } });
+  const next = tiles.getByRole("button", { name: "Next voice interaction" });
+  await expect(next).toBeEnabled();
+  await expect(bar.getByRole("button", { name: "Next voice interaction" })).toBeEnabled();
+  await expect(tiles.getByRole("button", { name: "Stop voice interaction" })).toBeEnabled();
+  await expect(bar.locator(".voice-card-sub")).toContainText("12 queued");
+  expect(await bar.locator(".voice-card-sub").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await tiles.boundingBox()).toEqual(panel);
+  expect(await bar.boundingBox()).toEqual(compact);
+  await capture(page, testInfo, "large-voice-playback.png");
+  for (const width of [432, 412]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(toggle).toBeVisible({ visible: width === 432 });
+    await expect(bar.getByRole("button", { name: "Next voice interaction" })).toBeEnabled();
+    expect(await bar.locator(".voice-card-sub").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 486, height: 1000 });
+
+  const repeat = await tapAndRepeatAfterRemoval(page, tiles.getByRole("button", { name: "Record reply" }));
+  expect(repeat.target).toBe("Send voice recording");
+  await expect(bar.locator(".voice-card-sub")).toHaveText("Listening");
+  expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "sendRecording"))).toEqual([]);
+  const keep = tiles.getByRole("button", { name: "Keep listening" });
+  await keep.tap();
+  await expect(bar.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-pressed", "true");
+  await expect(keep).toHaveAttribute("aria-pressed", "true");
+  expect(await tiles.boundingBox()).toEqual(panel);
+  expect(await bar.boundingBox()).toEqual(compact);
+  await capture(page, testInfo, "large-voice-listening.png");
+
+  await page.getByRole("button", { name: "Open thread navigation" }).tap();
+  const drawer = page.getByRole("dialog", { name: "Thread navigation", exact: true });
+  await expect(drawer).toBeVisible();
+  const top = (await keep.boundingBox())!;
+  const bottom = (await tiles.getByRole("button", { name: "Send voice recording" }).boundingBox())!;
+  await page.touchscreen.tap(top.x + top.width / 2, (top.y + top.height + bottom.y) / 2);
+  await expect(drawer).toBeVisible();
+  await expect(keep).toHaveAttribute("aria-pressed", "true");
+  await keep.tap();
+  await expect(keep).toHaveAttribute("aria-pressed", "false");
+  await keep.tap();
+  await expect(keep).toHaveAttribute("aria-pressed", "true");
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+
+  await page.setViewportSize({ width: 420, height: 440 });
+  expect((await tiles.boundingBox())!.height).toBe(116);
+  await expectNoPageOverflow(page);
+  await page.setViewportSize({ width: 740, height: 360 });
+  await expectNoPageOverflow(page);
+  const composer = page.locator(".composer").filter({ visible: true });
+  const composerBox = (await composer.boundingBox())!;
+  const row = (await tiles.boundingBox())!;
+  expect(row.height).toBe(48);
+  expect(composerBox.y + composerBox.height).toBeLessThanOrEqual(row.y);
+  await expect(composer.locator(".send-button")).toBeInViewport();
+  let left = row.x;
+  for (const name of ["Keep listening", "Cancel voice recording", "Send voice recording"]) {
+    const action = tiles.getByRole("button", { name });
+    await expect(action).toBeInViewport();
+    const box = (await action.boundingBox())!;
+    expect(box.y).toBe(row.y);
+    expect(box.x).toBeGreaterThanOrEqual(left);
+    left = box.x + box.width;
+  }
+  await capture(page, testInfo, "large-voice-landscape.png");
+
+  await page.setViewportSize({ width: 360, height: 720 });
+  await expect(toggle).toBeChecked();
+  await expect(tiles.getByRole("button", { name: "Cancel voice recording" })).toBeEnabled();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "large-voice-narrow.png");
+  await toggle.tap();
+  await expect(toggle).not.toBeChecked();
+  await expect(tiles).toBeHidden();
+  await expect(bar.locator(".voice-card-sub")).toHaveText("Listening");
+  await expect(bar.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-pressed", "true");
+});
+
 test("background recording announcements are opt-in and their preparation can be cancelled on a narrow screen", async ({ page }, testInfo) => {
   const workspace = path.join(loadE2ERunContext().workspacesDirectory, "voice-announcement");
   await mkdir(workspace, { recursive: true });

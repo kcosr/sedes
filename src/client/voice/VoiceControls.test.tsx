@@ -77,6 +77,109 @@ beforeEach(() => {
 afterEach(() => { cleanup(); });
 
 describe("voice controls card", () => {
+  it("shares the recording target and native command gates with the large Android controls", async () => {
+    navigate(threadPath("named"), { replace: true });
+    const idle = ready({ settings: voiceSettings({ audioMode: "input", keepListeningByDefault: true }) });
+    voice.fake.plugin.setConnection.mockResolvedValue(idle);
+    const capture = listening({ recognitionThreadId: "named", recognitionThreadTitle: "Release review" });
+    voice.fake.plugin.startManualListen.mockResolvedValue({ ...capture, stateRevision: 2 });
+    renderControls();
+    const size = within(await findCard()).getByRole("switch", { name: "Large voice controls" });
+    expect(size).not.toBeChecked();
+    fireEvent.click(size);
+    const panel = within(screen.getByRole("group", { name: "Large voice controls" }));
+    const record = panel.getByRole("button", { name: "Start recording with Keep listening" });
+    expect(record.querySelector(".lucide-mic")).toBeInTheDocument();
+    fireEvent.click(record);
+    const send = await panel.findByRole("button", { name: "Send voice recording" });
+    expect(voice.fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({
+      threadId: "named", threadTitle: "Release review", expectedConnectionGeneration: 1,
+    });
+    expect(send).toBeDisabled();
+    fireEvent.click(send);
+    expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
+    act(() => voice.fake.emit("stateChanged", { ...capture, stateRevision: 3, actions: { ...capture.actions, canSend: true } }));
+    voice.fake.plugin.sendRecording.mockResolvedValue({ ...idle, stateRevision: 4 });
+    fireEvent.click(send);
+    await panel.findByRole("button", { name: "Start recording with Keep listening" });
+    expect(voice.fake.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, recordingId: "recording" });
+    expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps Cancel and Send available during a storage warning until the capture ends", async () => {
+    const capture = listening({ recognitionThreadId: "named" });
+    voice.fake.plugin.setConnection.mockResolvedValue({ ...capture, ready: false, readiness: "storageUnavailable",
+      actions: { ...capture.actions, canSend: true, canSetKeepListening: false, keepListeningBlockedReason: "storage_unavailable" } });
+    renderControls();
+    fireEvent.click(within(await findCard()).getByRole("switch", { name: "Large voice controls" }));
+    const panel = within(screen.getByRole("group", { name: "Large voice controls" }));
+    for (const surface of [panel, within(card())]) {
+      expect(surface.getByRole("button", { name: "Cancel voice recording" })).toBeEnabled();
+      expect(surface.getByRole("button", { name: "Send voice recording" })).toBeEnabled();
+      expect(surface.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-disabled", "true");
+    }
+    act(() => voice.fake.emit("stateChanged", { ...capture, phase: "cancelling", stateRevision: 2 }));
+    expect(panel.getByRole("button", { name: "Send voice recording" })).toBeDisabled();
+    act(() => voice.fake.emit("stateChanged", ready({ ready: false, readiness: "storageUnavailable", stateRevision: 3 })));
+    fireEvent.click(panel.getByRole("button", { name: "Review voice settings" }));
+    expect(await screen.findByRole("dialog", { name: "Voice" })).toBeInTheDocument();
+  });
+
+  it("keeps the large panel in place through recognition and protects the saved dictation shortcut from a repeat tap", async () => {
+    const capture = listening({ recognitionThreadId: "named" });
+    voice.fake.plugin.setConnection.mockResolvedValue({ ...capture, actions: { ...capture.actions, canSend: true } });
+    voice.fake.plugin.sendRecording.mockResolvedValue({ ...capture, phase: "recognizing", stateRevision: 2 });
+    renderControls();
+    fireEvent.click(within(await findCard()).getByRole("switch", { name: "Large voice controls" }));
+    const panel = within(screen.getByRole("group", { name: "Large voice controls" }));
+    const send = panel.getByRole("button", { name: "Send voice recording" });
+    vi.spyOn(send, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 100));
+    clickAtTime(send, 1000);
+    expect(await panel.findByRole("button", { name: "Recognizing…" })).toBeDisabled();
+    act(() => voice.fake.emit("stateChanged", ready({ phase: "recordingRecovery", stateRevision: 3,
+      recordingRecovery: recordingRecovery({ recordingId: "recording" }) })));
+    const review = panel.getByRole("button", { name: "Review saved dictation" });
+    clickAtTime(review, 1100);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    clickAtTime(review, 1600);
+    expect(await screen.findByRole("dialog", { name: "Voice" })).toBeInTheDocument();
+    expect(voice.fake.plugin.sendRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps large controls enabled on this device through reopen and mode changes, independently of Electron", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    const first = renderControls();
+    fireEvent.click(within(await findCard()).getByRole("switch", { name: "Large voice controls" }));
+    first.unmount();
+    window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    const second = renderControls();
+    const tiles = () => screen.queryByRole("group", { name: "Large voice controls" });
+    expect(within(await findCard()).getByRole("switch", { name: "Large voice controls" })).toBeChecked();
+    expect(tiles()).toBeInTheDocument();
+    act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 2, settings: voiceSettings({ audioMode: "realtime" }) })));
+    expect(tiles()).toBeNull();
+    act(() => voice.fake.emit("stateChanged", ready({ stateRevision: 3 })));
+    expect(tiles()).toBeInTheDocument();
+    second.unmount();
+    voice.android = false;
+    renderControls();
+    expect(within(await findCard()).queryByRole("switch", { name: "Large voice controls" })).toBeNull();
+    expect(tiles()).toBeNull();
+  });
+
+  it.each(["Next voice interaction", "Stop voice interaction"] as const)("uses the playing interaction for the large %s action", async name => {
+    voice.fake.plugin.setConnection.mockResolvedValue(speaking({ threadId: "named" }, { queue: { ...ready().queue, count: 1 } }));
+    const command = name === "Next voice interaction" ? voice.fake.plugin.skipCurrentPlayback : voice.fake.plugin.stopPlayback;
+    command.mockResolvedValue(ready({ stateRevision: 2 }));
+    renderControls();
+    fireEvent.click(within(await findCard()).getByRole("switch", { name: "Large voice controls" }));
+    const panel = within(screen.getByRole("group", { name: "Large voice controls" }));
+    fireEvent.click(panel.getByRole("button", { name }));
+    await panel.findByRole("button", { name: "Start voice recording" });
+    expect(command).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "item" });
+    expect(voice.fake.plugin.stopCurrentInteraction).not.toHaveBeenCalled();
+  });
+
   it("renders no card while native voice is unavailable", async () => {
     voice.fake.plugin.setConnection.mockRejectedValue(new Error("Server unavailable"));
     renderControls();
