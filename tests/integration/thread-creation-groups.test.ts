@@ -4,6 +4,8 @@ import { applicationSummaryFixture } from "../support/application-summary-fixtur
 import { threadAgentToolPolicyReaderDependencies } from "../support/thread-agent-tool-policy.js";
 import { AgentManagementService } from "../../src/server/agent-tools/application/agent-management-service.js";
 import { DatabaseAgentToolSourceAuthority } from "../../src/server/agent-tools/application/database-agent-tool-source-authority.js";
+import { CanonicalInlineAgentToolService, type CanonicalAgentToolInvocationContext } from "../../src/server/agent-tools/invocation/canonical-inline-agent-tool-service.js";
+import { createThreadCreateToolDefinition } from "../../src/server/agent-tools/tools/thread-management-tools.js";
 import { savedAgentBackendTypeIdSchema } from "../../src/shared/protocol/saved-agents.js";
 import { SavedAgentApplicationService, directThreadExecutionWorkspaceAllocator } from "../../src/server/application/saved-agent-application-service.js";
 import { SavedAgentBackendAdapterRegistry } from "../../src/server/backends/saved-agent-adapter-registry.js";
@@ -106,8 +108,24 @@ function fixture(grants = ["thread.set_group", "thread_group.create"]) {
     configuration: { kind: "custom", targetId: profile.id },
   } as const;
   const create = (groupWithCaller?: boolean) => service.createThread(scope, { ...draft, groupWithCaller }, caller());
+  function requireGrouping(
+    subject: CanonicalAgentToolInvocationContext["subject"],
+    environmentAuthority: CanonicalAgentToolInvocationContext["environmentAuthority"],
+  ) {
+    const inline = new CanonicalInlineAgentToolService({
+      application: { readThreadStatus: async () => undefined },
+      additionalDefinitions: [createThreadCreateToolDefinition(service)],
+    });
+    return inline.invoke({
+      toolId: "thread.create", schemaVersion: 7, requestId: randomUUID(),
+      input: { title: draft.title, configuration: draft.configuration, groupWithCaller: true },
+    }, {
+      scope, subject, environmentAuthority, defaults: environmentAuthority.defaults,
+      policyIdentity: environmentAuthority.policyIdentity, adapter: "http", signal: new AbortController().signal,
+    });
+  }
   return { ...f, workspace, sourceThreadId, groups, tools, policy, caller, resolveNew, target, agent, principalToolClients,
-    handoffThreadChange, service, draft, create };
+    handoffThreadChange, service, draft, create, requireGrouping };
 }
 
 describe("thread.create group assignment", () => {
@@ -187,7 +205,12 @@ describe("thread.create group assignment", () => {
       const f = fixture(grants);
       const child = await f.create();
       expect(f.groups.getAssignment(f.scope, child.threadId).groupId).toBeNull();
-      await expect(f.create(true)).rejects.toMatchObject({ code: "invalid_transition" });
+      await expect(f.requireGrouping(
+        { kind: "thread_agent", sourceThreadId: f.sourceThreadId, backendKind: "pi" }, f.caller().environmentAuthority,
+      )).rejects.toMatchObject({
+        code: "permission_denied",
+        message: expect.stringContaining(grants.includes("thread.set_group") ? "thread_group.create" : "thread.set_group"),
+      });
       expect(f.groups.list(f.scope)).toEqual([]);
       expect(f.database.prepare("SELECT count(*) AS n FROM thread_tool_creation_origins").get()).toEqual({ n: 1 });
       expect(f.database.prepare("SELECT count(*) AS n FROM application_threads").get()).toEqual({ n: 3 });
@@ -247,7 +270,9 @@ describe("thread.create group assignment", () => {
     } as const;
     await f.service.createThread(f.scope, f.draft, { kind: "http_ui" });
     await f.service.createThread(f.scope, f.draft, caller);
-    await expect(f.service.createThread(f.scope, { ...f.draft, groupWithCaller: true }, caller)).rejects.toMatchObject({ code: "bad_request" });
+    await expect(f.requireGrouping(
+      { kind: "principal_client", clientId: client.id, credentialGeneration: 1 }, caller.environmentAuthority,
+    )).rejects.toMatchObject({ code: "invalid_input", message: expect.stringContaining("requires a calling thread") });
     expect(f.groups.list(f.scope)).toEqual([]);
     expect(f.handoffThreadChange).toHaveBeenCalledTimes(2);
   });

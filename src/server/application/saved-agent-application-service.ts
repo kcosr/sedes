@@ -1,4 +1,5 @@
 import { assertToolPolicyWithinCaller } from "../agent-tools/application/assert-tool-policy-within-caller.js";
+import { CanonicalAgentToolRequestError } from "../agent-tools/invocation/canonical-agent-tool-request-error.js";
 import type { PrincipalAgentToolClientRepository } from "../db/repositories/principal-agent-tool-client-repository.js";
 import type { ToolPolicyService } from "../tool-policies/tool-policy-service.js";
 import type { ResolvedToolPolicy, ToolPolicySelection, ToolPolicyResolutionIssue } from "../../shared/protocol/tool-policies.js";
@@ -580,7 +581,10 @@ export class SavedAgentApplicationService {
   ): Promise<CreateThreadResult> {
     if (caller.kind === "agent_tool" && caller.initiator.kind === "principal_client") {
       if (request.groupWithCaller) {
-        throw new DomainError("bad_request", "Grouping with the caller requires a calling thread.");
+        throw new CanonicalAgentToolRequestError(
+          "invalid_input",
+          "Setting groupWithCaller to true requires a calling thread. Omit it when using a Tool client.",
+        );
       }
       const authority = caller.environmentAuthority;
       if (authority.callerKind !== "principal_client" ||
@@ -874,7 +878,11 @@ export class SavedAgentApplicationService {
       : undefined;
     if (!assignment || (!assignment.groupId && !policy.enabledToolIds.includes("thread_group.create"))) {
       if (groupWithCaller) {
-        throw new DomainError("invalid_transition", "The caller lacks the tools required to group these threads.");
+        const missing = assignment ? "thread_group.create" : "thread.set_group";
+        throw new CanonicalAgentToolRequestError(
+          "permission_denied",
+          `Grouping requires ${missing}. Set groupWithCaller to false to create a separate draft.`,
+        );
       }
       return;
     }

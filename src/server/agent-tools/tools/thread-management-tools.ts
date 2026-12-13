@@ -533,7 +533,7 @@ export function createThreadCreateToolDefinition(
       pi: {
         name: "sedes_thread_create",
         label: "Create Sedes thread",
-        promptSnippet: "Use saved_agent.list to choose a preset, create a grouped draft, then use thread.send.",
+        promptSnippet: "Use saved_agent.list to choose a preset, create a draft, then use thread.send. Drafts join the caller's Group when permitted.",
       },
       mcp: { name: "sedes_thread_create" },
       http: { invocation: "inline" },
