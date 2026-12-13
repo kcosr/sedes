@@ -165,7 +165,7 @@ export class EnvironmentCodexManagedTuiLauncher implements CodexManagedTuiLaunch
       scope,
       executable,
       this.#environment,
-      signal,
+      { signal, assertLaunchAdmission: this.#assertLaunchAdmission },
     );
     this.#onRuntimeVersionAssessment(assessment);
     const settings = this.#settings(authority);
@@ -239,6 +239,7 @@ export class EnvironmentCodexManagedTuiLauncher implements CodexManagedTuiLaunch
         scope,
         {
           prepared: executable,
+          assertLaunchAdmission: this.#assertLaunchAdmission,
           arguments: arguments_,
           // Environment providers may perform remote/container setup before
           // spawning. Give them an immutable value snapshot so scrubbing our

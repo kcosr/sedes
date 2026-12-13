@@ -181,6 +181,20 @@ export type EnvironmentProcessClosure = Readonly<{
   readonly cause?: Error;
 }>;
 
+/** A launch can fail after spawn and before returning a usable channel.
+ * Callers must retain ownership in that case until cleanup can be proved. */
+export function isOwnedProcessCleanupUncertain(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message === "environment_owned_process_group_survived" ||
+    error.message === "environment_owned_process_ownership_unavailable" ||
+    error.message === "environment_owned_process_cleanup_unconfirmed" ||
+    error.message === "orphaned_process_group" ||
+    error.message === "windows_job_open_cleanup_unconfirmed" ||
+    error.message === "windows_job_cleanup_unconfirmed" ||
+    error.message === "windows_job_close_deadline_exceeded"
+  );
+}
+
 export type EnvironmentProcessWriteDelivery =
   "not_sent" | "sent_outcome_unknown";
 
@@ -590,6 +604,7 @@ export interface ExecutionEnvironmentChannelProvider {
       readonly initialSize: EnvironmentPtySize;
       readonly terminalType: string;
       readonly cleanup: EnvironmentOwnedProcessCleanupPolicy;
+      readonly assertLaunchAdmission?: () => void;
     },
     signal: AbortSignal,
   ) => Promise<EnvironmentOwnedPtyChannel>;

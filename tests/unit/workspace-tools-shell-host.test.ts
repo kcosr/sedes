@@ -1,15 +1,133 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { SidecarOutboundStream } from "../../src/internal/sidecar-protocol/index.js";
+import type { SidecarLaunchRecorder } from "../../src/server/sidecar/sidecar-launch-ledger.js";
 import { WorkspaceToolsShellHost } from "../../src/server/sidecar/workspace-tools-shell-host.js";
 
-describe("workspace tools shell host", () => {
-  it("cannot start a shell when the service cannot record its uncovered launch", async () => {
-    const fixture = shellFixture({ beforeLaunch: async () => { throw new Error("coverage_write_failed"); } });
+const supportsShell = process.platform === "linux" || process.platform === "darwin";
+
+it.skipIf(supportsShell)("rejects workspace Bash before launch on unsupported hosts", async () => {
+  const armOwnedProcess = vi.fn(async () => { throw new Error("must_not_launch"); });
+  const fixture = shellFixture({ armOwnedProcess });
+  await expect(fixture.host.handlers.start(request("exit 0"), context()))
+    .rejects.toThrow("workspace_tools_shell_unsupported");
+  expect(armOwnedProcess).not.toHaveBeenCalled();
+  expect(fixture.openedStreams).toBe(0);
+});
+
+describe.skipIf(!supportsShell)("workspace tools shell host", () => {
+  it("cannot start a shell when the service cannot record its launch intent", async () => {
+    const fixture = shellFixture({ armOwnedProcess: async () => { throw new Error("coverage_write_failed"); } });
     await expect(fixture.host.handlers.start(request("exit 0"), context())).rejects.toThrow("coverage_write_failed");
     expect(fixture.openedStreams).toBe(0);
     expect(fixture.host.activeProcessCount()).toBe(0);
   });
+  it("settles an unspawned intent when the attachment changes during admission", async () => {
+    const recordSpawn = vi.fn(async () => {});
+    const complete = vi.fn(async () => {});
+    const fixture = shellFixture({
+      armOwnedProcess: async () => {
+        fixture.host.detach();
+        return { recordSpawn, complete };
+      },
+    });
+    await expect(fixture.host.handlers.start(request("exit 0"), context())).rejects.toThrow("sidecar_controller_stale");
+    expect(fixture.openedStreams).toBe(0);
+    expect(recordSpawn).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it("settles a failed spawn without inventing a process identity", async () => {
+    const recordSpawn = vi.fn(async () => {});
+    const complete = vi.fn(async () => {});
+    const fixture = shellFixture({
+      cwd: `/tmp/missing-shell-cwd-${randomUUID()}`,
+      armOwnedProcess: async () => ({ recordSpawn, complete }),
+    });
+    await fixture.host.handlers.start(request("exit 0"), context());
+    await vi.waitFor(() => expect(fixture.terminals).toHaveLength(1));
+    expect(fixture.terminals[0]).toMatchObject({ outcome: "spawn_failed", exitCode: null });
+    expect(recordSpawn).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(fixture.releases).toBe(1);
+  });
+
+  it("keeps cancellation available during recording and settles only after cleanup and the write", async () => {
+    let finish!: () => void;
+    const durable = new Promise<void>(resolve => { finish = resolve; });
+    const recordSpawn = vi.fn((_pid: number) => durable);
+    const complete = vi.fn(async () => {});
+    const fixture = shellFixture({ armOwnedProcess: async () => ({ recordSpawn, complete }) });
+    const shell = request("sleep 8");
+    try {
+      await fixture.host.handlers.start(shell, context());
+      expect(recordSpawn).toHaveBeenCalledOnce();
+      const pid = recordSpawn.mock.calls[0]![0];
+      await fixture.host.handlers.cancel({ streamId: shell.streamId }, context());
+      await vi.waitFor(() => expect(() => process.kill(-pid, 0)).toThrow());
+      expect(complete).not.toHaveBeenCalled();
+      expect(fixture.terminals).toHaveLength(0);
+      finish();
+      await vi.waitFor(() => expect(fixture.terminals).toHaveLength(1));
+      expect(fixture.terminals[0]).toMatchObject({ outcome: "cancelled" });
+      expect(complete).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      await fixture.host.close();
+    }
+  });
+
+  it("keeps a real exit result when recording fails after reaping", async () => {
+    let fail!: () => void;
+    const durable = new Promise<void>((_, reject) => { fail = () => reject(new Error("record_failed")); });
+    const recordSpawn = vi.fn((_pid: number) => durable);
+    const complete = vi.fn(async () => {});
+    const fixture = shellFixture({ armOwnedProcess: async () => ({ recordSpawn, complete }) });
+    try {
+      await fixture.host.handlers.start(request("exit 7"), context());
+      const pid = recordSpawn.mock.calls[0]![0];
+      await vi.waitFor(() => expect(() => process.kill(-pid, 0)).toThrow());
+      expect(fixture.terminals).toHaveLength(0);
+      fail();
+      await vi.waitFor(() => expect(fixture.terminals).toHaveLength(1));
+      expect(fixture.terminals[0]).toMatchObject({ outcome: "exited", exitCode: 7 });
+      expect(complete).toHaveBeenCalledOnce();
+    } finally {
+      fail();
+      await fixture.host.close();
+    }
+  });
+
+  it("cancels only the failed launch if recording fails after Bash starts", async () => {
+    const failed = vi.fn(async (_pid: number) => { throw new Error("record_failed"); });
+    const completed = vi.fn(async () => {});
+    const other = vi.fn(async (_pid: number) => {});
+    const otherCompleted = vi.fn(async () => {});
+    let first = true;
+    const fixture = shellFixture({
+      armOwnedProcess: async () => {
+        if (!first) return { recordSpawn: other, complete: otherCompleted };
+        first = false;
+        return { recordSpawn: failed, complete: completed };
+      },
+    });
+    const shell = request("sleep 8");
+    try {
+      await fixture.host.handlers.start(shell, context());
+      await fixture.host.handlers.start(request("sleep 8"), context());
+      await vi.waitFor(() => expect(fixture.terminals).toHaveLength(1));
+      expect(fixture.terminals[0]).toMatchObject({ outcome: "cancelled" });
+      expect(() => process.kill(-failed.mock.calls[0]![0], 0)).toThrow();
+      expect(completed).toHaveBeenCalledOnce();
+      expect(process.kill(-other.mock.calls[0]![0], 0)).toBe(true);
+      expect(otherCompleted).not.toHaveBeenCalled();
+    } finally { await fixture.host.stop(true); }
+    expect(otherCompleted).toHaveBeenCalledOnce();
+  });
+
   it("applies per-shell variables and explicit unsets without leaking to another shell", async () => {
     const fixture = shellFixture();
     try {
@@ -152,6 +270,42 @@ describe("workspace tools shell host", () => {
     expect(fixture.releases).toBe(1);
   });
 
+  it("cleans a TERM-resistant member holding Bash output open after leader exit", async () => {
+    const fixture = shellFixture();
+    try {
+      await fixture.host.handlers.start(request("trap '' TERM; sleep 8 & echo $!; exit 0"), context());
+      await vi.waitFor(() => expect(fixture.terminals).toHaveLength(1), { timeout: 2_000 });
+      const pid = Number(Buffer.concat(fixture.bytes).toString().trim());
+      expect(pid).toBeGreaterThan(1);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(fixture.terminals[0]).toMatchObject({ outcome: "exited", exitCode: 0, truncated: false });
+    } finally { await fixture.host.close(); }
+  });
+
+  it("bounds the drain without killing an escaped process holding stdout and stderr", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "sedes-shell-drain-"));
+    const fixture = shellFixture({ cwd });
+    // Release the detached fixture via its own directory, without signalling
+    // a numeric PID after the owning test process's direct child was reaped.
+    const command = `exec "${process.execPath}" -e '
+      const child = require("node:child_process").spawn("/bin/bash",
+        ["-c", "while [[ -d $PWD && $SECONDS -lt 8 ]]; do sleep 0.05; done"],
+        { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+      console.log(child.pid);
+      child.unref();'`;
+    try {
+      await fixture.host.handlers.start(request(command), context());
+      await vi.waitFor(() => expect(fixture.terminals).toHaveLength(1), { timeout: 2_000 });
+      const pid = Number(Buffer.concat(fixture.bytes).toString().trim());
+      expect(pid).toBeGreaterThan(1);
+      expect(process.kill(pid, 0)).toBe(true);
+      expect(fixture.terminals[0]).toMatchObject({ outcome: "output_limited", exitCode: 0, truncated: true });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await fixture.host.close();
+    }
+  });
+
   it("emits terminal without receive credit after cancellation", async () => {
     const fixture = shellFixture({ blockOutput: true });
     const shell = request("trap '' TERM; printf x; sleep 30", 1);
@@ -248,9 +402,36 @@ describe("workspace tools shell host", () => {
     expect(fixture.host.activeProcessCount()).toBe(0);
   });
 
-  it("observes cleanup-proof rejection on every fire-and-forget path", async () => {
+  it("keeps the intent and receipt unresolved when the kernel cannot verify the owned group", async () => {
+    let pid: number | undefined;
+    const complete = vi.fn(async () => {});
     const fixture = shellFixture({
-      processGroupExited: async () => false,
+      armOwnedProcess: async () => ({
+        async recordSpawn(leader) { pid = leader; },
+        complete,
+      }),
+    });
+    const kill = process.kill.bind(process);
+    const probe = vi.spyOn(process, "kill").mockImplementation((target, signal) => {
+      if (pid && target === -pid && signal === 0)
+        throw Object.assign(new Error("denied"), { code: "EPERM" });
+      return kill(target, signal);
+    });
+    try {
+      const shell = request("exit 0");
+      await fixture.host.handlers.start(shell, context());
+      await vi.waitFor(() => expect(fixture.cleanupFailures).toHaveLength(1));
+      expect(fixture.terminals).toHaveLength(0);
+      expect(complete).not.toHaveBeenCalled();
+      await expect(fixture.host.stop(true)).rejects.toThrow("workspace_tools_shell_cleanup_unproven");
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);
+    } finally { probe.mockRestore(); }
+  });
+
+  it("observes cleanup-proof rejection on every fire-and-forget path", async () => {
+    const complete = vi.fn(async () => { throw new Error("ledger_write_failed"); });
+    const fixture = shellFixture({
+      armOwnedProcess: async () => ({ recordSpawn: async () => {}, complete }),
     });
     const unhandled = vi.fn();
     process.once("unhandledRejection", unhandled);
@@ -261,6 +442,12 @@ describe("workspace tools shell host", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(unhandled).not.toHaveBeenCalled();
     expect(fixture.terminals).toHaveLength(0);
+    expect(complete).toHaveBeenCalledOnce();
+    expect(fixture.host.snapshot().blockers).toContain("cleanup_unproven");
+    await expect(fixture.host.handlers.inspect({ streamId: shell.streamId }, context()))
+      .resolves.toMatchObject({ state: "unknown", terminal: null });
+    await expect(fixture.host.handlers.acknowledge({ streamId: shell.streamId }, context()))
+      .resolves.toEqual({ acknowledged: false });
     await expect(fixture.host.close()).rejects.toThrow(
       "workspace_tools_shell_cleanup_unproven",
     );
@@ -270,13 +457,10 @@ describe("workspace tools shell host", () => {
 
 function shellFixture(options?: {
   readonly blockOutput?: boolean;
-  readonly beforeLaunch?: () => Promise<void>;
+  readonly armOwnedProcess?: SidecarLaunchRecorder["armOwnedProcess"];
+  readonly cwd?: string;
   readonly operationCapacity?: number;
   readonly abortOnLease?: AbortController;
-  readonly processGroupExited?: (
-    pid: number | undefined,
-    maximumMilliseconds: number,
-  ) => Promise<boolean>;
 }) {
   const bytes: Buffer[] = [];
   const terminals: unknown[] = [];
@@ -307,8 +491,8 @@ function shellFixture(options?: {
     },
   };
   const host = new WorkspaceToolsShellHost({
-    ...(options?.beforeLaunch ? { beforeLaunch: options.beforeLaunch } : {}),
-    resolveWorkspace: () => ({ cwd: "/tmp", assertCurrent() {} }),
+    ...(options?.armOwnedProcess ? { launchRecorder: { armOwnedProcess: options.armOwnedProcess } } : {}),
+    resolveWorkspace: () => ({ cwd: options?.cwd ?? "/tmp", assertCurrent() {} }),
     openStream: () => {
       openedStreams += 1;
       return stream;
@@ -356,7 +540,6 @@ function shellFixture(options?: {
       terminationGraceMilliseconds: 30,
       drainMilliseconds: 30,
     },
-    processGroupExited: options?.processGroupExited,
     onCleanupFailure: (error) => cleanupFailures.push(error),
   });
   return {

@@ -22,7 +22,7 @@ const DEFAULT_CLEANUP: EnvironmentOwnedProcessCleanupPolicy = Object.freeze({
 
 /** Launches a registered artifact locally; callers cannot supply argv or env. */
 export async function launchLocalManagedWorker(input: {
-  readonly channels: ExecutionEnvironmentChannelProvider;
+  readonly channels: Pick<ExecutionEnvironmentChannelProvider, "openOwnedProcess" | "prepareOwnedProcess">;
   readonly scope: EnvironmentChannelScope;
   readonly artifact: ManagedWorkerArtifactRegistration;
   readonly workingDirectory: string;
@@ -72,7 +72,14 @@ export async function launchLocalManagedWorker(input: {
   drainBoundedStderr(channel.stderr, () => close("managed_worker_stderr_overflow"));
   const stream: SidecarByteStream = {
     bytes: channel.stdout,
-    closed: channel.closed.then((closure) => {
+    closed: channel.closed.then(async closure => {
+      // A leader exit alone is insufficient. Include group cleanup and any
+      // delegated CLI launch evidence in the worker generation's closure.
+      try {
+        await channel.close("managed_worker_exited");
+      } catch (cause) {
+        return { ...closure, cause: new Error("managed_worker_cleanup_failed", { cause }) };
+      }
       attachmentDiagnostic("managed_worker_process_closed", { ...fields, reason: closure.reason, exitCode: closure.exitCode, signal: closure.signal }, closure.cause);
       return {
         reason: closure.reason,

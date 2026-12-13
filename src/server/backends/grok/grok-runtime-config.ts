@@ -1,8 +1,8 @@
 import type { EnvironmentVariableOverrides } from "../../../shared/protocol/environment-variables.js";
 import { resolveEnvironmentVariables, mergeResolvedEnvironment, type ResolvedEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
 import { stat } from "node:fs/promises";
+import { runOwnedProcessProbe } from "../../execution/owned-process-probe.js";
 import type {
-  EnvironmentOwnedProcessChannel,
   ExecutionEnvironmentChannelProvider,
   PreparedEnvironmentOwnedProcess,
 } from "../../execution/environment-channel.js";
@@ -64,6 +64,7 @@ export class GrokRuntimeVersionCache {
     readonly prepared: PreparedEnvironmentOwnedProcess;
     readonly environment: Readonly<Record<string, string>>;
     readonly timeoutMilliseconds: number;
+    readonly assertLaunchAdmission?: () => void;
   }): Promise<AdmittedGrokRuntimeVersion & { readonly path: string }> {
     const key = input.prepared.executable.canonicalPath;
     const executableIdentity = await readExecutableIdentity(key);
@@ -78,6 +79,7 @@ export class GrokRuntimeVersionCache {
         input.prepared,
         input.environment,
         input.timeoutMilliseconds,
+        input.assertLaunchAdmission,
       );
       if ((await readExecutableIdentity(key)) !== executableIdentity) {
         throw new Error("grok_runtime_executable_changed");
@@ -120,6 +122,7 @@ export async function resolveGrokWorkspaceRuntimeConfiguration(input: {
   readonly executionEnvironment?: ResolvedEnvironmentVariables;
   readonly agentToolCliEnvironment?: GrokAgentToolCliEnvironmentInput;
   readonly versionCache?: GrokRuntimeVersionCache;
+  readonly assertLaunchAdmission?: () => void;
   /** Test-only deadline override; production omits it. */
   readonly versionProbeTimeoutMilliseconds?: number;
 }): Promise<ResolvedGrokWorkspaceRuntimeConfiguration> {
@@ -166,6 +169,7 @@ export async function resolveGrokWorkspaceRuntimeConfiguration(input: {
     scope: channelScope,
     prepared: process,
     environment: baseEnvironment,
+    assertLaunchAdmission: input.assertLaunchAdmission,
     timeoutMilliseconds:
       input.versionProbeTimeoutMilliseconds ??
       VERSION_PROBE_TIMEOUT_MILLISECONDS,
@@ -193,6 +197,7 @@ async function verifyPreparedGrokRuntime(
   prepared: PreparedEnvironmentOwnedProcess,
   environment: Readonly<Record<string, string>>,
   timeoutMilliseconds: number,
+  assertLaunchAdmission?: () => void,
 ): Promise<AdmittedGrokRuntimeVersion & { readonly path: string }> {
   if (!grokRuntimePlatformSupported(process.platform, process.arch)) {
     throw new Error("grok_runtime_platform_incompatible");
@@ -209,63 +214,19 @@ async function verifyPreparedGrokRuntime(
     () => controller.abort(new Error("grok_runtime_version_probe_timeout")),
     timeoutMilliseconds,
   );
-  let channel: EnvironmentOwnedProcessChannel | undefined;
   try {
-    channel = await channels.openOwnedProcess(
-      scope,
-      {
-        prepared,
-        arguments: ["version", "--json"],
-        environment,
-        cleanup: {
-          gracefulCloseMilliseconds: 250,
-          terminateMilliseconds: 500,
-          killMilliseconds: 500,
-        },
-      },
-      controller.signal,
-    );
-    const stdout = readBounded(channel.stdout);
-    const stderr = readBounded(channel.stderr);
-    void stdout.catch(() => undefined);
-    void stderr.catch(() => undefined);
-    const closure = await Promise.race([
-      channel.closed,
-      new Promise<never>((_, reject) => {
-        controller.signal.addEventListener(
-          "abort",
-          () => reject(controller.signal.reason),
-          {
-            once: true,
-          },
-        );
-      }),
-    ]);
-    await channel.close("grok_version_probe_complete");
-    if (closure.exitCode !== 0) {
-      throw new Error("grok_runtime_version_probe_nonzero_exit");
-    }
+    const { exitCode, stdout, stderr } = await runOwnedProcessProbe({
+      channels, scope, prepared, environment, assertLaunchAdmission, signal: controller.signal,
+      arguments: ["version", "--json"],
+      outputLimitBytes: VERSION_PROBE_OUTPUT_BYTES,
+      outputLimitCode: "grok_runtime_version_probe_output_too_large",
+    });
+    if (exitCode !== 0) throw new Error("grok_runtime_version_probe_nonzero_exit");
     return Object.freeze({
       path: prepared.executable.canonicalPath,
-      ...decodeGrokVersionEvidence(await stdout, await stderr),
+      ...decodeGrokVersionEvidence(stdout, stderr),
     });
   } finally {
     clearTimeout(timer);
-    await channel?.close("grok_version_probe_finally");
   }
-}
-
-async function readBounded(
-  source: AsyncIterable<Uint8Array>,
-): Promise<Uint8Array> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of source) {
-    bytes += chunk.byteLength;
-    if (bytes > VERSION_PROBE_OUTPUT_BYTES) {
-      throw new Error("grok_runtime_version_probe_output_too_large");
-    }
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
 }

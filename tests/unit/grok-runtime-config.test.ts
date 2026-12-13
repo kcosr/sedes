@@ -3,6 +3,7 @@ import {
   mkdtemp,
   mkdir,
   realpath,
+  rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -164,6 +165,27 @@ describe("Grok workspace runtime configuration scaffold", () => {
       }),
     ).rejects.toThrow("grok_runtime_version_probe_timeout");
     expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it("stops a hung oversized version probe as soon as it exceeds the diagnostic budget", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "sedes-grok-limit-"));
+    const executablePath = path.join(root, "grok");
+    const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId });
+    try {
+      await writeFile(executablePath, `#!${process.execPath}\nprocess.stderr.write("x".repeat(8192)); setInterval(() => {}, 1000);\n`, { mode: 0o700 });
+      await expect(resolveGrokWorkspaceRuntimeConfiguration({
+        scope,
+        backendInstanceId: "grok-primary",
+        executionEnvironmentId,
+        executablePath,
+        canonicalWorkspace: root,
+        environmentChannel: channels,
+        environment: { PATH: process.env.PATH },
+      })).rejects.toThrow("grok_runtime_version_probe_output_too_large");
+    } finally {
+      await channels.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("shares one successful version probe across workspace resolutions", async () => {

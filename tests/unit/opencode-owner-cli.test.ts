@@ -7,13 +7,15 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runSedesCli } from "../../src/cli/sedes-cli.js";
 import { createOpenCodeRuntimeOwnershipLifecycle, inspectOpenCodeRuntimeOwner } from "../../src/server/backends/opencode/opencode-runtime-ownership.js";
-import { sidecarProcessOwnership } from "../../src/server/sidecar/sidecar-process-ownership.js";
+import { sidecarProcessOwnership, type SidecarProcessIdentity } from "../../src/server/sidecar/sidecar-process-ownership.js";
 
-const roots: string[] = [], children: ChildProcess[] = [], descendants: number[] = [];
+const roots: string[] = [], children: ChildProcess[] = [], descendants: SidecarProcessIdentity[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const child of children.splice(0)) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  for (const pid of descendants.splice(0)) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  for (const identity of descendants.splice(0)) {
+    if (await sidecarProcessOwnership.processMatches(identity)) process.kill(identity.pid, "SIGKILL");
+  }
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 async function run(args: string[]) {
@@ -42,8 +44,11 @@ async function killedOwner(f: Awaited<ReturnType<typeof fixture>>) {
   const source = fileURLToPath(new URL("../../src/server/backends/opencode/opencode-runtime-ownership.ts", import.meta.url));
   const script = `import { createOpenCodeRuntimeOwnershipLifecycle } from ${JSON.stringify(source)};
     import { spawn } from 'node:child_process';
+    import { captureOwnedProcessGroup } from ${JSON.stringify(fileURLToPath(new URL("../../src/server/runtime/owned-process-group.ts", import.meta.url)))};
     const lease = await createOpenCodeRuntimeOwnershipLifecycle({ownershipDirectory:${JSON.stringify(f.root)},authority:${JSON.stringify(f.authority)},label:'CLI test',ownership:'owned',hostIncarnation:'killed-cli-test'}).acquire();
-    const child = spawn(process.execPath, ['-e','setInterval(()=>{},1000)'], {detached:true,stdio:'ignore',env:{...process.env,SEDES_OPENCODE_RUNTIME_OWNER:lease.processMarker}});
+    const launch = await lease.armLaunch('serve');
+    const child = spawn(process.execPath, ['-e','setTimeout(()=>{},60000)'], {detached:true,stdio:'ignore'});
+    await launch.recordSpawn(captureOwnedProcessGroup(child));
     child.unref(); process.stdout.write(JSON.stringify({pid:child.pid})+'\\n'); setInterval(()=>{},1000);`;
   const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] }); children.push(child);
   const pid = await new Promise<number>((resolve, reject) => {
@@ -52,7 +57,8 @@ async function killedOwner(f: Awaited<ReturnType<typeof fixture>>) {
     child.stdout!.on("data", chunk => { output += String(chunk); if (output.includes("\n")) resolve(JSON.parse(output.split("\n")[0]!).pid); });
     child.once("exit", () => reject(new Error(stderr)));
   });
-  descendants.push(pid); const exited = once(child, "exit"); child.kill("SIGKILL"); await exited;
+  descendants.push((await sidecarProcessOwnership.readProcess(pid))!);
+  const exited = once(child, "exit"); child.kill("SIGKILL"); await exited;
   return pid;
 }
 
@@ -66,7 +72,7 @@ describe("OpenCode host owner command grammar", () => {
     ["inspect", "--authority-key", "a".repeat(64), "--ownership-directory", "relative"],
     ["inspect", "--authority-key", "a".repeat(64), "--ownership-directory", "/state/../owners"],
     ["inspect", "--authority-key", "a".repeat(64), "--authority-key", "a".repeat(64)],
-    ["inspect", "--authority-key", "a".repeat(64), "--terminate-owned-descendants"],
+    ["inspect", "--authority-key", "a".repeat(64), "--terminate-owned-group"],
     ["recover", "--authority-key", "a".repeat(64)],
     ["recover", "--authority-key", "a".repeat(64), "--expected-inspection", "latest"],
     ["recover", "--authority-key", "a".repeat(64), "--expected-inspection", "a".repeat(64), "--expected-inspection", "a".repeat(64)],
@@ -114,7 +120,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode host owner recovery", ()
     try {
       const result = await run(["inspect", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root]); expect(result.code).toBe(0);
       const value = JSON.parse(result.stdout);
-      expect(value).toEqual({ authorityKey: f.target.authorityKey, authority: f.authority, ownership: "external", hostIncarnation: "cli-test", ownerPid: process.pid, inspectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+      expect(value).toEqual({ authorityKey: f.target.authorityKey, authority: f.authority, ownership: "external", hostIncarnation: "cli-test", installationId: null, launch: null, ownerPid: process.pid, inspectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) });
       const refused = await run(["recover", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root, "--expected-inspection", value.inspectionFingerprint]);
       expect(refused.code).toBe(1); expect(refused.stderr).toContain("already_owned");
       expect((await inspectOpenCodeRuntimeOwner(f.target)).fingerprint).toBe(value.inspectionFingerprint);
@@ -134,16 +140,16 @@ describe.skipIf(process.platform !== "linux")("OpenCode host owner recovery", ()
   it("retires only the external attachment record and leaves the independent daemon alive", async () => {
     const f = await fixture(), { fingerprint } = await staleOwner(f);
     const daemon = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" }); children.push(daemon);
-    const result = await run(["recover", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root, "--expected-inspection", fingerprint, "--terminate-owned-descendants"]);
+    const result = await run(["recover", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root, "--expected-inspection", fingerprint, "--terminate-owned-group"]);
     expect(result.code).toBe(0); expect(JSON.parse(result.stdout)).toEqual({ authorityKey: f.target.authorityKey, recovered: true });
     expect(await readdir(f.root)).toEqual([]); expect(await sidecarProcessOwnership.readProcess(daemon.pid!)).toBeDefined();
   });
-  it("requires explicit termination before recovering a killed owner's surviving marked children", async () => {
+  it("requires explicit termination before recovering a killed owner's surviving private group", async () => {
     const f = await fixture("owned"), pid = await killedOwner(f);
     const { inspectionFingerprint } = JSON.parse((await run(["inspect", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root])).stdout);
     const args = ["recover", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root, "--expected-inspection", inspectionFingerprint];
     expect((await run(args)).code).toBe(1); expect(await sidecarProcessOwnership.readProcess(pid)).toBeDefined();
-    expect((await run([...args, "--terminate-owned-descendants"])).code).toBe(0);
+    expect((await run([...args, "--terminate-owned-group"])).code).toBe(0);
     expect(await sidecarProcessOwnership.readProcess(pid)).toBeUndefined(); expect(await readdir(f.root)).toEqual([]);
   }, 20_000);
 });

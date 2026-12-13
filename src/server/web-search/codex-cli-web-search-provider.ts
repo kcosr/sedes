@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { captureOwnedProcessGroup, destroyOwnedProcessPipes, stopUnverifiedProcess, type OwnedProcessGroup } from "../runtime/owned-process-group.js";
 import { chmod, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -236,61 +237,75 @@ export async function runCodexProcess(input: {
   readonly signal?: AbortSignal;
 }): Promise<CodexProcessResult> {
   if (input.signal?.aborted) return { exitCode: null, stdout: "", stderr: "", timedOut: false, aborted: true, outputLimitExceeded: false };
-  return await new Promise<CodexProcessResult>((resolve, reject) => {
-    const child = spawn(input.executable, [...input.arguments], {
-      shell: false, cwd: input.cwd, env: input.environment,
-      detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let timedOut = false;
-    let aborted = false;
-    let outputLimitExceeded = false;
-    let settled = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const kill = (signal: NodeJS.Signals) => {
-      try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
-        else child.kill(signal);
-      } catch (error) {
-        if (!isMissingProcess(error)) throw error;
-      }
-    };
-    const terminate = () => {
-      kill("SIGTERM");
-      killTimer ??= setTimeout(() => { if (!settled) kill("SIGKILL"); }, KILL_GRACE_MILLISECONDS);
-      killTimer.unref();
-    };
-    const timeout = setTimeout(() => { timedOut = true; terminate(); }, input.timeoutMilliseconds);
-    timeout.unref();
-    const onAbort = () => { aborted = true; terminate(); };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (input.signal?.aborted) onAbort();
-    const collect = (chunks: Buffer[], chunk: Buffer, bytes: number, limit: number): number => {
-      if (bytes + chunk.byteLength > limit) { outputLimitExceeded = true; terminate(); return bytes; }
-      chunks.push(chunk);
-      return bytes + chunk.byteLength;
-    };
-    child.stdout.on("data", (chunk: Buffer) => { stdoutBytes = collect(stdout, chunk, stdoutBytes, MAXIMUM_STDOUT_BYTES); });
-    child.stderr.on("data", (chunk: Buffer) => { stderrBytes = collect(stderr, chunk, stderrBytes, MAXIMUM_STDERR_BYTES); });
-    const cleanup = () => {
-      settled = true;
-      clearTimeout(timeout);
-      if (killTimer) clearTimeout(killTimer);
-      input.signal?.removeEventListener("abort", onAbort);
-    };
-    child.once("error", (error) => { if (!settled) { cleanup(); reject(error); } });
-    child.once("close", (exitCode) => {
-      if (settled) return;
-      cleanup();
-      resolve({ exitCode, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"), stderr: Buffer.concat(stderr, stderrBytes).toString("utf8"), timedOut, aborted, outputLimitExceeded });
-    });
-    // A process can fail before reading its prompt. Its exit/error is authoritative.
-    child.stdin.on("error", () => {});
-    child.stdin.end(input.input);
+  const child = spawn(input.executable, [...input.arguments], {
+    shell: false, cwd: input.cwd, env: input.environment,
+    detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
   });
+  let group: OwnedProcessGroup | undefined;
+  if (process.platform !== "win32" && child.pid) {
+    try { group = captureOwnedProcessGroup(child); }
+    catch (error) {
+      child.on("error", () => undefined);
+      await stopUnverifiedProcess(child, KILL_GRACE_MILLISECONDS);
+      throw error;
+    }
+  }
+
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let timedOut = false;
+  let aborted = false;
+  let outputLimitExceeded = false;
+  let finish!: () => void;
+  const done = new Promise<void>((resolve, reject) => {
+    finish = resolve;
+    child.once("error", reject);
+    child.once("exit", () => resolve());
+  });
+  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
+  const collect = (chunks: Buffer[], chunk: Buffer, bytes: number, limit: number): number => {
+    if (bytes + chunk.byteLength > limit) {
+      outputLimitExceeded = true;
+      finish();
+      return bytes;
+    }
+    chunks.push(chunk);
+    return bytes + chunk.byteLength;
+  };
+  child.stdout.on("data", (chunk: Buffer) => { stdoutBytes = collect(stdout, chunk, stdoutBytes, MAXIMUM_STDOUT_BYTES); });
+  child.stderr.on("data", (chunk: Buffer) => { stderrBytes = collect(stderr, chunk, stderrBytes, MAXIMUM_STDERR_BYTES); });
+  // A process can fail before reading its prompt. Its exit/error is authoritative.
+  child.stdin.on("error", () => {});
+  const timeout = setTimeout(() => { timedOut = true; finish(); }, input.timeoutMilliseconds);
+  const onAbort = () => { aborted = true; finish(); };
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    if (input.signal?.aborted) onAbort();
+    child.stdin.end(aborted ? undefined : input.input);
+    await done;
+  } finally {
+    clearTimeout(timeout);
+    input.signal?.removeEventListener("abort", onAbort);
+    let drainTimer: NodeJS.Timeout | undefined;
+    try {
+      if (group) {
+        await group.stop({ gracefulCloseMilliseconds: 250, terminateMilliseconds: KILL_GRACE_MILLISECONDS, killMilliseconds: KILL_GRACE_MILLISECONDS });
+      } else if (process.platform === "win32" && child.pid && child.exitCode === null && child.signalCode === null) {
+        child.kill();
+      }
+      // Exit starts group cleanup even if an independently detached tool
+      // inherited the output descriptors. Bound the final buffered drain.
+      await Promise.race([closed, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, 500); })]);
+      if (child.pid && child.exitCode === null && child.signalCode === null) throw new Error("codex_web_search_cleanup_unconfirmed");
+    } finally {
+      clearTimeout(drainTimer);
+      destroyOwnedProcessPipes(child);
+    }
+  }
+  return { exitCode: child.exitCode, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"),
+    stderr: Buffer.concat(stderr, stderrBytes).toString("utf8"), timedOut, aborted, outputLimitExceeded };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -304,7 +319,4 @@ function unavailable(reason: string): WebSearchProviderAvailability {
 }
 function isMissingExecutable(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
-}
-function isMissingProcess(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ESRCH";
 }

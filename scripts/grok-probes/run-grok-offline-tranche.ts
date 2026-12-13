@@ -454,7 +454,7 @@ export async function runGrokOfflineTranche(
               cleanupErrors.push(error),
             );
           }
-          channels?.close();
+          await channels?.close().catch((error) => cleanupErrors.push(error));
           if (lease && stagedIdentity === undefined) {
             await lease
               .reverify({ signal: emergency.signal })
@@ -484,7 +484,7 @@ export async function runGrokOfflineTranche(
         .catch((error) => cleanupErrors.push(error));
       emergency.dispose();
     } else {
-      channels?.close();
+      await channels?.close().catch((error) => cleanupErrors.push(error));
     }
     deadline.dispose();
     if (operationError instanceof GrokOfflineTrancheFailure) {

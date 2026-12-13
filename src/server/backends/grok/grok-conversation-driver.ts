@@ -986,6 +986,7 @@ export class GrokConversationBackendDriver implements ConversationBackendDriver 
         startupEnvironmentVariables: this.#startupEnvironmentVariables,
         executionEnvironment: agentToolSource ? await this.#resolveThreadEnvironment(agentToolSource.sourceThreadId) : {},
         versionCache: this.#runtimeVersionCache,
+        assertLaunchAdmission: () => this.#assertOperational(),
         ...(sourceCapability
           ? {
               agentToolCliEnvironment: {
@@ -1005,6 +1006,7 @@ export class GrokConversationBackendDriver implements ConversationBackendDriver 
     const factory = new GrokOwnedStdioTransportFactory({
       runtime,
       channels: this.#environmentChannel,
+      assertLaunchAdmission: () => this.#assertOperational(),
     });
     const generation = ++this.#nextGeneration;
     const transport = await factory.open(

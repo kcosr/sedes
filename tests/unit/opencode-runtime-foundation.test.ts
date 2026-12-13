@@ -124,7 +124,7 @@ describe("OpenCode v2 transport admission", () => {
       SEDES_CODEX_REMOTE_TOKEN: "other-codex-secret", SEDES_CODEX_TOKEN_LOCAL: "another-token",
     };
     const environment = { ...ambientSedesSecrets, HOME: "/operator", XDG_CONFIG_HOME: "/operator/config", PROVIDER_API_KEY: "native-secret", OPENCODE_SIMULATE: "1", OPENCODE_CONFIG: "/wrong", OPENCODE_CONFIG_CONTENT: "secret-content", OPENCODE_CLIENT: "wrong", OPENCODE_MODELS_URL: "https://wrong", OPENCODE_SERVER_PASSWORD: "old", OPENCODE_PASSWORD: "old", OPENCODE_DISABLE_AUTOUPDATE: "0" };
-    const launch = openCodeOwnedEnvironment({ environment, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password, marker: "marker" });
+    const launch = openCodeOwnedEnvironment({ environment, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password });
     expect(launch.HOME).toBe(environment.HOME);
     expect(launch.PROVIDER_API_KEY).toBe("native-secret");
     for (const name of Object.keys(ambientSedesSecrets)) expect(launch[name]).toBeUndefined();
@@ -139,12 +139,12 @@ describe("OpenCode v2 transport admission", () => {
     for (const name of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CLIENT", "OPENCODE_MODELS_URL"]) {
       expect(() => admitOpenCodeNativeProfile([`${name}=incompatible-canary`])).toThrow("opencode_native_profile_incompatible");
     }
-    expect(openCodeOwnedEnvironment({ environment: { ...environment, OPENCODE_DB: "/another/db", OPENCODE_CONFIG_DIR: "/another/config" }, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password, marker: "marker" })).toMatchObject({ OPENCODE_DB: "/operator/data/opencode.db", OPENCODE_CONFIG_DIR: "/operator/config/opencode" });
+    expect(openCodeOwnedEnvironment({ environment: { ...environment, OPENCODE_DB: "/another/db", OPENCODE_CONFIG_DIR: "/another/config" }, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password })).toMatchObject({ OPENCODE_DB: "/operator/data/opencode.db", OPENCODE_CONFIG_DIR: "/operator/config/opencode" });
   });
   it("leaves native database and config selection untouched when no overrides are selected", () => {
     const native = { HOME: "/operator", OPENCODE_DB: "custom.db", OPENCODE_CONFIG_DIR: "/native/config", XDG_DATA_HOME: "/native/data" };
-    expect(openCodeOwnedEnvironment({ environment: native, password, marker: "marker" })).toMatchObject(native);
-    const defaults = openCodeOwnedEnvironment({ environment: { HOME: "/operator" }, password, marker: "marker" });
+    expect(openCodeOwnedEnvironment({ environment: native, password })).toMatchObject(native);
+    const defaults = openCodeOwnedEnvironment({ environment: { HOME: "/operator" }, password });
     expect(defaults).not.toHaveProperty("OPENCODE_DB");
     expect(defaults).not.toHaveProperty("OPENCODE_CONFIG_DIR");
   });
@@ -446,6 +446,23 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
       })).rejects.toMatchObject({ delivery: "sent_outcome_unknown" });
       expect(fixture.requests.every(request => request === "GET /api/info")).toBe(true);
     } finally { lease.release(); await retiring; }
+  });
+  it("can retry retirement of the unchanged lease after a temporary inspection failure", async () => {
+    const root = await directory(), store = path.join(root, "opencode.db"); await writeFile(store, "native history");
+    const fixture = await server();
+    const runtime = new OpenCodeRuntime({
+      hostIncarnation: "fixture-host", authority, nativeStorePath: store, ownershipDirectory: root, environment: {},
+      externalPassword: async () => password, connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },
+    });
+    await runtime.start();
+    const lock = (await readdir(root)).find(name => name.endsWith(".lock"))!;
+    const obstacle = path.join(root, lock, "unrecognized");
+    await writeFile(obstacle, "");
+    await expect(runtime.close()).rejects.toThrow("opencode_owned_cleanup_unproved");
+    await expect(runtime.start()).rejects.toThrow("opencode_runtime_requires_explicit_cleanup");
+    await rm(obstacle);
+    await expect(runtime.close()).resolves.toEqual({ cleanup: "proved", nativeInterrupts: "not_owned" });
+    expect(await readdir(root)).not.toContain(lock);
   });
   it("fences restart when native ownership evidence cannot be safely released", async () => {
     const root = await directory(); const store = path.join(root, "opencode.db"); await writeFile(store, "native history");

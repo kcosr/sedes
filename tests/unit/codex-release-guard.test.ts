@@ -1,8 +1,10 @@
-import { spawn } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { verifyPreparedCodexRuntime } from "../../src/server/backends/codex/codex-runtime-config.js";
+import { CodexNativeStoreOwnershipGate } from "../../src/server/backends/codex/codex-native-store-ownership.js";
+import { LocalEnvironmentChannelProvider } from "../../src/server/execution/local-environment-channel.js";
 import {
   assertCodexRuntimePlatformSupported,
   CODEX_APP_SERVER_RELEASE,
@@ -10,11 +12,23 @@ import {
   CODEX_RUNTIME_TESTED_THROUGH_RELEASE,
   haveSameCodexRuntimeVersionPrecedence,
   isCodexRuntimeReleaseExcluded,
-  verifyCodexRuntimeExecutable,
   verifyCodexRuntimeVersion,
 } from "../../src/server/backends/codex/codex-release-guard.js";
 
 const temporaryRoots: string[] = [];
+
+const scope = { tenantId: "tenant", principalId: "principal", backendInstanceId: "codex", executionEnvironmentId: "local" };
+
+async function probe(executablePath: string, options?: Parameters<typeof verifyPreparedCodexRuntime>[4],
+  channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId })) {
+  const workingDirectory = path.dirname(executablePath);
+  try {
+    const prepared = await channels.prepareOwnedProcess(scope, { executablePath, workingDirectory });
+    return await verifyPreparedCodexRuntime(channels, scope, prepared, { PATH: "/usr/bin:/bin", HOME: workingDirectory }, options);
+  } finally {
+    await channels.close();
+  }
+}
 
 afterEach(async () => {
   while (temporaryRoots.length > 0) {
@@ -68,7 +82,7 @@ describe("Codex runtime version policy", () => {
     const executable = await writeProbeScript(
       `#!/bin/sh\necho 'codex-cli ${CODEX_APP_SERVER_RELEASE}'\n`,
     );
-    const verified = await verifyCodexRuntimeExecutable(executable);
+    const verified = await probe(executable);
     expect(verified).toEqual({
       path: expect.stringContaining("codex"),
       version: CODEX_APP_SERVER_RELEASE,
@@ -139,7 +153,7 @@ describe("Codex runtime version policy", () => {
       const executable = await writeProbeScript(
         `#!/bin/sh\necho 'codex-cli ${version}'\n`,
       );
-      await expect(verifyCodexRuntimeExecutable(executable)).rejects.toThrow(
+      await expect(probe(executable)).rejects.toThrow(
         "codex_executable_version_unsupported",
       );
     }
@@ -149,20 +163,20 @@ describe("Codex runtime version policy", () => {
     const executable = await writeProbeScript(
       "#!/bin/sh\necho 'codex-cli 0.145.0'\n",
     );
-    await expect(verifyCodexRuntimeExecutable(executable)).rejects.toThrow(
+    await expect(probe(executable)).rejects.toThrow(
       "codex_executable_version_unsupported",
     );
   });
 
   it("rejects malformed, multi-line, nonzero, timeout, and oversized probes", async () => {
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript("#!/bin/sh\necho 'not-a-version'\n"),
       ),
     ).rejects.toThrow("codex_executable_version_malformed");
 
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript(
           "#!/bin/sh\necho 'codex-cli 0.177.1'\necho 'extra'\n",
         ),
@@ -170,35 +184,35 @@ describe("Codex runtime version policy", () => {
     ).rejects.toThrow("codex_executable_version_malformed");
 
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\nexit 2\n"),
       ),
     ).rejects.toThrow("codex_executable_version_probe_nonzero_exit");
 
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript("#!/bin/sh\nsleep 2\n"),
-        { probeTimeoutMilliseconds: 50 },
+        { timeoutMilliseconds: 50 },
       ),
     ).rejects.toThrow("codex_executable_version_probe_timeout");
 
     const oversized = "x".repeat(5_000);
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript(`#!/bin/sh\necho '${oversized}'\n`),
       ),
     ).rejects.toThrow("codex_executable_version_probe_output_too_large");
 
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript("#!/bin/sh\necho 'codex-cli 01.147.0'\n"),
       ),
     ).rejects.toThrow("codex_executable_version_invalid");
 
     await expect(
-      verifyCodexRuntimeExecutable(
+      probe(
         await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\n"),
-        { probeTimeoutMilliseconds: 0 },
+        { timeoutMilliseconds: 0 },
       ),
     ).rejects.toThrow("codex_executable_version_probe_timeout_invalid");
   });
@@ -215,8 +229,8 @@ describe("Codex runtime version policy", () => {
       ].join("\n"),
     );
     await expect(
-      verifyCodexRuntimeExecutable(executable, {
-        probeTimeoutMilliseconds: 100,
+      probe(executable, {
+        timeoutMilliseconds: 100,
       }),
     ).rejects.toThrow("codex_executable_version_probe_timeout");
 
@@ -236,7 +250,7 @@ describe("Codex runtime version policy", () => {
     );
     temporaryRoots.push(root);
     await expect(
-      verifyCodexRuntimeExecutable(path.join(root, "missing")),
+      probe(path.join(root, "missing")),
     ).rejects.toThrow();
 
     const directory = path.join(root, "dir");
@@ -244,32 +258,45 @@ describe("Codex runtime version policy", () => {
     // Directory path as executable must fail as not a regular file after realpath.
     const { mkdir } = await import("node:fs/promises");
     await mkdir(directory);
-    await expect(verifyCodexRuntimeExecutable(directory)).rejects.toThrow(
-      "codex_executable_not_regular_file",
+    await expect(probe(directory)).rejects.toThrow(
+      "environment_channel_executable_invalid",
     );
   });
 
-  it("still launches the real version probe through spawn", async () => {
-    const executable = await writeProbeScript(
-      "#!/bin/sh\necho 'codex-cli 0.177.1'\n",
-    );
-    const child = spawn(executable, ["--version"], {
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const output = await new Promise<string>((resolve, reject) => {
-      let value = "";
-      child.stdout?.setEncoding("utf8");
-      child.stdout?.on("data", (chunk: string) => {
-        value += chunk;
+  it("closes stdin and retires the owned group when the probe exits before a pipe-holding member", async () => {
+    const executable = await writeProbeScript([
+      "#!/bin/sh",
+      '[ "$1" = "--version" ] || exit 2',
+      "read unused && exit 3",
+      "sleep 30 &",
+      'echo "$!" > descendant.pid',
+      "echo 'codex-cli 0.177.1'",
+    ].join("\n"));
+    const ownership = new CodexNativeStoreOwnershipGate();
+    await expect(probe(executable, { nativeStoreOwnership: ownership })).resolves.toMatchObject({ version: "0.177.1" });
+    const pid = Number(await readFile(path.join(path.dirname(executable), "descendant.pid"), "utf8"));
+    expect(pid).toBeGreaterThan(1);
+    await expectProcessGone(pid);
+    expect(ownership.snapshot().releaseSafety).toBe("safe");
+  });
+
+  it.each(["open", "close"])("retains the native store after unproved probe %s cleanup", async phase => {
+    const executable = await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\n");
+    const ownership = new CodexNativeStoreOwnershipGate();
+    const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId });
+    const open = channels.openOwnedProcess.bind(channels);
+    vi.spyOn(channels, "openOwnedProcess").mockImplementation(async (...args) => {
+      if (phase === "open") throw new Error("environment_owned_process_group_survived");
+      const channel = await open(...args);
+      const close = channel.close.bind(channel);
+      vi.spyOn(channel, "close").mockImplementation(async reason => {
+        await close(reason);
+        throw new Error("cleanup_failed");
       });
-      child.once("error", reject);
-      child.once("close", (code) => {
-        if (code === 0) resolve(value.trim());
-        else reject(new Error(`exit:${String(code)}`));
-      });
+      return channel;
     });
-    expect(output).toBe("codex-cli 0.177.1");
+    await expect(probe(executable, { nativeStoreOwnership: ownership }, channels)).rejects.toThrow("environment_owned_process");
+    expect(ownership.snapshot()).toMatchObject({ state: "cleanup_failed", releaseSafety: "blocked" });
   });
 
   it("does not reject a group-writable owner path for version verification", async () => {
@@ -282,7 +309,7 @@ describe("Codex runtime version policy", () => {
       mode: 0o755,
     });
     await chmod(root, 0o775);
-    const verified = await verifyCodexRuntimeExecutable(executable);
+    const verified = await probe(executable);
     expect(verified.version).toBe("0.177.1");
     expect(verified.newerThanTested).toBe(false);
   });

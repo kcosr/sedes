@@ -115,7 +115,7 @@ describe("Claude runtime worker session reservation contract", () => {
       });
       settled.catch(() => undefined);
       scopes.push({ settle });
-      return { settled: () => settled };
+      return { close: () => settled };
     });
     await fixture.open("33333333-3333-4333-8333-333333333333");
     let closed = false;
@@ -212,7 +212,7 @@ async function processFixture() {
   };
 }
 
-async function fakeFixture(scope: () => { settled: () => Promise<void> }) {
+async function fakeFixture(scope: () => { close: () => Promise<void> }) {
   const root = await mkdtemp(path.join(tmpdir(), "sedes-claude-reservation-"));
   const configDirectory = path.join(root, "config");
   await mkdir(configDirectory, { mode: 0o700 });
@@ -221,7 +221,7 @@ async function fakeFixture(scope: () => { settled: () => Promise<void> }) {
   const host = new ClaudeRuntimeWorkerHost({
     sdk,
     peer: inertPeer(),
-    queryProcessScope: () => ({ sdk, ...scope(), terminate: async () => {} }),
+    queryProcessScope: () => ({ sdk, ...scope() }),
   });
   cleanups.push(async () => {
     await host.close();

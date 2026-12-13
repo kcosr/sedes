@@ -38,7 +38,7 @@ async function fixture() {
 
 // A real writer exits while its socket is bound. Both the descriptor and stale
 // socket are artifacts of the same OS process; the fixture sends no signals.
-async function crashedUnusedSidecar({ paths, scope, input }: Awaited<ReturnType<typeof fixture>>) {
+async function crashedSidecar({ paths, scope, input }: Awaited<ReturnType<typeof fixture>>, used = false) {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const incarnation = randomUUID();
   const home = path.dirname(input.executablePath);
@@ -47,11 +47,21 @@ async function crashedUnusedSidecar({ paths, scope, input }: Awaited<ReturnType<
     import {chmod} from "node:fs/promises";
     import {recordPersistentSidecar} from "./src/server/sidecar/persistent-sidecar-bootstrap.ts";
     const [scope, incarnation, socket] = process.argv.slice(1);
-    await recordPersistentSidecar(JSON.parse(scope), incarnation, "running");
+    const recorder = await recordPersistentSidecar(JSON.parse(scope), incarnation, "running");
+    if (process.argv[4] === "used") {
+      const { spawn } = await import("node:child_process");
+      const { once } = await import("node:events");
+      const launch = await recorder.armOwnedProcess();
+      const child = spawn("/bin/true", [], { detached: true, stdio: "ignore" });
+      const exited = once(child, "exit");
+      await launch.recordSpawn(child.pid);
+      await exited;
+      // Simulate a hard exit before complete() could compact the launch.
+    }
     createServer().listen(socket, async () => { await chmod(socket, 0o600); process.exit(0); });
   `;
   const child = actual.spawn(process.execPath,
-    ["--import", "tsx", "--input-type=module", "-e", program, JSON.stringify(scope), incarnation, paths.endpointPath],
+    ["--import", "tsx", "--input-type=module", "-e", program, JSON.stringify(scope), incarnation, paths.endpointPath, used ? "used" : "unused"],
     { env: { ...process.env, HOME: home }, detached: true, stdio: ["ignore", "ignore", "pipe"], timeout: 10_000 });
   let diagnostic = "";
   child.stderr.setEncoding("utf8").on("data", chunk => { diagnostic += chunk; });
@@ -147,10 +157,10 @@ describe("persistent service bootstrap ownership", () => {
     await (await second)();
     expect(await readdir(root)).toEqual([]);
   });
-  it("observes a proved crash without mutating ownership, then retries interrupted recovery and starts one replacement", async () => {
+  it.each([false, true])("observes a proved crash (used=%s), retries interrupted recovery and starts one replacement", async used => {
     const data = await fixture();
     const { input, paths, scope } = data;
-    const { home, directory } = await crashedUnusedSidecar(data);
+    const { home, directory } = await crashedSidecar(data, used);
     const bytes = await readFile(paths.descriptorPath, "utf8");
     const socket = await lstat(paths.endpointPath);
     const actualChild = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -200,13 +210,13 @@ describe("persistent service bootstrap ownership", () => {
   it("rechecks the specific launch records after writing the retirement receipt at cutover", async () => {
     const data = await fixture();
     const { input, paths } = data;
-    const { directory } = await crashedUnusedSidecar(data);
+    const { directory } = await crashedSidecar(data);
     const before = await readFile(paths.descriptorPath, "utf8");
     const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     vi.mocked(open).mockImplementation(async (...args: Parameters<typeof open>) => {
       if (String(args[0]).startsWith(paths.descriptorPath + ".")) {
         expect(await actual.readFile(path.join(directory, "retired.json"), "utf8")).toContain("retiredOwner");
-        await writeFile(path.join(directory, "unused.json"), "{}");
+        await writeFile(path.join(directory, "launches.json"), "{}");
       }
       return actual.open(...args);
     });
@@ -219,7 +229,7 @@ describe("persistent service bootstrap ownership", () => {
   it("preserves a descriptor replaced after inspection and before retirement publication", async () => {
     const data = await fixture();
     const { input, paths, scope } = data;
-    const { directory } = await crashedUnusedSidecar(data);
+    const { directory } = await crashedSidecar(data);
     const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     vi.mocked(readFile).mockImplementation(async (...args: Parameters<typeof readFile>) => {
       const bytes = await actual.readFile(...args);

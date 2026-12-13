@@ -9,6 +9,49 @@ const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe.skipIf(process.platform === "win32")("native Pi owned launch", () => {
+  it.each([1, 2])("rechecks authority just before spawn after arming launch %i", async denyOn => {
+    const directory = await mkdtemp(path.join(tmpdir(), "pi-revoke-test-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const executablePath = path.join(directory, "pi.mjs"), bridgeDirectory = path.join(directory, "bridge");
+    await mkdir(bridgeDirectory, { mode: 0o700 });
+    await writeFile(executablePath, `#!${process.execPath}\nconsole.log("1.5.0");\n`, { mode: 0o700 });
+    const scope = { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "local", backendInstanceId: "pi" };
+    const environment = { PATH: process.env.PATH, HOME: directory };
+    let armed = 0;
+    const recordSpawn = vi.fn(async () => {}), complete = vi.fn(async () => {});
+    const channels = new LocalEnvironmentChannelProvider({
+      scope, executionEnvironmentId: scope.executionEnvironmentId, environment,
+      launchRecorder: {
+        armOwnedProcess: async () => { armed++; return { recordSpawn, complete }; },
+        markUnsupported: vi.fn(),
+      },
+    });
+    cleanup.push(async () => channels.close());
+    await expect(createPiNativeSessionProcess({
+      runtime: { ...scope, executablePath, initializationTimeoutMs: 2000, projectTrusted: false },
+      cwd: directory, channels, environment, authenticationKey: Buffer.alloc(32, 1), bridgeDirectory,
+      assertLaunchAdmission: () => { if (armed === denyOn) throw new Error("authority_changed"); },
+    })).rejects.toThrow("authority_changed");
+    expect(recordSpawn).toHaveBeenCalledTimes(denyOn - 1);
+    expect(complete).toHaveBeenCalledTimes(denyOn);
+    expect((await readdir(bridgeDirectory)).some(name => name.startsWith("bootstrap-"))).toBe(false);
+  });
+
+  it("reports unresolved probe cleanup as unknown before opening an RPC session", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "pi-launch-test-"));
+    cleanup.push(() => rm(directory, { recursive: true, force: true }));
+    const scope = { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "local", backendInstanceId: "pi" };
+    const environment = { PATH: process.env.PATH, HOME: directory };
+    const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId, environment });
+    cleanup.push(async () => channels.close());
+    const open = vi.spyOn(channels, "openOwnedProcess").mockRejectedValueOnce(new Error("environment_owned_process_cleanup_unconfirmed"));
+    await expect(createPiNativeSessionProcess({
+      runtime: { ...scope, executablePath: process.execPath, initializationTimeoutMs: 2000, projectTrusted: false },
+      cwd: directory, channels, environment, authenticationKey: Buffer.alloc(32, 1), bridgeDirectory: directory,
+    })).rejects.toMatchObject({ code: "pi_native_cleanup_unproven", delivery: "sent_outcome_unknown" });
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { name: "unsupported release", body: 'console.log("1.3.0")', code: "pi_native_version_unsupported" },
     { name: "malformed output", body: 'console.log("not a version")', code: "pi_native_version_unsupported" },

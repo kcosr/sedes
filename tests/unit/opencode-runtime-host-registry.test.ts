@@ -1,3 +1,4 @@
+import { sidecarProcessOwnership } from "../../src/server/sidecar/sidecar-process-ownership.js";
 import {attachFixturePolicy} from "../helpers/execution-policy-fixture.js";
 import { OPENCODE_RELEASE } from "../../src/server/backends/opencode/opencode-release.js";
 import { randomUUID } from "node:crypto";
@@ -27,7 +28,7 @@ const externalConfiguration: OpenCodeRuntimeConfiguration = { ...configuration,
   connection: { ownership: "external", channel: { type: "http", url: "http://127.0.0.1:4096", authentication: {
     type: "basic", username: "opencode", secret: { source: "environment", variable: "SEDES_OPENCODE_PASSWORD" } } } } };
 function deferred() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { promise, release }; }
-function fixture(createHost?: (runtimeId: string) => OpenCodeNativeHost, beforeOwnedLaunch?: () => Promise<void>) {
+function fixture(createHost?: (runtimeId: string) => OpenCodeNativeHost, recorder?: (services: PersistentSidecarServiceRegistry) => OpenCodeRuntimeInput["launchRecorder"]) {
   const archive = vi.fn(async (_record: unknown) => {});
   const services = new PersistentSidecarServiceRegistry({ scope: { ...scope, installationId: "installation", executionEnvironmentId }, buildId: "build", artifactSha256: "a".repeat(64), runtimeWireVersion: 1, configuration: serviceConfiguration, recordAbandonment: archive });
   const epoch = attachFixturePolicy(services, serviceConfiguration), owners: FakeRuntime[] = [];
@@ -72,7 +73,7 @@ function fixture(createHost?: (runtimeId: string) => OpenCodeNativeHost, beforeO
     async close() {
       await this.startPromise?.catch(() => undefined);
       if (this.input.connection.ownership === "owned") controls.signals();
-      if (controls.cleanupFailure) { this.state = "cleanup_unproved"; throw new Error("descendants uncertain"); }
+      if (controls.cleanupFailure) { this.state = "cleanup_unproved"; throw new Error("process group uncertain"); }
       this.liveHost?.close();
       this.state = "stopped";
       return { cleanup: "proved", nativeInterrupts: this.input.connection.ownership === "owned" ? "complete" : "not_owned" };
@@ -80,7 +81,7 @@ function fixture(createHost?: (runtimeId: string) => OpenCodeNativeHost, beforeO
   }
   const environmentChannel = { scope, executionEnvironmentId, resolveSecret: vi.fn(async () => ({ value: "secret", discard: vi.fn() })) } as unknown as ExecutionEnvironmentChannelProvider;
   const hosts = new OpenCodeRuntimeHostRegistry({ scope, executionEnvironmentId, environmentChannel, environment: { HOME: "/native", HOST_VALUE: "host value" }, services,
-    ...(beforeOwnedLaunch ? { beforeOwnedLaunch } : {}),
+    launchRecorder: recorder?.(services),
     createRuntime: input => new FakeRuntime(input) as unknown as OpenCodeRuntime });
   const serviceStop = (force: boolean) => services.stop({ expectedServiceIncarnation: services.serviceIncarnation, controllerEpoch: services.controllerEpoch,
     expectedConfiguration: serviceConfiguration, expectedResourcesFingerprint: services.status().resourcesFingerprint, force, reason: "upgrade" });
@@ -88,14 +89,21 @@ function fixture(createHost?: (runtimeId: string) => OpenCodeNativeHost, beforeO
 }
 
 describe("resident OpenCode runtime registry", () => {
-  it("fences owned process startup after an existing-only lookup", async () => {
-    const beforeOwnedLaunch = vi.fn(async () => { throw new Error("coverage_write_failed"); });
-    const f = fixture(undefined, beforeOwnedLaunch);
+  it.skipIf(process.platform !== "linux")("binds the exact service recorder to launch without starting processes on lookup", async () => {
+    const armOwnedProcess = vi.fn(async () => { throw new Error("coverage_write_failed"); });
+    const processIdentity = (await sidecarProcessOwnership.readProcess(process.pid))!;
+    const lifetime = await sidecarProcessOwnership.readTargetLifetime();
+    const recorder = (services: PersistentSidecarServiceRegistry) => ({ armOwnedProcess,
+      owner: { scope: services.scope, serviceIncarnation: services.serviceIncarnation, process: processIdentity, lifetime } });
+    const f = fixture(undefined, recorder);
     await expect(f.hosts.lookup(configuration, f.epoch)).resolves.toBeUndefined();
-    expect(beforeOwnedLaunch).not.toHaveBeenCalled();
-    await expect(f.hosts.ensure(configuration, f.epoch)).rejects.toThrow("coverage_write_failed");
-    expect(beforeOwnedLaunch).toHaveBeenCalledOnce();
     expect(f.controls.created).not.toHaveBeenCalled();
+    expect(armOwnedProcess).not.toHaveBeenCalled();
+    await f.hosts.ensure(configuration, f.epoch);
+    expect(f.owners[0]!.input.launchRecorder?.armOwnedProcess).toBe(armOwnedProcess);
+    expect(() => fixture(undefined, () => recorder(f.services))).toThrow("scope_denied");
+    expect(() => fixture(undefined, services => ({ armOwnedProcess,
+      owner: { ...recorder(services).owner, scope: { ...services.scope, installationId: "wrong" } } }))).toThrow("scope_mismatch");
   });
   it("captures a known CLI route without controller admission or capability decoding", async () => {
     const f = fixture(); const runtime = await f.hosts.ensure(configuration, f.epoch), owner = f.owners[0]!;

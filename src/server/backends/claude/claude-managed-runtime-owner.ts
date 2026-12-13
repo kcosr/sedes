@@ -21,9 +21,10 @@ import {
   type SidecarByteStream,
   type SidecarCapabilityInventory,
 } from "../../../internal/sidecar-protocol/index.js";
-import type {
-  EnvironmentChannelScope,
-  ExecutionEnvironmentChannelProvider,
+import {
+  isOwnedProcessCleanupUncertain,
+  type EnvironmentChannelScope,
+  type ExecutionEnvironmentChannelProvider,
 } from "../../execution/environment-channel.js";
 import type {
   ManagedWorkerArtifactRegistration,
@@ -525,8 +526,12 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
         this.#retirementFailure ??= cleanupError;
         throw cleanupError;
       }
-      try { await stream?.close("claude_managed_runtime_start_failed"); }
-      catch (cleanupError) {
+      try {
+        if (stream) {
+          await stream.close("claude_managed_runtime_start_failed");
+          await assertWorkerRetired(stream);
+        }
+      } catch (cleanupError) {
         this.#retirementFailure ??= cleanupError;
         throw cleanupError;
       }
@@ -554,6 +559,9 @@ export class ClaudeManagedRuntimeOwner implements ClaudeOwnedRuntimeClient {
     owned.client.close(new Error(reason));
     try {
       await owned.peer.close(reason);
+      // During explicit retirement #current has already been cleared. The
+      // normal exit observer cannot validate the supervisor's result for us.
+      await assertWorkerRetired(owned.stream);
     } catch (error) {
       this.#retirementFailure ??= error;
       throw error;
@@ -827,8 +835,13 @@ function assertQueryEnvironment(
 function isCleanupProofFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const diagnostic = "diagnosticCode" in error ? error.diagnosticCode : undefined;
-  return diagnostic === "managed_worker_cleanup_failed" ||
+  return isOwnedProcessCleanupUncertain(error) || diagnostic === "managed_worker_cleanup_failed" ||
     diagnostic === "sidecar_transport_cleanup_failed";
+}
+
+async function assertWorkerRetired(stream: SidecarByteStream): Promise<void> {
+  const error = managedWorkerClosureError(await stream.closed);
+  if (isCleanupProofFailure(error)) throw error;
 }
 
 function managedWorkerClosureError(

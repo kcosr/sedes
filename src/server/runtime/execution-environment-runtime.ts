@@ -1,12 +1,11 @@
 import { canonicalLocalWorkspaceRoots } from "../execution/local-workspace-roots.js";
 import type { InstalledExecutionPolicy } from "../../internal/sidecar-protocol/execution-policy.js";
-import { execFile as execFileCallback } from "node:child_process";
+import { runOwnedProcessProbe } from "../execution/owned-process-probe.js";
 import { AGENT_TOOL_CLI_CAPABILITY } from "../../internal/agent-tool-cli-protocol/capability.js";
 import { constants as fsConstants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import type { ConfigurationEnvironment } from "../../shared/protocol/configuration-admin.js";
 import { SidecarOperationRegistry } from "../../internal/sidecar-protocol/index.js";
 import { sidecarServiceScopeSchema, type SidecarServiceScope, type SidecarServiceConfiguration } from "../../internal/sidecar-protocol/service-management-v1.js";
@@ -20,6 +19,7 @@ import type {
   ValidatedWorkspace,
 } from "../execution/contracts.js";
 import {
+  isOwnedProcessCleanupUncertain,
   validEnvironmentChannelScope,
   type ExecutionEnvironmentChannelProvider,
 } from "../execution/environment-channel.js";
@@ -224,8 +224,11 @@ export async function createExecutionEnvironmentRuntime(
       });
       let sandboxRuntime: Promise<LocalPiSandboxRuntime | undefined> | undefined;
       let sandboxClosed = false;
-      const prepareSandbox = async () => {
-        if (!(await (input.sandboxProbe ?? bubblewrapRuntimeAvailable)("/usr/bin/bwrap"))) return undefined;
+      const prepareSandbox = async (backendInstanceId: string) => {
+        const available = input.sandboxProbe
+          ? await input.sandboxProbe("/usr/bin/bwrap")
+          : await bubblewrapRuntimeAvailable("/usr/bin/bwrap", channels, backendInstanceId);
+        if (!available) return undefined;
         const artifact = await (input.sandboxWorkerArtifact ?? (() => loadPiSandboxWorkerArtifact(
           path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../dist/pi-sandbox-worker/manifest.json"),
         )))();
@@ -241,7 +244,10 @@ export async function createExecutionEnvironmentRuntime(
       const ensureLocalPiBackend = async (backendInstanceId: string) => {
         if (sandboxClosed) throw new Error("environment_runtime_retired");
         if (workspaceIsolations.has(backendInstanceId)) return;
-        sandboxRuntime ??= prepareSandbox().catch(error => { sandboxRuntime = undefined; throw error; });
+        sandboxRuntime ??= prepareSandbox(backendInstanceId).catch(error => {
+          if (!isOwnedProcessCleanupUncertain(error)) sandboxRuntime = undefined;
+          throw error;
+        });
         const runtime = await sandboxRuntime;
         if (sandboxClosed) throw new Error("environment_runtime_retired");
         if (runtime) {
@@ -637,9 +643,9 @@ function sidecarEnvironmentOperations(input: {
   });
 }
 
-const execFile = promisify(execFileCallback);
-
-async function bubblewrapRuntimeAvailable(filename: string): Promise<boolean> {
+async function bubblewrapRuntimeAvailable(
+  filename: string, channels: LocalEnvironmentChannelProvider, backendInstanceId: string,
+): Promise<boolean> {
   if (process.platform !== "linux") return false;
   const canonical = await realpath(filename).catch(() => undefined);
   const metadata = canonical
@@ -659,9 +665,12 @@ async function bubblewrapRuntimeAvailable(filename: string): Promise<boolean> {
     if (await stat(mount).catch(() => undefined))
       mounts.push("--ro-bind", mount, mount);
   try {
-    await execFile(
-      filename,
-      [
+    const scope = { ...channels.scope, executionEnvironmentId: channels.executionEnvironmentId, backendInstanceId };
+    const prepared = await channels.prepareOwnedProcess(scope, { executablePath: canonical, workingDirectory: process.cwd() });
+    const { exitCode } = await runOwnedProcessProbe({
+      channels, scope, prepared, environment: {}, signal: AbortSignal.timeout(5_000),
+      outputLimitBytes: 64 * 1024, outputLimitCode: "pi_sandbox_probe_output_limit",
+      arguments: [
         "--die-with-parent",
         "--new-session",
         "--unshare-all",
@@ -679,10 +688,10 @@ async function bubblewrapRuntimeAvailable(filename: string): Promise<boolean> {
         "--",
         "/usr/bin/true",
       ],
-      { env: {}, timeout: 5_000, maxBuffer: 64 * 1024, windowsHide: true },
-    );
-    return true;
-  } catch {
+    });
+    return exitCode === 0;
+  } catch (error) {
+    if (isOwnedProcessCleanupUncertain(error)) throw error;
     return false;
   }
 }

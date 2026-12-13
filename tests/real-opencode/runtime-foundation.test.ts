@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { openCodeFixtureLaunchLease } from "../helpers/opencode-launch-lease.js";
 import { mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,14 +6,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { OpenCodeRuntime } from "../../src/server/backends/opencode/opencode-runtime.js";
-import { startOpenCodeOwnedProcess } from "../../src/server/backends/opencode/opencode-owned-process.js";
+import { startOpenCodeOwnedProcess, probeOpenCodeRelease } from "../../src/server/backends/opencode/opencode-owned-process.js";
 import { boundedOpenCodeProcessFile, readOpenCodeNativeIdentity } from "../../src/server/backends/opencode/opencode-native-identity.js";
 import { startExternalOpenCodeSidecar } from "../helpers/persistent-opencode-fixture.js";
 import { startOpencodeNativeFixture } from "../support/opencode-native-fixture.js";
 
 import * as ownedProcesses from "../../src/server/backends/opencode/opencode-owned-process.js";
 import { OpenCodeNativeApi } from "../../src/server/backends/opencode/opencode-native-api.js";
-import { probeOpenCodeRelease } from "../../src/server/backends/opencode/opencode-release.js";
+
 afterEach(() => vi.restoreAllMocks());
 
 const enabled = process.platform === "linux" && process.env.SEDES_RUN_REAL_OPENCODE === "1";
@@ -42,13 +42,14 @@ it.skipIf(!enabled).each(["opencode.db", "opencode.db (deleted)"])("rejects repl
   const root = await mkdtemp(path.join(os.tmpdir(), "sedes-opencode-replaced-database-"));
   const configDirectory = path.join(root, "config");
   const nativeStorePath = path.join(root, name);
+  const ownershipLease = await openCodeFixtureLaunchLease(root);
   let native: Awaited<ReturnType<typeof startOpenCodeOwnedProcess>> | undefined;
   let proved = false;
   try {
     await mkdir(configDirectory);
     await writeFile(path.join(root, "models.json"), "{}");
     await writeFile(path.join(configDirectory, "opencode.json"), JSON.stringify({ update: "disable" }));
-    native = await startOpenCodeOwnedProcess({ processMarker: randomBytes(32).toString("hex"),
+    native = await startOpenCodeOwnedProcess({ ownershipLease,
       executablePath: process.env.SEDES_REAL_OPENCODE_EXECUTABLE,
       workingDirectory: root, nativeStorePath, configDirectory,
       environment: { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh",
@@ -71,7 +72,7 @@ it.skipIf(!enabled).each(["opencode.db", "opencode.db (deleted)"])("rejects repl
     await native.stop(); proved = true;
   } finally {
     if (native && !proved) { await native.stop(); proved = true; }
-    if (proved || !native) await rm(root, { recursive: true, force: true });
+    if (proved || !native) { await ownershipLease.release(); await rm(root, { recursive: true, force: true }); }
   }
 });
 
@@ -124,7 +125,9 @@ it.skipIf(!enabled)("owned opencode2 preserves native configuration, remains res
     // shell setup; application leases expose only the closed native port.
     const nativeClient = (await (launched.mock.results.at(-1)!.value as ReturnType<typeof ownedProcesses.startOpenCodeOwnedProcess>)).client;
     await nativeClient.requireAuthentication();
-    const runtimeVersion = await probeOpenCodeRelease(original.identity!.executablePath, environment);
+    const probeLease = await openCodeFixtureLaunchLease(root, "probe");
+    const runtimeVersion = await probeOpenCodeRelease(original.identity!.executablePath, environment,
+      { ownershipLease: probeLease, workingDirectory: workspace }).finally(() => probeLease.release());
     expect((await nativeClient.info()).version).toBe(runtimeVersion);
     expect((await new OpenCodeNativeApi(first.client).listSessions({ directory: workspace })).data).toEqual([]);
     const wrongAuth = await fetch(`${nativeClient.endpoint}/api/info`, {
@@ -185,6 +188,7 @@ it.skipIf(!enabled)("external stock opencode2 keeps its daemon and background sh
   const root = await mkdtemp(path.join(os.tmpdir(), "sedes-opencode-external-"));
   const configDirectory = path.join(root, "config");
   const nativeStorePath = path.join(root, "opencode.db");
+  const ownershipLease = await openCodeFixtureLaunchLease(root);
   let native: Awaited<ReturnType<typeof startOpenCodeOwnedProcess>> | undefined;
   let runtime: OpenCodeRuntime | undefined;
   let proved = false;
@@ -192,7 +196,7 @@ it.skipIf(!enabled)("external stock opencode2 keeps its daemon and background sh
     await mkdir(configDirectory);
     await writeFile(path.join(root, "models.json"), "{}");
     await writeFile(path.join(configDirectory, "opencode.json"), JSON.stringify({ update: "disable" }));
-    native = await startOpenCodeOwnedProcess({ processMarker: randomBytes(32).toString("hex"),
+    native = await startOpenCodeOwnedProcess({ ownershipLease,
       executablePath: process.env.SEDES_REAL_OPENCODE_EXECUTABLE,
       workingDirectory: root, nativeStorePath, configDirectory,
       environment: { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh",
@@ -237,13 +241,15 @@ it.skipIf(!enabled)("external stock opencode2 keeps its daemon and background sh
     expect(sidecar.services.status().state).toBe("stopped");
     expect(await alive(native.pid)).toBe(true);
     expect(await alive(shell.data.pid)).toBe(true);
-    const runtimeVersion = await probeOpenCodeRelease(native.executablePath, { HOME: root, PATH: process.env.PATH });
+    const probeLease = await openCodeFixtureLaunchLease(root, "probe");
+    const runtimeVersion = await probeOpenCodeRelease(native.executablePath, { HOME: root, PATH: process.env.PATH },
+      { ownershipLease: probeLease, workingDirectory: root }).finally(() => probeLease.release());
     await expect(native.client.info()).resolves.toMatchObject({ version: runtimeVersion, pid: native.pid });
     await native.stop(); proved = true;
     expect(await alive(shell.data.pid)).toBe(false);
   } finally {
     await runtime?.close();
     if (native && !proved) { await native.stop(); proved = true; }
-    if (proved || !native) await rm(root, { recursive: true, force: true });
+    if (proved || !native) { await ownershipLease.release(); await rm(root, { recursive: true, force: true }); }
   }
 });

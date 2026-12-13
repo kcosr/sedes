@@ -1,8 +1,7 @@
 import type { Options, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import path from "node:path";
 import {
-  parseClaudeCliAuthStatus,
-  type ClaudeCliAuthStatus,
+  ClaudeCliProbes,
   type ClaudeQueryInput,
   type ClaudeSdkFacade,
 } from "../claude-sdk-facade.js";
@@ -12,17 +11,12 @@ import type { ClaudeChildProcessSupervisor } from "./claude-child-process-superv
 /** Processes launched for one SDK query, with the facade that launches them. */
 export interface ClaudeQueryProcessScope {
   readonly sdk: ClaudeSdkFacade;
-  /**
-   * Settles after every Claude process this scope launched has exited and its
-   * process tree is proven gone; rejects when any cleanup is unproven.
-   */
-  settled(): Promise<void>;
-  /** Terminates a finished probe’s process tree even if its leader ignores SDK close. */
-  terminate(): Promise<void>;
+  /** Wait for bounded shutdown of every CLI group in this scope. */
+  close(): Promise<void>;
 }
 
 /** Adds owned-process supervision to the official SDK facade used in a worker. */
-export class TrackedClaudeSdkFacade implements ClaudeSdkFacade {
+export class TrackedClaudeSdkFacade extends ClaudeCliProbes implements ClaudeSdkFacade {
   readonly #delegate: ClaudeSdkFacade;
   readonly #supervisor: ClaudeChildProcessSupervisor;
 
@@ -30,75 +24,46 @@ export class TrackedClaudeSdkFacade implements ClaudeSdkFacade {
     readonly delegate: ClaudeSdkFacade;
     readonly supervisor: ClaudeChildProcessSupervisor;
   }) {
+    super(input.supervisor.executeProbe.bind(input.supervisor));
     this.#delegate = input.delegate;
     this.#supervisor = input.supervisor;
   }
 
-  async readCliRelease(
-    executablePath: string,
-    timeoutMs: number,
-    environment?: Readonly<Record<string, string | undefined>>,
-    cwd?: string,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const stdout = await this.#supervisor.executeProbe({
-      executablePath,
-      arguments: ["--version"],
-      timeoutMilliseconds: timeoutMs,
-      ...(environment ? { environment } : {}),
-      ...(cwd ? { cwd } : {}),
-      ...(signal ? { signal } : {}),
-    });
-    const match = /^([^\s]+) \(Claude Code\)\s*$/u.exec(stdout);
-    if (!match) throw new Error("claude_cli_release_output_invalid");
-    return match[1]!;
-  }
-
-  async readCliAuthStatus(
-    executablePath: string,
-    timeoutMs: number,
-    environment?: Readonly<Record<string, string | undefined>>,
-    cwd?: string,
-    signal?: AbortSignal,
-  ): Promise<ClaudeCliAuthStatus> {
-    const stdout = await this.#supervisor.executeProbe({
-      executablePath,
-      arguments: ["auth", "status", "--json"],
-      timeoutMilliseconds: timeoutMs,
-      ...(environment ? { environment } : {}),
-      ...(cwd ? { cwd } : {}),
-      ...(signal ? { signal } : {}),
-    });
-    return parseClaudeCliAuthStatus(stdout);
-  }
-
   createQuery(input: ClaudeQueryInput) {
-    return this.#createQuery(input, () => undefined);
+    return this.#createQuery(input, this.#supervisor.spawnClaudeCodeProcess);
   }
 
   /** Returns a facade whose query processes can be awaited as one scope. */
   createQueryScope(): ClaudeQueryProcessScope {
     const processes: SpawnedProcess[] = [];
+    let closed = false;
     const sdk: ClaudeSdkFacade = {
       readCliRelease: (...input) => this.readCliRelease(...input),
       readCliAuthStatus: (...input) => this.readCliAuthStatus(...input),
-      createQuery: (input) =>
-        this.#createQuery(input, (spawned) => processes.push(spawned)),
+      createQuery: input => this.#createQuery(input, options => {
+        // A late SDK callback must not launch another writer after the query
+        // has released its session reservation.
+        if (closed) throw new Error("claude_worker_query_scope_closed");
+        const process = this.#supervisor.spawnClaudeCodeProcess(options);
+        processes.push(process);
+        return process;
+      }),
       listSessions: (...input) => this.listSessions(...input),
       getSessionInfo: (...input) => this.getSessionInfo(...input),
       getSessionMessages: (...input) => this.getSessionMessages(...input),
       hasSessionTranscript: (...input) => this.hasSessionTranscript(...input),
       renameSession: (...input) => this.renameSession(...input),
     };
-    const cleanup = async (mode: "after_exit" | "terminate") => {
-      await Promise.all(processes.map(spawned => this.#supervisor.processCleanup(spawned, mode)));
+    const cleanup = async () => {
+      closed = true;
+      await Promise.all(processes.map(spawned => this.#supervisor.processCleanup(spawned)));
     };
-    return Object.freeze({ sdk, settled: () => cleanup("after_exit"), terminate: () => cleanup("terminate") });
+    return Object.freeze({ sdk, close: cleanup });
   }
 
   #createQuery(
     input: ClaudeQueryInput,
-    onSpawn: (spawned: SpawnedProcess) => void,
+    spawn: NonNullable<Options["spawnClaudeCodeProcess"]>,
   ) {
     const executablePath = input.options.pathToClaudeCodeExecutable;
     if (
@@ -118,9 +83,7 @@ export class TrackedClaudeSdkFacade implements ClaudeSdkFacade {
         ) {
           throw new Error("claude_worker_query_executable_mismatch");
         }
-        const spawned = this.#supervisor.spawnClaudeCodeProcess(spawnOptions);
-        onSpawn(spawned);
-        return spawned;
+        return spawn(spawnOptions);
       },
     };
     return this.#delegate.createQuery({ ...input, options });

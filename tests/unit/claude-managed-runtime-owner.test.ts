@@ -360,6 +360,32 @@ describe("ClaudeManagedRuntimeOwner", () => {
     } finally { await first.close(); await second.close(); }
   });
 
+  it("preserves the directory fence if a failed launch left group cleanup uncertain", async () => {
+    const harness = runtimeHarness();
+    const first = harness.owner({ configDirectory: undefined });
+    const second = harness.owner();
+    harness.open.mockRejectedValueOnce(new Error("environment_owned_process_cleanup_unconfirmed"));
+    await expect(listSessions(first)).rejects.toThrow("cleanup_unconfirmed");
+    await expect(first.close()).rejects.toThrow("cleanup_unconfirmed");
+    await expect(listSessions(second)).rejects.toThrow("claude_default_config_directory_conflict");
+    await second.close();
+  });
+
+  it("requires supervisor proof during intentional shutdown even if the carrier closed cleanly", async () => {
+    const harness = runtimeHarness();
+    const first = harness.owner({ configDirectory: undefined });
+    const second = harness.owner();
+    const open = harness.open.getMockImplementation()!;
+    harness.open.mockImplementationOnce(async (...args) => {
+      const stream = await open(...args);
+      return { ...stream, close: async () => harness.generations[0]!.finish({ reason: "exit", exitCode: null, signal: "SIGKILL" }) };
+    });
+    await listSessions(first);
+    await expect(first.close()).rejects.toThrow("managed_worker_local_cleanup_unproven");
+    await expect(listSessions(second)).rejects.toThrow("claude_default_config_directory_conflict");
+    await second.close();
+  });
+
   it("retains a default reservation when worker cleanup cannot be proven", async () => {
     const harness = runtimeHarness();
     const first = harness.owner({ configDirectory: undefined });
@@ -684,8 +710,8 @@ function memoryWorkerGeneration(
       if (finished) throw new Error("memory_worker_closed");
       ownerToWorker.write(bytes);
     },
-    close: async (reason: string) => finish({
-      reason,
+    close: async () => finish({
+      reason: "exit",
       exitCode: 0,
       signal: null,
     }),
@@ -697,8 +723,8 @@ function memoryWorkerGeneration(
       if (finished) throw new Error("memory_worker_closed");
       workerToOwner.write(bytes);
     },
-    close: async (reason: string) => finish({
-      reason,
+    close: async () => finish({
+      reason: "exit",
       exitCode: 0,
       signal: null,
     }),

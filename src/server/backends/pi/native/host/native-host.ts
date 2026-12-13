@@ -161,7 +161,8 @@ export class PiNativeHost implements PiNativePort {
     try {
       owner.directory = await mkdtemp(path.join(tmpdir(), "sedes-pi-"));
       this.#admit(authority, signal);
-      owner.process = await this.#launch({ onRuntimeVersion: this.#observeRuntimeVersion, runtime: this.#runtime, cwd: input.cwd,
+      owner.process = await this.#launch({ assertLaunchAdmission: () => this.#admit(authority, signal),
+        onRuntimeVersion: this.#observeRuntimeVersion, runtime: this.#runtime, cwd: input.cwd,
         diagnostic: { runtimeId: this.runtimeId, handleId: owner.id },
         channels: this.input.channels, environment: this.input.environment, bridgeDirectory: owner.directory,
         authenticationKey: this.input.authenticationKey, ...(signal ? { signal } : {}) });
@@ -328,7 +329,8 @@ export class PiNativeHost implements PiNativePort {
         if (value !== undefined) executionEnvironment[name] = value;
       }
       this.#admit(authority, signal);
-      session.process = await this.#launch({ onRuntimeVersion: this.#observeRuntimeVersion, runtime: this.#runtime, session: session.identity,
+      session.process = await this.#launch({ assertLaunchAdmission: () => this.#admit(authority, signal),
+        onRuntimeVersion: this.#observeRuntimeVersion, runtime: this.#runtime, session: session.identity,
         diagnostic: { runtimeId: this.runtimeId, handleId: session.handleId, handleGeneration: session.generation },
         cwd: session.identity.cwd, channels: this.input.channels, environment: this.input.environment,
         executionEnvironment, bridgeDirectory: session.directory,

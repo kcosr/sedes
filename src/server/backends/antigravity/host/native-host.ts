@@ -178,12 +178,13 @@ export class AntigravityHost implements AntigravityPort {
         SEDES_AGENT_TOOL_CLI_MODE: tools.mode, PATH: [tools.executableDirectory, tools.inheritedPath].filter(Boolean).join(path.delimiter) });
     }
     const prepared = await this.input.channels.prepareOwnedProcess(config, { executablePath: executable.canonicalPath, workingDirectory: cwd });
+    const controller = new AbortController();
     const factory = new OwnedNdjsonStdioTransportFactory({ scope: config, channels: this.input.channels,
+      assertLaunchAdmission: () => this.#admit(authority, controller.signal, skipToolPermissions),
       process: prepared, environment, commandArguments: ["acp", "--disable-telemetry", ...(config.geminiDirectory ? ["--gemini-dir", config.geminiDirectory] : []),
         ...(skipToolPermissions ? ["--dangerously-skip-permissions"] : [])],
       retainStderr: false, assuranceDiagnosticPrefix: "antigravity", transportDiagnosticPrefix: "antigravity_stdio" });
     const generation = ++this.#generation;
-    const controller = new AbortController();
     this.#launchControllers.add(controller);
     const timer = setTimeout(() => controller.abort(), config.initializationTimeoutMs);
     let transport: OwnedNdjsonStdioTransport | undefined;
@@ -1168,7 +1169,9 @@ export class AntigravityHost implements AntigravityPort {
         this.#current(authority, signal);
         if (this.snapshot().blockers.length) throw new AntigravityError("antigravity_runtime_busy");
       }
-      await this.#quota.stop();
+      // A failed quota launch can retain ownership without a channel.
+      // Still stop every other admitted group before reporting uncertainty.
+      const [quota] = await Promise.allSettled([this.#quota.stop()]);
       const record = async (phase: "before_shutdown" | "after_shutdown") => {
         try { await recordAbandonment?.({ phase, state: before.state, blockers: before.blockers,
           creationCount: this.#creating.size, creationOperationIds: [...this.#creating.keys()].slice(0, 128),
@@ -1193,7 +1196,7 @@ export class AntigravityHost implements AntigravityPort {
       ]);
       await Promise.allSettled(cancellations);
       const historyClosed = await Promise.allSettled([this.#closeHistory()]);
-      if (outcomes.some(outcome => outcome.status === "rejected") || historyClosed.some(outcome => outcome.status === "rejected") || this.#launchCleanupUnproven)
+      if (quota.status === "rejected" || outcomes.some(outcome => outcome.status === "rejected") || historyClosed.some(outcome => outcome.status === "rejected") || this.#launchCleanupUnproven)
         throw new AntigravityError("antigravity_cleanup_unproven", "sent_outcome_unknown");
       if (input.force && before.blockers.length) await record("after_shutdown");
       // Unidentified crossed creations are never adopted or replayed. Explicit

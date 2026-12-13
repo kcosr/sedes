@@ -99,8 +99,9 @@ database or configuration override replaces the corresponding native environment
 selector. Each conversation still uses its selected project directory.
 
 Multiple native OpenCode processes and Sedes backends can share the same database.
-Sedes tracks each configured runtime separately; Stop and crash recovery target
-only its owned process and proved descendants. An unproved cleanup retains that
+Sedes tracks each configured runtime separately. Its version probe and owned
+server run in separate private process groups. Stop targets the owned group.
+Tools that leave the group may survive a forced kill. Unproved cleanup retains that
 runtime’s recovery record without claiming exclusive ownership of the database.
 See the [runtime recovery procedure](../operations.md#opencode-runtime-recovery).
 Sedes never removes native history to resolve a recovery conflict.

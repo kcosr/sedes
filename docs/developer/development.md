@@ -283,14 +283,12 @@ SEDES_RUN_REAL_OPENCODE=1 \
   env -u NODE_ENV npm run test:real-opencode
 ```
 
-The process fixtures require Linux procfs to identify and clean up marked
-descendants, including children in detached process groups. Run this opt-in
-suite on a host with visible process ancestry and without concurrently starting
-non-dumpable same-account processes (such as SSH agents or control masters)
-whose ownership cannot be excluded. Hidden procfs ancestry or an ambiguous
-unreadable process makes cleanup unproved and retains the isolated native
-directory for inspection. The detached-child cleanup regression belongs to this
-same opt-in suite; ordinary `npm test` performs no such machine-wide scan.
+The Linux fixtures use procfs to verify the specific owned leader and native
+database. They run a version probe and resident server in separate private
+groups. Regression cases include a newer same-account login with inaccessible
+process data, a group member surviving its leader and an escaped descriptor
+holder. Each fixture cleans up its own escaped test processes explicitly.
+Unproved cleanup retains the disposable native directory for inspection.
 The suite combines native characterization with production adapter qualification.
 Characterization includes reproducing missing idle filtering, MCP catalog
 readiness races, and synthetic credential environment exposure. Production

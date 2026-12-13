@@ -185,6 +185,23 @@ describe("owned Codex subprocess", () => {
     expect(result).toEqual({ ...success(input) });
   });
 
+  it.skipIf(process.platform === "win32")("retires the search group when its leader exits with inherited output still open", async () => {
+    const result = await runCodexProcess({
+      executable: process.execPath,
+      arguments: ["-e", `
+        const child = require("node:child_process").spawn(process.execPath,
+          ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" });
+        console.log(child.pid);
+        child.unref();
+      `],
+      cwd: process.cwd(), environment: process.env, timeoutMilliseconds: 5000,
+    });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    const childPid = Number(result.stdout.trim());
+    expect(childPid).toBeGreaterThan(1);
+    expect(() => process.kill(childPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  });
+
   it("terminates on timeout and cancellation", async () => {
     const input = { executable: process.execPath, arguments: ["-e", "setInterval(() => {}, 1000)"], cwd: process.cwd(), environment: process.env };
     await expect(runCodexProcess({ ...input, timeoutMilliseconds: 75 })).resolves.toMatchObject({ timedOut: true, aborted: false });

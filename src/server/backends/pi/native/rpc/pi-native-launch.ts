@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { attachmentDiagnostic } from "../../../../diagnostics/attachment-diagnostics.js";
 import { mergeResolvedEnvironment, resolveEnvironmentVariables, type ResolvedEnvironmentVariables } from "../../../../environment-variables/runtime-environment.js";
-import type { EnvironmentOwnedProcessChannel, ExecutionEnvironmentChannelProvider, PreparedEnvironmentOwnedProcess } from "../../../../execution/environment-channel.js";
-import { OwnedNdjsonStdioTransportFactory } from "../../../../provider-protocol/transport/owned-ndjson-stdio-transport.js";
+import { runOwnedProcessProbe } from "../../../../execution/owned-process-probe.js";
+import { isOwnedProcessCleanupUncertain, type ExecutionEnvironmentChannelProvider, type PreparedEnvironmentOwnedProcess } from "../../../../execution/environment-channel.js";
+import { type OwnedNdjsonStdioTransport, OwnedNdjsonStdioTransportFactory } from "../../../../provider-protocol/transport/owned-ndjson-stdio-transport.js";
 import type { PiNativeRuntimeConfiguration, PiNativeSessionIdentity } from "../port.js";
 import { PiNativeError } from "../port.js";
 import { PiRpcClient, type PiNativeDiagnosticContext } from "./pi-rpc-client.js";
@@ -28,6 +29,7 @@ export interface PiNativeLaunchInput {
   readonly bridgeDirectory: string;
   readonly authenticationKey: Uint8Array;
   readonly signal?: AbortSignal;
+  readonly assertLaunchAdmission?: () => void;
   readonly diagnostic?: Pick<PiNativeDiagnosticContext, "runtimeId" | "handleId" | "handleGeneration">;
   readonly onRuntimeVersion?: (assessment: VerifiedPiRuntimeVersion | undefined) => void;
   readonly onEvent?: (event: { kind: "rpc" | "companion"; payload: Readonly<Record<string, unknown>> }) => void;
@@ -49,7 +51,11 @@ export async function createPiNativeSessionProcess(input: PiNativeLaunchInput): 
     role: input.session ? "session" : "catalog" };
   attachmentDiagnostic("pi_native_launch_started", diagnostic);
   try { return await launch(input, diagnostic); }
-  catch (error) { attachmentDiagnostic("pi_native_launch_failed", diagnostic, error); throw error; }
+  catch (error) {
+    attachmentDiagnostic("pi_native_launch_failed", diagnostic, error);
+    if (isOwnedProcessCleanupUncertain(error)) throw new PiNativeError("pi_native_cleanup_unproven", "sent_outcome_unknown", { cause: error });
+    throw error;
+  }
 }
 
 async function launch(input: PiNativeLaunchInput, diagnostic: PiNativeDiagnosticContext): Promise<PiNativeSessionProcess> {
@@ -81,11 +87,13 @@ async function launch(input: PiNativeLaunchInput, diagnostic: PiNativeDiagnostic
   input.onRuntimeVersion?.(assessment);
   const extension = await installPiManagedExtension(input.bridgeDirectory);
   const bridge = await PiManagedBridge.listen(input.bridgeDirectory, input.authenticationKey, diagnostic);
+  let transport: OwnedNdjsonStdioTransport | undefined;
   let rpc: PiRpcClient | undefined;
   try {
     const timeout = AbortSignal.timeout(scope.initializationTimeoutMs);
     const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
     const factory = new OwnedNdjsonStdioTransportFactory({ scope, channels: input.channels, process: prepared,
+      assertLaunchAdmission: input.assertLaunchAdmission,
       environment: { ...environment, ...(scope.agentDirectory ? { PI_CODING_AGENT_DIR: scope.agentDirectory } : {}),
         SEDES_PI_BOOTSTRAP_FILE: bridge.bootstrapPath },
       commandArguments: ["--mode", "rpc", "--no-extensions", "-e", extension, scope.projectTrusted ? "--approve" : "--no-approve", ...(input.session ? ["--session", input.session.sessionFile] : ["--no-session"])],
@@ -93,7 +101,7 @@ async function launch(input: PiNativeLaunchInput, diagnostic: PiNativeDiagnostic
       onProcessClosed: closure => attachmentDiagnostic("pi_native_process_exited", { ...diagnostic,
         reason: closure.reason, exitCode: closure.exitCode, signal: closure.signal }, closure.cause),
     });
-    const transport = await factory.open(scope, 1, signal);
+    transport = await factory.open(scope, 1, signal);
     rpc = new PiRpcClient({ transport, scope, connectionGeneration: 1, diagnostic });
     rpc.subscribe((payload) => input.onEvent?.({ kind: "rpc", payload }));
     bridge.subscribe((payload) => input.onEvent?.({ kind: "companion", payload }));
@@ -110,7 +118,7 @@ async function launch(input: PiNativeLaunchInput, diagnostic: PiNativeDiagnostic
       if (failure?.status === "rejected") throw failure.reason;
     } };
   } catch (error) {
-    const cleanup = await Promise.allSettled([rpc?.close("pi_native_initialization_failed"), bridge.close("pi_native_initialization_failed")]);
+    const cleanup = await Promise.allSettled([(rpc ?? transport)?.close("pi_native_initialization_failed"), bridge.close("pi_native_initialization_failed")]);
     if (cleanup.some((result) => result.status === "rejected")) throw new PiNativeError("pi_native_cleanup_unproven", "sent_outcome_unknown", { cause: error });
     throw error;
   }
@@ -124,22 +132,15 @@ async function executableIdentity(filename: string): Promise<string> {
 async function verifyVersion(input: PiNativeLaunchInput, prepared: PreparedEnvironmentOwnedProcess, environment: Readonly<Record<string, string>>): Promise<VerifiedPiRuntimeVersion> {
   const timeout = AbortSignal.timeout(Math.min(input.runtime.initializationTimeoutMs, 5_000));
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
-  let channel: EnvironmentOwnedProcessChannel | undefined;
-  async function read(source: AsyncIterable<Uint8Array>): Promise<string> {
-    const chunks: Buffer[] = []; let bytes = 0;
-    for await (const chunk of source) { bytes += chunk.byteLength; if (bytes > 4096) throw new Error("pi_native_version_output_limit"); chunks.push(Buffer.from(chunk)); }
-    try { return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)); }
+  const { exitCode, stdout, stderr } = await runOwnedProcessProbe({
+    channels: input.channels, scope: input.runtime, prepared, environment, signal,
+    assertLaunchAdmission: input.assertLaunchAdmission, arguments: ["--version"],
+    outputLimitBytes: 4096, outputLimitCode: "pi_native_version_output_limit",
+  });
+  if (exitCode !== 0) throw new Error("pi_native_version_unsupported");
+  const decode = (bytes: Buffer) => {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
     catch { throw new Error("pi_native_version_unsupported"); }
-  }
-  try {
-    channel = await input.channels.openOwnedProcess(input.runtime, { prepared, arguments: ["--version"], environment, cleanup: { gracefulCloseMilliseconds: 250, terminateMilliseconds: 500, killMilliseconds: 500 } }, signal);
-    const stdout = read(channel.stdout); const stderr = read(channel.stderr);
-    const abort = new Promise<never>((_, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener("abort", () => reject(signal.reason), { once: true }); });
-    const [closure, output, errors] = await Promise.race([Promise.all([channel.closed, stdout, stderr]), abort]);
-    if (closure.exitCode !== 0) throw new Error("pi_native_version_unsupported");
-    return decodePiRuntimeVersionProbe(output, errors);
-  } finally {
-    try { await channel?.close("pi_native_version_probe_complete"); }
-    catch (cause) { throw new PiNativeError("pi_native_cleanup_unproven", "sent_outcome_unknown", { cause }); }
-  }
+  };
+  return decodePiRuntimeVersionProbe(decode(stdout), decode(stderr));
 }

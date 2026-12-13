@@ -1,164 +1,103 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeOuterProcessSupervisor } from "../../src/server/backends/claude/worker/claude-outer-process-supervisor.js";
-import {
-  readProcessEntrySync,
-  readProcessTable,
-  readProcessTableSync,
-  type ProcessTableEntry,
-} from "../../src/server/runtime/process-table.js";
+import { parseClaudeWorkerSupervisionMessage } from "../../src/server/backends/claude/worker/claude-worker-supervision-ipc.js";
+import { readProcessEntrySync, type ProcessTableEntry } from "../../src/server/runtime/process-table.js";
 
 vi.mock("../../src/server/runtime/process-table.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../src/server/runtime/process-table.js")>(),
   readProcessEntrySync: vi.fn(),
-  readProcessTable: vi.fn(),
-  readProcessTableSync: vi.fn(),
 }));
 
-function entry(pid: number, parentPid = 1, processGroupId = pid, exited = false, startTime = `start-${pid}`): ProcessTableEntry {
-  return { pid, parentPid, processGroupId, exited, startTime };
+const workerPid = 9123;
+const token = "t".repeat(43);
+function entry(pid: number, parentPid = workerPid, processGroupId = pid, startTime = "800"): ProcessTableEntry {
+  return { pid, parentPid, processGroupId, sessionId: processGroupId, exited: false, startTime };
 }
 
-function table(...entries: ProcessTableEntry[]): Map<number, ProcessTableEntry> {
-  return new Map(entries.map((process) => [process.pid, process]));
+function identity(pid = 100, startTime = "800") {
+  return { pid, startTime };
 }
 
-function message(type: "process_group_registered" | "process_group_unregistered", processGroupId = 100) {
-  return { type, token: "t".repeat(43), processGroupId } as const;
-}
-
-describe("Claude outer process supervisor cleanup proof", () => {
-  let current: Map<number, ProcessTableEntry>;
+describe.runIf(process.platform === "linux" || process.platform === "darwin")("Claude outer process supervisor cleanup proof", () => {
+  let current: ProcessTableEntry[];
   let supervisor: ClaudeOuterProcessSupervisor;
 
   beforeEach(() => {
-    current = table(entry(100));
-    vi.mocked(readProcessEntrySync).mockImplementation((pid) => current.get(pid));
-    vi.mocked(readProcessTableSync).mockImplementation(() => current);
-    vi.mocked(readProcessTable).mockImplementation(async () => current);
-    // kill(0) succeeds for groups containing zombies, just as on POSIX hosts.
+    current = [entry(100)];
+    vi.mocked(readProcessEntrySync).mockImplementation(pid => current.find(p => p.pid === pid));
     vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
       expect(signal).toBe(0);
-      if ([...current.values()].some((process) => process.processGroupId === -pid)) return true;
+      if (current.some(p => pid < 0 ? p.processGroupId === -pid : p.pid === pid)) return true;
       throw Object.assign(new Error("absent"), { code: "ESRCH" });
     });
-    supervisor = new ClaudeOuterProcessSupervisor();
-    supervisor.accept(message("process_group_registered"));
+    supervisor = new ClaudeOuterProcessSupervisor({ workerPid, gracefulMilliseconds: 5, terminateMilliseconds: 5, killMilliseconds: 5 });
+    supervisor.register(identity());
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    current = [];
+    vi.mocked(process.kill).mockImplementation(() => { throw Object.assign(new Error("absent"), { code: "ESRCH" }); });
+    await supervisor.close().catch(() => undefined);
+    vi.restoreAllMocks();
+  });
 
-  it("accepts zombie-only cleanup without discarding another retained session's group", async () => {
-    current = table(entry(100), entry(101, 100, 100), entry(200));
-    supervisor.accept(message("process_group_registered", 200));
-    await supervisor.observe();
-
-    current = table(entry(100, 1, 100, true), entry(101, 1, 100, true), entry(200));
-    expect(process.kill(-100, 0)).toBe(true);
-    expect(() => supervisor.accept(message("process_group_unregistered"))).not.toThrow();
-    expect(supervisor.registeredProcessGroupCount).toBe(1);
-    expect(() => supervisor.accept(message("process_group_unregistered", 200)))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
+  it("requires the exact worker parent and startup identity before admitting a second group", () => {
+    current = [entry(100), entry(200, workerPid + 1), entry(300)];
+    expect(() => supervisor.register(identity(200))).toThrow("registration_invalid");
+    expect(() => supervisor.register(identity(300, "799"))).toThrow("registration_invalid");
     expect(supervisor.registeredProcessGroupCount).toBe(1);
   });
 
-  it("accepts an absent leader whose remaining group members are all zombies", () => {
-    current = table(entry(101, 1, 100, true));
-    expect(() => supervisor.accept(message("process_group_unregistered"))).not.toThrow();
+  it("rejects unknown, duplicate, stale and still-live releases independently", () => {
+    current = [entry(100), entry(200)];
+    supervisor.register(identity(200));
+    expect(() => supervisor.unregister(identity(300))).toThrow("unregistration_invalid");
+    expect(() => supervisor.register(identity(100))).toThrow("registration_invalid");
+    current = [entry(200)];
+    expect(() => supervisor.unregister(identity(100, "old"))).toThrow("unregistration_invalid");
+    supervisor.unregister(identity());
+    expect(() => supervisor.unregister(identity())).toThrow("unregistration_invalid");
+    expect(() => supervisor.unregister(identity(200))).toThrow("unregistration_invalid");
+    expect(supervisor.registeredProcessGroupCount).toBe(1);
+  });
+
+  it("requires absence for a leaderless group but ignores escaped tools", () => {
+    current = [entry(101, 1, 100), entry(102, 1)];
+    expect(() => supervisor.unregister(identity())).toThrow("unregistration_invalid");
+    current = [entry(102, 1)];
+    supervisor.unregister(identity());
     expect(supervisor.registeredProcessGroupCount).toBe(0);
   });
 
-  it("rejects a live group member even when the leader is a zombie", () => {
-    current = table(entry(100, 1, 100, true), entry(101, 1, 100));
-    expect(() => supervisor.accept(message("process_group_unregistered")))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
-    expect(supervisor.registeredProcessGroupCount).toBe(1);
-  });
-
-  it("retains an observed escaped descendant after its original group disappears", async () => {
-    current = table(entry(100), entry(101, 100));
-    await supervisor.observe();
-    current = table(entry(101));
-    expect(() => process.kill(-100, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
-    expect(() => supervisor.accept(message("process_group_unregistered")))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
-    expect(supervisor.registeredProcessGroupCount).toBe(1);
-
-    current = table(entry(101, 1, 101, true));
-    expect(() => supervisor.accept(message("process_group_unregistered"))).not.toThrow();
+  it("does not attribute a recycled leader PID to the finished session", async () => {
+    current = [entry(100, 1, 100, "801")];
+    await supervisor.close();
     expect(supervisor.registeredProcessGroupCount).toBe(0);
+    expect(vi.mocked(process.kill).mock.calls.every(([, signal]) => signal === 0)).toBe(true);
   });
 
-  it("does not attribute a recycled leader PID to the finished session", () => {
-    current = table(entry(100, 1, 100, false, "replacement-start"));
-    expect(() => supervisor.accept(message("process_group_unregistered"))).not.toThrow();
-    expect(supervisor.registeredProcessGroupCount).toBe(0);
-  });
-
-  it.each(["addressable", "permission denied"])("fails closed for an invisible group that is %s", (kind) => {
-    current = table();
-    vi.mocked(process.kill).mockImplementation(() => {
-      if (kind === "permission denied") throw Object.assign(new Error("denied"), { code: "EPERM" });
-      return true;
+  it("retains a group on denied inspection, even when other registrations clear", async () => {
+    current = [entry(100), entry(200)];
+    supervisor.register(identity(200));
+    vi.mocked(process.kill).mockImplementation(pid => {
+      throw Object.assign(new Error("unknown"), { code: pid === -100 ? "EPERM" : "ESRCH" });
     });
-    expect(() => supervisor.accept(message("process_group_unregistered")))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
+    expect(() => supervisor.unregister(identity())).toThrow();
+    await expect(supervisor.close()).rejects.toThrow("claude_runtime_outer_child_cleanup_unproven");
     expect(supervisor.registeredProcessGroupCount).toBe(1);
   });
 
-  it("retains ownership if process-table inspection fails", () => {
-    vi.mocked(readProcessTableSync).mockImplementation(() => { throw new Error("process_table_unavailable"); });
-    expect(() => supervisor.accept(message("process_group_unregistered"))).toThrow("process_table_unavailable");
-    expect(supervisor.registeredProcessGroupCount).toBe(1);
-  });
-
-  it("rejects unknown and duplicate unregistration", () => {
-    expect(() => supervisor.accept(message("process_group_unregistered", 999)))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
-    current = table();
-    supervisor.accept(message("process_group_unregistered"));
-    expect(() => supervisor.accept(message("process_group_unregistered")))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
-  });
-
-  it("accepts a zombie gate that died before its live identity was recorded", () => {
-    current = table(entry(100), entry(200, 1, 200, true));
-    supervisor.accept(message("process_group_registered", 200));
-    expect(() => supervisor.accept(message("process_group_unregistered", 200))).not.toThrow();
-    expect(supervisor.registeredProcessGroupCount).toBe(1);
-  });
-
-  it("accepts group absence when the gate vanished before its identity was recorded", () => {
-    supervisor.accept(message("process_group_registered", 200));
-    expect(() => supervisor.accept(message("process_group_unregistered", 200))).not.toThrow();
-    expect(supervisor.registeredProcessGroupCount).toBe(1);
-  });
-
-  it("rejects live members when the gate died before its identity was recorded", () => {
-    current = table(entry(200, 1, 200, true));
-    supervisor.accept(message("process_group_registered", 200));
-    current = table(entry(200, 1, 200, true), entry(201, 1, 200));
-    expect(() => supervisor.accept(message("process_group_unregistered", 200)))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
-    expect(supervisor.registeredProcessGroupCount).toBe(2);
-  });
-
-  it.each(["addressable", "permission denied"])("retains an unrecorded gate's invisible group that is %s", (kind) => {
-    supervisor.accept(message("process_group_registered", 200));
-    current = table();
-    vi.mocked(process.kill).mockImplementation(() => {
-      if (kind === "permission denied") throw Object.assign(new Error("denied"), { code: "EPERM" });
-      return true;
-    });
-    expect(() => supervisor.accept(message("process_group_unregistered", 200)))
-      .toThrow("claude_runtime_worker_process_group_unregistration_invalid");
-    expect(supervisor.registeredProcessGroupCount).toBe(2);
-  });
-
-  it("retains an unrecorded gate's group when process-table inspection fails", () => {
-    current = table(entry(200, 1, 200, true));
-    supervisor.accept(message("process_group_registered", 200));
-    vi.mocked(readProcessTableSync).mockImplementation(() => { throw new Error("process_table_unavailable"); });
-    expect(() => supervisor.accept(message("process_group_unregistered", 200))).toThrow("process_table_unavailable");
-    expect(supervisor.registeredProcessGroupCount).toBe(2);
+  it("refuses a malformed registration or acknowledgement from the wrong worker", () => {
+    const registration = { type: "process_group_registered", token, group: identity() };
+    expect(parseClaudeWorkerSupervisionMessage(registration, token)).toEqual(registration);
+    for (const malformed of [
+      { ...registration, group: { pid: 100 } },
+      { ...registration, group: { pid: 1, startTime: "100" } },
+      { ...registration, group: { pid: 2 ** 31, startTime: "100" } },
+      { ...registration, group: { ...registration.group, extra: true } },
+      { ...registration, type: "process_group_registered_ack", token: "x".repeat(43) },
+    ]) {
+      expect(() => parseClaudeWorkerSupervisionMessage(malformed, token)).toThrow("parent_ipc_message_invalid");
+    }
   });
 });

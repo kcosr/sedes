@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { destroyOwnedProcessPipes } from "../../../runtime/owned-process-group.js";
+import { openSidecarWorkerLaunchLedger } from "../../../sidecar/sidecar-launch-ledger.js";
 import { attachmentDiagnostic } from "../../../diagnostics/attachment-diagnostics.js";
 import { configureDeliveryDiagnosticOutput } from "../../../diagnostics/delivery-diagnostic-output.js";
 import { supportsClaudeRuntimeHost } from "./claude-runtime-host-support.js";
@@ -50,6 +52,7 @@ interface CommonWorkerArguments {
   readonly expectedBuild: string;
   readonly carrierGeneration: number;
   readonly sessionNonce: string;
+  readonly workerLedger?: string;
 }
 type WorkerArguments =
   | (CommonWorkerArguments & { readonly mode: "supervise" })
@@ -124,6 +127,7 @@ async function runInternalWorker(
   ) {
     throw new Error("claude_runtime_worker_parent_ipc_required");
   }
+  const launchRecorder = input.workerLedger ? await openSidecarWorkerLaunchLedger(input.workerLedger) : undefined;
   let ipcFailure: unknown;
   const processGroupRegistrar = createClaudeProcessGroupRegistrar({
     token: input.parentToken,
@@ -154,6 +158,7 @@ async function runInternalWorker(
   };
   const supervisor = new ClaudeChildProcessSupervisor({
     processGroupRegistrar,
+    launchRecorder,
     onCleanupFailure: failForCleanup,
   });
   const unbindLifetime = bindClaudeSupervisorToWorkerLifetime({
@@ -245,7 +250,6 @@ async function runOuterSupervisor(
   executablePath: string,
 ): Promise<void> {
   const parentToken = createClaudeWorkerParentToken();
-  const groups = new ClaudeOuterProcessSupervisor();
   const child = spawn(
     process.execPath,
     [
@@ -261,6 +265,7 @@ async function runOuterSupervisor(
       input.sessionNonce,
       "--parent-token",
       parentToken,
+      ...(input.workerLedger ? ["--launch-ledger", input.workerLedger] : []),
     ],
     {
       env: { ...process.env },
@@ -270,6 +275,11 @@ async function runOuterSupervisor(
       windowsHide: true,
     },
   );
+  if (!child.pid) {
+    child.once("error", () => undefined);
+    throw new ClaudeRuntimeWorkerCleanupProvenFailure(new Error("claude_runtime_worker_inner_start_failed"));
+  }
+  const groups = new ClaudeOuterProcessSupervisor({ workerPid: child.pid });
   const closurePromise = childClosure(child);
   let stderrBytes = 0;
   let failure: unknown;
@@ -307,13 +317,15 @@ async function runOuterSupervisor(
         if (message.type === "process_group_registered_ack") {
           throw new Error("claude_runtime_worker_parent_ack_direction_invalid");
         }
-        groups.accept(message);
-        if (message.type === "process_group_registered") {
+        if (message.type === "process_group_unregistered") {
+          groups.unregister(message.group);
+        } else {
+          groups.register(message.group);
           child.send(
             {
               type: "process_group_registered_ack",
               token: parentToken,
-              processGroupId: message.processGroupId,
+              group: message.group,
             } satisfies ClaudeWorkerSupervisionMessage,
             (error) => {
               if (error) {
@@ -339,9 +351,6 @@ async function runOuterSupervisor(
   });
   child.once("error", fail);
   child.once("exit", () => {
-    // Orphaned Claude leaders soon see EOF and exit; record their descendants
-    // while ancestry is still visible. close() reads again before signalling.
-    void groups.observe().catch(() => undefined);
     if (!ready)
       settleReady(new Error("claude_runtime_worker_inner_start_failed"));
   });
@@ -404,7 +413,7 @@ async function runOuterSupervisor(
     scheduleKill();
     // Wait for the IPC channel to close before freezing the registrar's set;
     // otherwise an in-flight registration could arrive after close() took its
-    // snapshot and leave an unobserved Claude descendant group.
+    // snapshot and leave an unobserved Claude CLI group.
     await closurePromise;
     try {
       await groups.close();
@@ -437,9 +446,18 @@ function childClosure(child: ChildProcess): Promise<{
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
 }> {
-  return new Promise((resolve) =>
-    child.once("close", (code, signal) => resolve({ code, signal })),
-  );
+  return new Promise(resolve => {
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    child.once("exit", () => {
+      // Preserve pending IPC registrations. Bound the wait for stdout/stderr
+      // held open by another process after the inner worker has exited.
+      drainTimer = setTimeout(() => destroyOwnedProcessPipes(child), 500);
+    });
+    child.once("close", (code, signal) => {
+      clearTimeout(drainTimer);
+      resolve({ code, signal });
+    });
+  });
 }
 
 function sendParentMessage(
@@ -463,16 +481,18 @@ function sendParentMessage(
 }
 
 function parseArguments(arguments_: readonly string[]): WorkerArguments {
+  const arity = arguments_[4] === "internal" ? 11 : 9;
+  const workerLedger = arguments_[arity + 1];
   if (
-    (arguments_.length !== 9 && arguments_.length !== 11) ||
+    (arguments_.length !== arity &&
+      (arguments_.length !== arity + 2 || arguments_[arity] !== "--launch-ledger" ||
+        !workerLedger || !/^[A-Za-z0-9_-]{1,16384}$/u.test(workerLedger))) ||
     arguments_[0] !== "--expected-digest" ||
     arguments_[2] !== "--expected-build" ||
     (arguments_[4] !== "supervise" && arguments_[4] !== "internal") ||
     arguments_[5] !== "--carrier-generation" ||
     arguments_[7] !== "--session-nonce" ||
-    (arguments_[4] === "supervise" && arguments_.length !== 9) ||
-    (arguments_[4] === "internal" &&
-      (arguments_.length !== 11 || arguments_[9] !== "--parent-token"))
+    (arguments_[4] === "internal" && arguments_[9] !== "--parent-token")
   ) {
     throw new Error("claude_runtime_worker_arguments_invalid");
   }
@@ -498,6 +518,7 @@ function parseArguments(arguments_: readonly string[]): WorkerArguments {
     expectedBuild,
     carrierGeneration,
     sessionNonce,
+    workerLedger,
   };
   return mode === "internal"
     ? { ...common, mode, parentToken: parentToken! }

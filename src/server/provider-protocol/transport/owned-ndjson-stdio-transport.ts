@@ -2,6 +2,7 @@ import { StringDecoder } from "node:string_decoder";
 import {
   EnvironmentProcessWriteError,
   validEnvironmentChannelScope,
+  isOwnedProcessCleanupUncertain,
   type EnvironmentOwnedProcessChannel,
   type EnvironmentProcessClosure,
   type ExecutionEnvironmentChannelProvider,
@@ -162,7 +163,7 @@ export class OwnedNdjsonStdioTransportFactory implements FramedTransportFactory 
         signal,
       );
     } catch (error) {
-      if (isCleanupUncertainty(error)) observer.cleanupFailed(error);
+      if (isOwnedProcessCleanupUncertain(error)) observer.cleanupFailed(error);
       else observer.cleanupProven();
       throw error;
     }
@@ -225,6 +226,7 @@ export class OwnedNdjsonStdioTransport implements FramedMessageTransport {
   #outboundFramesAccepted = 0;
   #outboundFramesWritten = 0;
   #streamsDrained = false;
+  #streamReadFailed = false;
   #processExitDisposition: OwnedNdjsonStdioDiagnostics["processExitDisposition"] =
     "not_observed";
   #stderrTail = "";
@@ -507,6 +509,7 @@ export class OwnedNdjsonStdioTransport implements FramedMessageTransport {
         );
       }
     } catch (error) {
+      this.#streamReadFailed = true;
       void this.#shutdown(
         "stdout_error",
         asError(error, this.#diagnosticPrefix),
@@ -525,6 +528,7 @@ export class OwnedNdjsonStdioTransport implements FramedMessageTransport {
       }
       this.#receiveStderr(this.#stderrDecoder.end(), true);
     } catch (error) {
+      this.#streamReadFailed = true;
       void this.#shutdown(
         "stderr_error",
         asError(error, this.#diagnosticPrefix),
@@ -698,10 +702,11 @@ export class OwnedNdjsonStdioTransport implements FramedMessageTransport {
       this.#frameQueue.beginProducerShutdown();
       await this.#channel.close(reason);
       await Promise.all([this.#stdoutReader, this.#stderrReader]);
-      this.#streamsDrained = true;
+      // A bounded forced pipe close can settle a reader without reaching EOF.
+      this.#streamsDrained = !this.#streamReadFailed;
     } catch (error) {
       cause ??= asError(error, this.#diagnosticPrefix);
-      reason = isCleanupUncertainty(error)
+      reason = isOwnedProcessCleanupUncertain(error)
         ? "orphaned_process_group"
         : "process_cleanup_failed";
     } finally {
@@ -870,17 +875,6 @@ function redact(value: string, sensitiveValues: readonly string[]): string {
       /((?:access|auth)[_-]?token|api[_-]?key|authorization)(["']?\s*[:=]\s*["']?)[^\s"',}]+/giu,
       "$1$2[REDACTED]",
     );
-}
-
-function isCleanupUncertainty(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.message === "environment_owned_process_group_survived" ||
-      error.message === "orphaned_process_group" ||
-      error.message === "windows_job_open_cleanup_unconfirmed" ||
-      error.message === "windows_job_cleanup_unconfirmed" ||
-      error.message === "windows_job_close_deadline_exceeded")
-  );
 }
 
 function asError(error: unknown, diagnosticPrefix: string): Error {

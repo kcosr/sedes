@@ -6,7 +6,9 @@ import { OpenCodeHttpClient, openCodeEndpointRefused } from "./opencode-http-cli
 import { boundedOpenCodeProcessFile, canonicalOpenCodeStore, readOpenCodeNativeIdentity, sameOpenCodeNativeIdentity, type OpenCodeNativeIdentity } from "./opencode-native-identity.js";
 import { openCodeNativeStoreNamespaceKey } from "./opencode-native-store.js";
 import { createOpenCodeRuntimeOwnershipLifecycle, openCodeRuntimeAuthorityKey, type OpenCodeRuntimeOwnershipLease } from "./opencode-runtime-ownership.js";
-import { startOpenCodeOwnedProcess, OpenCodeOwnedCleanupUnprovedError, type OpenCodeOwnedProcess } from "./opencode-owned-process.js";
+import type { SidecarLaunchRecorder } from "../../sidecar/sidecar-launch-ledger.js";
+import { OpenCodeOwnedCleanupUnprovedError } from "./opencode-process-cleanup.js";
+import { startOpenCodeOwnedProcess, type OpenCodeOwnedProcess } from "./opencode-owned-process.js";
 import { admitOpenCodeNativeProfile, assessOpenCodeRuntimeVersion, haveSameOpenCodeRuntimeVersionPrecedence,
   OpenCodeRuntimeError, type VerifiedOpenCodeRuntimeVersion } from "./opencode-release.js";
 import { mergeResolvedEnvironment, resolveEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
@@ -42,6 +44,7 @@ export interface OpenCodeRuntimeInput {
   readonly agentTools?: { readonly bindRouteToEndpoint?: boolean; readonly cli: (backendInstanceId: string) => OpenCodeHostToolEndpoint | undefined; readonly invoke: (...args: [...Parameters<OpenCodeHostToolInvoker>, backendInstanceId: string]) => ReturnType<OpenCodeHostToolInvoker> };
   /** When supplied, the module startup stack owns release after proved runtime cleanup. */
   readonly ownershipLease?: OpenCodeRuntimeOwnershipLease;
+  readonly launchRecorder?: Pick<SidecarLaunchRecorder, "owner" | "armOwnedProcess">;
   /** Host-owned Sedes lifecycle storage; independent of native provider paths. */
   readonly ownershipDirectory?: string;
 }
@@ -231,12 +234,15 @@ export class OpenCodeRuntime {
       assertActive();
       if (process.platform !== "linux") throw new OpenCodeRuntimeError("opencode_local_process_identity_unavailable");
       if (this.#input.ownershipLease) {
-        if (this.#input.ownershipLease.authorityKey !== openCodeRuntimeAuthorityKey(this.#input.authority)) throw new OpenCodeRuntimeError("opencode_runtime_owner_lease_mismatch");
+        if (this.#input.launchRecorder || this.#input.ownershipLease.ownership !== this.#input.connection.ownership ||
+            this.#input.ownershipLease.hostIncarnation !== this.#input.hostIncarnation ||
+            this.#input.ownershipLease.authorityKey !== openCodeRuntimeAuthorityKey(this.#input.authority)) throw new OpenCodeRuntimeError("opencode_runtime_owner_lease_mismatch");
         this.#lease = this.#input.ownershipLease;
       } else {
         this.#lease = await createOpenCodeRuntimeOwnershipLifecycle({ authority: this.#input.authority,
           ...(this.#input.ownershipDirectory ? { ownershipDirectory: this.#input.ownershipDirectory } : {}),
-          label: "OpenCode runtime", ownership: this.#input.connection.ownership, hostIncarnation: this.#input.hostIncarnation }).acquire();
+          label: "OpenCode runtime", ownership: this.#input.connection.ownership, hostIncarnation: this.#input.hostIncarnation,
+          launchRecorder: this.#input.launchRecorder }).acquire();
       }
       assertActive();
       const store = this.#input.nativeStorePath === undefined ? undefined
@@ -245,12 +251,11 @@ export class OpenCodeRuntime {
       let password: string | undefined;
       const connection = this.#input.connection;
       if (connection.ownership === "owned") {
-        if (!this.#lease.processMarker) throw new OpenCodeRuntimeError("opencode_runtime_owner_lease_mismatch");
         this.#owned = await startOpenCodeOwnedProcess({ ...connection.channel,
           ...(store === undefined ? {} : { nativeStorePath: store }),
           ...(this.#input.configDirectory === undefined ? {} : { configDirectory: this.#input.configDirectory }),
           environment: this.#input.environment,
-          processMarker: this.#lease.processMarker, assertLaunchAdmission: this.#input.assertLaunchAdmission, signal });
+          ownershipLease: this.#lease, assertLaunchAdmission: this.#input.assertLaunchAdmission, signal });
         endpoint = this.#owned.endpoint;
       } else {
         endpoint = connection.channel.url;
@@ -436,7 +441,15 @@ export class OpenCodeRuntime {
   }
 
   async #releaseStore(): Promise<void> {
-    if (this.#lease && !this.#input.ownershipLease) await this.#lease.release();
+    if (this.#lease && !this.#input.ownershipLease) {
+      try { await this.#lease.release(); }
+      catch (error) {
+        // We reached release only after positive launch cleanup or no launch.
+        // Retain this exact lease for an explicit retry of failed retirement.
+        if (!this.#owned) this.#retryLaunchCleanup = () => this.#releaseStore();
+        throw error;
+      }
+    }
     this.#lease = undefined;
   }
 }

@@ -126,6 +126,7 @@ export interface CodexBackendModuleDependencies {
     readonly scope: ProviderTransportScope;
     readonly configuration: ResolvedCodexRuntimeConfiguration;
     readonly environmentChannel: BackendModuleRuntimeContext["environmentChannel"];
+    readonly assertLaunchAdmission?: () => void;
   }) => FramedTransportFactory;
   readonly createSupervisor: (
     input: CreateSupervisorInput,
@@ -193,6 +194,7 @@ class CodexBackendModuleRuntime implements BackendModuleRuntime {
   readonly #environment: Readonly<Record<string, string | undefined>>;
   readonly #startupEnvironmentVariables: EnvironmentVariableOverrides;
   readonly #expectedCodexHome: string | undefined;
+  readonly #nativeStoreOwnership: CodexNativeStoreOwnershipGate | undefined;
   readonly #dependencies: CodexBackendModuleDependencies;
   readonly #executionEnvironmentId: string;
   readonly #transport = new DeferredCodexTransportFactory();
@@ -227,6 +229,7 @@ class CodexBackendModuleRuntime implements BackendModuleRuntime {
     this.#environment = input.environment;
     this.#startupEnvironmentVariables = input.startupEnvironmentVariables;
     this.#expectedCodexHome = input.expectedCodexHome;
+    this.#nativeStoreOwnership = input.ownership;
     this.#dependencies = input.dependencies;
     this.#executionEnvironmentId =
       input.context.environmentChannel.executionEnvironmentId;
@@ -533,8 +536,13 @@ class CodexBackendModuleRuntime implements BackendModuleRuntime {
       await this.#availabilityPublication;
       return;
     }
+    const assertLaunchAdmission = () => {
+      if (this.#closeRequested) throw new Error("codex_backend_runtime_closed");
+    };
     try {
       const resolved = await this.#dependencies.resolveRuntimeConfiguration({
+        nativeStoreOwnership: this.#nativeStoreOwnership,
+        assertLaunchAdmission,
         scope: this.#context.scope,
         instance: this.#context.instance,
         connections: this.#context.connections,
@@ -565,6 +573,7 @@ class CodexBackendModuleRuntime implements BackendModuleRuntime {
           scope: this.#runtimeScope(),
           configuration: resolved,
           environmentChannel: this.#context.environmentChannel,
+          assertLaunchAdmission,
         }),
       );
       if (
@@ -581,6 +590,7 @@ class CodexBackendModuleRuntime implements BackendModuleRuntime {
         const launcher = new EnvironmentCodexManagedTuiLauncher({
           channels: this.#context.environmentChannel,
           configuration: resolved,
+          assertLaunchAdmission,
           get configuredExecutablePath() { return configuration.tuiExecutablePath; },
           environment: this.#environment,
           settings: (authority) => {

@@ -170,19 +170,23 @@ Claude methods, identifiers, history meaning, or policy. An exact worker
 protocol/build mismatch fails before SDK authority opens, with no compatibility
 decoder or local fallback.
 
-The worker starts each Claude CLI process as the leader of its own detached
-process group and owns every descendant it can attribute. Claude Code runs each
-Bash tool shell in its own session (pgid = sid = pid), outside the leader group,
-so the worker records descendants from the process table (`/proc` on Linux,
-`ps` on macOS) about once a second and immediately before every signal it sends,
-while their ancestry is still visible. Stop signals go to the leader group,
-every owned descendant group, and every recorded descendant; descendants stay
-owned after their parent exits. Cleanup is proven only when all of them are gone,
-and an unproven cleanup fences the worker generation. A descendant that starts
-and is orphaned between two observations cannot be attributed. The SDK itself
-escalates a query close from SIGTERM to SIGKILL only after 5 s, so a closing
-leader can outlive its query for that long. If the inner worker dies, the outer
-supervisor applies the same rules to every registered leader.
+The outer supervisor and inner worker share the managed worker's private Unix
+process group. Every SDK CLI, version probe and authentication probe has a
+separate private group. A one-shot pipe holds the CLI at a shell gate until
+the outer supervisor verifies its leader PID, start time, group and parent,
+and acknowledges that identity over private IPC. A persistent sidecar also
+records each nested launch before spawn and the verified group before the
+gate opens. If the inner worker dies, the outer supervisor still owns every
+registered group. If both die, sidecar recovery checks the durable records.
+
+Closing a query first asks the SDK to stop. Sedes allows bounded time for
+graceful exit, then sends TERM and, if needed, KILL to remaining members of
+each owned group. A leader exit alone cannot release a native session.
+Unproven cleanup keeps the session reserved and can fence worker replacement.
+Closing a group says nothing about the result of a provider request.
+Claude Code manages the tools it starts. A tool in a separate group can
+survive a crash or forced shutdown, even if it inherited a CLI pipe. Sedes
+bounds pipe drainage and never searches the account for those processes.
 
 Sedes sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` for every Claude launch
 it makes: local and remote workers, the persistent host, and transient fork

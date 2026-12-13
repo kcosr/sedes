@@ -427,8 +427,8 @@ Control admission, including the scope acquisition and evidence catch-up needed
 by a fresh Stop caller, must not wait behind bulk history. These are private
 host contracts; OpenCode uses the same implementation locally and on persistent
 SSH/outbound Linux hosts. Disconnect releases main's attachment; external backend
-Stop retires only the Sedes host attachment, while owned Stop proves descendant
-cleanup. Preserve existing-only administration and independent control capacity.
+Stop retires only the Sedes host attachment, while owned Stop verifies the
+private server group has exited. Preserve existing-only administration and independent control capacity.
 
 Backend runtime control adapters expose `BackendRuntimeControlRejectedError`
 only for positively received, known provider refusals, normalized as stale
@@ -1240,10 +1240,11 @@ Cancel pending startup separately from normal management and lifecycle drain;
 shutdown must preserve the existing ordering for admitted lifecycle operations.
 
 Nested process owners must agree on cleanup proof before releasing ownership.
-Claude verifies unregistration against the same identity-aware process tree as
-its inner owner, including observed descendants and zombie-only groups; unknown
-registration, live work, and unreadable process state remain fail-closed. This
-is Claude-private supervision; Pi, Codex, Grok, and OpenCode are unchanged.
+Claude registers each private CLI group with its outer supervisor before
+letting the CLI execute. Match the exact leader identity on acknowledgement
+and unregistration. Both owners use the shared group lifecycle. Unknown
+registration, surviving groups and unreadable owned identities remain fenced.
+The outer worker and the inner SDK worker share one separate managed group.
 
 Operator-gated worker diagnostics must capture original bounded machine failure
 codes before backend normalization discards them. Correlate worker generations
@@ -1373,7 +1374,7 @@ Standard output used for protocol framing must contain protocol traffic only.
 Treat standard error and malformed protocol payloads as secret-bearing
 untrusted input: drain and bound them, redact configured sensitive values, and
 never expose raw tails to the browser. Bound frames and queues, classify
-partial writes as sent-unknown, and own descendant cleanup through bounded
+partial writes as sent-unknown, and verify owned group cleanup through bounded
 graceful, terminate, and kill phases.
 
 Treat inbound and outbound frame-queue limits as flow-control watermarks, not
@@ -4101,8 +4102,43 @@ Do not advertise a checkpoint after an invisible or uncopyable leaf.
 
 ## Execution environments and files
 
-Account for every sidecar-owned OS process before launching it. Use the
-shared owned-process channel for provider probes and stdio sessions. A new
+### Owned backend processes
+
+This is a server-private execution contract. Give each independently managed
+Unix backend launch a private process group. Use the shared owned-process
+channel for stdio and its probe helper for noninteractive probes. For a
+specialized launcher, use the same
+[process-group lifecycle](../../src/server/runtime/owned-process-group.ts).
+Capture the direct child synchronously, verify the leader and group, and
+observe exit independently of inherited pipe descriptors. Keep provider
+interrupts, query cancellation and protocol shutdown first. Bound graceful
+waiting, signal remaining group members with TERM and then KILL as needed,
+reap the direct child and confirm group retirement. Preserve final output
+within a bounded drain. Revalidate signal authority after delays. Never adopt
+a leaderless group from its saved number. A signal sent or the leader exiting
+alone cannot release a lease.
+
+The provider manages its own internal tools. A child that leaves the managed
+group may survive a crash or forced stop, including an active shell command.
+Do not discover or signal arbitrary descendants by environment, account,
+executable name or ancestry. Unrelated denied process reads cannot veto
+cleanup. Keep targeted provider identity checks and artifact retention
+separate. Apply these rules to local owners and persistent Unix sidecars.
+
+| Backend | Launch and recovery boundary |
+| --- | --- |
+| Codex | Owned version probe and stdio app-server have separate groups. Keep native-store exclusion, Windows Jobs, and managed TUI controls. External app-servers remain attachment-only. |
+| Native Pi | Use the channel for probes and RPC. Preserve the independent session writer fence. |
+| Pi SDK | The SDK runs in process. The optional isolation worker and remote workspace shell jobs have separate owners. Preserve job cancellation, receipts and writer locks. |
+| Claude | Cover the managed worker and each independently registered CLI group, including probes. A dead worker cannot settle its CLI groups. |
+| Grok | Shared probes and ACP on the local host only. |
+| OpenCode | Separate Linux version and server groups under both the runtime lease and, when remote, the service ledger. Check the real server PID, executable, store and endpoint. External HTTP only owns the attachment. |
+| Antigravity | Use the stdio lifecycle for ACP and account probes. Its history reader runs in a worker thread. |
+
+
+### Durable sidecar admission
+
+Account for every sidecar-owned OS process before launching it. A new
 launch path needs durable evidence, or an explicit pre-launch marker that
 blocks automatic same-boot replacement. Audit new actions inside an existing
 runtime operation even when its outer capability name and version stay the
@@ -4113,6 +4149,19 @@ Test the current exported operation descriptors and keep unknown operations and
 future major versions fenced. Provider stores shared across hosts
 need their own ownership proof. Keep the evidence scoped to the installation,
 tenant, principal, execution environment and exact service incarnation.
+Bind the complete outstanding launch inventory to that owner and target
+lifetime. Durably arm before spawn, recheck admission after asynchronous
+work, and record the private leader while its PID is pinned. Compact completed
+entries only after verified cleanup or a proven no-spawn. A worker with its
+own managed launches needs a separate predeclared inventory. Prove the writer
+group ended before inspecting that inventory. The same read-only proof runs
+in bootstrap and the artifact-independent SSH command. Only the startup-lock
+holder may publish a retirement receipt after rechecking the descriptor.
+Require a complete, current inventory and absence of every recorded group
+(or positive evidence of ID reuse). Missing identities, older formats,
+unsupported launches, ambiguous groups and inaccessible evidence fail closed.
+Do not interpret carrier loss as a service stop.
+
 Retiring an OS owner grants no authority to acknowledge, abandon or resend a
 provider operation. Reconcile uncertain work using its original receipt and
 the backend's native evidence.
