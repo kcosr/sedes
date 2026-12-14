@@ -54,7 +54,7 @@ public class NativeVoiceAudioTest {
             @Override public void failed(String id, String reason) { failure.set(reason); started.countDown(); read.countDown(); }
         });
         try {
-            audio.record("hardware-record", null);
+            audio.record("hardware-record", null, null);
             assertTrue("AudioRecord did not start", started.await(15, TimeUnit.SECONDS));
             assertTrue("AudioRecord did not deliver PCM", read.await(10, TimeUnit.SECONDS));
             assertNull(failure.get()); assertTrue(bytes.get() > 0);
@@ -65,6 +65,40 @@ public class NativeVoiceAudioTest {
             int stoppedBytes = bytes.get(); SystemClock.sleep(250); assertEquals(stoppedBytes, bytes.get());
         } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
     }
+    @Test public void heldCaptureFocusLossPreventsSilentRetryButAllowsAFreshStart() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        grant(context, "android.permission.RECORD_AUDIO");
+        MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
+            new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        BlockingQueue<String> started = new LinkedBlockingQueue<>(), ended = new LinkedBlockingQueue<>();
+        PlaybackProbe probe = new PlaybackProbe() {
+            @Override public void captureStarted(String id) { started.add(id); }
+            @Override public void captureEnded(String id) { ended.add(id); }
+        };
+        NativeVoiceAudio audio = new NativeVoiceAudio(context, probe);
+        try {
+            for (String id : new String[] { "draining", "retrying" }) {
+                assertTrue(audio.record(id, null, null));
+                assertEquals(id, started.poll(15, TimeUnit.SECONDS));
+                AudioManager.OnAudioFocusChangeListener held = (AudioManager.OnAudioFocusChangeListener) audio.focusForTest();
+                assertNotNull(held);
+                audio.finishRecord(id);
+                assertEquals(id, ended.poll(10, TimeUnit.SECONDS));
+                if (id.equals("retrying")) assertTrue(audio.prepareCaptureRetry(id));
+                held.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                if (id.equals("retrying")) {
+                    assertEquals(id, probe.completed.poll(5, TimeUnit.SECONDS));
+                    assertEquals("audio_focus_lost", probe.failure.get());
+                } else {
+                    assertTrue(probe.completed.isEmpty());
+                    assertFalse(audio.prepareCaptureRetry(id));
+                }
+                assertFalse(audio.record("stale-retry", null, id));
+                assertNull(audio.focusForTest()); assertTrue(started.isEmpty());
+            }
+        } finally { audio.stop(); InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
+    }
+
     @Test public void gracefulCaptureFinishWaitsForTheAcceptedCallback() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         grant(context, "android.permission.RECORD_AUDIO");
@@ -82,7 +116,7 @@ public class NativeVoiceAudioTest {
             @Override public void failed(String id, String reason) { failure.set(reason); ended.countDown(); }
         });
         try {
-            audio.record("graceful-capture", null);
+            audio.record("graceful-capture", null, null);
             assertTrue(accepted.await(5, TimeUnit.SECONDS));
             audio.finishRecord("stale-id");
             audio.finishRecord("graceful-capture");
@@ -111,12 +145,12 @@ public class NativeVoiceAudioTest {
             @Override public void failed(String id, String reason) { failure.set(reason); ended.add(id); }
         });
         try {
-            audio.record("cancelled-capture", null);
+            audio.record("cancelled-capture", null, null);
             assertTrue(accepted.await(5, TimeUnit.SECONDS));
             audio.stop(); release.countDown();
             assertTrue(returned.await(5, TimeUnit.SECONDS));
             NativeVoiceAudio.setTestSource(() -> null);
-            audio.record("replacement-capture", null);
+            audio.record("replacement-capture", null, null);
             assertEquals("replacement-capture", ended.poll(5, TimeUnit.SECONDS));
             assertNull(ended.poll(100, TimeUnit.MILLISECONDS)); assertNull(failure.get());
         } finally { release.countDown(); audio.stop(); NativeVoiceAudio.setTestSource(null); }

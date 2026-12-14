@@ -362,17 +362,25 @@ writes and readiness changes, including Resume without a document visibility
 event. Foreground replies change neither trigger, so a paused activity cannot
 cause a retry loop.
 
-Recognition cue PCM is generated locally. Each recognition consumes its final
-result once, stops capture, and retains its active slot until completion feedback
-drains. Cue callbacks are tied to that active item and a unique cue ID; cancellation
-invalidates them. Cue failure or a bounded drain timeout continues the recognized
-input path, while a late provider result cannot replay feedback or input. A
-blank automatic final transcript after locally detected speech re-arms the same item
-after its failure cue; that pending retry remains dependent on the original
-provider and current voice policy. A no-speech timeout cancels without commit
-and ends the item after the failure cue, with no retry. External focus loss
-cancels a pending retry without re-arming. No cue audio
-or metadata is submitted to the agent.
+Android generates recognition cues locally. The active item owns each cue
+until it drains, fails, or times out. Unique cue IDs fence late callbacks.
+If the success cue fails, the recognized input still proceeds once.
+No cue audio or metadata is submitted to the agent.
+
+When ordinary capture ends automatically after locally detected speech, a
+blank whole-recording result discards the recording and silently retries once
+on the same active item. Only the original microphone request can continue
+an already handled source turn. A separate notification cannot reuse it, and
+a later client control can revoke it. The retry opens a fresh recognition
+session and checks input authority before reopening the microphone. Automatic
+follow-ups still require the original activity token. A manual retry requires
+a writable target and no newer input on the same thread, so an agent finishing
+its turn alone does not cancel dictation.
+
+Android releases the previous recorder before finalization, so speech during
+this interval is unavailable. Only the capture-start callback sets the
+listening state. A second blank ends with failure feedback. A no-speech
+timeout cancels ordinary capture without commit or retry.
 
 See [Android voice](../operator/clients/voice.md) for setup, defaults, controls,
 and the isolated `test:voice` lane. Backend authors must also follow the
@@ -1514,9 +1522,11 @@ interrupts microphone input; other playback focus loss ends playback. Adopted
 recordings retain their accepted audio and results, with a best-effort failure
 cue only when it can play without reclaiming lost focus. Ordinary playback or
 never-adopted capture keeps its quiet external-stop behavior. Focus loss after
-graceful capture finish cannot discard recognition already draining. The active
-item retains its identity while automatic listening revalidates its target;
-a late validation response cannot restart interrupted capture.
+graceful capture finish cannot discard recognition already draining. A loss
+during the focus hold prevents a silent retry. After release the recorder
+must request focus again. The active item retains its identity while automatic
+listening revalidates its target. A late validation response cannot restart
+interrupted capture.
 If usable text was already captured and only its success cue was interrupted,
 the runtime continues
 submitting that text exactly once. An unrelated error awaiting its failure cue

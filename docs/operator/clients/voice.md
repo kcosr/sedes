@@ -920,20 +920,23 @@ with **Cancel**; headset Stop or Next can cancel it too. If the announcement fai
 recording does not start. Internal recognition retries, reconnects, Keep listening,
 and retargeting an existing recording do not repeat it.
 
-**Recognition cues** plays a rising start tone, a single success tone for
-recognized speech, and a descending tone for failed recognition, empty automatic
-recognition, an automatically recognized stop command, or an explicit Stop while
-recognizing. An empty explicit Send ends without a completion tone. **Cue gain**
-controls all three independently of speech volume. Completion tones play after
-microphone capture stops. Success confirms recognition, not agent delivery;
-input recovery still reports any later delivery problem. Turning voice Off or
-switching connections cancels pending cues without another tone.
-For ordinary automatic completion, if speech was detected but the complete
-recording has a blank transcript, voice plays
-the failure tone and listens again. This can repeat while speech is detected
-but no transcript is returned. Stop, Off, a provider change, or another app
-taking audio focus cancels that pending retry. A new attempt that reaches its
-no-speech timeout ends without retrying.
+With **Recognition cues** on, a rising tone marks the start of an interaction.
+A single tone confirms recognition. Check input recovery for any later delivery
+problem. A descending tone signals failed recognition, an automatically
+recognized stop command, or an explicit Stop while recognizing. An empty
+explicit Send ends without a completion tone. **Cue gain** controls all three
+tones independently of speech volume. Completion tones play after microphone
+capture stops. Turning voice Off or switching connections cancels pending cues
+without another tone.
+
+With **Keep listening** off, a brief noise can register as speech. If the
+recording ends automatically and the entire transcript is blank, Android
+discards it and listens again **once**, without a failure or start tone. This
+applies both when you start the microphone and when it starts after a reply.
+Speech during finalization and restart can be missed. Wait for **Listening**
+before speaking again. Stop, Off, a changed target, or loss of audio focus can
+prevent the retry. A second blank transcript or a no-speech timeout on either
+attempt ends listening with the descending tone if enabled. No blank input is sent.
 
 One logical notice completes before another begins, including all speech
 chunks, audio drain, recognition, and admission. Long speech is split at safe
