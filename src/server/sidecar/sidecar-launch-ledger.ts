@@ -135,7 +135,12 @@ export function createSidecarLaunchProof(files: typeof fs, paths: typeof path, h
   const assertGroupGone = async (identity: SidecarProcessIdentity) => {
     if (identity.pid <= 1 || identity.pid > 2147483647) throw invalid();
     try { process.kill(-identity.pid, 0); }
-    catch (error) { if (hasCode(error, "ESRCH")) return; throw failed(); }
+    catch (error) {
+      if (hasCode(error, "ESRCH")) return;
+      // A replacement group can be owned by root. EPERM alone proves
+      // nothing, but readable start ticks can still prove positive reuse.
+      if (!hasCode(error, "EPERM")) throw failed();
+    }
     const start = await ownership.readGroupLeaderStart(identity.pid);
     if (start !== undefined) {
       if (start !== identity.startTime) return;
@@ -174,8 +179,15 @@ export function createSidecarLaunchProof(files: typeof fs, paths: typeof path, h
         await inspect(dir, owner, launch.id);
       }
       const entries = await files.readdir(dir);
-      if (entries.some(name => !expected.has(name) && !/^codex-claim-[a-f0-9-]{36}\.json$/u.test(name) &&
-        !/^\.[a-f0-9-]{36}$/u.test(name))) throw invalid();
+      for (const name of entries) {
+        if (expected.has(name) || /^codex-claim-[a-f0-9-]{36}\.json$/u.test(name) || /^\.[a-f0-9-]{36}$/u.test(name)) continue;
+        // Completion removes a verified worker from the root inventory
+        // before unlinking its nested record. A crash between those writes
+        // leaves the same obligation to prove every CLI group has ended.
+        const worker = /^worker-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.json$/u.exec(name)?.[1];
+        if (!worker || inventory.launches.some(row => row.id === worker)) throw invalid();
+        await inspect(dir, owner, worker);
+      }
       if (entries.includes("retired.json") && await read(paths.join(dir, "retired.json")) !== retirementBytes(owner)) throw invalid();
       const maintenance = parse(await read(paths.join(dir, "maintenance.json")));
       if (maintenance?.owner !== ownerBytes(owner)) throw invalid();
@@ -383,16 +395,28 @@ export async function openSidecarWorkerLaunchLedger(encoded: string): Promise<Si
       !await sidecarProcessOwnership.processMatches(owner.process)) throw invalid();
   // The worker can start while recordSpawn is still syncing. It may not
   // delegate any further launches until its own exact identity is durable.
-  for (let attempt = 0; ; attempt++) {
-    const current = await proof.readInventory(dir, owner, null);
-    const root = current.launches.find(item => item.id === id);
-    if (root?.kind !== "worker") throw invalid();
-    if (root.state === "identified") {
-      if (root.process.pid !== parent || root.process.startTime !== leader.startTime) throw invalid();
-      break;
+  const deadline = performance.now() + 8_000;
+  const manifest = path.join(dir, proof.filename(null));
+  for (;;) {
+    // A normal rename can drop our open file's link count to zero. Retry
+    // only a proven replacement, never an invalid file that stayed put.
+    const before = await fs.lstat(manifest, { bigint: true });
+    let current: Inventory | undefined;
+    try { current = await proof.readInventory(dir, owner, null); }
+    catch (error) {
+      const after = await fs.lstat(manifest, { bigint: true });
+      if (after.dev === before.dev && after.ino === before.ino) throw error;
     }
-    if (attempt >= 100) throw invalid();
-    await new Promise(resolve => setTimeout(resolve, 10));
+    if (current) {
+      const root = current.launches.find(item => item.id === id);
+      if (root?.kind !== "worker") throw invalid();
+      if (root.state === "identified") {
+        if (root.process.pid !== parent || root.process.startTime !== leader.startTime) throw invalid();
+        break;
+      }
+    }
+    if (performance.now() >= deadline) throw invalid();
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   const name = proof.filename(id);
   const filename = path.join(dir, name);

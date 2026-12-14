@@ -280,6 +280,33 @@ describe("Codex runtime version policy", () => {
     expect(ownership.snapshot().releaseSafety).toBe("safe");
   });
 
+  it.skipIf(process.platform === "win32")("accepts a complete version line when a detached helper holds both pipes", async () => {
+    const executable = await writeProbeScript(`#!${process.execPath}
+const fs = require("node:fs");
+fs.writeFileSync("hold", "");
+const helper = require("node:child_process").spawn(process.execPath,
+  ["-e", 'setInterval(() => { if (!require("node:fs").existsSync("hold")) process.exit(0); }, 20); setTimeout(() => process.exit(0), 10000);'],
+  { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+helper.unref();
+fs.writeFileSync("helper.pid", String(helper.pid));
+console.log("codex-cli 0.177.1");
+`);
+    const root = path.dirname(executable);
+    let pid: number | undefined;
+    try {
+      const ownership = new CodexNativeStoreOwnershipGate();
+      const result = await probe(executable, { nativeStoreOwnership: ownership, timeoutMilliseconds: 3000 });
+      expect(result.version).toBe("0.177.1");
+      expect(ownership.snapshot().releaseSafety).toBe("safe");
+      pid = Number(await readFile(path.join(root, "helper.pid"), "utf8"));
+      expect(pid).toBeGreaterThan(1);
+      expect(process.kill(pid, 0)).toBe(true);
+    } finally {
+      await rm(path.join(root, "hold"), { force: true });
+      if (pid) await expectProcessGone(pid);
+    }
+  });
+
   it.each(["open", "close"])("retains the native store after unproved probe %s cleanup", async phase => {
     const executable = await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\n");
     const ownership = new CodexNativeStoreOwnershipGate();

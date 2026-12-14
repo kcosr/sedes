@@ -126,7 +126,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     if (process.platform === "linux") await expect(inspect()).resolves.toBeUndefined();
   });
 
-  it("distinguishes a reused leader from a leaderless group without sending a signal", async () => {
+  it.each([false, true])("distinguishes reuse from a leaderless group without sending a signal (EPERM=%s)", async denied => {
     const { ledger, inspect, owner, service } = await fixture();
     const admission = await ledger.armOwnedProcess();
     const child = spawn("/bin/true", [], { detached: true, stdio: "ignore" });
@@ -135,6 +135,7 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     await exited;
     const probe = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
       if (pid !== -child.pid! || signal !== 0) throw new Error("unexpected signal");
+      if (denied) throw Object.assign(new Error("different account"), { code: "EPERM" });
       return true;
     });
     const reader = createSidecarLaunchProof(fs, path, createHash, { ...sidecarProcessOwnership,
@@ -144,6 +145,19 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     await expect(inspect()).rejects.toThrow("sidecar_service_containment_unproven");
     if (process.platform === "linux") await expect(reader.assertRetired(service, owner)).resolves.toBeUndefined();
     expect(probe.mock.calls.every(([pid, signal]) => pid === -child.pid! && signal === 0)).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "linux")("verifies a worker inventory left by a crash during completion", async () => {
+    const { ledger, inspect, directory } = await fixture();
+    const parent = await ledger.armOwnedProcess({ managedWorker: true });
+    const worker = (await fs.readdir(directory)).find(name => name.startsWith("worker-"))!;
+    const filename = path.join(directory, worker);
+    const bytes = await fs.readFile(filename);
+    await parent.complete();
+    await fs.writeFile(filename, bytes, { mode: 0o600 });
+    await expect(inspect()).resolves.toBeUndefined();
+    await fs.writeFile(filename, "{}");
+    await expect(inspect()).rejects.toThrow("sidecar_service_launch_evidence_invalid");
   });
 
   it("records a detached leader, refuses early completion, then admits its empty group", async () => {

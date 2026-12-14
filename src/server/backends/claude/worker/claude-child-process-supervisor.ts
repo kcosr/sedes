@@ -152,6 +152,11 @@ export class ClaudeChildProcessSupervisor {
     // authoritative even when the child has already broken this pipe.
     gate.on("error", () => undefined);
     const events = new EventEmitter();
+    // The SDK may remove its handlers on cancellation before a late child
+    // error or failed ACK arrives. Emitting an unobserved "error" would throw.
+    const reportError = (error: Error) => {
+      if (events.listenerCount("error")) events.emit("error", error);
+    };
     const record: TrackedClaudeProcess = {
       child, group, gate, launch,
       drained: new Promise<void>(resolve => child.once("close", () => resolve())),
@@ -165,7 +170,7 @@ export class ClaudeChildProcessSupervisor {
       void this.#cleanupRecord(record).catch(error => {
         const failure = new Error("claude_worker_closed_leader_cleanup_failed", { cause: error });
         this.#onCleanupFailure(failure);
-        if (events.listenerCount("error")) events.emit("error", failure);
+        reportError(failure);
       });
     };
     const kill = (signal: NodeJS.Signals) => {
@@ -180,7 +185,7 @@ export class ClaudeChildProcessSupervisor {
     };
     // The SDK forwards its abort only after its own EOF grace window.
     const abort = () => { kill("SIGTERM"); };
-    child.on("error", error => events.emit("error", error));
+    child.on("error", reportError);
     child.once("exit", (code, signal) => {
       // A member or detached tool may still hold the pipes. Never wait for
       // 'close' to begin group cleanup.
@@ -200,7 +205,7 @@ export class ClaudeChildProcessSupervisor {
     };
     record.registrationSettled = registration().catch(cause => {
       kill("SIGKILL");
-      events.emit("error", new Error("claude_worker_process_group_registration_failed", { cause }));
+      reportError(new Error("claude_worker_process_group_registration_failed", { cause }));
     });
     if (options.signal.aborted) abort();
 

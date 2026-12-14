@@ -241,8 +241,14 @@ export async function runCodexProcess(input: {
     shell: false, cwd: input.cwd, env: input.environment,
     detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"],
   });
+  if (!child.pid) {
+    // A failed spawn can emit only error, without pipes or a close event.
+    const failure = await new Promise<Error>(resolve => child.once("error", resolve));
+    destroyOwnedProcessPipes(child);
+    throw failure;
+  }
   let group: OwnedProcessGroup | undefined;
-  if (process.platform !== "win32" && child.pid) {
+  if (process.platform !== "win32") {
     try { group = captureOwnedProcessGroup(child); }
     catch (error) {
       child.on("error", () => undefined);

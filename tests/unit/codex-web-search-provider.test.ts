@@ -1,3 +1,4 @@
+import { ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -176,6 +177,18 @@ describe("buffered Codex JSONL", () => {
 });
 
 describe("owned Codex subprocess", () => {
+  it("reports the asynchronous spawn error when no PID, pipes or exit event are provided", async () => {
+    const spawn = vi.spyOn(ChildProcess.prototype as unknown as { spawn(): number }, "spawn")
+      .mockImplementationOnce(function (this: ChildProcess) {
+        process.nextTick(() => this.emit("error", Object.assign(new Error("spawn failed"), { code: "EMFILE" })));
+        return -1;
+      });
+    try {
+      await expect(runCodexProcess({ executable: process.execPath, arguments: ["--version"], cwd: process.cwd(),
+        environment: process.env, timeoutMilliseconds: 5000 })).rejects.toMatchObject({ code: "EMFILE" });
+    } finally { spawn.mockRestore(); }
+  });
+
   it("captures stdin/stdout without a shell", async () => {
     const input = "$HOME `literal`\nresearch";
     const result = await runCodexProcess({

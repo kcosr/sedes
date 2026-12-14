@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { readFileSync, statfsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { readProcessEntrySync, type ProcessTableEntry } from "./process-table.js";
+import { readProcessEntries, readProcessEntrySync, type ProcessTableEntry } from "./process-table.js";
 
 /** Host-private identity. Persisted callers must first verify their owner and target lifetime. */
 export interface OwnedProcessGroupIdentity {
@@ -21,6 +21,8 @@ export interface OwnedProcessGroup {
   readonly identity: OwnedProcessGroupIdentity;
   /** Once retired, this handle never reacquires the numeric group. */
   gone(): boolean;
+  /** Release live observation only. This never signals or proves retirement. */
+  stopMonitoring(): void;
   /** Returns false on retirement. Uncertain authority or delivery throws. */
   signal(signal: NodeJS.Signals): boolean;
   /** Ask the provider to stop first. The group owner performs bounded escalation and verification. */
@@ -114,6 +116,7 @@ export async function captureOwnedPtyGroup(pid: number): Promise<OwnedProcessGro
     }
     startTime ??= leader.startTime;
     if (leader.pid !== pid || leader.parentPid !== process.pid || leader.startTime !== startTime) throw unavailable();
+    if (process.platform === "darwin" && leader.exited && !deliver(-pid, 0)) return true;
     if (leader.processGroupId !== pid) return false;
     assertPrivate(leader, pid);
     group = new ProcessGroup({ pid, startTime });
@@ -140,8 +143,9 @@ export function registerOwnedProcessGroup(identity: OwnedProcessGroupIdentity, p
     if (!group.gone()) throw unavailable();
     return group;
   }
-  if (!Number.isSafeInteger(parentPid) || parentPid < 1 ||
+  if (!Number.isSafeInteger(parentPid) || parentPid < 1 || leader.pid !== pid ||
       leader.parentPid !== parentPid || leader.startTime !== startTime) throw unavailable();
+  if (process.platform === "darwin" && leader.exited && group.gone()) return group;
   assertPrivate(leader, pid);
   group.monitorRegistration();
   return group;
@@ -162,6 +166,10 @@ export function recoverOwnedProcessGroup(identity: OwnedProcessGroupIdentity): O
 const MAX_OBSERVATION_GAP_MS = 500;
 
 class ProcessGroup implements OwnedProcessGroup {
+  static readonly #darwinGroups = new Set<ProcessGroup>();
+  static #darwinMonitor?: NodeJS.Timeout;
+  static #darwinReading = false;
+
   readonly identity: OwnedProcessGroupIdentity;
   readonly #child?: ChildProcess;
   #lastObserved = -Infinity;
@@ -192,21 +200,108 @@ class ProcessGroup implements OwnedProcessGroup {
   monitorRegistration(): void {
     // Unlike a direct child we have no libuv exit event for registered groups.
     this.#lastObserved = performance.now();
+    if (process.platform === "darwin") {
+      ProcessGroup.#darwinGroups.add(this);
+      ProcessGroup.#darwinMonitor ??= setInterval(() => { void ProcessGroup.#monitorDarwin(); }, 100).unref();
+      return;
+    }
     this.#monitor = setInterval(() => {
       try { this.gone(); } catch { this.#lastObserved = -Infinity; }
     }, 100);
     this.#monitor.unref();
   }
 
-  #retire(): "gone" {
+  // macOS requires a ps subprocess for start times. Batch only registered
+  // leaders, with at most one asynchronous read in flight. A delayed snapshot
+  // must never refresh continuity beyond the time its read was initiated.
+  static async #monitorDarwin(): Promise<void> {
+    const observed = performance.now();
+    const active = new Map<ProcessGroup, number>();
+    for (const group of this.#darwinGroups) {
+      try { if (group.#pollDarwin()) continue; }
+      catch { group.#lastObserved = -Infinity; }
+      if (!group.#leaderGone && observed - group.#lastObserved >= 150) active.set(group, group.#lastObserved);
+    }
+    if (this.#darwinReading || active.size === 0) return;
+    this.#darwinReading = true;
+    try {
+      const entries = await readProcessEntries([...active.keys()].map(group => group.identity.pid));
+      for (const [group, previous] of active) {
+        if (!this.#darwinGroups.has(group)) continue;
+        const { pid, startTime } = group.identity;
+        const leader = entries.get(pid);
+        if (leader?.pid === pid && leader.startTime !== startTime) group.#retire();
+        else if (!group.#leaderGone && group.#lastObserved === previous) {
+          // Missing entries do not grant authority. A just-exited leader can
+          // still be observed via signal zero before the previous proof ages out.
+          if (leader) group.#lastObserved = leader.pid === pid && leader.processGroupId === pid ? observed : -Infinity;
+        }
+      }
+    } catch {
+      for (const [group, previous] of active) {
+        if (group.#lastObserved === previous) group.#lastObserved = -Infinity;
+      }
+    } finally {
+      this.#darwinReading = false;
+    }
+  }
+
+  stopMonitoring(): void {
+    this.#lastObserved = -Infinity;
     clearInterval(this.#monitor);
+    if (ProcessGroup.#darwinGroups.delete(this) && ProcessGroup.#darwinGroups.size === 0) {
+      clearInterval(ProcessGroup.#darwinMonitor);
+      ProcessGroup.#darwinMonitor = undefined;
+    }
+  }
+
+  #retire(): "gone" {
+    this.stopMonitoring();
     this.#retired = true;
     return "gone";
   }
 
+  #observeLeaderless(): "owned" | "unproven" {
+    this.#leaderGone = true;
+    const now = performance.now();
+    if (now - this.#lastObserved > MAX_OBSERVATION_GAP_MS) return "unproven";
+    this.#lastObserved = now;
+    return "owned";
+  }
+
+  // Signal zero can latch absence/reuse or continue an observed leaderless
+  // group. Numeric presence alone never refreshes a live leader's birth proof.
+  #pollDarwin(): boolean {
+    if (this.#retired) return true;
+    const { pid } = this.identity;
+    if (!deliver(-pid, 0)) {
+      this.#retire();
+      return true;
+    }
+    if (this.#child && !this.#leaderGone) return false;
+    if (!deliver(pid, 0)) this.#observeLeaderless();
+    else if (this.#leaderGone) {
+      this.#retire();
+      return true;
+    }
+    return false;
+  }
+
   #inspect(): "owned" | "unproven" | "gone" {
     const { pid, startTime } = this.identity;
-    if (this.#retired || !deliver(-pid, 0)) return this.#retire();
+    if (this.#retired) return "gone";
+    try {
+      if (!deliver(-pid, 0)) return this.#retire();
+    } catch (error) {
+      // A new owner may already hold the old number without granting signal
+      // permission. Only a positive, different birth proves reuse on EPERM.
+      if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "EPERM") throw error;
+      let replacement: ProcessTableEntry | undefined;
+      try { replacement = readProcessEntrySync(pid); }
+      catch { throw error; }
+      if (replacement?.pid === pid && replacement.startTime !== startTime) return this.#retire();
+      throw error;
+    }
     const leader = readProcessEntrySync(pid);
     if (leader) {
       // A different creator at this PID proves that the old group ended first.
@@ -216,8 +311,7 @@ class ProcessGroup implements OwnedProcessGroup {
       // A hidden PID is not evidence of leader exit. After a crash or a gap,
       // signal zero can prove absence but cannot establish continuity.
       if (deliver(pid, 0)) return "unproven";
-      this.#leaderGone = true;
-      if (performance.now() - this.#lastObserved > MAX_OBSERVATION_GAP_MS) return "unproven";
+      return this.#observeLeaderless();
     }
     this.#lastObserved = performance.now();
     return "owned";
@@ -237,7 +331,7 @@ class ProcessGroup implements OwnedProcessGroup {
   }
 
   stop(policy: OwnedProcessGroupCleanup): Promise<void> {
-    return this.#stopping ??= this.#stop(policy).catch(error => {
+    return this.#stopping ??= this.#stop(policy).finally(() => this.stopMonitoring()).catch(error => {
       this.#stopping = undefined;
       throw error;
     });
@@ -247,7 +341,13 @@ class ProcessGroup implements OwnedProcessGroup {
     if (![policy.gracefulCloseMilliseconds, policy.terminateMilliseconds, policy.killMilliseconds]
       .every(ms => Number.isSafeInteger(ms) && ms >= 0)) throw unavailable();
     clearInterval(this.#monitor);
-    const done = () => this.gone() && (!this.#child || reaped(this.#child));
+    const done = () => {
+      if (process.platform === "darwin") {
+        try { return this.#pollDarwin() && (!this.#child || reaped(this.#child)); }
+        catch { /* Resolve denied probes with an exact birth check below. */ }
+      }
+      return this.gone() && (!this.#child || reaped(this.#child));
+    };
     if (await waitUntil(policy.gracefulCloseMilliseconds, done)) return;
     for (const [signal, timeout] of [
       ["SIGTERM", policy.terminateMilliseconds], ["SIGKILL", policy.killMilliseconds],
@@ -256,6 +356,7 @@ class ProcessGroup implements OwnedProcessGroup {
       this.signal(signal);
       if (await waitUntil(timeout, done)) return;
     }
+    if (this.gone() && (!this.#child || reaped(this.#child))) return;
     throw new Error("environment_owned_process_group_survived");
   }
 }

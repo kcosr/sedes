@@ -20,6 +20,15 @@ const DEFAULT_CLEANUP: EnvironmentOwnedProcessCleanupPolicy = Object.freeze({
   killMilliseconds: 2_000,
 });
 
+// A worker supervising nested groups must finish its own escalation first.
+// Claude may spend 6 s on EOF, 2 s on TERM, 500 ms draining pipes, 4.5 s
+// retiring registered groups and 500 ms draining diagnostics. Leave margin
+// for scheduling before escalating against the supervisor itself.
+const NESTED_GROUP_CLEANUP: EnvironmentOwnedProcessCleanupPolicy = Object.freeze({
+  ...DEFAULT_CLEANUP,
+  gracefulCloseMilliseconds: 16_000,
+});
+
 /** Launches a registered artifact locally; callers cannot supply argv or env. */
 export async function launchLocalManagedWorker(input: {
   readonly channels: Pick<ExecutionEnvironmentChannelProvider, "openOwnedProcess" | "prepareOwnedProcess">;
@@ -57,7 +66,7 @@ export async function launchLocalManagedWorker(input: {
         process.env,
         input.artifact.kind.inheritedEnvironmentNames ?? [],
       ), ...deliveryDiagnosticWorkerEnvironment(input.scope) },
-      cleanup: input.cleanup ?? DEFAULT_CLEANUP,
+      cleanup: input.cleanup ?? (input.artifact.kind.ownsProcessGroups ? NESTED_GROUP_CLEANUP : DEFAULT_CLEANUP),
     },
     input.signal,
   );

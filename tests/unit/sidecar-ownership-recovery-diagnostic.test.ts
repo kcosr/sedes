@@ -8,7 +8,7 @@ describe("sidecar ownership recovery diagnostics", () => {
     ["sidecar_service_orphan_cleanup_unproven", "process has exited"],
     ["sidecar_service_launch_evidence_invalid", "incomplete or inconsistent"],
     ["sidecar_service_launch_identity_unrecorded", "child identity is missing"],
-    ["sidecar_service_live_child", "is still running"],
+    ["sidecar_service_live_child", "is still present"],
     ["sidecar_service_unsupported_launch_kind", "without group tracking"],
     ["sidecar_service_containment_unproven", "recorded process group"],
     ["sidecar_service_inspection_failed", "could not inspect"],

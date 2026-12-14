@@ -16,7 +16,7 @@ import {
 } from "../../src/server/backends/claude/worker/claude-runtime-worker-artifact.js";
 import { managedWorkerLaunchArguments } from "../../src/server/managed-workers/artifact.js";
 import { PassThrough } from "node:stream";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { ClaudeOuterProcessSupervisor } from "../../src/server/backends/claude/worker/claude-outer-process-supervisor.js";
 import {
   OfficialClaudeSdkFacade,
@@ -145,6 +145,60 @@ describeWithProcessTable("Claude child process supervisor", () => {
     expect(() => process.kill(-processGroupId, 0)).toThrow(
       expect.objectContaining({ code: "ESRCH" }),
     );
+  });
+
+  it("reaps a pending gate after cancellation removes SDK listeners and still reports registrar shutdown failure", async () => {
+    let rejectRegistration!: (error: Error) => void;
+    let pid = 0;
+    const closeFailure = new Error("registrar_shutdown_failed");
+    const controller = new AbortController();
+    const supervisor = new ClaudeChildProcessSupervisor({
+      processGroupRegistrar: {
+        register(group) {
+          pid = group.pid;
+          return new Promise<void>((_, reject) => { rejectRegistration = reject; });
+        },
+        unregister: () => { throw new Error("never_registered"); },
+        close: async () => { throw closeFailure; },
+      },
+    });
+    const child = supervisor.spawn({
+      command: process.execPath, args: ["-e", "process.exit(99)"],
+      env: {}, signal: controller.signal,
+    });
+    const listener = vi.fn();
+    child.on("error", listener);
+    controller.abort();
+    child.off("error", listener);
+    rejectRegistration(new Error("late ACK failure"));
+    await expect(supervisor.processCleanup(child)).resolves.toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+    expect(() => process.kill(-pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(supervisor.trackedProcessCount).toBe(0);
+    await expect(supervisor.close()).rejects.toBe(closeFailure);
+  });
+
+  it("forwards a child error once and tolerates further errors after the SDK detaches", async () => {
+    const supervisor = shortSupervisor();
+    const on = vi.spyOn(ChildProcess.prototype, "on");
+    try {
+      const child = supervisor.spawn({
+        command: process.execPath, args: ["-e", "process.stdin.resume()"],
+        env: {}, signal: new AbortController().signal,
+      });
+      const native = on.mock.contexts.find((value): value is ChildProcess =>
+        value instanceof ChildProcess && value.stdin === child.stdin)!;
+      const listener = vi.fn();
+      const failure = new Error("child_error");
+      child.once("error", listener);
+      native.emit("error", failure);
+      expect(listener).toHaveBeenCalledWith(failure);
+      expect(() => native.emit("error", new Error("late_child_error"))).not.toThrow();
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      on.mockRestore();
+      await supervisor.close();
+    }
   });
 
   it("settles registration before unregistering and closing the registrar", async () => {

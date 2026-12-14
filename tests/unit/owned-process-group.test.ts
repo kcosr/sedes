@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureOwnedProcessGroup,
   captureOwnedPtyGroup,
@@ -213,12 +213,134 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
     expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([]);
   });
 
-  it.skipIf(process.platform !== "linux")("treats kernel permission failures as uncertainty", async () => {
-    const recovered = recoverOwnedProcessGroup({ pid: 42_000, startTime: "12" });
+  it.skipIf(process.platform !== "linux")("accepts only positive replacement evidence when group signal zero is denied", async () => {
+    const identity = { pid: 42_000, startTime: "12" };
+    const leader = { ...identity, parentPid: 2, processGroupId: identity.pid, sessionId: identity.pid, exited: false };
+    const recovered = recoverOwnedProcessGroup(identity);
     const signal = vi.spyOn(process, "kill").mockImplementation(() => {
       throw Object.assign(new Error("denied"), { code: "EPERM" });
     });
+    const read = vi.spyOn(processes, "readProcessEntrySync")
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(leader)
+      .mockImplementationOnce(() => { throw Object.assign(new Error("denied"), { code: "EACCES" }); })
+      .mockReturnValueOnce({ ...leader, startTime: "13" });
     await expect(recovered.stop(cleanup)).rejects.toThrow("environment_owned_process_ownership_unavailable");
-    expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([]);
+    expect(() => recovered.signal("SIGTERM")).toThrow("environment_owned_process_ownership_unavailable");
+    expect(() => recovered.gone()).toThrow("environment_owned_process_ownership_unavailable");
+    await recovered.stop(cleanup);
+    expect(recovered.signal("SIGKILL")).toBe(false);
+    expect(recovered.gone()).toBe(true);
+    expect(read.mock.calls).toEqual(Array(4).fill([identity.pid]));
+    expect(signal.mock.calls).toEqual(Array(4).fill([-identity.pid, 0]));
+  });
+
+  describe("Darwin registration with simulated kernel and ps results", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const leader = (pid: number) => ({
+      pid, parentPid: process.pid, processGroupId: pid, startTime: "Monday", exited: false,
+    });
+    const absent = () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); };
+
+    beforeEach(() => { Object.defineProperty(process, "platform", { ...platform, value: "darwin" }); });
+    afterEach(() => {
+      Object.defineProperty(process, "platform", platform);
+      vi.useRealTimers();
+    });
+
+    it("accepts cleared zombie group fields only after validating the exact parent, birth and absence", () => {
+      const zombie = { ...leader(42_001), exited: true, processGroupId: 0 };
+      vi.spyOn(processes, "readProcessEntrySync").mockReturnValue(zombie);
+      const signal = vi.spyOn(process, "kill").mockImplementation(absent);
+      expect(() => registerOwnedProcessGroup(zombie, process.pid + 1)).toThrow();
+      expect(() => registerOwnedProcessGroup({ ...zombie, startTime: "Tuesday" }, process.pid)).toThrow();
+      expect(signal).not.toHaveBeenCalled();
+      expect(registerOwnedProcessGroup(zombie, process.pid).gone()).toBe(true);
+      signal.mockReturnValue(true);
+      expect(() => registerOwnedProcessGroup(zombie, process.pid)).toThrow();
+      expect(signal.mock.calls).toEqual([[-zombie.pid, 0], [-zombie.pid, 0]]);
+    });
+
+    it("batches active PTY and worker leaders, latches rebinding and releases observers without claiming cleanup", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+      const a = leader(42_001), b = leader(42_002);
+      const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+      const read = vi.spyOn(processes, "readProcessEntrySync").mockImplementation(leader);
+      const batch = vi.spyOn(processes, "readProcessEntries")
+        .mockResolvedValueOnce(new Map([[a.pid, a], [b.pid, b]]))
+        .mockResolvedValueOnce(new Map([[a.pid, { ...a, startTime: "Tuesday" }]]));
+      const cli = registerOwnedProcessGroup(a, process.pid);
+      const pty = (await captureOwnedPtyGroup(b.pid))!;
+      await vi.advanceTimersByTimeAsync(200);
+      pty.stopMonitoring();
+      await vi.advanceTimersByTimeAsync(800);
+      expect(read.mock.calls).toEqual([[a.pid], [b.pid]]);
+      expect(batch.mock.calls).toEqual([[[a.pid, b.pid]], [[a.pid]]]);
+      expect(cli.signal("SIGTERM")).toBe(false);
+      expect(pty.gone()).toBe(false);
+      expect(signal.mock.calls.every(([, value]) => value === 0)).toBe(true);
+    });
+
+    it("never refreshes leaderless authority from numeric presence or a late asynchronous ps result", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+      const a = leader(42_003);
+      let present = true;
+      const signal = vi.spyOn(process, "kill").mockImplementation(pid => pid === a.pid && !present ? absent() : true);
+      vi.spyOn(processes, "readProcessEntrySync").mockImplementation(() => present ? a : undefined);
+      let release!: () => void;
+      const delayed = new Promise<void>(resolve => { release = resolve; });
+      const batch = vi.spyOn(processes, "readProcessEntries").mockImplementation(async () => {
+        await delayed;
+        return new Map([[a.pid, a]]);
+      });
+      const group = registerOwnedProcessGroup(a, process.pid);
+      await vi.advanceTimersByTimeAsync(1_200);
+      expect(batch).toHaveBeenCalledOnce();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      present = false;
+      expect(() => group.signal("SIGTERM")).toThrow("environment_owned_process_ownership_unavailable");
+      group.stopMonitoring();
+      expect(signal.mock.calls.every(([, value]) => value === 0)).toBe(true);
+    });
+
+    it.each([true, false])("requires continuous proof after leader exit with Darwin birth verification set to %s", async verified => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+      const a = leader(42_005);
+      let present = true;
+      const signal = vi.spyOn(process, "kill").mockImplementation(pid => pid === a.pid && !present ? absent() : true);
+      vi.spyOn(processes, "readProcessEntrySync").mockImplementation(() => present ? a : undefined);
+      vi.spyOn(processes, "readProcessEntries").mockImplementation(async () => {
+        if (!verified) throw new Error("denied");
+        return new Map([[a.pid, a]]);
+      });
+      const group = registerOwnedProcessGroup(a, process.pid);
+      await vi.advanceTimersByTimeAsync(200);
+      present = false;
+      await vi.advanceTimersByTimeAsync(900);
+      if (verified) expect(group.signal("SIGTERM")).toBe(true);
+      else expect(() => group.signal("SIGTERM")).toThrow("environment_owned_process_ownership_unavailable");
+      present = true;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(group.signal("SIGKILL")).toBe(false);
+      expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual(verified ? [[-a.pid, "SIGTERM"]] : []);
+    });
+
+    it("uses signal zero between escalations and verifies the exact leader just before each real signal", async () => {
+      const a = leader(42_004);
+      const steps: string[] = [];
+      let present = true;
+      vi.spyOn(process, "kill").mockImplementation((_pid, value) => {
+        if (!present) return absent();
+        if (value !== 0) steps.push(String(value));
+        if (value === "SIGKILL") present = false;
+        return true;
+      });
+      vi.spyOn(processes, "readProcessEntrySync").mockImplementation(() => { steps.push("birth"); return a; });
+      vi.spyOn(processes, "readProcessEntries").mockResolvedValue(new Map([[a.pid, a]]));
+      const group = registerOwnedProcessGroup(a, process.pid);
+      await group.stop({ ...cleanup, gracefulCloseMilliseconds: 100, terminateMilliseconds: 100 });
+      expect(steps).toEqual(["birth", "birth", "SIGTERM", "birth", "SIGKILL"]);
+    });
   });
 });

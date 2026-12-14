@@ -40,11 +40,11 @@ export function sidecarOwnershipRecoveryMessage(code: SidecarOwnershipRecoveryCo
     case "sidecar_service_launch_identity_unrecorded":
       return "The previous sidecar recorded a launch before spawning, but its child identity is missing. Inspect the host for that launch before repairing ownership.";
     case "sidecar_service_live_child":
-      return "A process group owned by the previous sidecar is still running. Wait for it to exit, then retry. Verify its exact identity on the host before taking action.";
+      return "The previous sidecar's process group is still present. Wait for shutdown and check that the parent or container init has reaped exited members. Verify the exact group on the host before taking action.";
     case "sidecar_service_unsupported_launch_kind":
       return "The previous sidecar recorded a launch without group tracking. Verify cleanup of that resource on the host before repairing ownership.";
     case "sidecar_service_containment_unproven":
-      return "Sedes cannot confirm that a recorded process group is gone. Wait for cleanup or verify the exact group on the host. Never signal a group by its saved number alone.";
+      return "Sedes cannot confirm that a recorded process group is gone. Check the exact group and whether the host has reaped exited members. Never signal a group by its saved number alone.";
     case "sidecar_service_inspection_failed":
       return "Sedes could not inspect this environment's launch evidence. Restore access to its process metadata and service directory, then retry.";
     case "sidecar_service_replacement_ready":

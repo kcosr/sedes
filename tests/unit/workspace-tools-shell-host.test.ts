@@ -1,3 +1,4 @@
+import { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,6 +54,57 @@ describe.skipIf(!supportsShell)("workspace tools shell host", () => {
     expect(recordSpawn).not.toHaveBeenCalled();
     expect(complete).toHaveBeenCalledOnce();
     expect(fixture.releases).toBe(1);
+  });
+
+  it.each(["EMFILE", "ENFILE"])("settles %s without stdio, exit or close and preserves one failed job receipt", async code => {
+    const recordSpawn = vi.fn(async () => {});
+    const complete = vi.fn(async () => {});
+    const fixture = shellFixture({ armOwnedProcess: async () => ({ recordSpawn, complete }) });
+    const shell = request("exit 0");
+    const spawn = vi.spyOn(ChildProcess.prototype as unknown as { spawn(): number }, "spawn")
+      .mockImplementationOnce(function (this: ChildProcess) {
+        process.nextTick(() => this.emit("error", Object.assign(new Error("spawn failed"), { code })));
+        return -1;
+      });
+    try {
+      await fixture.host.handlers.start(shell, context());
+      await new Promise(resolve => setImmediate(resolve));
+      await fixture.host.handlers.start(shell, context());
+      expect(spawn).toHaveBeenCalledOnce();
+      expect(fixture.terminals).toEqual([expect.objectContaining({ outcome: "spawn_failed", exitCode: null })]);
+      expect(recordSpawn).not.toHaveBeenCalled();
+      expect(complete).toHaveBeenCalledOnce();
+      expect(fixture.releases).toBe(1);
+      expect(fixture.host.activeProcessCount()).toBe(0);
+      await expect(fixture.host.handlers.inspect({ streamId: shell.streamId }, context())).resolves.toMatchObject({
+        state: "completed", terminal: { outcome: "spawn_failed" },
+      });
+    } finally {
+      spawn.mockRestore();
+      await fixture.host.close();
+    }
+  });
+
+  it("notifies cleanup failure but keeps a failed spawn receipt when the no-spawn write fails", async () => {
+    const recordSpawn = vi.fn(async () => {});
+    const complete = vi.fn(async () => { throw new Error("no_spawn_write_failed"); });
+    const fixture = shellFixture({ armOwnedProcess: async () => ({ recordSpawn, complete }) });
+    const shell = request("exit 0");
+    const spawn = vi.spyOn(ChildProcess.prototype as unknown as { spawn(): number }, "spawn")
+      .mockImplementationOnce(() => { throw new Error("spawn failed"); });
+    try {
+      await expect(fixture.host.handlers.start(shell, context())).rejects.toThrow("workspace_tools_shell_cleanup_unproven");
+      expect(recordSpawn).not.toHaveBeenCalled();
+      expect(complete).toHaveBeenCalledOnce();
+      expect(fixture.releases).toBe(1);
+      expect(fixture.cleanupFailures).toHaveLength(1);
+      expect(fixture.host.activeProcessCount()).toBe(0);
+      await expect(fixture.host.handlers.inspect({ streamId: shell.streamId }, context())).resolves.toMatchObject({
+        state: "completed", terminal: { outcome: "spawn_failed" },
+      });
+      await expect(fixture.host.handlers.acknowledge({ streamId: shell.streamId }, context())).resolves.toEqual({ acknowledged: true });
+      expect(fixture.host.unsettledReceiptCount()).toBe(0);
+    } finally { spawn.mockRestore(); }
   });
 
   it("keeps cancellation available during recording and settles only after cleanup and the write", async () => {

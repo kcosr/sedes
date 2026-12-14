@@ -103,7 +103,8 @@ describe("local managed Claude runtime", () => {
     } else expect(files).toEqual([]);
   }, 30_000);
 
-  it.runIf(process.platform === "linux")("records nested groups and reaps a registered probe after the inner worker crashes", async () => {
+  it.runIf(process.platform === "linux").each(["SIGKILL", "SIGSTOP"] as const)(
+    "records and reaps nested probe groups when the inner worker receives %s", async signal => {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "sedes-claude-nested-")));
     roots.push(root);
     const scope = {
@@ -144,7 +145,10 @@ describe("local managed Claude runtime", () => {
       expect(cli).toMatchObject([{ kind: "group", state: "identified", groupId: launched.pid }]);
       expect(readProcessEntrySync(launched.pid)).toMatchObject({ parentPid: launched.worker, processGroupId: launched.pid });
       expect(readProcessEntrySync(launched.worker)).toMatchObject({ parentPid: worker.process.pid, processGroupId: worker.process.pid });
-      process.kill(launched.worker, "SIGKILL");
+      process.kill(launched.worker, signal);
+      // A stopped worker cannot read EOF or act on TERM. The outer owner
+      // must escalate against it and then against its separate, stubborn CLI.
+      if (signal === "SIGSTOP") await owner.close();
       await probing;
       await owner.close();
       expect(() => process.kill(-launched.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));

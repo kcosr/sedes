@@ -1,6 +1,7 @@
 import { withAbort } from "../runtime/with-abort.js";
 import type {
   EnvironmentChannelScope,
+  EnvironmentProcessClosure,
   ExecutionEnvironmentChannelProvider,
   PreparedEnvironmentOwnedProcess,
 } from "./environment-channel.js";
@@ -28,17 +29,28 @@ export async function runOwnedProcessProbe(input: {
   let closing: Promise<void> | undefined;
   const close = () => closing ??= channel.close("owned_process_probe_complete");
   let oversized = false;
+  let observedExit: EnvironmentProcessClosure | undefined;
   async function read(source: AsyncIterable<Uint8Array>): Promise<Buffer> {
     const chunks: Buffer[] = [];
     let bytes = 0;
-    for await (const chunk of source) {
-      if (bytes + chunk.byteLength > input.outputLimitBytes) {
-        oversized = true;
-        await close();
-        break;
+    try {
+      for await (const chunk of source) {
+        if (bytes + chunk.byteLength > input.outputLimitBytes) {
+          oversized = true;
+          await close();
+          break;
+        }
+        bytes += chunk.byteLength;
+        if (chunk.byteLength) chunks.push(Buffer.from(chunk));
       }
-      bytes += chunk.byteLength;
-      chunks.push(Buffer.from(chunk));
+    } catch (error) {
+      // Closing an inherited pipe after the leader exits can interrupt a
+      // pending Node read. Only a terminated line is usable without EOF.
+      // Promise.all below also requires verified cleanup before returning it.
+      if (observedExit?.reason !== "exit" || !(error instanceof Error) ||
+          (error as NodeJS.ErrnoException).code !== "ERR_STREAM_PREMATURE_CLOSE") throw error;
+      if (observedExit.exitCode !== 0) return Buffer.alloc(0);
+      if (bytes && chunks.at(-1)?.at(-1) !== 0x0a) throw error;
     }
     return Buffer.concat(chunks, bytes);
   }
@@ -49,8 +61,14 @@ export async function runOwnedProcessProbe(input: {
     // a descriptor after the leader exits. A reader failure must stop the
     // group immediately even if the leader never exits on its own.
     const [closure, stdout, stderr] = await withAbort(Promise.all([
-      channel.closed.finally(close), read(channel.stdout), read(channel.stderr),
+      channel.closed.then(async closure => {
+        observedExit = closure;
+        await close();
+        return closure;
+      }),
+      read(channel.stdout), read(channel.stderr),
     ]), input.signal);
+    input.signal.throwIfAborted();
     // Preserve an explicit provider error over malformed diagnostic output.
     if (oversized && !closure.exitCode) throw new Error(input.outputLimitCode);
     return { exitCode: closure.exitCode, stdout, stderr };

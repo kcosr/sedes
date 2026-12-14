@@ -341,7 +341,7 @@ export class WorkspaceToolsShellHost {
     };
     this.#receipts.set(request.streamId, receipt);
     this.#revision += 1;
-    let child: ChildProcessByStdio<null, Readable, Readable>;
+    let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
     try {
       child = spawn("/bin/bash", ["-c", request.command], {
         cwd,
@@ -350,15 +350,29 @@ export class WorkspaceToolsShellHost {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
-    } catch (error) {
-      releaseLease();
-      await intent?.complete();
-      receipt.terminal = terminal("spawn_failed", null, null, 0, 0, 0, 0);
-      this.#revision += 1;
+    } catch { /* Synchronous spawn failures have the same no-process receipt. */ }
+    if (!child?.pid) {
+      // With EMFILE/ENFILE there may be no streams, exit or close event.
+      // Consume the asynchronous error and settle once, before tracking a job.
+      if (child) {
+        child.on("error", () => undefined);
+        destroyOwnedProcessPipes(child);
+      }
+      try {
+        await intent?.complete();
+      } catch (cause) {
+        const failure = new Error("workspace_tools_shell_cleanup_unproven", { cause });
+        this.#onCleanupFailure(failure);
+        throw failure;
+      } finally {
+        receipt.terminal = terminal("spawn_failed", null, null, 0, 0, 0, 0);
+        this.#revision += 1;
+        releaseLease();
+      }
       await stream.terminal(
         receipt.terminal,
         workspaceToolsShellTerminalSchema,
-      );
+      ).catch(() => undefined);
       return { streamId: request.streamId, admitted: true };
     }
     const timer = setTimeout(
@@ -404,39 +418,33 @@ export class WorkspaceToolsShellHost {
       this.#terminate(tracked, "cancelled");
     };
     signal.addEventListener("abort", tracked.abort, { once: true });
+    // A post-spawn error is never evidence that the command did not run.
+    child.once("error", () => this.#terminate(tracked, "cancelled"));
     child.stdout.on("data", (chunk: Buffer) =>
       this.#output(tracked, "stdout", chunk),
     );
     child.stderr.on("data", (chunk: Buffer) =>
       this.#output(tracked, "stderr", chunk),
     );
-    child.once("error", () => {
-      // A post-spawn error is never evidence that the command did not run.
-      if (child.pid) this.#terminate(tracked, "cancelled");
-    });
     // Start cleanup when libuv reaps Bash. Waiting for close here would let a
     // background command holding either output descriptor control our lifetime.
     child.once("exit", () => void this.#cleanupGroup(tracked));
     child.once("close", (code, processSignal) => {
       void this.#cleanupGroup(tracked)
-        .then(() => child.pid
-          ? this.#settle(tracked, "exited", code, processSignal)
-          : this.#settle(tracked, "spawn_failed", null, null))
+        .then(() => this.#settle(tracked, "exited", code, processSignal))
         .catch((error: unknown) => this.#cleanupFailed(tracked, error));
     });
-    if (child.pid) {
-      try {
-        // Capture and start recording while the direct child's PID is pinned.
-        // A slow write must not delay cancellation, output or the start reply.
-        tracked.group = captureOwnedProcessGroup(child);
-        tracked.recorded = intent?.recordSpawn(child.pid).catch(() => {
-          // Interrupt a still-running command. A delayed write failure cannot
-          // change a real exit already observed while cleanup was in progress.
-          if (!tracked.cleanupPromise) this.#terminate(tracked, "cancelled");
-        });
-      } catch {
-        this.#terminate(tracked, "cancelled");
-      }
+    try {
+      // Capture and start recording while the direct child's PID is pinned.
+      // A slow write must not delay cancellation, output or the start reply.
+      tracked.group = captureOwnedProcessGroup(child);
+      tracked.recorded = intent?.recordSpawn(child.pid).catch(() => {
+        // Interrupt a still-running command. A delayed write failure cannot
+        // change a real exit already observed while cleanup was in progress.
+        if (!tracked.cleanupPromise) this.#terminate(tracked, "cancelled");
+      });
+    } catch {
+      this.#terminate(tracked, "cancelled");
     }
     if (signal.aborted) tracked.abort();
     return { streamId: request.streamId, admitted: true };
