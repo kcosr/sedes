@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { ChildProcess } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commandEnvironment,
   executePosixShellCommand,
@@ -10,6 +12,7 @@ import {
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     directories.splice(0).map((directory) =>
       rm(directory, { recursive: true, force: true }),
@@ -50,6 +53,29 @@ describe("execution-environment shell commands", () => {
     ).not.toHaveProperty("OPENAI_API_KEY");
   });
 
+  it.each(["EMFILE", "ENFILE", "EAGAIN"])(
+    "reports %s on error without pipes, exit or close",
+    async (code) => {
+      vi.spyOn(ChildProcess.prototype as unknown as { spawn(): number }, "spawn")
+        .mockImplementationOnce(function (this: ChildProcess) {
+          process.nextTick(() =>
+            this.emit("error", Object.assign(new Error("spawn failed"), { code })),
+          );
+          return -1;
+        });
+      const execution = executePosixShellCommand({
+        command: "exit 0",
+        cwd: process.cwd(),
+        timeoutMilliseconds: 5_000,
+        environment: commandEnvironment(process.env),
+      });
+      await expect(execution).resolves.toMatchObject({
+        kind: "unavailable",
+        diagnosticCode: "automation_precheck_unavailable",
+      });
+    },
+  );
+
   it("terminates a timed-out process group", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "sedes-timeout-"));
     directories.push(directory);
@@ -66,6 +92,69 @@ describe("execution-environment shell commands", () => {
       diagnosticCode: "automation_precheck_timed_out",
     });
     expect(execution.durationMilliseconds).toBeLessThan(2_000);
+  });
+
+  it("retires a cancelled job without a delayed signal to its former group", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "sedes-cancel-"));
+    directories.push(directory);
+    const controller = new AbortController();
+    const signal = vi.spyOn(process, "kill");
+    const pending = executePosixShellCommand({
+      command: "echo $$ > pid; exec sleep 5",
+      cwd: directory,
+      timeoutMilliseconds: 4_000,
+      environment: commandEnvironment(process.env),
+      signal: controller.signal,
+    });
+    const pid = await vi.waitFor(async () => {
+      const value = Number(await readFile(path.join(directory, "pid"), "utf8"));
+      expect(value).toBeGreaterThan(1);
+      return value;
+    }, { timeout: 3_000 });
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ kind: "cancelled" });
+    // Observe past the old 250 ms KILL timer without forwarding any late signal.
+    signal.mockReturnValue(true);
+    await delay(300);
+    expect(signal.mock.calls.filter(([target, action]) => target === -pid && action !== 0))
+      .toEqual([[-pid, "SIGTERM"]]);
+  });
+
+  it("fails closed on incomplete precheck output held open outside the group", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "sedes-escaped-pipe-"));
+    directories.push(directory);
+    await writeFile(path.join(directory, "detached.cjs"), `
+      const fs = require('node:fs');
+      const interval = setInterval(() => {
+        if (fs.existsSync('done')) {
+          fs.writeFileSync('survived', 'yes');
+          clearInterval(interval);
+        }
+      }, 20);
+      setTimeout(() => process.exit(0), 5000).unref();
+    `);
+    await writeFile(path.join(directory, "job.cjs"), `
+      require('node:child_process').spawn(process.execPath, ['detached.cjs'], {
+        detached: true,
+        stdio: ['ignore', 'inherit', 'ignore'],
+      }).unref();
+      process.stdout.write('partial');
+    `);
+    const execution = await executePosixShellCommand({
+      command: `exec "${process.execPath}" job.cjs`,
+      cwd: directory,
+      timeoutMilliseconds: 2_000,
+      environment: commandEnvironment(process.env),
+    });
+    await writeFile(path.join(directory, "done"), "");
+    await vi.waitFor(() => readFile(path.join(directory, "survived")));
+    expect(execution).toMatchObject({
+      kind: "unavailable",
+      diagnosticCode: "automation_precheck_unavailable",
+      stdoutTruncated: true,
+      stderrTruncated: false,
+    });
+    expect(Buffer.from(execution.stdoutPreview).toString()).toBe("partial");
   });
 
   it("uses browser-safe stdout and stderr preview limits", async () => {

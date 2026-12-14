@@ -1,9 +1,29 @@
 import { Buffer } from "node:buffer";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IPty } from "node-pty";
 import { LocalInteractiveTerminalProvider } from "../../src/server/execution/local-interactive-terminal-provider.js";
+import * as processTable from "../../src/server/runtime/process-table.js";
 
 const scope = { tenantId: "tenant", principalId: "principal" };
+
+function gone(): never {
+  throw Object.assign(new Error("gone"), { code: "ESRCH" });
+}
+
+beforeEach(() => {
+  if (process.platform !== "win32") {
+    vi.spyOn(processTable, "readProcessEntrySync").mockReturnValue(undefined);
+    vi.spyOn(processTable, "readProcessEntries").mockResolvedValue(new Map());
+    vi.spyOn(process, "kill").mockImplementation(gone);
+  }
+});
+
+function verifiedLeader(pty: FakePty) {
+  const leader = { pid: pty.pid, parentPid: process.pid, processGroupId: pty.pid, sessionId: pty.pid, startTime: "12", exited: false };
+  const read = vi.spyOn(processTable, "readProcessEntrySync").mockReturnValue(leader);
+  const probe = vi.spyOn(process, "kill").mockReturnValue(true);
+  return { leader, read, probe };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -143,44 +163,39 @@ describe("LocalInteractiveTerminalProvider", () => {
     },
   );
 
-  it("signals the PTY process group and falls back to node-pty signaling", async () => {
+  it.skipIf(process.platform === "win32")("verifies the PTY group on every control without a bare PID fallback", async () => {
     const pty = new FakePty();
-    const provider = providerWith(pty);
-    const terminal = await provider.openTerminal(openInput());
-    const groupKill = vi
-      .spyOn(process, "kill")
-      .mockImplementation(() => {
-        throw new Error("no process group");
-      });
-
+    const { probe } = verifiedLeader(pty);
+    const terminal = await providerWith(pty).openTerminal(openInput());
+    probe.mockImplementation((_pid, signal) => {
+      if (signal !== 0) throw Object.assign(new Error("denied"), { code: "EPERM" });
+      return true;
+    });
+    await expect(terminal.terminate("hangup")).rejects.toThrow("local_terminal_cleanup_unconfirmed");
+    expect(pty.kills).toEqual([]);
+    probe.mockClear().mockReturnValue(true);
     await terminal.terminate("hangup");
-    if (process.platform !== "win32") {
-      expect(groupKill).toHaveBeenCalledWith(-pty.pid, "SIGHUP");
-    }
-    expect(pty.kills).toEqual(
-      process.platform === "win32" ? [""] : ["SIGHUP"],
-    );
-
-    groupKill.mockImplementation(() => true);
     await terminal.terminate("terminate");
     await terminal.terminate("kill");
-    if (process.platform === "win32") {
-      expect(groupKill).not.toHaveBeenCalled();
-      expect(pty.kills).toEqual([""]);
-    } else {
-      expect(groupKill).toHaveBeenCalledWith(-pty.pid, "SIGTERM");
-      expect(groupKill).toHaveBeenCalledWith(-pty.pid, "SIGKILL");
-      expect(pty.kills).toEqual(["SIGHUP"]);
-    }
+    expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([
+      [-pty.pid, "SIGHUP"], [-pty.pid, "SIGTERM"], [-pty.pid, "SIGKILL"],
+    ]);
+    expect(pty.kills).toEqual([]);
+    probe.mockImplementation(gone);
+    const exited = new Promise(resolve => terminal.onExit(resolve));
+    pty.emitExit({ exitCode: 0, signal: 9 });
+    await expect(exited).resolves.toMatchObject({ cleanupConfirmed: true });
   });
 
   it("caps unattached early output and reports the forced exit as interrupted", async () => {
     const pty = new FakePty();
+    if (process.platform !== "win32") verifiedLeader(pty);
     const terminal = await providerWith(pty).openTerminal(openInput());
     pty.emitData(new Uint8Array(1024 * 1024 + 1));
-    expect(pty.kills).toEqual(
-      process.platform === "win32" ? [""] : ["SIGHUP"],
-    );
+    if (process.platform !== "win32") {
+      await vi.waitFor(() => expect(process.kill).toHaveBeenCalledWith(-pty.pid, "SIGHUP"));
+    }
+    expect(pty.kills).toEqual(process.platform === "win32" ? [""] : []);
     pty.emitExit({ exitCode: 1, signal: 1 });
 
     const exits: unknown[] = [];
@@ -217,15 +232,18 @@ describe("LocalInteractiveTerminalProvider", () => {
     });
   });
 
-  it("retains an unconfirmed local cleanup when descendants survive leader exit", async () => {
+  it("retains an unconfirmed local cleanup when group members survive leader exit", async () => {
     const pty = new FakePty();
+    const group = process.platform === "win32" ? undefined : verifiedLeader(pty);
     const terminal = await providerWith(pty).openTerminal(openInput());
     vi.spyOn(process, "kill").mockReturnValue(true);
     const exits: unknown[] = [];
     terminal.onExit((exit) => exits.push(exit));
     await terminal.terminate("hangup");
+    group?.read.mockReturnValue(undefined);
+    group?.probe.mockImplementation(pid => pid === pty.pid ? gone() : true);
     pty.emitExit({ exitCode: 0, signal: 0 });
-    await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 1_000 });
+    await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 2_000 });
     expect(exits[0]).toMatchObject({
       disposition: "interrupted",
       diagnosticCode: "local_terminal_cleanup_unconfirmed",
@@ -351,22 +369,53 @@ describe("LocalInteractiveTerminalProvider", () => {
     expect(pty.kill).toHaveBeenCalledTimes(1);
   });
 
-  it("does not signal a retired POSIX terminal PID", async () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    try {
-      Object.defineProperty(process, "platform", { value: "linux" });
-      const pty = new FakePty();
-      const terminal = await providerWith(pty, true).openTerminal(openInput());
-      const probe = vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
-      const exited = new Promise(resolve => terminal.onExit(resolve));
-      pty.emitExit({ exitCode: 0, signal: 0 });
-      await expect(exited).resolves.toMatchObject({ disposition: "exited", cleanupConfirmed: true });
-      await terminal.terminate("kill");
-      expect(pty.kills).toEqual([]);
-      expect(probe.mock.calls).toEqual([[-pty.pid, 0]]);
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
+  it.skipIf(process.platform === "win32")("retires a reused terminal group without signalling its replacement", async () => {
+    const pty = new FakePty();
+    const { leader, read, probe } = verifiedLeader(pty);
+    const terminal = await providerWith(pty, true).openTerminal(openInput());
+    read.mockReturnValue({ ...leader, startTime: "13" });
+    const exited = new Promise(resolve => terminal.onExit(resolve));
+    pty.emitExit({ exitCode: 0, signal: 0 });
+    await expect(exited).resolves.toMatchObject({ disposition: "exited", cleanupConfirmed: true });
+    await terminal.terminate("kill");
+    expect(pty.kills).toEqual([]);
+    expect(probe.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("does not escalate to KILL after a leaderless group is replaced during TERM", async () => {
+    const pty = new FakePty();
+    const { leader, read, probe } = verifiedLeader(pty);
+    const terminal = await providerWith(pty, true).openTerminal(openInput());
+    read.mockReturnValue(undefined);
+    let replaced = false;
+    probe.mockImplementation((pid, signal) => {
+      if (pid === pty.pid && !replaced) gone();
+      if (signal === "SIGTERM") {
+        replaced = true;
+        read.mockReturnValue({ ...leader, startTime: "13" });
+      }
+      return true;
+    });
+    const exited = new Promise(resolve => terminal.onExit(resolve));
+    pty.emitExit({ exitCode: 0, signal: 0 });
+    await expect(exited).resolves.toMatchObject({ disposition: "exited", cleanupConfirmed: true });
+    expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([[-pty.pid, "SIGTERM"]]);
+    expect(pty.kills).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32").each([false, true])("allows only absence proof after failed capture, group empty=%s", async empty => {
+    const pty = new FakePty();
+    const { leader, read, probe } = verifiedLeader(pty);
+    read.mockReturnValue({ ...leader, parentPid: process.pid + 1 });
+    const terminal = await providerWith(pty, true).openTerminal(openInput());
+    await expect(terminal.terminate("hangup")).rejects.toThrow("local_terminal_cleanup_unconfirmed");
+    await expect(terminal.write(Buffer.from("exit\n"))).resolves.toEqual({ outcome: "sent" });
+    if (empty) probe.mockImplementation(gone);
+    const exited = new Promise(resolve => terminal.onExit(resolve));
+    pty.emitExit({ exitCode: 0, signal: 0 });
+    await expect(exited).resolves.toMatchObject({ cleanupConfirmed: empty });
+    expect(pty.kills).toEqual([]);
+    expect(probe.mock.calls).toEqual([[-pty.pid, 0]]);
   });
 });
 
@@ -396,7 +445,7 @@ function openInput(
 }
 
 class FakePty {
-  readonly pid = 1234;
+  readonly pid = process.pid === 1234 ? 1235 : 1234;
   readonly writes: Buffer[] = [];
   readonly resizes: Array<{ columns: number; rows: number }> = [];
   readonly kills: string[] = [];

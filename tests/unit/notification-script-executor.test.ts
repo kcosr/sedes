@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as processes from "../../src/server/runtime/process-table.js";
 import type { NotificationPayload } from "../../src/shared/protocol/notification.js";
 import { executeNotificationScript } from "../../src/server/runtime/notification-script-executor.js";
 
@@ -19,6 +20,7 @@ const payload: NotificationPayload = {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await Promise.all(directories.splice(0).map((directory) =>
     rm(directory, { recursive: true, force: true }),
   ));
@@ -153,6 +155,20 @@ describe("notification script execution", () => {
     const { input } = await fixture("setInterval(() => {}, 1000);");
     const result = await executeNotificationScript({ ...input, signal: AbortSignal.timeout(100) });
     expect(result).toMatchObject({ success: false, timedOut: false, error: "Notification script cancelled." });
+  });
+
+  it.skipIf(process.platform === "win32")("never signals a group when launch identity is unreadable", async () => {
+    const { input } = await fixture("setTimeout(() => {}, 5000);");
+    vi.spyOn(processes, "readProcessEntrySync").mockImplementation(() => {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    });
+    const signal = vi.spyOn(process, "kill");
+    const result = await executeNotificationScript(input);
+    expect(result).toMatchObject({
+      success: false,
+      error: "Notification script could not be started.",
+    });
+    expect(signal.mock.calls.filter(([target, action]) => target < 0 && action !== 0)).toEqual([]);
   });
 
   it("cleans descendants retaining pipes after a successful leader exits", async () => {
