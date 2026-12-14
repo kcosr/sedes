@@ -9,6 +9,7 @@ import {
   type CSSProperties,
 } from "react";
 import { navigate, threadPath, threadTurnPath } from "../app/router.js";
+import { useResumeCommit } from "../app/android-resume-timing.js";
 import { chatWidthGutters, chatWidthLimit, standardChatWidth } from "../app/chat-width.js";
 import { getChatWidth, getSeekOnSubmit, saveChatWidth, subscribeChatWidth } from "../app/settings.js";
 import { matchesKeyboardShortcut } from "../app/keyboard-shortcuts.js";
@@ -81,6 +82,7 @@ export const ThreadView = memo(function ThreadView({
   applicationStore: ApplicationClientStore;
   panelControls?: PanelChromeControls;
 }): React.JSX.Element {
+  useResumeCommit("threadRenderToCommit");
   const store = useMemo<ThreadClientStore>(
     () => registry.get(threadId),
     [registry, threadId],

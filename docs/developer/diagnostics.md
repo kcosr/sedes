@@ -435,7 +435,7 @@ Android client where developer tools are inconvenient.
 
 ### Android startup and resume
 
-For a blank screen, enable **Startup and resume diagnostics** before leaving
+For a slow return, enable **Startup and resume diagnostics** before leaving
 Sedes. **Clear copy buffer**, background the app, and return to it. After a
 slow return, use **Copy log**. Compare that return with a fast one. No server
 flag, voice connection, or attached debugger is needed.
@@ -447,7 +447,7 @@ thread. Writes are batched for 100 ms, so an abrupt process exit can lose the
 last observations. Stopping keeps the history. Clearing invalidates the current
 attempt without disabling recording. Copy includes the `androidStartup` object
 even when stopped, or an unavailable status on bridge or validation failure.
-Only timing fields and fixed lifecycle labels enter these records.
+Only fixed event labels, timings, counts and availability flags enter these records.
 
 Each entry starts at `wallTimeMilliseconds` (Unix time). `kind` identifies
 `create` (no saved instance state), `recreate` (saved state supplied),
@@ -467,6 +467,11 @@ Missing milestones can be expected, especially when reusing a loaded WebView.
 - `pageStarted`, `pageCommitVisible`, and `pageLoaded` track main document
   navigation. Page commit can precede visible app content. `rendererGone`
   records renderer loss when observable.
+- On a retained activity, `probeSent` precedes Capacitor's app state
+  notification. `probeReturned` is the direct WebView evaluation callback on
+  Android's UI thread, bypassing the plugin queue. `resumeVisualReady` is a
+  separate visual-state callback requested immediately at resume.
+  `foregroundSent` marks the later diagnostics plugin notification.
 - `webBootstrap` and `reactCommit` mark bridge receipt at client startup and
   after React's initial commit. On return, `webResumed` marks receipt of the
   foreground round trip. `webVisible` follows an observed visible document,
@@ -474,10 +479,38 @@ Missing milestones can be expected, especially when reusing a loaded WebView.
   callback that the submitted DOM is ready for the next draw. These timings
   include bridge scheduling. They do not prove pixels reached the display.
 
-A late `frameSubmitted` points to work before Android submitted a frame. An
-early submission with a late `webResumed` or `webFrames` narrows investigation
-to the WebView, bridge or web client. Compare with **Thread loading diagnostics**
-only if needed. For delays before activity entry or after visual readiness,
+For a retained activity, inspect `webWork.events` in order of start time. The
+direct probe samples wall time once to align `startMilliseconds` with native
+activity entry. That alignment is approximate and can shift if the system clock
+changes. Durations use the browser's monotonic clock. A missing duration on an
+operation means it was still pending at capture. Markers have no duration.
+
+- Compare `probeSent`, the browser's `probe`, and `probeReturned`. A late
+  `probe` means JavaScript ran late, which can include work already queued.
+  A prompt `probe` with a late `foreground` or `webResumed` points toward
+  notification handling or the bridge. `nextTask` and `firstFrame` are a
+  zero-delay timer and animation callback scheduled directly by the probe.
+  The plugin path records `foreground`, `visible`, `frameOne` and `frameTwo`.
+- `appActive`, `appVisible` and `appOnline` identify resume triggers.
+  `reconnectStreams` measures synchronous work and counts reopened streams.
+  `sessionRefresh`, `voiceRefresh` and `voiceConnect` include async waits.
+  Compare these with synchronous `sessionInstall`, `voiceUpdate`,
+  `applicationEvent`, `threadEvent` and `threadCheckpoint` processing.
+- `appRenderToCommit` and `threadRenderToCommit` span render entry through the
+  layout effect of the connected app and thread components. They can overlap
+  and include descendant rendering and scheduling. They measure elapsed time.
+- When supported, `longTask` and `longFrame` describe long browser tasks and
+  animation frames. `styleAndLayout` spans the frame tail from style and layout
+  start. Overlapping durations must not be added. The recorder discards page
+  URLs, script names and attribution. See `longTasksSupported` and
+  `longFramesSupported` to distinguish unsupported observations from an idle trace.
+
+The client batches up to 48 events (six of each kind, with `truncated` on
+overflow). It sends the report 1.5 seconds after the second visible frame or
+after 12 seconds from the probe, whichever timer fires first. Copy and stop
+also flush pending work. A rapid switch away or a blocked renderer can leave
+only native milestones. Compare with **Thread loading diagnostics** if
+needed. For delays before activity entry or unexplained scheduling gaps,
 capture an Android system trace.
 
 ### Voice delivery

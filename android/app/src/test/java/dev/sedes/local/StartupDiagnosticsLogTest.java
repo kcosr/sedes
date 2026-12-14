@@ -73,4 +73,33 @@ public final class StartupDiagnosticsLogTest {
         log.setEnabled(true);
         assertFalse(log.mark(25, Mark.webVisible, 31));
     }
+
+    @Test public void webWorkOnlyPersistsValidatedFieldsForTheCurrentProbe() throws Exception {
+        StartupDiagnosticsLog log = new StartupDiagnosticsLog("{}");
+        log.setEnabled(true);
+        log.begin(7, Kind.restart, 4000, 1000, 0, 200);
+        JSONObject row = new JSONObject().put("name", "reconnectStreams").put("startMilliseconds", 22)
+            .put("durationMilliseconds", 9).put("count", 3).put("url", "secret");
+        JSONObject report = new JSONObject().put("id", 7).put("longTasksSupported", true)
+            .put("longFramesSupported", false).put("truncated", false).put("events", new JSONArray().put(row));
+        assertFalse(log.webWork(7, report));
+        log.mark(7, Mark.probeSent, 1004);
+        assertFalse(log.webWork(6, report));
+        assertTrue(log.webWork(7, report));
+        String saved = log.snapshot().toString();
+        assertFalse(saved.contains("secret"));
+        JSONObject work = new StartupDiagnosticsLog(saved).snapshot().getJSONArray("entries")
+            .getJSONObject(0).getJSONObject("webWork");
+        assertFalse(work.has("id"));
+        assertEquals(3, work.getJSONArray("events").getJSONObject(0).getInt("count"));
+        row.put("count", -1);
+        assertThrows(org.json.JSONException.class, () -> log.webWork(7, report));
+        row.put("count", 0).put("name", "secret");
+        assertThrows(IllegalArgumentException.class, () -> log.webWork(7, report));
+        for (int i = 0; i < 48; i++) report.getJSONArray("events").put(row);
+        assertFalse(log.webWork(7, report));
+        assertEquals(saved, log.snapshot().toString());
+        log.clear();
+        assertFalse(log.webWork(7, report));
+    }
 }

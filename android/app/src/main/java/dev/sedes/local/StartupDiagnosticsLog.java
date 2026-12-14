@@ -10,8 +10,17 @@ final class StartupDiagnosticsLog {
     enum Kind { create, recreate, restart, resume }
     enum Mark {
         bridgeStart, bridgeReady, activityStarted, resumeStart, resumeEnd, windowFocus,
+        probeSent, probeReturned, resumeVisualReady, foregroundSent,
         frameSubmitted, pageStarted, pageCommitVisible, pageLoaded, rendererGone,
         webBootstrap, webResumed, reactCommit, webVisible, webFrames, visualReady
+    }
+
+    enum WebEvent {
+        probe, nextTask, firstFrame, foreground, visible, frameOne, frameTwo,
+        appActive, appVisible, appOnline, reconnectStreams, sessionRefresh, sessionInstall,
+        applicationEvent, threadEvent, threadCheckpoint,
+        voiceRefresh, voiceConnect, voiceUpdate, appRenderToCommit, threadRenderToCommit,
+        longTask, longFrame, styleAndLayout
     }
 
     private final JSONArray entries;
@@ -66,5 +75,40 @@ final class StartupDiagnosticsLog {
         if (!recording(id) || elapsed < started || marks.has(event.name())) return false;
         marks.put(event.name(), elapsed - started);
         return true;
+    }
+
+    // Copy only known timing fields. Never persist arbitrary strings, performance
+    // entry names, script attribution, or other fields from a bridge payload.
+    boolean webWork(int id, JSONObject input) throws JSONException {
+        if (!recording(id) || !marks.has(Mark.probeSent.name())) return false;
+        JSONArray source = input.getJSONArray("events");
+        if (source.length() > 48) return false;
+        JSONArray events = new JSONArray();
+        for (int i = 0; i < source.length(); i++) {
+            JSONObject row = source.getJSONObject(i);
+            String name = WebEvent.valueOf(row.getString("name")).name();
+            JSONObject event = new JSONObject().put("name", name)
+                .put("startMilliseconds", bounded(row, "startMilliseconds", 120000));
+            if (row.has("durationMilliseconds"))
+                event.put("durationMilliseconds", bounded(row, "durationMilliseconds", 120000));
+            if (row.has("count")) event.put("count", bounded(row, "count", 10000));
+            events.put(event);
+        }
+        JSONObject report = new JSONObject().put("events", events);
+        for (String field : new String[] {"longTasksSupported", "longFramesSupported", "truncated"}) {
+            Object value = input.get(field);
+            if (!(value instanceof Boolean)) return false;
+            report.put(field, value);
+        }
+        entries.getJSONObject(entries.length() - 1).put("webWork", report);
+        return true;
+    }
+
+    private static int bounded(JSONObject row, String field, int max) throws JSONException {
+        Object raw = row.get(field);
+        if (!(raw instanceof Number number) || number.doubleValue() != number.intValue() ||
+                number.intValue() < 0 || number.intValue() > max)
+            throw new JSONException("Invalid resume measurement");
+        return number.intValue();
     }
 }

@@ -18,8 +18,15 @@ public final class StartupDiagnosticsPlugin extends Plugin {
     @Override protected void handleOnResume() {
         int id = diagnostics.attempt();
         if (id != 0 && hasListeners("foreground")) {
+            diagnostics.mark(Mark.foregroundSent);
             notifyListeners("foreground", new JSObject().put("id", id));
         }
+    }
+
+    @PluginMethod public void report(PluginCall call) {
+        Integer id = call.getInt("id");
+        if (id == null) { call.reject("Invalid resume attempt."); return; }
+        diagnostics.webWork(id, call.getData(), call);
     }
 
     @PluginMethod public void read(PluginCall call) { diagnostics.read(call); }

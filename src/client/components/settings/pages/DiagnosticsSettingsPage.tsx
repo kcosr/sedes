@@ -163,7 +163,7 @@ function StartupDiagnosticsSwitch({ onChange }: { onChange: () => void }): React
     <SwitchField
       id="setting-startup-diagnostics"
       label="Startup and resume diagnostics"
-      description="Record Android and WebView timings when you open Sedes or return from another app. You can still copy the saved timings after recording stops."
+      description="Time Android, WebView, JavaScript and rendering when you open Sedes or return from another app. You can still copy the saved timings after recording stops."
       checked={enabled ?? false}
       disabled={enabled === undefined || busy}
       switchProps={{ "data-testid": "startup-diagnostics-toggle" }}

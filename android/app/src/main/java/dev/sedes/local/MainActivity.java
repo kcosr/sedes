@@ -81,7 +81,7 @@ public class MainActivity extends BridgeActivity {
         startup.mark(Mark.activityStarted);
     }
     @Override public void onResume() {
-        startup.resume();
+        startup.resume(bridge == null ? null : bridge.getWebView());
         super.onResume();
         NativeVoiceRuntime.get(this).nativeVisibility(true);
         startup.resumed(getWindow().getDecorView());

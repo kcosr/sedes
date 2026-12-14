@@ -538,9 +538,10 @@ clear the browser-local diagnostics buffer, enable only the relevant category,
 reproduce once, then use **Copy log**. The buffer is bounded and intended to be
 content-free, but review diagnostic material before sharing it.
 
-On Android, enable **Startup and resume diagnostics** to investigate a blank
-screen when opening Sedes or returning from another app. After it happens,
-note the time, then use **Copy log**. Android saves the last 20 launches and
+On Android, enable **Startup and resume diagnostics** to investigate a delay
+when opening Sedes or returning from another app. After a slow return, note
+the time and use **Copy log**. It includes WebView, JavaScript and rendering
+timings without screen images or messages. Android saves the last 20 launches and
 resumes on this device, across app restarts and saved server connections.
 Turning recording off keeps those timings. **Clear copy buffer** deletes them
 along with the other diagnostic logs and leaves recording settings unchanged.

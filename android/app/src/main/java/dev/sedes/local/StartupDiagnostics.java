@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.json.JSONException;
+import org.json.JSONObject;
 import static dev.sedes.local.StartupDiagnosticsLog.Kind;
 import static dev.sedes.local.StartupDiagnosticsLog.Mark;
 
@@ -32,6 +33,8 @@ final class StartupDiagnostics extends WebViewListener {
     private final Context application;
     private volatile int attempt;
     private long pausedAt = -1;
+    private long startedWall;
+    private boolean returning;
 
     StartupDiagnostics(Context application) { this.application = application; }
 
@@ -74,8 +77,9 @@ final class StartupDiagnostics extends WebViewListener {
 
     void begin(Kind kind) {
         long elapsed = SystemClock.elapsedRealtime();
-        long wall = System.currentTimeMillis();
+        long wall = startedWall = System.currentTimeMillis();
         long pause = pausedAt;
+        returning = pause >= 0;
         pausedAt = -1;
         int id = attempt = sequence.incrementAndGet();
         if (!disabled) submit(log -> {
@@ -83,9 +87,25 @@ final class StartupDiagnostics extends WebViewListener {
         }, null);
     }
 
-    void resume() {
+    void resume(WebView view) {
         if (attempt == 0) begin(Kind.resume);
         mark(Mark.resumeStart);
+        int id = attempt();
+        if (!returning || id == 0 || view == null) return;
+        // Queue before BridgeActivity fires appStateChange. Only native integers
+        // enter the script. The callback bypasses Capacitor's plugin task queue.
+        try {
+            mark(id, Mark.probeSent);
+            view.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('sedes:resume-probe',{detail:{id:" + id +
+                ",wallTimeMilliseconds:" + startedWall + "}}))",
+                result -> mark(id, Mark.probeReturned));
+        } catch (RuntimeException ignored) { /* A destroyed WebView cannot be probed. */ }
+        try {
+            view.postVisualStateCallback(id, new WebView.VisualStateCallback() {
+                @Override public void onComplete(long requestId) { mark(id, Mark.resumeVisualReady); }
+            });
+        } catch (RuntimeException ignored) { /* Independent of the JavaScript probe. */ }
     }
 
     void resumed(View decor) {
@@ -153,5 +173,12 @@ final class StartupDiagnostics extends WebViewListener {
                 } catch (RuntimeException ignored) { /* WebView may have been destroyed. */ }
             });
         }, null);
+    }
+
+    void webWork(int id, JSONObject report, PluginCall call) {
+        submit(log -> {
+            if (id == attempt && log.webWork(id, report)) saveSoon();
+            call.resolve();
+        }, call);
     }
 }
