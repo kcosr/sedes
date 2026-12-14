@@ -9,11 +9,18 @@ import android.widget.TextView;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.CapConfig;
+import static dev.sedes.local.StartupDiagnosticsLog.Kind;
+import static dev.sedes.local.StartupDiagnosticsLog.Mark;
 
 public class MainActivity extends BridgeActivity {
+    StartupDiagnostics startup;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        startup = new StartupDiagnostics(getApplicationContext());
+        startup.begin(savedInstanceState == null ? Kind.create : Kind.recreate);
+        bridgeBuilder.addWebViewListener(startup);
+        registerPlugin(StartupDiagnosticsPlugin.class);
         registerPlugin(ClientCredentialsPlugin.class);
         registerPlugin(OutputImageActionsPlugin.class);
         registerPlugin(WorkspaceFileDownloadPlugin.class);
@@ -31,6 +38,7 @@ public class MainActivity extends BridgeActivity {
             showWebViewUpdateRequired();
             return;
         }
+        startup.mark(Mark.bridgeStart);
         super.load();
         if (!(getBridge().getWebView() instanceof SedesWebView) ||
             ((SedesWebView) getBridge().getWebView()).hasRejectedLegacyBridge()) {
@@ -42,6 +50,7 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         getBridge().setWebViewClient(new SedesWebViewClient(getBridge()));
+        startup.mark(Mark.bridgeReady);
     }
 
     private void showWebViewUpdateRequired() {
@@ -62,8 +71,30 @@ public class MainActivity extends BridgeActivity {
         panel.addView(retry);
         setContentView(panel, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
-    @Override public void onResume() { super.onResume(); NativeVoiceRuntime.get(this).nativeVisibility(true); }
-    @Override public void onPause() { NativeVoiceRuntime.get(this).nativeVisibility(false); super.onPause(); }
+
+    @Override public void onRestart() {
+        startup.begin(Kind.restart);
+        super.onRestart();
+    }
+    @Override public void onStart() {
+        super.onStart();
+        startup.mark(Mark.activityStarted);
+    }
+    @Override public void onResume() {
+        startup.resume();
+        super.onResume();
+        NativeVoiceRuntime.get(this).nativeVisibility(true);
+        startup.resumed(getWindow().getDecorView());
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) startup.mark(Mark.windowFocus);
+    }
+    @Override public void onPause() {
+        startup.pause();
+        NativeVoiceRuntime.get(this).nativeVisibility(false);
+        super.onPause();
+    }
     // A permission result can mark the activity visible while STARTED; stopping always ends that visibility.
     @Override public void onStop() { NativeVoiceRuntime.get(this).nativeVisibility(false); super.onStop(); }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); openVoiceThread(intent); }

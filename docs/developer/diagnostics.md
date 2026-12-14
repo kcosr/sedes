@@ -433,6 +433,53 @@ toggles. Enable only the relevant category, clear the buffer, reproduce once, an
 browser-local buffer holds at most 1,200 entries and is useful in the packaged
 Android client where developer tools are inconvenient.
 
+### Android startup and resume
+
+For a blank screen, enable **Startup and resume diagnostics** before leaving
+Sedes. **Clear copy buffer**, background the app, and return to it. After a
+slow return, use **Copy log**. Compare that return with a fast one. No server
+flag, voice connection, or attached debugger is needed.
+
+Android owns this opt-in (off by default) and the last 20 attempts in private
+app preferences. It applies to the installation across connection switches.
+The recorder timestamps callbacks before queuing storage work off the UI
+thread. Writes are batched for 100 ms, so an abrupt process exit can lose the
+last observations. Stopping keeps the history. Clearing invalidates the current
+attempt without disabling recording. Copy includes the `androidStartup` object
+even when stopped, or an unavailable status on bridge or validation failure.
+Only timing fields and fixed lifecycle labels enter these records.
+
+Each entry starts at `wallTimeMilliseconds` (Unix time). `kind` identifies
+`create` (no saved instance state), `recreate` (saved state supplied),
+`restart` (return after stop), or `resume` (return after pause alone).
+Use `processAgeMilliseconds` to distinguish a recently started process from
+a long-lived one. A recreated activity can occur in either. For a retained
+activity, `sincePauseMilliseconds` measures time away separately.
+
+`milestonesMilliseconds` gives the first observation of each event relative
+to entry into the starting activity callback, using Android elapsed realtime.
+Missing milestones can be expected, especially when reusing a loaded WebView.
+
+- `bridgeStart` follows layout inflation. `bridgeReady` follows Capacitor setup.
+  `activityStarted`, `resumeStart`, `resumeEnd`, and `windowFocus` track the
+  native lifecycle. `frameSubmitted` is the first hardware frame commit callback
+  registered at resume. That frame can still be empty.
+- `pageStarted`, `pageCommitVisible`, and `pageLoaded` track main document
+  navigation. Page commit can precede visible app content. `rendererGone`
+  records renderer loss when observable.
+- `webBootstrap` and `reactCommit` mark bridge receipt at client startup and
+  after React's initial commit. On return, `webResumed` marks receipt of the
+  foreground round trip. `webVisible` follows an observed visible document,
+  `webFrames` follows two animation frames, and `visualReady` is WebView's
+  callback that the submitted DOM is ready for the next draw. These timings
+  include bridge scheduling. They do not prove pixels reached the display.
+
+A late `frameSubmitted` points to work before Android submitted a frame. An
+early submission with a late `webResumed` or `webFrames` narrows investigation
+to the WebView, bridge or web client. Compare with **Thread loading diagnostics**
+only if needed. For delays before activity entry or after visual readiness,
+capture an Android system trace.
+
 ### Voice delivery
 
 On Android, **Voice diagnostics** adds an independent native capture to the

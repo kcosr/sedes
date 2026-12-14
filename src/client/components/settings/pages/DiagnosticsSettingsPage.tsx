@@ -10,6 +10,11 @@ import {
   setDiagnosticCategoryEnabled,
   subscribeDiagnosticCategoryEnabled,
 } from "../../../app/settings.js";
+import {
+  hasAndroidStartupDiagnostics,
+  readAndroidStartupLog,
+  setAndroidStartupEnabled,
+} from "../../../app/android-startup-diagnostics.js";
 import { hasNativeVoice } from "../../../voice/native-voice-plugin.js";
 import type { ApplicationClientStore } from "../../../stores/ApplicationClientStore.js";
 import { Button } from "@client/components/ui/button";
@@ -71,12 +76,15 @@ export function DiagnosticsSettingsPage({
   const [status, setStatus] = useState("");
   const count = readDiagnostics().length;
   const nativeVoice = hasNativeVoice();
+  const startup = hasAndroidStartupDiagnostics();
+  const nativeLog = nativeVoice || startup;
   return (
     <SettingsPage
       title="Diagnostics"
       description="Record a bounded trace on this device, reproduce an issue, then copy it into a bug report."
     >
       <SettingsSection title="Recording" card>
+        {startup && <StartupDiagnosticsSwitch onChange={() => setStatus("")} />}
         {CATEGORIES.filter((entry) => entry.category !== "voice" || nativeVoice).map((entry) => (
           <DiagnosticCategorySwitch
             key={entry.category}
@@ -89,15 +97,19 @@ export function DiagnosticsSettingsPage({
       <SettingsSection title="Log" card>
         <SettingsActionRow
           title="Diagnostics buffer"
-          description={nativeVoice
-            ? "Clear the copy buffers, reproduce the issue, then copy them here. They retain up to 1,200 browser entries and 512 native voice entries."
+          description={nativeLog
+            ? [
+                "Clear the buffers, reproduce the issue, then copy the log here. It includes up to 1,200 browser entries.",
+                nativeVoice && "Android keeps up to 512 native voice entries.",
+                startup && "Android saves the last 20 launches and resumes.",
+              ].filter(Boolean).join(" ")
             : "Clear the shared browser-local buffer, reproduce the issue, then copy it here. It retains at most 1,200 entries."}
           actions={
             <>
               <Button
                 type="button"
                 variant="outline"
-                disabled={count === 0 && !nativeVoice}
+                disabled={count === 0 && !nativeLog}
                 onClick={() => {
                   void clearCopyDiagnostics()
                     .then(() => setStatus("Copy buffer cleared."))
@@ -109,14 +121,14 @@ export function DiagnosticsSettingsPage({
               <Button
                 type="button"
                 variant="outline"
-                disabled={count === 0 && !nativeVoice}
+                disabled={count === 0 && !nativeLog}
                 onClick={() => {
                   void copyDiagnostics()
                     .then(() => setStatus("Log copied."))
                     .catch(() => setStatus("Copy failed. Try copying the log again."));
                 }}
               >
-                {nativeVoice ? "Copy log" : `Copy log (${count})`}
+                {nativeLog ? "Copy log" : `Copy log (${count})`}
               </Button>
             </>
           }
@@ -130,6 +142,42 @@ export function DiagnosticsSettingsPage({
       </SettingsSection>
       <VersionSection applicationStore={applicationStore} />
     </SettingsPage>
+  );
+}
+
+function StartupDiagnosticsSwitch({ onChange }: { onChange: () => void }): React.JSX.Element {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    void readAndroidStartupLog().then(log => {
+      if (!live) return;
+      if (log && "enabled" in log) setEnabled(log.enabled);
+      else setError("Could not read the startup diagnostics setting.");
+    });
+    return () => { live = false; };
+  }, []);
+
+  return (
+    <SwitchField
+      id="setting-startup-diagnostics"
+      label="Startup and resume diagnostics"
+      description="Record Android and WebView timings when you open Sedes or return from another app. You can still copy the saved timings after recording stops."
+      checked={enabled ?? false}
+      disabled={enabled === undefined || busy}
+      switchProps={{ "data-testid": "startup-diagnostics-toggle" }}
+      onCheckedChange={next => {
+        onChange();
+        setBusy(true);
+        setError("");
+        void setAndroidStartupEnabled(next).then(setEnabled)
+          .catch(() => setError("Could not save the startup diagnostics setting. Try again."))
+          .finally(() => setBusy(false));
+      }}
+    >
+      {error ? <span role="status">{error}</span> : null}
+    </SwitchField>
   );
 }
 

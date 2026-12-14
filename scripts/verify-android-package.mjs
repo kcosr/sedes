@@ -101,6 +101,7 @@ async function verifySyncedAssets() {
     "OutputImageActions",
     "ClientCredentials",
     "NativeVoice",
+    "StartupDiagnostics",
     "PageSafety",
   ]) {
     assert(
@@ -143,6 +144,7 @@ async function verifySyncedAssets() {
   );
   assert(mainActivity.includes("registerPlugin(ClientCredentialsPlugin.class)"), "client_credentials_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(NativeVoicePlugin.class)"), "native_voice_plugin_not_registered");
+  assert(mainActivity.includes("registerPlugin(StartupDiagnosticsPlugin.class)"), "startup_diagnostics_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(PageSafetyPlugin.class)"), "page_safety_plugin_not_registered");
   assert(mainActivity.includes("new SedesWebViewClient(getBridge())"), "page_native_client_guard_missing");
   assert(mainActivity.includes("WebViewFeature.WEB_MESSAGE_LISTENER") && mainActivity.includes("showWebViewUpdateRequired()") && mainActivity.includes("hasRejectedLegacyBridge()"), "page_secure_bridge_startup_check_missing");
