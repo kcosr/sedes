@@ -38,7 +38,7 @@ async function pidFile(file: string): Promise<number> {
   return pid;
 }
 
-it.skipIf(!enabled)("cleans confirmed detached native children despite an unrelated non-dumpable orphan, then permits explicit cleanup retry", async () => {
+it.skipIf(!enabled)("releases a dead native group with an escaped tool and a newer non-dumpable same-account login", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "sedes-opencode-uncertain-cleanup-"));
   const configDirectory = path.join(root, "config");
   const nativeStorePath = path.join(root, "opencode.db");
@@ -55,7 +55,7 @@ it.skipIf(!enabled)("cleans confirmed detached native children despite an unrela
     await mkdir(configDirectory);
     await writeFile(path.join(root, "models.json"), "{}");
     await writeFile(path.join(configDirectory, "opencode.json"), JSON.stringify({ update: "disable" }));
-    runtime = new OpenCodeRuntime({ hostIncarnation: "fixture-host",
+    runtime = new OpenCodeRuntime({ installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "qualification", principalId: "qualification", backendInstanceId: "uncertainty", executionEnvironmentId: "local" },
       nativeStorePath, configDirectory, ownershipDirectory,
       environment: { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh",
@@ -69,9 +69,9 @@ it.skipIf(!enabled)("cleans confirmed detached native children despite an unrela
     expect((await new OpenCodeNativeApi(lease.client).listSessions({ directory: root })).data).toEqual([]);
     const nativeClient = (await (launched.mock.results.at(-1)!.value as ReturnType<typeof ownedProcesses.startOpenCodeOwnedProcess>)).client;
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    const childCode = `const fs=require("node:fs");process.on("SIGTERM",()=>fs.writeFileSync(${JSON.stringify(termEvidence)},"received"));fs.writeFileSync(${JSON.stringify(childEvidence)},String(process.pid));setInterval(()=>{},1000)`;
-    // Stock 2.3 stops the foreground shell's process group when its daemon dies.
-    // Give the marked child its own session so Sedes must find and stop it.
+    const childCode = `const fs=require("node:fs");process.on("SIGTERM",()=>fs.writeFileSync(${JSON.stringify(termEvidence)},"received"));fs.writeFileSync(${JSON.stringify(childEvidence)},String(process.pid));setTimeout(()=>{},120000)`;
+    // Deliberately escape the group which the provider ordinarily stops.
+    // The test retains sole responsibility for cleaning up this child.
     const launcher = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(childCode)}], { detached: true, stdio: "ignore" }).unref()`;
     await nativeClient.call((client, signal) => client.shell.create({ location: { directory: root }, cwd: root,
       command: `${quote(process.execPath)} -e ${quote(launcher)}` }, { signal }), value => value);
@@ -81,33 +81,23 @@ it.skipIf(!enabled)("cleans confirmed detached native children despite an unrela
     await until(async () => runtime!.snapshot().state === "disconnected");
     expect((await state(childPid)).live).toBe(true);
 
-    // The orphan has no fixture marker and is created after the launch snapshot.
     // PR_SET_DUMPABLE=0 makes environ unreadable to the same account on Linux.
     const python = spawn("/usr/bin/python3", ["-c", [
       "import ctypes, os, time", "pid = os.fork()", "if pid: os._exit(0)", "os.setsid()",
-      `open(${JSON.stringify(unrelatedEvidence)}, 'w').write(str(os.getpid()))`,
-      "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0", "time.sleep(120)",
+      "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0",
+      `open(${JSON.stringify(unrelatedEvidence)}, 'w').write(str(os.getpid()))`, "time.sleep(120)",
     ].join("\n")], { env: { PATH: process.env.PATH }, stdio: "ignore" });
     await new Promise<void>((resolve, reject) => { python.once("error", reject); python.once("exit", code => code === 0 ? resolve() : reject(new Error("fixture launcher failed"))); });
     unrelatedPid = await pidFile(unrelatedEvidence);
     await until(async () => (await state(unrelatedPid!)).parent === 1);
     await expect(boundedOpenCodeProcessFile(`/proc/${unrelatedPid}/environ`, 1_048_576)).rejects.toMatchObject({ code: "EACCES" });
 
-    const started = Date.now();
-    await expect(runtime.stop()).rejects.toThrow("opencode_owned_cleanup_unproved");
-    expect(Date.now() - started).toBeGreaterThanOrEqual(5_000);
-    expect(await readFile(termEvidence, "utf8")).toBe("received");
-    expect((await state(childPid)).live).toBe(false);
-    expect((await state(unrelatedPid)).live).toBe(true);
-    expect(runtime.snapshot().state).toBe("cleanup_unproved");
-    expect((await readdir(ownershipDirectory)).some(name => name.endsWith(".lock"))).toBe(true);
-    await expect(runtime.start()).rejects.toThrow("opencode_runtime_requires_explicit_cleanup");
-
-    process.kill(unrelatedPid, "SIGKILL");
-    await until(async () => !(await state(unrelatedPid!)).live);
     await expect(runtime.stop()).resolves.toEqual({ cleanup: "proved", nativeInterrupts: "incomplete" });
     proved = true;
     expect((await readdir(ownershipDirectory)).some(name => name.endsWith(".lock"))).toBe(false);
+    expect((await state(childPid)).live).toBe(true);
+    expect((await state(unrelatedPid)).live).toBe(true);
+    await expect(readFile(termEvidence)).rejects.toMatchObject({ code: "ENOENT" });
     await runtime.start(); proved = false;
     await expect(runtime.stop()).resolves.toEqual({ cleanup: "proved", nativeInterrupts: "complete" });
     proved = true;

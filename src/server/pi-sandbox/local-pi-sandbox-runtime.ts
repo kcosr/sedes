@@ -8,9 +8,11 @@ import {
   type SidecarByteStream,
 } from "../../internal/sidecar-protocol/index.js";
 import { SIDECAR_MINIMUM_NODE_VERSION } from "../../internal/sidecar-protocol/sidecar-runtime-version.js";
-import type {
-  EnvironmentOwnedProcessChannel,
-  ExecutionEnvironmentChannelProvider,
+import {
+  isOwnedProcessCleanupUncertain,
+  sameEnvironmentChannelScope,
+  type EnvironmentOwnedProcessChannel,
+  type ExecutionEnvironmentChannelProvider,
 } from "../execution/environment-channel.js";
 import {
   SIDECAR_ARTIFACT_ID,
@@ -63,7 +65,8 @@ export class LocalPiSandboxRuntime {
   readonly #systemMounts: readonly string[];
   readonly #onWorkerDiagnostic: (diagnostic: string) => void;
   #generation = 0;
-  #closed = false;
+  readonly #shutdown = new AbortController();
+  #closePromise?: Promise<void>;
 
   constructor(options: LocalPiSandboxRuntimeOptions) {
     if (!options.environmentLabel)
@@ -81,24 +84,31 @@ export class LocalPiSandboxRuntime {
     allocation: PiSandboxAllocation,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<PiSandboxWorkspaceLease> {
-    if (this.#closed) throw new Error("pi_sandbox_runtime_closed");
+    this.#shutdown.signal.throwIfAborted();
     this.#assertAllocationScope(allocation);
     signal.throwIfAborted();
     let pending = this.#entries.get(allocation.allocationId);
     if (!pending) {
-      pending = this.#start(allocation, signal);
+      pending = this.#start(allocation, AbortSignal.any([signal, this.#shutdown.signal]));
       this.#entries.set(allocation.allocationId, pending);
     }
     let entry: WorkerEntry;
     try {
       entry = await pending;
     } catch (error) {
-      if (this.#entries.get(allocation.allocationId) === pending) {
+      if (this.#entries.get(allocation.allocationId) === pending && !isOwnedProcessCleanupUncertain(error)) {
         this.#entries.delete(allocation.allocationId);
       }
       throw error;
     }
+    this.#shutdown.signal.throwIfAborted();
     entry.assertAllocation(allocation);
+    if (entry.closing) {
+      // A final operation can start asynchronous teardown just as the next
+      // lease arrives. Wait for verified retirement before selecting a worker.
+      await entry.closing;
+      return this.acquire(allocation, signal);
+    }
     entry.retainThread();
     if (this.#entries.get(allocation.allocationId) === pending) {
       this.#entries.set(allocation.allocationId, entry);
@@ -119,25 +129,29 @@ export class LocalPiSandboxRuntime {
         if (released) return;
         released = true;
         await entry.releaseThread();
-        if (
-          entry.isUnused &&
-          this.#entries.get(allocation.allocationId) === entry
-        ) {
-          this.#entries.delete(allocation.allocationId);
-        }
       },
     });
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    const values = [...this.#entries.values()];
+  close(): Promise<void> {
+    this.#shutdown.abort(new Error("pi_sandbox_runtime_closed"));
+    return this.#closePromise ??= this.#drain();
+  }
+
+  async #drain(): Promise<void> {
+    const outcomes = await Promise.allSettled([...this.#entries.values()].map(async pending => {
+      let entry: WorkerEntry;
+      try { entry = await pending; }
+      catch (error) {
+        if (error instanceof WorkerHandshakeCleanupError) return error.channel.close("pi_sandbox_runtime_closed");
+        if (isOwnedProcessCleanupUncertain(error)) throw error;
+        return;
+      }
+      await entry.forceClose();
+    }));
+    const failures = outcomes.flatMap(outcome => outcome.status === "rejected" ? [outcome.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "pi_sandbox_worker_cleanup_unproven");
     this.#entries.clear();
-    const entries = await Promise.all(
-      values.map((value) => Promise.resolve(value).catch(() => undefined)),
-    );
-    await Promise.all(entries.map((entry) => entry?.forceClose()));
   }
 
   async #start(allocation: PiSandboxAllocation, signal: AbortSignal) {
@@ -225,11 +239,14 @@ export class LocalPiSandboxRuntime {
         authorizedRuntimeCapabilities: [],
         sedesOperations: new SidecarOperationRegistry(),
       });
-      return new WorkerEntry(allocation, generation, channel, session);
+      return new WorkerEntry(allocation, generation, channel, session, entry => {
+        // An operation may outlive the last thread lease. Whichever lease
+        // finishes last must retire this generation only after cleanup.
+        if (this.#entries.get(allocation.allocationId) === entry) this.#entries.delete(allocation.allocationId);
+      });
     } catch (error) {
-      await channel
-        .close("pi_sandbox_worker_handshake_failed")
-        .catch(() => undefined);
+      try { await channel.close("pi_sandbox_worker_handshake_failed"); }
+      catch (cause) { throw new WorkerHandshakeCleanupError(channel, cause); }
       throw new Error(
         workerDiagnostics.length > 0
           ? `pi_sandbox_worker_handshake_failed:${workerDiagnostics.join("")}`
@@ -253,6 +270,12 @@ export class LocalPiSandboxRuntime {
   }
 }
 
+class WorkerHandshakeCleanupError extends Error {
+  constructor(readonly channel: EnvironmentOwnedProcessChannel, cause: unknown) {
+    super("environment_owned_process_cleanup_unconfirmed", { cause });
+  }
+}
+
 class WorkerEntry implements PiSandboxWorkerOperationRuntime {
   readonly executor = new PiSandboxWorkspaceToolExecutor(this);
   readonly contextReader = new PiSandboxWorkspaceContextReader(this);
@@ -265,14 +288,20 @@ class WorkerEntry implements PiSandboxWorkerOperationRuntime {
     readonly generation: number,
     readonly channel: EnvironmentOwnedProcessChannel,
     readonly session: SidecarClientSession,
+    private readonly onClosed: (entry: WorkerEntry) => void,
   ) {}
 
   get isUnused(): boolean {
     return this.#threadLeases === 0 && this.#operationLeases === 0;
   }
 
+  get closing(): Promise<void> | undefined {
+    return this.#closePromise;
+  }
+
   assertAllocation(candidate: PiSandboxAllocation): void {
     if (
+      !sameEnvironmentChannelScope(candidate.scope, this.allocation.scope) ||
       candidate.applicationThreadId !== this.allocation.applicationThreadId ||
       candidate.sourceWorkspaceId !== this.allocation.sourceWorkspaceId ||
       candidate.hostHomePath !== this.allocation.hostHomePath ||
@@ -311,7 +340,9 @@ class WorkerEntry implements PiSandboxWorkerOperationRuntime {
         if (released) return;
         released = true;
         this.#operationLeases -= 1;
-        void this.#closeIfUnused();
+        // Operation release is synchronous. The retained close promise
+        // still fences replacement and propagates failure to runtime close.
+        void this.#closeIfUnused().catch(() => undefined);
       },
     };
   }
@@ -328,6 +359,7 @@ class WorkerEntry implements PiSandboxWorkerOperationRuntime {
   async #close(reason: string): Promise<void> {
     await this.session.close(reason).catch(() => undefined);
     await this.channel.close(reason);
+    this.onClosed(this);
   }
 }
 

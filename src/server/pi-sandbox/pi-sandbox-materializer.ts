@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { RequestScope } from "../identity/identity-provider.js";
+import { waitForPosixCommand } from "../runtime/command-execution.js";
+import { assertOwnedProcessGroupTarget } from "../runtime/owned-process-group.js";
 import type { PiSandboxWorkspaceAccess } from "./contracts.js";
 import {
   PiSandboxAllocationRepository,
@@ -80,86 +82,46 @@ async function defaultCommandRunner(
     readonly signal?: AbortSignal;
   },
 ): Promise<PiSandboxCommandResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, [...args], {
-      ...(options.cwd ? { cwd: options.cwd } : {}),
-      env: piSandboxHardenedGitEnvironment(),
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let outputBytes = 0;
-    let settled = false;
-    let terminationError: Error | undefined;
-    let killTimer: NodeJS.Timeout | undefined;
-    const killGroup = (signal: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try {
-        process.kill(-child.pid, signal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    };
-    const terminate = (error: Error) => {
-      if (terminationError) return;
-      terminationError = error;
-      killGroup("SIGTERM");
-      killTimer = setTimeout(() => killGroup("SIGKILL"), 2_000);
-      killTimer.unref();
-    };
-    const timer = setTimeout(
-      () => terminate(new Error("sandbox_command_timed_out")),
-      options.timeoutMilliseconds,
-    );
-    timer.unref();
-    const abort = () => terminate(new Error("sandbox_command_aborted"));
-    if (options.signal?.aborted) abort();
-    else options.signal?.addEventListener("abort", abort, { once: true });
-
-    const consume = (target: Buffer[], chunk: Buffer) => {
-      outputBytes += chunk.byteLength;
-      if (outputBytes > options.maximumOutputBytes) {
-        terminate(new Error("sandbox_command_output_limit_exceeded"));
-        return;
-      }
-      target.push(chunk);
-    };
-    child.stdout.on("data", (chunk: Buffer) => consume(stdout, chunk));
-    child.stderr.on("data", (chunk: Buffer) => consume(stderr, chunk));
-    child.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      options.signal?.removeEventListener("abort", abort);
-      reject(error);
-    });
-    child.once("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", abort);
-      if (terminationError) {
-        // The group leader can exit on TERM before a descendant does. Fence
-        // that race with a final group kill before reporting cancellation.
-        killGroup("SIGKILL");
-        if (killTimer) clearTimeout(killTimer);
-        reject(terminationError);
-        return;
-      }
-      if (killTimer) clearTimeout(killTimer);
-      if (outputBytes > options.maximumOutputBytes) {
-        reject(new Error("sandbox_command_output_limit_exceeded"));
-        return;
-      }
-      resolve({
-        exitCode: code ?? -1,
-        stdout: Buffer.concat(stdout),
-        stderr: Buffer.concat(stderr),
-      });
-    });
+  if (options.signal?.aborted) throw new Error("sandbox_command_aborted");
+  assertOwnedProcessGroupTarget();
+  const limit = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, limit.signal])
+    : limit.signal;
+  const child = spawn(executable, [...args], {
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    env: piSandboxHardenedGitEnvironment(),
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  const pending = waitForPosixCommand(child, {
+    timeoutMilliseconds: options.timeoutMilliseconds,
+    terminateMilliseconds: 2_000,
+    signal,
+  });
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  let outputBytes = 0;
+  const consume = (target: Buffer[], chunk: Buffer) => {
+    outputBytes += chunk.byteLength;
+    if (outputBytes > options.maximumOutputBytes) {
+      limit.abort();
+      return;
+    }
+    target.push(chunk);
+  };
+  child.stdout?.on("data", (chunk: Buffer) => consume(stdout, chunk));
+  child.stderr?.on("data", (chunk: Buffer) => consume(stderr, chunk));
+  const end = await pending;
+  if (end.reason === "timed_out") throw new Error("sandbox_command_timed_out");
+  if (limit.signal.aborted) throw new Error("sandbox_command_output_limit_exceeded");
+  if (end.reason === "cancelled") throw new Error("sandbox_command_aborted");
+  if (!end.outputComplete) throw new Error("sandbox_command_output_incomplete");
+  return {
+    exitCode: child.exitCode ?? -1,
+    stdout: Buffer.concat(stdout),
+    stderr: Buffer.concat(stderr),
+  };
 }
 
 function trimOutput(output: Buffer): string {

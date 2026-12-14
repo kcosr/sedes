@@ -5,13 +5,14 @@ import type { SedesCliIo } from "./sedes-cli.js";
 
 const usage = `Usage:
   sedes opencode-owner inspect --authority-key KEY [--ownership-directory /absolute/path]
-  sedes opencode-owner recover --authority-key KEY [--ownership-directory /absolute/path] --expected-inspection FINGERPRINT [--terminate-owned-descendants]
+  sedes opencode-owner recover --authority-key KEY [--ownership-directory /absolute/path] --expected-inspection FINGERPRINT [--terminate-owned-group]
 
 Run on the Linux execution host as the account that owns the Sedes runtime.
 KEY is the owner record filename without .lock under the host account
 $XDG_STATE_HOME/sedes/opencode-owners (or ~/.local/state/sedes/opencode-owners).
 Inspect is read-only. Recover requires a dead Sedes owner and the exact inspected
-fingerprint. Owned descendants are terminated only with the explicit flag.
+fingerprint. Only the explicit flag can stop a verified private process group.
+A missing launch identity or ambiguous surviving group requires host inspection.
 External OpenCode daemons are never signalled. Ambiguous records stay fenced.
 `;
 
@@ -21,13 +22,13 @@ function parse(arguments_: readonly string[]) {
   const action = arguments_[0];
   if (action !== "inspect" && action !== "recover") throw new UsageError();
   let authorityKey: string | undefined, ownershipDirectory: string | undefined, fingerprint: string | undefined;
-  let terminateOwnedDescendants = false;
+  let terminateOwnedGroup = false;
   for (let index = 1; index < arguments_.length; index++) {
     const option = arguments_[index];
     if (option === "--authority-key" && authorityKey === undefined) authorityKey = arguments_[++index];
     else if (option === "--ownership-directory" && ownershipDirectory === undefined) ownershipDirectory = arguments_[++index];
     else if (action === "recover" && option === "--expected-inspection" && fingerprint === undefined) fingerprint = arguments_[++index];
-    else if (action === "recover" && option === "--terminate-owned-descendants" && !terminateOwnedDescendants) terminateOwnedDescendants = true;
+    else if (action === "recover" && option === "--terminate-owned-group" && !terminateOwnedGroup) terminateOwnedGroup = true;
     else throw new UsageError();
     if ((option === "--authority-key" && authorityKey === undefined) ||
         (option === "--ownership-directory" && ownershipDirectory === undefined) ||
@@ -37,7 +38,7 @@ function parse(arguments_: readonly string[]) {
       (ownershipDirectory !== undefined && (!ownershipDirectory || ownershipDirectory.length > 4_096 ||
         ownershipDirectory.includes("\0") || !path.posix.isAbsolute(ownershipDirectory) || path.posix.normalize(ownershipDirectory) !== ownershipDirectory)) ||
       (action === "recover" && !/^[a-f0-9]{64}$/u.test(fingerprint ?? ""))) throw new UsageError();
-  return { action, authorityKey: authorityKey!, ownershipDirectory, fingerprint, terminateOwnedDescendants };
+  return { action, authorityKey: authorityKey!, ownershipDirectory, fingerprint, terminateOwnedGroup };
 }
 
 /** Operator command, independent of agent-tool endpoint, credentials or CLI mode. */
@@ -48,13 +49,15 @@ export async function runOpenCodeOwnerCli(arguments_: readonly string[], io: Sed
     if (process.platform !== "linux") throw new OpenCodeRuntimeError("opencode_platform_unsupported");
     if (input.action === "inspect") {
       const { record, fingerprint } = await inspectOpenCodeRuntimeOwner(input);
-      // Do not print the token or process marker. They belong to the persisted
-      // fence, not to the operator's copy/paste recovery contract.
+      // Keep the private token and evidence digest out of terminal output.
       io.stdout.write(`${JSON.stringify({ authorityKey: record.authorityKey, authority: record.authority, ownership: record.ownership,
-        hostIncarnation: record.hostIncarnation, ownerPid: record.process.pid, inspectionFingerprint: fingerprint })}\n`);
+        installationId: record.installationId, hostIncarnation: record.hostIncarnation, ownerPid: record.process.pid,
+        launch: record.launch && { kind: record.launch.kind, state: record.launch.state,
+          ...(record.launch.state === "identified" ? { group: record.launch.group } : {}) },
+        inspectionFingerprint: fingerprint })}\n`);
     } else {
       await recoverOpenCodeRuntimeOwner({ authorityKey: input.authorityKey, ownershipDirectory: input.ownershipDirectory,
-        expectedInspectionFingerprint: input.fingerprint!, terminateOwnedDescendants: input.terminateOwnedDescendants });
+        expectedInspectionFingerprint: input.fingerprint!, terminateOwnedGroup: input.terminateOwnedGroup });
       io.stdout.write(`${JSON.stringify({ authorityKey: input.authorityKey, recovered: true })}\n`);
     }
     return 0;

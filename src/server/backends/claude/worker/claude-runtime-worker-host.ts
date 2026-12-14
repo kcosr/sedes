@@ -15,7 +15,7 @@ import {
   type SidecarOperationDefinition,
 } from "../../../../internal/sidecar-protocol/operation-registry.js";
 import { SidecarProtocolDeliveryError } from "../../../../internal/sidecar-protocol/contracts.js";
-import { claudeConfigDirectory, type ClaudeChildEnvironment } from "../claude-child-environment.js";
+import { claudeConfigDirectory, resolveClaudeExecutable, type ClaudeChildEnvironment } from "../claude-child-environment.js";
 import { snapshotBoundedJson } from "../../../provider-protocol/json/bounded-json-snapshot.js";
 import type { ClaudeSdkFacade } from "../claude-sdk-facade.js";
 import { ClaudeAccountUsageCache, readClaudeAccountUsage } from "../claude-account-usage-probe.js";
@@ -74,7 +74,7 @@ type ActiveQuery = {
   readonly sessionId: string;
   readonly launch: "new" | "resume" | "fork";
   readonly session: ClaudeSdkSession;
-  readonly processes: Pick<ClaudeQueryProcessScope, "settled">;
+  readonly processes: Pick<ClaudeQueryProcessScope, "close">;
   retired?: Promise<void>;
 };
 
@@ -126,7 +126,7 @@ export class ClaudeRuntimeWorkerHost {
     this.#sdk = options.sdk;
     this.#queryProcessScope =
       options.queryProcessScope ??
-      (() => ({ sdk: options.sdk, settled: async () => undefined, terminate: async () => undefined }));
+      (() => ({ sdk: options.sdk, close: async () => undefined }));
     this.#peer = options.peer;
     this.#maximumQueries = maximumQueries;
     const handlers: ClaudeRuntimeV4WorkerHandlers = {
@@ -231,7 +231,7 @@ export class ClaudeRuntimeWorkerHost {
     this.#accountRead = readClaudeAccountUsage({
       sdk: processes.sdk, executablePath: configuration.executablePath, environment: configuration.environment,
       signal: AbortSignal.any([signal, this.#closeController.signal]),
-    }).finally(() => processes.terminate());
+    }).finally(() => processes.close());
     try {
       const sample = await this.#accountRead;
       if (this.#closed || signal.aborted || !sample) return null;
@@ -244,14 +244,15 @@ export class ClaudeRuntimeWorkerHost {
   async #probe(cwd: string, signal: AbortSignal) {
     this.#assertOpen();
     const configuration = this.#configured();
+    const processes = this.#queryProcessScope();
     const result = await probeClaudeSdkDirect({
-      sdk: this.#sdk,
+      sdk: processes.sdk,
       executablePath: configuration.executablePath,
       cwd,
       timeoutMs: configuration.initializationTimeoutMs,
       environment: configuration.environment,
       signal,
-    });
+    }).finally(() => processes.close());
     return {
       cliRelease: result.cliRelease,
       account: projectAccount(result.account),
@@ -348,7 +349,7 @@ export class ClaudeRuntimeWorkerHost {
     const retirement = this.#retirements.get(request.sessionId);
     if (retirement) {
       // A retired query's Claude process may still be writing this native
-      // session. Never start a second writer before its tree is proven gone.
+      // session. Never start a second writer before its group is proven gone.
       try {
         await raceAgainstAbort(retirement, signal);
       } catch (error) {
@@ -689,7 +690,7 @@ export class ClaudeRuntimeWorkerHost {
 
   /**
    * Makes the query unaddressable now, closes it, and releases its native
-   * session only after every process it launched is proven gone. Unproven
+   * session only after each registered group is proven gone. Unproven
    * cleanup keeps the session reserved for the rest of this generation.
    */
   #retireQuery(query: ActiveQuery): Promise<void> {
@@ -699,7 +700,7 @@ export class ClaudeRuntimeWorkerHost {
     if (query.retired) return query.retired;
     const retired = query.session
       .close()
-      .then(() => query.processes.settled());
+      .finally(() => query.processes.close());
     query.retired = retired;
     if (this.#queryBySessionId.get(query.sessionId) === query.queryId) {
       this.#retirements.set(query.sessionId, retired);
@@ -788,33 +789,6 @@ async function verifyRuntimeConfiguration(request: {
     environment: mergeResolvedEnvironment(workerBaseEnvironment(configOverride === undefined ? undefined : configRealPath), request.startupEnvironment ?? {}),
     configDirectory: configRealPath,
   });
-}
-
-async function resolveClaudeExecutable(requestedPath: string): Promise<string> {
-  if (requestedPath !== "claude") {
-    const executableRealPath = await realpath(requestedPath).catch(() => "");
-    if (executableRealPath !== requestedPath) {
-      throw new SidecarOperationError("claude_runtime_executable_invalid");
-    }
-    return executableRealPath;
-  }
-  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
-    const candidate = path.join(directory, "claude");
-    try {
-      const metadata = await lstat(candidate);
-      if (!metadata.isFile() && !metadata.isSymbolicLink()) continue;
-      await access(candidate, fsConstants.X_OK);
-      const executableRealPath = await realpath(candidate);
-      const executableMetadata = await lstat(executableRealPath);
-      if (executableMetadata.isFile() && !executableMetadata.isSymbolicLink()) {
-        return executableRealPath;
-      }
-    } catch {
-      // Match executable PATH lookup: unusable entries do not shadow later ones.
-    }
-  }
-  throw new SidecarOperationError("claude_runtime_executable_invalid");
 }
 
 function workerBaseEnvironment(

@@ -840,6 +840,30 @@ loss. Use explicit environment lifecycle controls when remote work must stop;
 an unreachable host does not prove cleanup. See
 [Operating terminal resources](terminals.md#restart-and-transport-recovery).
 
+### Owned backend processes
+
+On Linux and macOS, Sedes runs each independently managed backend command in
+a private process group. This includes short version checks and Claude's
+separate CLI processes. Stop first uses the provider's cancellation and
+graceful shutdown controls. After a bounded wait, Sedes sends TERM and then,
+if necessary, KILL to remaining group members. It waits for the direct child
+and checks the group even if its leader exited first. Windows continues to
+use Job Objects on supported paths. Terminals and workspace jobs retain
+their own controls.
+
+Providers manage their internal tools. **A shell or tool that leaves the
+managed group can survive a crash or forced stop.** Check the workspace and
+provider before retrying interrupted work. Group cleanup cannot tell you
+whether a request took effect. Sedes does not search other logins' process
+environments, signal every process belonging to an account, or stop external
+OpenCode and Codex servers.
+
+In a Linux container, use an init process that reaps orphaned children.
+If PID 1 leaves zombies in an owned group, the kernel can still report
+the group as present. Sedes cannot reap another process's children and
+keeps cleanup unconfirmed. Check the container's init and the exact group
+before retrying. Sending another signal cannot reap a zombie.
+
 ### Persistent remote services
 
 Each admitted SSH environment uses an owner-only persistent sidecar for remote
@@ -990,27 +1014,40 @@ When the management endpoint is missing, the runtime status distinguishes:
 - `sidecar_service_recovery_required`: the saved ownership record or process
   identity cannot be validated. Inspect the exact service's files and host
   identity before repairing anything.
-- `sidecar_service_live_child` identifies a surviving process.
-  `sidecar_service_containment_unproven` and
-  `sidecar_service_unsupported_launch_kind` require checking the launch's
-  descendants on the host. Preserve incomplete or unreadable evidence when
-  startup reports `sidecar_service_launch_identity_unrecorded`,
+- `sidecar_service_live_child` means the kernel still reports the recorded
+  group and leader. `sidecar_service_containment_unproven` can mean a group
+  remains after its leader exited. Wait for shutdown and retry. If the
+  group persists, verify the exact launch on the host. Never signal a saved
+  group number on its own.
+- `sidecar_service_unsupported_launch_kind` requires host inspection, for
+  example after a terminal, Git or watcher launch. Preserve incomplete or
+  unreadable evidence when startup reports
+  `sidecar_service_launch_identity_unrecorded`,
   `sidecar_service_launch_evidence_invalid` or `sidecar_service_inspection_failed`.
 
-On Linux and macOS, a new sidecar records its incarnation and process-launch
-evidence before publishing itself as running. If it crashes on the same boot
-before admitting any owned process launch, the next startup can verify the
-exact owner's death and start one replacement. Checking status leaves the
-saved evidence and socket in place. Earlier services lack this evidence and
-require operator recovery after a crash.
+On Linux and macOS each service records its outstanding launches under its
+own installation, tenant, principal, environment and service incarnation.
+A new login under the same account does not join that inventory. The service
+persists intent before starting a process and records the exact group leader.
+It removes that entry after verified cleanup or when the launch was cancelled
+before spawn. Claude's worker also records the CLI groups it starts.
 
-An interrupted launch can leave an intent without a child identity. A stdio
-child can also create descendants that leave its recorded Unix session.
-Terminals, workspace commands and other launches without sufficient
-containment evidence require host inspection. Keep the service records while
-identifying surviving work, including processes that changed session. A
-successful clean shutdown follows the normal **Stop** path. Windows still
-requires manual recovery after a same-boot sidecar crash.
+After a same-boot crash, startup can replace a dead owner when every recorded
+group has cleared. A verified new leader at a recycled ID also establishes
+that the earlier group ended. The previous worker group must be gone before
+startup checks its nested inventory. Status inspection leaves the socket and
+evidence intact. Only the startup-lock holder can certify retirement.
+An interrupted launch with no identity, an older or incomplete inventory,
+or an untracked launch blocks automatic replacement. Windows requires manual
+recovery after a same-boot crash.
+
+**Before upgrading**, drain work and stop older sidecars cleanly with their
+current version. Upgrade main, sidecar and bundled workers together.
+Use the current service's explicit controls to stop or upgrade a running
+sidecar. Connection loss leaves it running with its existing cleanup rules.
+Version 2 launch records and retirement receipts cannot validate an older
+crashed service or its retained store claims. Preserve those records for
+[host recovery](#ssh-target-restart-recovery).
 
 Replacement preserves thread bindings. Use each backend's operation recovery
 to check interrupted sends, tool results and other uncertain work. When the
@@ -1021,13 +1058,24 @@ See [Codex stdio store recovery](backends/codex.md#stdio-store-recovery).
 
 Each configured OpenCode runtime has a separate Sedes ownership record under
 `${XDG_STATE_HOME:-$HOME/.local/state}/sedes/opencode-owners` on its execution
-host. The key identifies its tenant, principal, backend and execution
-environment; it does not claim exclusive ownership of the database. Symlinked
+host. The key identifies its installation, tenant, principal, backend and
+execution environment. Native clients can share the database. Symlinked
 home/state ancestors are resolved consistently; the ownership directory itself
 must be a private directory owned by the execution account, not a symlink. The record
-tracks the exact host lifetime and Sedes owner. Owned runtimes additionally
-mark their children. A killed owner does not prove those children stopped.
-Keep native history and the record intact when cleanup is ambiguous.
+tracks the exact host lifetime, Sedes owner and installation. Each owned
+version probe and server has its own group entry in turn. A killed owner
+alone cannot clear the lease. Independent installations can use the same
+configured IDs. Keep their installation keys separate.
+
+Cleanly stop owned OpenCode and disconnect external attachments before
+upgrading. Upgrade all installations sharing the account before restarting
+owned runtimes. An older release does not recognize installation-specific
+locks. An existing unscoped lock blocks acquisition even if its record is
+unreadable. Version 1 lease files require the original version's recovery
+procedure. If the original owner cannot run, preserve its records and
+verify that specific runtime's shutdown on the host before quarantining
+its lock directory. Keep native history and the record intact whenever
+cleanup is ambiguous.
 
 Run the bundled command on the selected Linux execution host as the same
 account and in the same process namespace. Each `<authority-key>.lock/owner.json`
@@ -1046,12 +1094,13 @@ inspected record:
 sedes opencode-owner recover --authority-key AUTHORITY_KEY --expected-inspection FINGERPRINT
 ```
 
-For a Sedes-owned daemon whose marked descendants remain, add
-`--terminate-owned-descendants` only when you intend to stop that work.
-Recovery rechecks process lifetime, fingerprint and file identity. A changed,
-malformed, unreadable or live owner is refused. There is no arbitrary PID kill
-option and no automatic lock deletion on an ambiguous record. External mode
-never signals the operator's daemon, even with that flag.
+Use `--terminate-owned-group` only to request termination of the exact owned
+probe or server group shown by inspection. The command rechecks the record,
+owner, execution target and group leader before signaling. With no flag,
+recovery only releases a lease when cleanup is already proved. A changed,
+malformed, unreadable or live owner blocks recovery. An armed launch without
+a recorded identity or a surviving group without its original leader needs
+host inspection. External mode never signals the operator's daemon.
 
 After successful host recovery, use the backend’s **Connect** or **Start**
 action to retry startup and clear the prior recovery diagnostic. Settings

@@ -18,6 +18,8 @@ export interface ManagedWorkerKind {
   readonly stateNamespace: string;
   readonly minimumNodeVersion: string;
   readonly maximumArtifactBytes: number;
+  /** Requires a private launch ledger when hosted by a persistent sidecar. */
+  readonly ownsProcessGroups?: true;
   /** Fixed remote-login/local variables admitted to this worker, never caller values. */
   readonly inheritedEnvironmentNames?: readonly string[];
   readonly launchArguments: (
@@ -45,6 +47,7 @@ export function registerManagedWorkerKind(
     !Number.isSafeInteger(input.maximumArtifactBytes) ||
     input.maximumArtifactBytes <= 0 ||
     input.maximumArtifactBytes > 128 * 1024 * 1024 ||
+    (input.ownsProcessGroups !== undefined && input.ownsProcessGroups !== true) ||
     input.modes.length === 0 ||
     input.modes.length > 16 ||
     new Set(input.modes).size !== input.modes.length ||

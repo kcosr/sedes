@@ -3,10 +3,12 @@ import { resolveEnvironmentVariables, mergeResolvedEnvironment } from "../../env
 import { homedir } from "node:os";
 import path from "node:path";
 import { WINDOWS_ACCOUNT_ENVIRONMENT_NAMES } from "../../sidecar/sanitized-sidecar-environment.js";
-import type {
-  EnvironmentOwnedProcessChannel,
-  ExecutionEnvironmentChannelProvider,
-  PreparedEnvironmentOwnedProcess,
+import { runOwnedProcessProbe } from "../../execution/owned-process-probe.js";
+import type { CodexNativeStoreOwnershipGate } from "./codex-native-store-ownership.js";
+import {
+  isOwnedProcessCleanupUncertain,
+  type ExecutionEnvironmentChannelProvider,
+  type PreparedEnvironmentOwnedProcess,
 } from "../../execution/environment-channel.js";
 import type {
   AgentBackendInstance,
@@ -42,6 +44,8 @@ const WINDOWS_ACCOUNT_NAMES = new Map<string, string>(
 );
 
 export interface CodexRuntimeConfigurationInput {
+  readonly assertLaunchAdmission?: () => void;
+  readonly nativeStoreOwnership?: CodexNativeStoreOwnershipGate;
   readonly startupEnvironmentVariables?: EnvironmentVariableOverrides;
   readonly scope: RequestScope;
   readonly instance: AgentBackendInstance;
@@ -144,6 +148,7 @@ export async function resolveCodexRuntimeConfiguration(
       channelScope,
       process,
       childEnvironment,
+      { assertLaunchAdmission: input.assertLaunchAdmission, nativeStoreOwnership: input.nativeStoreOwnership },
     );
     return Object.freeze({
       scope: Object.freeze({ ...input.scope }),
@@ -255,80 +260,48 @@ export async function verifyPreparedCodexRuntime(
   scope: Parameters<ExecutionEnvironmentChannelProvider["openOwnedProcess"]>[0],
   preparedProcess: PreparedEnvironmentOwnedProcess,
   environment: Readonly<Record<string, string>>,
-  signal?: AbortSignal,
+  options: {
+    readonly signal?: AbortSignal;
+    readonly assertLaunchAdmission?: () => void;
+    readonly nativeStoreOwnership?: CodexNativeStoreOwnershipGate;
+    readonly timeoutMilliseconds?: number;
+  } = {},
 ): Promise<VerifiedCodexRuntime> {
   assertCodexRuntimePlatformSupported(process.platform, process.arch);
+  const timeout = options.timeoutMilliseconds ?? VERSION_PROBE_TIMEOUT_MILLISECONDS;
+  if (!Number.isSafeInteger(timeout) || timeout <= 0) {
+    throw new Error("codex_executable_version_probe_timeout_invalid");
+  }
   const controller = new AbortController();
-  const abortFromCaller = () =>
-    controller.abort(
-      signal?.reason ?? new Error("environment_operation_aborted"),
-    );
-  signal?.addEventListener("abort", abortFromCaller, { once: true });
-  if (signal?.aborted) abortFromCaller();
   const timer = setTimeout(
     () => controller.abort(new Error("codex_executable_version_probe_timeout")),
-    VERSION_PROBE_TIMEOUT_MILLISECONDS,
+    timeout,
   );
-  timer.unref?.();
-  let channel: EnvironmentOwnedProcessChannel | undefined;
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+  // The version process can access the native home too. It must be proved
+  // closed before either the app-server launch or release of the store lock.
+  const ownership = options.nativeStoreOwnership;
+  ownership?.armLaunch();
   try {
-    channel = await channels.openOwnedProcess(
-      scope,
-      {
-        prepared: preparedProcess,
-        arguments: ["--version"],
-        environment,
-        cleanup: {
-          gracefulCloseMilliseconds: 250,
-          terminateMilliseconds: 500,
-          killMilliseconds: 500,
-        },
-      },
-      controller.signal,
-    );
-    const stdout = readBounded(channel.stdout, VERSION_PROBE_OUTPUT_BYTES);
-    const stderr = readBounded(channel.stderr, VERSION_PROBE_OUTPUT_BYTES);
-    void stdout.catch(() => undefined);
-    void stderr.catch(() => undefined);
-    const closure = await Promise.race([
-      channel.closed,
-      new Promise<never>((_, reject) => {
-        controller.signal.addEventListener(
-          "abort",
-          () => reject(controller.signal.reason),
-          { once: true },
-        );
-      }),
-    ]);
-    await channel.close("codex_version_probe_complete");
-    if (closure.exitCode !== 0) {
+    const { exitCode, stdout, stderr } = await runOwnedProcessProbe({
+      channels, scope, prepared: preparedProcess, environment, signal,
+      assertLaunchAdmission: options.assertLaunchAdmission,
+      arguments: ["--version"],
+      outputLimitBytes: VERSION_PROBE_OUTPUT_BYTES,
+      outputLimitCode: "codex_executable_version_probe_output_too_large",
+    });
+    if (exitCode !== 0) {
       throw new Error("codex_executable_version_probe_nonzero_exit");
     }
-    const version = decodeCodexRuntimeVersionProbe(await stdout, await stderr);
-    const verified = verifyCodexRuntimeVersion(version);
     return Object.freeze({
       path: preparedProcess.executable.canonicalPath,
-      ...verified,
+      ...verifyCodexRuntimeVersion(decodeCodexRuntimeVersionProbe(stdout, stderr)),
     });
+  } catch (error) {
+    if (isOwnedProcessCleanupUncertain(error)) ownership?.latchCleanupFailure(error);
+    throw error;
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener("abort", abortFromCaller);
-    await channel?.close("codex_version_probe_finally");
+    ownership?.proveClosed();
   }
-}
-
-async function readBounded(
-  source: AsyncIterable<Uint8Array>,
-  maximumBytes: number,
-): Promise<Uint8Array> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of source) {
-    bytes += chunk.byteLength;
-    if (bytes > maximumBytes) {
-      throw new Error("codex_executable_version_probe_output_too_large");
-    }
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
 }

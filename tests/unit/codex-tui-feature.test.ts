@@ -295,7 +295,8 @@ function codexVersionProbeChannel(stdoutText: string) {
       exitCode: 0,
       signal: null,
     }),
-    write: vi.fn(async () => undefined),
+    writeStdin: vi.fn(async () => undefined),
+    closeStdin: vi.fn(),
     close: vi.fn(async () => undefined),
   };
 }

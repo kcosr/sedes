@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 
 /**
@@ -12,12 +12,12 @@ export interface ProcessTableEntry {
   readonly pid: number;
   readonly parentPid: number;
   readonly processGroupId: number;
+  /** Session observed in a Linux stat record. */
+  readonly sessionId?: number;
   readonly startTime: string;
   /** Zombie or dead: the process cannot execute further work. */
   readonly exited: boolean;
 }
-
-export type ProcessTable = ReadonlyMap<number, ProcessTableEntry>;
 
 const DARWIN_PS = "/bin/ps";
 const DARWIN_SYSCTL = "/usr/sbin/sysctl";
@@ -36,11 +36,11 @@ export function parseLinuxProcessStat(pid: number, text: string): ProcessTableEn
   if (close < 0) return undefined;
   const fields = text.slice(close + 2).split(" ");
   const state = fields[0];
-  const [parentPid, processGroupId] = [fields[1], fields[2]].map((value) =>
+  const [parentPid, processGroupId, sessionId] = [fields[1], fields[2], fields[3]].map((value) =>
     /^[0-9]+$/u.test(value ?? "") ? Number(value) : Number.NaN,
   );
   const startTime = fields[19];
-  if (!state || !Number.isSafeInteger(parentPid) || !Number.isSafeInteger(processGroupId) ||
+  if (!state || !Number.isSafeInteger(sessionId) || !Number.isSafeInteger(parentPid) || !Number.isSafeInteger(processGroupId) ||
       !startTime || !/^[0-9]+$/u.test(startTime)) {
     return undefined;
   }
@@ -48,6 +48,7 @@ export function parseLinuxProcessStat(pid: number, text: string): ProcessTableEn
     pid,
     parentPid: parentPid!,
     processGroupId: processGroupId!,
+    sessionId: sessionId!,
     startTime,
     exited: state === "Z" || state === "X",
   });
@@ -70,37 +71,6 @@ export function parseDarwinProcessTable(text: string): Map<number, ProcessTableE
     }));
   }
   return table;
-}
-
-/** Reads every visible process. Throws when the platform facility is unavailable. */
-export async function readProcessTable(): Promise<Map<number, ProcessTableEntry>> {
-  if (process.platform === "linux") {
-    const pids = (await readdir("/proc")).filter((name) => /^[0-9]+$/u.test(name)).map(Number);
-    return await readLinuxEntries(pids);
-  }
-  if (process.platform === "darwin") {
-    return parseDarwinProcessTable(await runDarwinPs(["-A", "-o", DARWIN_PS_FIELDS]));
-  }
-  throw new Error("process_table_unsupported");
-}
-
-export function readProcessTableSync(): Map<number, ProcessTableEntry> {
-  if (process.platform === "linux") {
-    const table = new Map<number, ProcessTableEntry>();
-    for (const name of readdirSync("/proc")) {
-      if (!/^[0-9]+$/u.test(name)) continue;
-      const entry = readLinuxEntrySync(Number(name));
-      if (entry) table.set(entry.pid, entry);
-    }
-    return table;
-  }
-  if (process.platform === "darwin") {
-    return parseDarwinProcessTable(execFileSync(DARWIN_PS, ["-A", "-o", DARWIN_PS_FIELDS], {
-      encoding: "utf8", env: DARWIN_PS_ENVIRONMENT, maxBuffer: MAXIMUM_PS_OUTPUT_BYTES,
-      timeout: 5_000, windowsHide: true,
-    }));
-  }
-  throw new Error("process_table_unsupported");
 }
 
 /** Reads only the requested PIDs; absent PIDs are omitted from the result. */
@@ -130,29 +100,6 @@ export function readProcessEntrySync(pid: number): ProcessTableEntry | undefined
     }
   }
   throw new Error("process_table_unsupported");
-}
-
-/** Every process whose ancestry reaches one of the roots, excluding the roots. */
-export function collectDescendants(table: ProcessTable, roots: Iterable<number>): ProcessTableEntry[] {
-  const children = new Map<number, ProcessTableEntry[]>();
-  for (const entry of table.values()) {
-    if (entry.pid === entry.parentPid) continue;
-    const siblings = children.get(entry.parentPid);
-    if (siblings) siblings.push(entry);
-    else children.set(entry.parentPid, [entry]);
-  }
-  const seen = new Set<number>(roots);
-  const pending = [...seen];
-  const descendants: ProcessTableEntry[] = [];
-  for (let parent = pending.pop(); parent !== undefined; parent = pending.pop()) {
-    for (const child of children.get(parent) ?? []) {
-      if (seen.has(child.pid)) continue;
-      seen.add(child.pid);
-      descendants.push(child);
-      pending.push(child.pid);
-    }
-  }
-  return descendants;
 }
 
 /**
@@ -216,7 +163,19 @@ async function readLinuxEntries(pids: readonly number[]): Promise<Map<number, Pr
 
 function readLinuxEntrySync(pid: number): ProcessTableEntry | undefined {
   try {
-    return parseLinuxProcessStat(pid, readFileSync(`/proc/${pid}/stat`, "utf8"));
+    const path = `/proc/${pid}/stat`;
+    const text = readFileSync(path, "utf8");
+    let entry = parseLinuxProcessStat(pid, text);
+    if (!entry && text.startsWith(`${pid} (`)) {
+      // A concurrent reap can detach both IDs during the stat read. Retry
+      // that shape once. An invalid record never proves process absence.
+      const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+      if (fields[2] === "-1" && fields[3] === "-1" && /^[0-9]+$/u.test(fields[19] ?? "")) {
+        entry = parseLinuxProcessStat(pid, readFileSync(path, "utf8"));
+      }
+    }
+    if (!entry) throw new Error("process_table_output_invalid");
+    return entry;
   } catch (error) {
     if (isErrno(error, "ENOENT") || isErrno(error, "ESRCH")) return undefined;
     throw error;

@@ -4,6 +4,12 @@ import type { EnvironmentVariableOverrides } from "../../shared/protocol/environ
 import path from "node:path";
 import type { spawn as spawnPty, IPty } from "node-pty";
 import type { RequestScope } from "../identity/identity-provider.js";
+import {
+  assertOwnedProcessGroupTarget,
+  assertUnverifiedPtyGroupGone,
+  captureOwnedPtyGroup,
+  type OwnedProcessGroup,
+} from "../runtime/owned-process-group.js";
 import type {
   InteractiveTerminalEnvironmentProvider,
   InteractiveTerminalExit,
@@ -31,7 +37,7 @@ export class LocalInteractiveTerminalProvider implements InteractiveTerminalEnvi
     readonly environmentId: string;
     readonly environment?: Readonly<Record<string, string | undefined>>;
     readonly spawnPty?: typeof spawnPty;
-    /** Persistent hosts must settle descendants before releasing ownership. */
+    /** Persistent hosts must settle the terminal group before releasing ownership. */
     readonly cleanupOnNaturalExit?: boolean;
   }) {
     this.#scope = Object.freeze({ ...input.scope });
@@ -87,6 +93,7 @@ export class LocalInteractiveTerminalProvider implements InteractiveTerminalEnvi
           : "/bin/bash";
     const environment = mergeResolvedEnvironment(this.#environment, await resolveEnvironmentVariables(input.environmentVariables ?? {}, this.#environment));
     const spawnTerminal = this.#spawnPty ?? (await import("node-pty")).spawn;
+    if (process.platform !== "win32") assertOwnedProcessGroupTarget();
     if (input.assertWorkspaceCurrent) {
       if (await realpath(input.initialCwd) !== input.initialCwd) throw new Error("terminal_cwd_invalid");
       input.assertWorkspaceCurrent();
@@ -113,6 +120,7 @@ export class LocalInteractiveTerminalProvider implements InteractiveTerminalEnvi
 
 class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
   readonly #pty: IPty;
+  readonly #unixGroup?: Promise<{ group: OwnedProcessGroup | undefined } | { error: unknown }>;
   readonly #outputListeners = new Set<(bytes: Uint8Array) => void>();
   readonly #pendingOutput: Uint8Array[] = [];
   readonly #exitListeners = new Set<(exit: InteractiveTerminalExit) => void>();
@@ -129,8 +137,13 @@ class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
   constructor(pty: IPty, cleanupOnNaturalExit: boolean, readonly assertWorkspaceCurrent?: () => void) {
     this.#pty = pty;
     this.#cleanupOnNaturalExit = cleanupOnNaturalExit;
+    if (process.platform !== "win32") {
+      // A failed capture cannot release a live terminal from the host's registry.
+      // Keep its PTY attached, but never fall back to signalling a numeric PID.
+      this.#unixGroup = captureOwnedPtyGroup(pty.pid).then(group => ({ group }), error => ({ error }));
+    }
     pty.onData((chunk: string | Uint8Array) => {
-      if (this.#exited) return;
+      if (this.#exited || (this.#interruptionCode && this.#outputListeners.size === 0)) return;
       const bytes =
         typeof chunk === "string"
           ? Buffer.from(chunk, "utf8")
@@ -141,7 +154,7 @@ class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
         if (this.#pendingOutputBytes > 1024 * 1024) {
           this.#interruptionCode = "local_terminal_early_output_limit";
           if (process.platform === "win32") this.#releaseWindowsPty();
-          else killPty(this.#pty, "SIGHUP");
+          else void this.#signalUnix("SIGHUP").catch(() => undefined);
         }
       }
       else for (const listener of this.#outputListeners) listener(bytes);
@@ -200,10 +213,17 @@ class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
       }
       return;
     }
+    await this.#signalUnix(signalName);
+  }
+
+  async #signalUnix(signal: NodeJS.Signals): Promise<void> {
+    const capture = await this.#unixGroup;
+    if (!capture || this.#exited) return;
     try {
-      process.kill(-this.#pty.pid, signalName);
-    } catch {
-      killPty(this.#pty, signalName);
+      if ("error" in capture) throw capture.error;
+      capture.group?.signal(signal);
+    } catch (cause) {
+      throw new Error("local_terminal_cleanup_unconfirmed", { cause });
     }
   }
 
@@ -222,9 +242,12 @@ class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
   async #publishExit(exitCode: number, signal: number): Promise<void> {
     if (process.platform === "win32") this.#releaseWindowsPty();
     const cleanupRequired = this.#terminationRequested || this.#cleanupOnNaturalExit || this.#windowsPtyCleanupFailed;
-    const processCleanupConfirmed = cleanupRequired
-      ? await cleanupProcessGroup(this.#pty.pid)
-      : false;
+    if (!cleanupRequired) {
+      void this.#unixGroup?.then(capture => {
+        if ("group" in capture) capture.group?.stopMonitoring();
+      });
+    }
+    const processCleanupConfirmed = cleanupRequired && await this.#confirmCleanup();
     const cleanupConfirmed = processCleanupConfirmed && !this.#windowsPtyCleanupFailed;
     if (cleanupRequired && !cleanupConfirmed && !this.#interruptionCode) {
       this.#interruptionCode = "local_terminal_cleanup_unconfirmed";
@@ -240,6 +263,22 @@ class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
     for (const listener of this.#exitListeners) listener(exit);
     this.#outputListeners.clear();
     this.#exitListeners.clear();
+  }
+
+  async #confirmCleanup(): Promise<boolean> {
+    if (!this.#unixGroup) return waitForWindowsProcessExit(this.#pty.pid);
+    const capture = await this.#unixGroup;
+    try {
+      if ("error" in capture) assertUnverifiedPtyGroupGone(this.#pty.pid);
+      else await capture.group?.stop({
+        gracefulCloseMilliseconds: 250,
+        terminateMilliseconds: 250,
+        killMilliseconds: 250,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   onOutput(listener: (bytes: Uint8Array) => void): () => void {
@@ -259,36 +298,14 @@ class LocalInteractiveTerminalProcess implements InteractiveTerminalProcess {
   }
 }
 
-async function cleanupProcessGroup(pid: number): Promise<boolean> {
-  if (process.platform === "win32") return waitForProcessGroupExit(pid);
-  if (await waitForProcessGroupExit(pid)) return true;
-  signalProcessGroup(pid, "SIGTERM");
-  if (await waitForProcessGroupExit(pid)) return true;
-  signalProcessGroup(pid, "SIGKILL");
-  return waitForProcessGroupExit(pid);
-}
-
-async function waitForProcessGroupExit(pid: number): Promise<boolean> {
+async function waitForWindowsProcessExit(pid: number): Promise<boolean> {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try {
-      process.kill(process.platform === "win32" ? pid : -pid, 0);
+      process.kill(pid, 0);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   return false;
-}
-
-function killPty(pty: IPty, signal: NodeJS.Signals): void {
-  if (process.platform === "win32") pty.kill();
-  else pty.kill(signal);
-}
-
-function signalProcessGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // The following bounded probe determines whether cleanup is confirmed.
-  }
 }

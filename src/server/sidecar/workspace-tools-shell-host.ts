@@ -3,6 +3,13 @@ import { mergeResolvedEnvironment } from "../environment-variables/runtime-envir
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import {
+  captureOwnedProcessGroup,
+  destroyOwnedProcessPipes,
+  stopUnverifiedProcess,
+  type OwnedProcessGroup,
+} from "../runtime/owned-process-group.js";
+import type { SidecarLaunchIntent, SidecarLaunchRecorder } from "./sidecar-launch-ledger.js";
+import {
   SidecarOperationError,
   workspaceToolsShellTerminalSchema,
   type SidecarOutboundStream,
@@ -44,6 +51,9 @@ type ProcessOutcome = "cancelled" | "timed_out" | "output_limited";
 type TrackedProcess = {
   readonly request: WorkspaceToolsShellStartRequest;
   readonly child: ChildProcessByStdio<null, Readable, Readable>;
+  readonly intent?: SidecarLaunchIntent;
+  group?: OwnedProcessGroup;
+  recorded?: Promise<void>;
   readonly stream: SidecarOutboundStream;
   readonly releaseLease: () => void;
   readonly requestSignal: AbortSignal;
@@ -87,7 +97,6 @@ export class WorkspaceToolsShellHost {
   }) => SidecarOutboundStream;
   readonly #acknowledgeOperation: (operationId: string) => void;
   readonly #retainLease: () => () => void;
-  readonly #beforeLaunch?: () => Promise<void>;
   readonly #admitOperation: <T>(
     workspaceHandle: string,
     operationId: string,
@@ -97,10 +106,6 @@ export class WorkspaceToolsShellHost {
   readonly #environment: NodeJS.ProcessEnv;
   readonly #limits: WorkspaceToolsShellHostLimits;
   readonly #onCleanupFailure: (error: Error) => void;
-  readonly #processGroupExited: (
-    pid: number | undefined,
-    maximumMilliseconds: number,
-  ) => Promise<boolean>;
   readonly #processes = new Map<string, TrackedProcess>();
   readonly #receipts = new Map<string, ShellReceipt>();
   readonly #captureAdmission: () => () => void;
@@ -129,7 +134,7 @@ export class WorkspaceToolsShellHost {
     readonly acknowledgeOperation?: (operationId: string) => void;
     readonly captureAdmission?: () => () => void;
     readonly retainLease?: () => () => void;
-    readonly beforeLaunch?: () => Promise<void>;
+    readonly launchRecorder?: Pick<SidecarLaunchRecorder, "armOwnedProcess">;
     readonly admitOperation: <T>(
       workspaceHandle: string,
       operationId: string,
@@ -139,13 +144,8 @@ export class WorkspaceToolsShellHost {
     readonly environment?: NodeJS.ProcessEnv;
     readonly limits?: Partial<WorkspaceToolsShellHostLimits>;
     readonly onCleanupFailure?: (error: Error) => void;
-    readonly processGroupExited?: (
-      pid: number | undefined,
-      maximumMilliseconds: number,
-    ) => Promise<boolean>;
   }) {
     this.#resolveWorkspace = input.resolveWorkspace;
-    if (input.beforeLaunch) this.#beforeLaunch = input.beforeLaunch;
     this.#captureAdmission = input.captureAdmission ?? (() => () => undefined);
     this.#openStream = input.openStream;
     this.#acknowledgeOperation =
@@ -160,8 +160,6 @@ export class WorkspaceToolsShellHost {
       ...input.limits,
     });
     this.#onCleanupFailure = input.onCleanupFailure ?? (() => undefined);
-    this.#processGroupExited =
-      input.processGroupExited ?? waitForProcessGroupExit;
     this.handlers = Object.freeze({
       list: async () => ({ streamIds: [...this.#receipts.keys()] }),
       inspect: async ({ streamId }: { readonly streamId: string }) => {
@@ -275,13 +273,7 @@ export class WorkspaceToolsShellHost {
     );
   }
 
-  async #startAdmitted(
-    request: WorkspaceToolsShellStartRequest,
-    signal: AbortSignal,
-  ): Promise<{ readonly streamId: string; readonly admitted: true }> {
-    signal.throwIfAborted();
-    const assertAdmission = this.#admission();
-    assertAdmission();
+  #assertCapacity(request: WorkspaceToolsShellStartRequest): void {
     if (this.#closing)
       throw new SidecarOperationError("shell_admission_closed");
     if (
@@ -305,22 +297,41 @@ export class WorkspaceToolsShellHost {
     if (workspaceCount >= this.#limits.maximumProcessesPerWorkspace) {
       throw new SidecarOperationError("shell_workspace_process_capacity", true);
     }
+  }
+
+  async #startAdmitted(
+    request: WorkspaceToolsShellStartRequest,
+    signal: AbortSignal,
+  ): Promise<{ readonly streamId: string; readonly admitted: true }> {
+    signal.throwIfAborted();
+    const assertAdmission = this.#admission();
+    assertAdmission();
+    if (process.platform !== "linux" && process.platform !== "darwin")
+      throw new SidecarOperationError("workspace_tools_shell_unsupported");
+    this.#assertCapacity(request);
     const { cwd, assertCurrent } = await this.#resolveWorkspace(request.workspaceHandle);
     const check = this.input.policyGuard?.capture("workspace_tools");
-    if (this.#beforeLaunch) {
-      signal.throwIfAborted();
-      assertAdmission();
-      await this.#beforeLaunch();
-    }
     signal.throwIfAborted();
     assertAdmission();
-    assertCurrent();
-    check?.();
-    const stream = this.#openStream({
-      streamId: request.streamId,
-      initialCreditBytes: request.initialCreditBytes,
-    });
-    const releaseLease = this.#retainLease();
+    const intent = await this.input.launchRecorder?.armOwnedProcess();
+    let stream: SidecarOutboundStream;
+    let releaseLease: () => void;
+    try {
+      // The controller, workspace and available slots can change during I/O.
+      signal.throwIfAborted();
+      assertAdmission();
+      assertCurrent();
+      check?.();
+      this.#assertCapacity(request);
+      stream = this.#openStream({
+        streamId: request.streamId,
+        initialCreditBytes: request.initialCreditBytes,
+      });
+      releaseLease = this.#retainLease();
+    } catch (error) {
+      await intent?.complete();
+      throw error;
+    }
     const receipt: ShellReceipt = {
       operationId: request.operationId,
       workspaceHandle: request.workspaceHandle,
@@ -330,7 +341,7 @@ export class WorkspaceToolsShellHost {
     };
     this.#receipts.set(request.streamId, receipt);
     this.#revision += 1;
-    let child: ChildProcessByStdio<null, Readable, Readable>;
+    let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
     try {
       child = spawn("/bin/bash", ["-c", request.command], {
         cwd,
@@ -339,14 +350,29 @@ export class WorkspaceToolsShellHost {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
-    } catch (error) {
-      releaseLease();
-      receipt.terminal = terminal("spawn_failed", null, null, 0, 0, 0, 0);
-      this.#revision += 1;
+    } catch { /* Synchronous spawn failures have the same no-process receipt. */ }
+    if (!child?.pid) {
+      // With EMFILE/ENFILE there may be no streams, exit or close event.
+      // Consume the asynchronous error and settle once, before tracking a job.
+      if (child) {
+        child.on("error", () => undefined);
+        destroyOwnedProcessPipes(child);
+      }
+      try {
+        await intent?.complete();
+      } catch (cause) {
+        const failure = new Error("workspace_tools_shell_cleanup_unproven", { cause });
+        this.#onCleanupFailure(failure);
+        throw failure;
+      } finally {
+        receipt.terminal = terminal("spawn_failed", null, null, 0, 0, 0, 0);
+        this.#revision += 1;
+        releaseLease();
+      }
       await stream.terminal(
         receipt.terminal,
         workspaceToolsShellTerminalSchema,
-      );
+      ).catch(() => undefined);
       return { streamId: request.streamId, admitted: true };
     }
     const timer = setTimeout(
@@ -362,6 +388,7 @@ export class WorkspaceToolsShellHost {
     const tracked: TrackedProcess = {
       request: retainedRequest,
       child,
+      intent,
       stream,
       releaseLease,
       requestSignal: signal,
@@ -391,29 +418,34 @@ export class WorkspaceToolsShellHost {
       this.#terminate(tracked, "cancelled");
     };
     signal.addEventListener("abort", tracked.abort, { once: true });
+    // A post-spawn error is never evidence that the command did not run.
+    child.once("error", () => this.#terminate(tracked, "cancelled"));
     child.stdout.on("data", (chunk: Buffer) =>
       this.#output(tracked, "stdout", chunk),
     );
     child.stderr.on("data", (chunk: Buffer) =>
       this.#output(tracked, "stderr", chunk),
     );
-    child.once(
-      "error",
-      () => void this.#settle(tracked, "spawn_failed", null, null),
-    );
+    // Start cleanup when libuv reaps Bash. Waiting for close here would let a
+    // background command holding either output descriptor control our lifetime.
+    child.once("exit", () => void this.#cleanupGroup(tracked));
     child.once("close", (code, processSignal) => {
-      // A leader exit is not permission for background group members to persist.
       void this.#cleanupGroup(tracked)
-        .then(() =>
-          this.#settle(
-            tracked,
-            tracked.outcome ?? "exited",
-            code,
-            processSignal,
-          ),
-        )
+        .then(() => this.#settle(tracked, "exited", code, processSignal))
         .catch((error: unknown) => this.#cleanupFailed(tracked, error));
     });
+    try {
+      // Capture and start recording while the direct child's PID is pinned.
+      // A slow write must not delay cancellation, output or the start reply.
+      tracked.group = captureOwnedProcessGroup(child);
+      tracked.recorded = intent?.recordSpawn(child.pid).catch(() => {
+        // Interrupt a still-running command. A delayed write failure cannot
+        // change a real exit already observed while cleanup was in progress.
+        if (!tracked.cleanupPromise) this.#terminate(tracked, "cancelled");
+      });
+    } catch {
+      this.#terminate(tracked, "cancelled");
+    }
     if (signal.aborted) tracked.abort();
     return { streamId: request.streamId, admitted: true };
   }
@@ -486,24 +518,28 @@ export class WorkspaceToolsShellHost {
   #cleanupGroup(tracked: TrackedProcess): Promise<void> {
     if (tracked.cleanupPromise) return tracked.cleanupPromise;
     tracked.cleanupPromise = (async () => {
-      killGroup(tracked.child.pid, "SIGTERM");
-      if (
-        await this.#processGroupExited(
-          tracked.child.pid,
-          this.#limits.terminationGraceMilliseconds,
-        )
-      ) {
-        return;
+      if (tracked.group) {
+        await tracked.group.stop({
+          gracefulCloseMilliseconds: 0,
+          terminateMilliseconds: this.#limits.terminationGraceMilliseconds,
+          killMilliseconds: this.#limits.drainMilliseconds,
+        });
+      } else if (tracked.child.pid) {
+        await stopUnverifiedProcess(tracked.child, this.#limits.drainMilliseconds);
       }
-      killGroup(tracked.child.pid, "SIGKILL");
-      if (
-        !(await this.#processGroupExited(
-          tracked.child.pid,
-          this.#limits.drainMilliseconds,
-        ))
-      ) {
-        throw new Error("workspace_tools_shell_cleanup_unproven");
+      // Give buffered output a chance to drain. A process which independently
+      // detached may still hold these pipes. Never signal it or wait forever.
+      const child = tracked.child;
+      if (!child.stdout.closed || !child.stderr.closed) {
+        const drain = setTimeout(() => {
+          this.#terminate(tracked, "output_limited");
+          destroyOwnedProcessPipes(child);
+        }, this.#limits.drainMilliseconds);
+        drain.unref();
+        child.once("close", () => clearTimeout(drain));
       }
+      await tracked.recorded;
+      await tracked.intent?.complete();
     })();
     // Observe the one shared promise at creation. Callers may independently
     // await/rethrow it, while fire-and-forget termination can never leak an
@@ -516,10 +552,9 @@ export class WorkspaceToolsShellHost {
 
   #cleanupFailed(tracked: TrackedProcess, error: unknown): void {
     if (tracked.cleanupFailure) return;
-    tracked.cleanupFailure =
-      error instanceof Error
-        ? error
-        : new Error("workspace_tools_shell_cleanup_unproven");
+    tracked.cleanupFailure = new Error("workspace_tools_shell_cleanup_unproven", { cause: error });
+    tracked.abortOutput();
+    destroyOwnedProcessPipes(tracked.child);
     this.#revision += 1;
     clearTimeout(tracked.timer);
     if (tracked.abort) {
@@ -551,11 +586,6 @@ export class WorkspaceToolsShellHost {
         tracked.requestSignal.removeEventListener("abort", tracked.abort);
         tracked.abort = undefined;
       }
-      const drain = setTimeout(() => {
-        tracked.child.stdout.destroy();
-        tracked.child.stderr.destroy();
-      }, this.#limits.drainMilliseconds);
-      drain.unref();
       try {
         tracked.receipt.terminal = terminal(
           effectiveOutcome,
@@ -575,7 +605,6 @@ export class WorkspaceToolsShellHost {
             )
             .catch(() => undefined);
       } finally {
-        clearTimeout(drain);
         this.#processes.delete(tracked.request.streamId);
         tracked.releaseLease();
       }
@@ -585,13 +614,14 @@ export class WorkspaceToolsShellHost {
 
   async #waitForTerminal(tracked: TrackedProcess): Promise<void> {
     const deadline =
-      Date.now() +
+      performance.now() +
       this.#limits.terminationGraceMilliseconds +
-      this.#limits.drainMilliseconds +
+      2 * this.#limits.drainMilliseconds +
       250;
     while (
+      !tracked.cleanupFailure &&
       this.#processes.has(tracked.request.streamId) &&
-      Date.now() < deadline
+      performance.now() < deadline
     ) {
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
@@ -620,42 +650,8 @@ function terminal(
     stderrBytes,
     emittedBytes,
     omittedBytes,
-    truncated: omittedBytes > 0,
+    truncated: omittedBytes > 0 || outcome === "output_limited",
   };
-}
-
-function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
-  if (!pid) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // ESRCH is expected once cleanup has already completed.
-  }
-}
-
-async function waitForProcessGroupExit(
-  pid: number | undefined,
-  maximumMilliseconds: number,
-): Promise<boolean> {
-  if (!pid) return true;
-  const deadline = Date.now() + maximumMilliseconds;
-  do {
-    try {
-      process.kill(-pid, 0);
-    } catch (error) {
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ESRCH"
-      ) {
-        return true;
-      }
-      throw error;
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  } while (Date.now() < deadline);
-  return false;
 }
 
 function validateLimits(

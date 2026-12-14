@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RequestScope } from "../../src/server/identity/identity-provider.js";
 import {
   PiSandboxAllocationRepository,
@@ -357,6 +357,46 @@ describe("PiSandboxMaterializer", () => {
         delete process.env.GIT_CONFIG_GLOBAL;
       else process.env.GIT_CONFIG_GLOBAL = previousGlobalConfig;
     }
+  });
+
+  it("cancels the Git group and removes the partial allocation", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "pi-sandbox-abort-"));
+    roots.push(root);
+    const allocationRoot = path.join(root, "allocations");
+    const record = allocation(await sourceRepository(root), allocationRoot);
+    const repository = new FakeRepository(record);
+    const gitExecutable = path.join(root, "git");
+    const ready = path.join(root, "ready");
+    await writeFile(gitExecutable, `#!${process.execPath}
+      require('node:fs').writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+      setTimeout(() => {}, 5000);
+    `, { mode: 0o700 });
+    const controller = new AbortController();
+    const materializer = new PiSandboxMaterializer(
+      repository as unknown as PiSandboxAllocationRepository,
+      { allocationRoot, gitExecutable },
+    );
+    const pending = materializer.materialize(scope, threadId, {
+      expectedRevision: 0,
+      operationId,
+      signal: controller.signal,
+    });
+    const pid = await vi.waitFor(async () => {
+      const value = Number(await readFile(ready, "utf8"));
+      expect(value).toBeGreaterThan(1);
+      return value;
+    }, { timeout: 3_000 });
+    const signal = vi.spyOn(process, "kill");
+    try {
+      controller.abort();
+      await expect(pending).rejects.toThrow("sandbox_command_aborted");
+      expect(signal.mock.calls.filter(([target, action]) => target === -pid && action !== 0))
+        .toEqual([[-pid, "SIGTERM"]]);
+    } finally {
+      signal.mockRestore();
+    }
+    expect(repository.record.state).toBe("materialization_failed");
+    await expect(access(record.allocationRootPath)).rejects.toThrow();
   });
 
   it("removes a partial failed clone without touching sibling allocations", async () => {

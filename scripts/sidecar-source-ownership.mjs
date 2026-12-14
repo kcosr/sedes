@@ -140,6 +140,7 @@ const ALLOWED_REPOSITORY_SOURCES = new Set([
   "src/server/managed-workers/artifact.ts",
   "src/server/managed-workers/local-launcher.ts",
   "src/server/execution/environment-channel.ts",
+  "src/server/execution/owned-process-probe.ts",
   "src/server/execution/local-environment-channel.ts",
   "src/server/backends/codex/codex-native-store-ownership.ts",
   "src/server/backends/codex/codex-native-store-lock.ts",
@@ -219,7 +220,7 @@ const ALLOWED_REPOSITORY_SOURCES = new Set([
   "src/server/backends/claude/claude-launch-refusal.ts",
   "src/server/backends/claude/worker/claude-outer-process-supervisor.ts",
   "src/server/runtime/process-table.ts",
-  "src/server/runtime/owned-process-tree.ts",
+  "src/server/runtime/owned-process-group.ts",
   "src/server/runtime/artifact-retention.ts",
   "src/server/sidecar/sidecar-artifact-retention.ts",
   "src/server/backends/claude/claude-managed-runtime-owner.ts",
@@ -390,14 +391,14 @@ const processLaunchImporters = new Map([
     // Stdio launches, startup, and read-only OS ownership inspection.
     "src/server/execution/local-environment-channel.ts",
     "src/server/runtime/process-table.ts",
+    "src/server/runtime/owned-process-group.ts",
     "src/server/sidecar/persistent-sidecar-bootstrap.ts",
     "src/server/sidecar/sidecar-darwin-platform.ts",
     "src/server/sidecar/sidecar-launch-ledger.ts",
-    // Backend probes and OpenCode's explicitly marked owned runtime.
-    "src/server/backends/codex/codex-release-guard.ts",
+    // The owned OpenCode version probe and server each use a recorded group.
     "src/server/backends/opencode/opencode-owned-process.ts",
-    "src/server/backends/opencode/opencode-release.ts",
-    // Shell, Git, watcher, and search launches require the uncovered marker.
+
+    // Recorded Bash jobs. Git, watcher and search launches require the uncovered marker.
     "src/server/sidecar/workspace-tools-shell-host.ts",
     "src/server/workspace-files/git-environment.ts",
     "src/server/workspace-files/local-workspace-file-watcher.ts",

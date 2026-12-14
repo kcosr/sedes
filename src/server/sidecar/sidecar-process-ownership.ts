@@ -91,6 +91,14 @@ export function createSidecarProcessOwnership(files: typeof fs, platform?: Sidec
       return { pid, startTime: stat.startTime, bootId: await boot(), pidNamespace: await namespace(pid, root) };
     } catch (error) { if (code(error, "ENOENT")) return undefined; throw error; }
   };
+  // Only compare start times after proving the same target and clock. The
+  // holder of a recycled group number can be a non-dumpable SSH process.
+  // Its namespace symlink is unnecessary and may be inaccessible.
+  const readGroupLeaderStart = async (pid: number): Promise<string | undefined> => {
+    if (platform) return (await platform.readProcess(pid))?.startTime;
+    try { return (await readStat(pid, "/proc")).startTime; }
+    catch (error) { if (code(error, "ENOENT") || code(error, "ESRCH")) return undefined; throw error; }
+  };
   const inspectPid = async (pid: number) => {
     try { return await readStat(pid, "/proc"); }
     catch (error) {
@@ -141,7 +149,7 @@ export function createSidecarProcessOwnership(files: typeof fs, platform?: Sidec
       Object.values(record.scope).some(entry => typeof entry !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/u.test(entry))) return false;
     const identity = record.process as Record<string, unknown> | null;
     return !!identity && typeof identity === "object" && Object.keys(identity).sort().join(",") === "bootId,pid,startTime" &&
-      Number.isSafeInteger(identity.pid) && Number(identity.pid) > 0 && typeof identity.startTime === "string" && /^[0-9]+$/u.test(identity.startTime) &&
+      Number.isSafeInteger(identity.pid) && Number(identity.pid) > 0 && Number(identity.pid) <= 2147483647 && typeof identity.startTime === "string" && /^[0-9]+$/u.test(identity.startTime) &&
       typeof identity.bootId === "string" && /^[a-zA-Z0-9-]{1,80}$/u.test(identity.bootId);
   };
   const legacyProcessMatches = async (expected: SidecarLegacyProcessIdentity): Promise<boolean> => {
@@ -161,7 +169,7 @@ export function createSidecarProcessOwnership(files: typeof fs, platform?: Sidec
     if (!value || typeof value !== "object") return false;
     const record = value as Record<string, unknown>;
     return validPlatformBoot(record) && Object.keys(record).sort().join(",") === "bootId,pid,pidNamespace,startTime" &&
-      Number.isSafeInteger(record.pid) && Number(record.pid) > 0 && typeof record.startTime === "string" && /^[0-9]+$/u.test(record.startTime) &&
+      Number.isSafeInteger(record.pid) && Number(record.pid) > 0 && Number(record.pid) <= 2147483647 && typeof record.startTime === "string" && /^[0-9]+$/u.test(record.startTime) &&
       typeof record.bootId === "string" && /^[a-zA-Z0-9-]{1,80}$/u.test(record.bootId) &&
       typeof record.pidNamespace === "string" && (/^pid:\[[0-9]+\]$/u.test(record.pidNamespace) || ["macos", "windows"].includes(record.pidNamespace));
   };
@@ -218,7 +226,7 @@ export function createSidecarProcessOwnership(files: typeof fs, platform?: Sidec
     await processMatches(identity) ? "sidecar_service_owner_unreachable" : "sidecar_service_orphan_cleanup_unproven";
   const lifetimeMatchesProcess = (lifetime: SidecarTargetLifetime, identity: SidecarProcessIdentity) =>
     lifetime.bootId === identity.bootId && lifetime.pidNamespace === identity.pidNamespace;
-  return { readProcess, processMatches, sameProcess, validProcess, validLifetime, lifetimeMatchesProcess, readTargetLifetime, lifetimeEnded,
+  return { readProcess, readGroupLeaderStart, processMatches, sameProcess, validProcess, validLifetime, sameLifetime, lifetimeMatchesProcess, readTargetLifetime, lifetimeEnded,
     validLegacyStoppedDescriptor, legacyProcessMatches, unavailableServiceCode };
 }
 

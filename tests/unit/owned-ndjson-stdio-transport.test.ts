@@ -93,6 +93,9 @@ describe("owned NDJSON stdio transport diagnostics", () => {
 
 
   it.each([
+    "environment_owned_process_ownership_unavailable",
+    "environment_owned_process_cleanup_unconfirmed",
+    "environment_owned_process_group_survived",
     "windows_job_open_cleanup_unconfirmed",
     "windows_job_cleanup_unconfirmed",
     "windows_job_close_deadline_exceeded",
@@ -211,6 +214,39 @@ describe("owned NDJSON stdio transport diagnostics", () => {
     });
     expect(isValidFramedTransportAssurance(transport.assurance)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")("bounds post-exit reads without signalling a detached descriptor holder", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "owned-stdio-escaped-"));
+    const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId });
+    const prepared = await channels.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: root });
+    const factory = new OwnedNdjsonStdioTransportFactory({
+      scope, channels, process: prepared, environment: {},
+      commandArguments: ["-e", `
+        const holder = require('node:child_process').spawn(process.execPath,
+          ['-e', "const fs=require('node:fs');setInterval(()=>{if(!fs.existsSync(process.argv[1]))process.exit(0)},20);setTimeout(()=>process.exit(0),15000)", process.cwd()],
+          { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+        holder.unref();
+        require('node:fs').writeFileSync("holder", String(holder.pid));
+      `],
+      limits: { gracefulCloseMilliseconds: 20, terminateMilliseconds: 20, killMilliseconds: 100 },
+      assuranceDiagnosticPrefix: "provider_test_assurance", transportDiagnosticPrefix: "provider_test_stdio",
+    });
+    const signal = vi.spyOn(process, "kill");
+    try {
+      const transport = await factory.open(scope, 1, new AbortController().signal);
+      await expect(transport.closed).resolves.toMatchObject({ reason: "process_exit" });
+      expect(transport.diagnostics().streamsDrained).toBe(false);
+      const holder = Number(await readFile(path.join(root, "holder"), "utf8"));
+      expect(holder).toBeGreaterThan(1);
+      expect(process.kill(holder, 0)).toBe(true);
+      expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([]);
+      await expect(transport.close("test_complete")).resolves.toBeUndefined();
+    } finally {
+      signal.mockRestore();
+      await rm(root, { recursive: true, force: true });
+      await channels.close();
+    }
+  }, 5_000);
 
   it("keeps a top-level controller alive until post-exit process-group cleanup settles", async () => {
     const directory = await mkdtemp(

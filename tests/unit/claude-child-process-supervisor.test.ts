@@ -16,36 +16,39 @@ import {
 } from "../../src/server/backends/claude/worker/claude-runtime-worker-artifact.js";
 import { managedWorkerLaunchArguments } from "../../src/server/managed-workers/artifact.js";
 import { PassThrough } from "node:stream";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { ClaudeOuterProcessSupervisor } from "../../src/server/backends/claude/worker/claude-outer-process-supervisor.js";
-import type {
-  ClaudeQueryInput,
-  ClaudeSdkFacade,
+import {
+  OfficialClaudeSdkFacade,
+  type ClaudeQueryInput,
+  type ClaudeSdkFacade,
 } from "../../src/server/backends/claude/claude-sdk-facade.js";
 import { TrackedClaudeSdkFacade } from "../../src/server/backends/claude/worker/tracked-claude-sdk-facade.js";
 import { readProcessEntrySync } from "../../src/server/runtime/process-table.js";
 
 const roots: string[] = [];
-const sessionDescendants: number[] = [];
+const sessionDescendants = new Map<number, string>();
 afterEach(async () => {
   // Never leak a test grandchild, even when an assertion failed first.
-  for (const pid of sessionDescendants.splice(0)) {
+  for (const [pid, startTime] of sessionDescendants) {
+    if (readProcessEntrySync(pid)?.startTime !== startTime) continue;
     try { process.kill(pid, "SIGKILL"); } catch { /* Already gone. */ }
   }
+  sessionDescendants.clear();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
 });
 
 /**
- * A leader that starts a grandchild in a new session, as Claude Code does for
- * each Bash tool shell (pgid = sid = pid), so the leader's group signal cannot
+ * A leader that starts a grandchild in a new session with inherited pipes
+ * (pgid = sid = pid), so the leader's group signal cannot
  * reach it. Both ignore SIGTERM; the leader exits on "exit" or stdin EOF.
  */
 const SESSION_DESCENDANT_LEADER = [
   "const{spawn}=require('child_process')",
   "process.on('SIGTERM',()=>{})",
-  "const g=spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{detached:true,stdio:'ignore'})",
+  "const g=spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{detached:true,stdio:['ignore',1,2]})",
   "process.stdout.write(String(g.pid)+'\\n')",
   "process.stdin.on('data',d=>{if(String(d).includes('exit'))process.exit(0)})",
   // Like Claude, exit on stdin EOF; this also ends a leader orphaned by a failed test.
@@ -64,14 +67,14 @@ function processAlive(pid: number): boolean {
 async function sessionDescendantPid(stdout: NodeJS.ReadableStream): Promise<number> {
   const pid = Number(await firstLine(stdout));
   expect(pid).toBeGreaterThan(1);
-  sessionDescendants.push(pid);
   const entry = readProcessEntrySync(pid);
+  if (entry) sessionDescendants.set(pid, entry.startTime);
   // The grandchild leads its own session and group, outside the leader group.
   expect(entry).toMatchObject({ pid, processGroupId: pid });
   return pid;
 }
 
-describe("Claude child process supervisor", () => {
+describeWithProcessTable("Claude child process supervisor", () => {
   it("keeps exact argv stopped while writes buffer until the outer ACK", async () => {
     let acknowledge!: () => void;
     const supervisor = new ClaudeChildProcessSupervisor({
@@ -120,7 +123,7 @@ describe("Claude child process supervisor", () => {
       killMilliseconds: 500,
       processGroupRegistrar: {
         register: async (value) => {
-          processGroupId = value;
+          processGroupId = value.pid;
           throw new Error("outer unavailable");
         },
         unregister: () => undefined,
@@ -144,6 +147,60 @@ describe("Claude child process supervisor", () => {
     );
   });
 
+  it("reaps a pending gate after cancellation removes SDK listeners and still reports registrar shutdown failure", async () => {
+    let rejectRegistration!: (error: Error) => void;
+    let pid = 0;
+    const closeFailure = new Error("registrar_shutdown_failed");
+    const controller = new AbortController();
+    const supervisor = new ClaudeChildProcessSupervisor({
+      processGroupRegistrar: {
+        register(group) {
+          pid = group.pid;
+          return new Promise<void>((_, reject) => { rejectRegistration = reject; });
+        },
+        unregister: () => { throw new Error("never_registered"); },
+        close: async () => { throw closeFailure; },
+      },
+    });
+    const child = supervisor.spawn({
+      command: process.execPath, args: ["-e", "process.exit(99)"],
+      env: {}, signal: controller.signal,
+    });
+    const listener = vi.fn();
+    child.on("error", listener);
+    controller.abort();
+    child.off("error", listener);
+    rejectRegistration(new Error("late ACK failure"));
+    await expect(supervisor.processCleanup(child)).resolves.toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+    expect(() => process.kill(-pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(supervisor.trackedProcessCount).toBe(0);
+    await expect(supervisor.close()).rejects.toBe(closeFailure);
+  });
+
+  it("forwards a child error once and tolerates further errors after the SDK detaches", async () => {
+    const supervisor = shortSupervisor();
+    const on = vi.spyOn(ChildProcess.prototype, "on");
+    try {
+      const child = supervisor.spawn({
+        command: process.execPath, args: ["-e", "process.stdin.resume()"],
+        env: {}, signal: new AbortController().signal,
+      });
+      const native = on.mock.contexts.find((value): value is ChildProcess =>
+        value instanceof ChildProcess && value.stdin === child.stdin)!;
+      const listener = vi.fn();
+      const failure = new Error("child_error");
+      child.once("error", listener);
+      native.emit("error", failure);
+      expect(listener).toHaveBeenCalledWith(failure);
+      expect(() => native.emit("error", new Error("late_child_error"))).not.toThrow();
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      on.mockRestore();
+      await supervisor.close();
+    }
+  });
+
   it("settles registration before unregistering and closing the registrar", async () => {
     let acknowledge!: () => void;
     const actions: string[] = [];
@@ -159,7 +216,7 @@ describe("Claude child process supervisor", () => {
           });
         },
         unregister: () => actions.push("unregister"),
-        close: () => actions.push("close"),
+        close: () => { actions.push("close"); },
       },
     });
     supervisor.spawn({
@@ -220,7 +277,7 @@ describe("Claude child process supervisor", () => {
     );
   });
 
-  it("reaps descendants and unregisters after their group leader closes", async () => {
+  it("reaps remaining group members holding pipes after their leader exits", async () => {
     let registeredGroup = 0;
     const unregistered: number[] = [];
     const supervisor = new ClaudeChildProcessSupervisor({
@@ -229,9 +286,9 @@ describe("Claude child process supervisor", () => {
       killMilliseconds: 500,
       processGroupRegistrar: {
         register: async (processGroupId) => {
-          registeredGroup = processGroupId;
+          registeredGroup = processGroupId.pid;
         },
-        unregister: (processGroupId) => unregistered.push(processGroupId),
+        unregister: (processGroupId) => unregistered.push(processGroupId.pid),
         close: () => undefined,
       },
     });
@@ -241,7 +298,7 @@ describe("Claude child process supervisor", () => {
         "-e",
         [
           "const{spawn}=require('child_process')",
-          "spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{stdio:'ignore'})",
+          "spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{stdio:'inherit'})",
           "process.exit(0)",
         ].join(";"),
       ],
@@ -372,8 +429,8 @@ describe("Claude child process supervisor", () => {
   });
 });
 
-describeWithProcessTable("Claude child process supervisor descendant sessions", () => {
-  it("terminates and proves a new-session grandchild when closing a live leader", async () => {
+describeWithProcessTable("Claude group boundaries", () => {
+  it.each(["close", "kill"] as const)("leaves an independently detached tool alone on %s, despite inherited pipes", async mode => {
     const supervisor = shortSupervisor();
     const child = supervisor.spawn({
       command: process.execPath,
@@ -382,93 +439,109 @@ describeWithProcessTable("Claude child process supervisor descendant sessions", 
       signal: new AbortController().signal,
     });
     const grandchild = await sessionDescendantPid(child.stdout);
+    if (mode === "kill") expect(child.kill("SIGKILL")).toBe(true);
     await supervisor.close();
-    expect(processAlive(grandchild)).toBe(false);
-  });
-
-  it("keeps an orphaned new-session grandchild owned until its cleanup is proven", async () => {
-    const unregistered: number[] = [];
-    let registeredGroup = 0;
-    const supervisor = new ClaudeChildProcessSupervisor({
-      gracefulCloseMilliseconds: 100,
-      terminateMilliseconds: 100,
-      killMilliseconds: 500,
-      descendantObservationMilliseconds: 25,
-      processGroupRegistrar: {
-        register: async (processGroupId) => {
-          registeredGroup = processGroupId;
-        },
-        unregister: (processGroupId) => unregistered.push(processGroupId),
-        close: () => undefined,
-      },
-    });
-    const child = supervisor.spawn({
-      command: process.execPath,
-      args: ["-e", SESSION_DESCENDANT_LEADER],
-      env: {},
-      signal: new AbortController().signal,
-    });
-    const grandchild = await sessionDescendantPid(child.stdout);
-    await waitUntil(() => supervisor.observedDescendantCount >= 1, 2_000);
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    child.stdin.write("exit\n");
-    await exited;
-    // The leader is gone and the grandchild was reparented; ownership remains.
-    await waitUntil(() => unregistered.includes(registeredGroup), 3_000);
-    expect(processAlive(grandchild)).toBe(false);
+    expect(processAlive(grandchild)).toBe(true);
+    expect(child.stdout.destroyed).toBe(true);
     expect(supervisor.trackedProcessCount).toBe(0);
-    await expect(supervisor.close()).resolves.toBeUndefined();
   });
 
-  it("records descendants before an SDK kill without waiting for an observation tick", async () => {
+  it("on query cancellation closes only that group while another query remains live", async () => {
+    const supervisor = shortSupervisor();
+    const controller = new AbortController();
+    const launch = (signal: AbortSignal) => supervisor.spawn({
+      command: process.execPath,
+      args: ["-e", "process.on('SIGTERM',()=>{});process.stdout.write(String(process.pid)+'\\n');setInterval(()=>{},1000)"],
+      env: {}, signal,
+    });
+    try {
+      const first = launch(controller.signal);
+      const second = launch(new AbortController().signal);
+      const firstPid = Number(await firstLine(first.stdout));
+      const secondPid = Number(await firstLine(second.stdout));
+      controller.abort();
+      await supervisor.processCleanup(first);
+      expect(processAlive(firstPid)).toBe(false);
+      expect(processAlive(secondPid)).toBe(true);
+      expect(supervisor.trackedProcessCount).toBe(1);
+    } finally { await supervisor.close(); }
+  });
+
+  it("arms a CLI ledger before spawn, records before registration, and settles only after unregister", async () => {
+    const events: string[] = [];
     const supervisor = new ClaudeChildProcessSupervisor({
-      gracefulCloseMilliseconds: 100,
-      terminateMilliseconds: 100,
-      killMilliseconds: 500,
-      descendantObservationMilliseconds: 60_000,
+      launchRecorder: {
+        armOwnedProcess() {
+          events.push("armed");
+          return {
+            recordSpawn(pid) { events.push("recorded"); expect(processAlive(pid)).toBe(true); },
+            complete() { events.push("complete"); },
+          };
+        },
+      },
       processGroupRegistrar: {
-        register: async () => undefined,
-        unregister: () => undefined,
-        close: () => undefined,
+        async register(group) {
+          events.push("registered");
+          expect(readProcessEntrySync(group.pid)).toMatchObject(group);
+        },
+        unregister(group) {
+          events.push("unregistered");
+          expect(() => process.kill(-group.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+        },
+        close() {},
       },
     });
-    const child = supervisor.spawn({
-      command: process.execPath,
-      args: ["-e", SESSION_DESCENDANT_LEADER],
-      env: {},
-      signal: new AbortController().signal,
-    });
-    const grandchild = await sessionDescendantPid(child.stdout);
-    expect(supervisor.observedDescendantCount).toBe(0);
-    expect(child.kill("SIGKILL")).toBe(true);
-    await waitUntil(() => !processAlive(grandchild), 2_000);
-    await waitUntil(() => supervisor.trackedProcessCount === 0, 3_000);
-    await expect(supervisor.close()).resolves.toBeUndefined();
+    await expect(supervisor.executeProbe({
+      executablePath: process.execPath,
+      arguments: ["-e", "process.stdout.write('ok')"],
+      timeoutMilliseconds: 2_000,
+    })).resolves.toEqual("ok");
+    expect(events).toEqual(["armed", "recorded", "registered", "unregistered", "complete"]);
+    await supervisor.close();
   });
-});
 
-describeWithProcessTable("Claude outer process supervisor descendant sessions", () => {
-  it("terminates a registered leader's new-session grandchild after the inner worker crashes", async () => {
+  it("cannot execute through an unrecorded gate and waits for cleanup of failed spawns", async () => {
+    let pid = 0;
+    const complete = vi.fn();
+    const register = vi.fn();
+    const supervisor = new ClaudeChildProcessSupervisor({
+      launchRecorder: {
+        armOwnedProcess: () => ({
+          recordSpawn(value) { pid = value; throw new Error("record_failed"); },
+          complete,
+        }),
+      },
+      processGroupRegistrar: { register, unregister: vi.fn(), close: vi.fn() },
+    });
+    expect(() => supervisor.spawn({
+      command: process.execPath, args: ["-e", "process.exit(100)"],
+      env: {}, signal: new AbortController().signal,
+    })).toThrow("claude_worker_process_gate_unproven");
+    await supervisor.close();
+    expect(register).not.toHaveBeenCalled();
+    expect(pid).toBeGreaterThan(1);
+    expect(() => process.kill(-pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it("the outer owner stops the registered group while leaving detached tools alone", async () => {
     const leader = spawn(process.execPath, ["-e", SESSION_DESCENDANT_LEADER], {
-      detached: true,
-      stdio: ["pipe", "pipe", "ignore"],
+      detached: true, stdio: ["pipe", "pipe", "ignore"],
     });
     const grandchild = await sessionDescendantPid(leader.stdout!);
     const supervisor = new ClaudeOuterProcessSupervisor({
+      workerPid: process.pid,
       gracefulMilliseconds: 25,
       terminateMilliseconds: 50,
       killMilliseconds: 500,
     });
-    supervisor.accept({
-      type: "process_group_registered",
-      token: "t".repeat(43),
-      processGroupId: leader.pid!,
-    });
+    supervisor.register(identity(leader.pid!));
     await supervisor.close();
-    expect(processAlive(grandchild)).toBe(false);
+    expect(processAlive(grandchild)).toBe(true);
     expect(() => process.kill(-leader.pid!, 0)).toThrow(
       expect.objectContaining({ code: "ESRCH" }),
     );
+    leader.stdout?.destroy();
   });
 
   it("refuses a live non-leader and accepts a gate that exited before registration", async () => {
@@ -476,25 +549,14 @@ describeWithProcessTable("Claude outer process supervisor descendant sessions", 
     try {
       await waitUntil(() => processAlive(member.pid!), 2_000);
       const supervisor = new ClaudeOuterProcessSupervisor({
+        workerPid: process.pid,
         gracefulMilliseconds: 25,
         terminateMilliseconds: 25,
         killMilliseconds: 100,
       });
-      expect(() => supervisor.accept({
-        type: "process_group_registered",
-        token: "t".repeat(43),
-        processGroupId: member.pid!,
-      })).toThrow("claude_runtime_worker_process_group_registration_invalid");
-      supervisor.accept({
-        type: "process_group_registered",
-        token: "t".repeat(43),
-        processGroupId: 2_147_483_646,
-      });
-      supervisor.accept({
-        type: "process_group_unregistered",
-        token: "t".repeat(43),
-        processGroupId: 2_147_483_646,
-      });
+      expect(() => supervisor.register(identity(member.pid!))).toThrow("claude_runtime_worker_process_group_registration_invalid");
+      supervisor.register({ pid: 2_147_483_646, startTime: "1111" });
+      supervisor.unregister({ pid: 2_147_483_646, startTime: "1111" });
       await expect(supervisor.close()).resolves.toBeUndefined();
       expect(processAlive(member.pid!)).toBe(true);
     } finally {
@@ -503,7 +565,7 @@ describeWithProcessTable("Claude outer process supervisor descendant sessions", 
   });
 });
 
-describe("Claude outer process supervisor", () => {
+describeWithProcessTable("Claude outer process supervisor", () => {
   it("kills a registered stubborn group after the inner worker crashes", async () => {
     const child = spawn(
       process.execPath,
@@ -515,15 +577,12 @@ describe("Claude outer process supervisor", () => {
     );
     const pid = Number(await firstLine(child.stdout));
     const supervisor = new ClaudeOuterProcessSupervisor({
+      workerPid: process.pid,
       gracefulMilliseconds: 25,
       terminateMilliseconds: 50,
       killMilliseconds: 500,
     });
-    supervisor.accept({
-      type: "process_group_registered",
-      token: "t".repeat(43),
-      processGroupId: pid,
-    });
+    supervisor.register(identity(pid));
     await supervisor.close();
     expect(() => process.kill(-pid, 0)).toThrow(
       expect.objectContaining({ code: "ESRCH" }),
@@ -531,7 +590,7 @@ describe("Claude outer process supervisor", () => {
   });
 });
 
-describe("tracked Claude SDK facade", () => {
+describeWithProcessTable("tracked Claude SDK facade", () => {
   it("injects the owned spawn hook and rejects executable substitution", async () => {
     const supervisor = shortSupervisor();
     let captured: ClaudeQueryInput | undefined;
@@ -542,7 +601,8 @@ describe("tracked Claude SDK facade", () => {
       },
     } as unknown as ClaudeSdkFacade;
     const facade = new TrackedClaudeSdkFacade({ delegate, supervisor });
-    facade.createQuery({
+    const scope = facade.createQueryScope();
+    scope.sdk.createQuery({
       prompt: "test",
       options: { pathToClaudeCodeExecutable: process.execPath },
     });
@@ -565,8 +625,13 @@ describe("tracked Claude SDK facade", () => {
     const exited = new Promise<void>((resolve) =>
       child.once("exit", () => resolve()),
     );
-    await supervisor.close();
+    await scope.close();
     await exited;
+    expect(() => hook!({
+      command: process.execPath, args: ["-e", "process.stdin.resume()"],
+      env: {}, signal: new AbortController().signal,
+    })).toThrow("claude_worker_query_scope_closed");
+    await supervisor.close();
   });
 
   it("runs release and redacted auth probes through tracked process groups", async () => {
@@ -582,6 +647,8 @@ describe("tracked Claude SDK facade", () => {
       ].join("\n"),
     );
     await chmod(executablePath, 0o500);
+    const direct = new OfficialClaudeSdkFacade();
+    await expect(direct.readCliRelease("claude", 2_000, { PATH: root + path.delimiter + process.env.PATH })).resolves.toBe("2.1.287");
     const supervisor = shortSupervisor();
     const facade = new TrackedClaudeSdkFacade({
       delegate: {} as ClaudeSdkFacade,
@@ -652,6 +719,10 @@ describe("Claude runtime worker artifact", () => {
     ]);
   });
 });
+
+function identity(pid: number) {
+  return { pid, startTime: readProcessEntrySync(pid)!.startTime };
+}
 
 function shortSupervisor(): ClaudeChildProcessSupervisor {
   return new ClaudeChildProcessSupervisor({

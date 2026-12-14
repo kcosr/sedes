@@ -1,3 +1,4 @@
+import { ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -176,6 +177,18 @@ describe("buffered Codex JSONL", () => {
 });
 
 describe("owned Codex subprocess", () => {
+  it("reports the asynchronous spawn error when no PID, pipes or exit event are provided", async () => {
+    const spawn = vi.spyOn(ChildProcess.prototype as unknown as { spawn(): number }, "spawn")
+      .mockImplementationOnce(function (this: ChildProcess) {
+        process.nextTick(() => this.emit("error", Object.assign(new Error("spawn failed"), { code: "EMFILE" })));
+        return -1;
+      });
+    try {
+      await expect(runCodexProcess({ executable: process.execPath, arguments: ["--version"], cwd: process.cwd(),
+        environment: process.env, timeoutMilliseconds: 5000 })).rejects.toMatchObject({ code: "EMFILE" });
+    } finally { spawn.mockRestore(); }
+  });
+
   it("captures stdin/stdout without a shell", async () => {
     const input = "$HOME `literal`\nresearch";
     const result = await runCodexProcess({
@@ -183,6 +196,23 @@ describe("owned Codex subprocess", () => {
       input, cwd: process.cwd(), environment: process.env, timeoutMilliseconds: 5_000,
     });
     expect(result).toEqual({ ...success(input) });
+  });
+
+  it.skipIf(process.platform === "win32")("retires the search group when its leader exits with inherited output still open", async () => {
+    const result = await runCodexProcess({
+      executable: process.execPath,
+      arguments: ["-e", `
+        const child = require("node:child_process").spawn(process.execPath,
+          ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" });
+        console.log(child.pid);
+        child.unref();
+      `],
+      cwd: process.cwd(), environment: process.env, timeoutMilliseconds: 5000,
+    });
+    expect(result).toMatchObject({ exitCode: 0, timedOut: false });
+    const childPid = Number(result.stdout.trim());
+    expect(childPid).toBeGreaterThan(1);
+    expect(() => process.kill(childPid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
   });
 
   it("terminates on timeout and cancellation", async () => {

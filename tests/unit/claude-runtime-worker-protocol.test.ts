@@ -850,14 +850,14 @@ describe("ClaudeRuntimeWorkerHost", () => {
     const read = deferred<SDKControlGetUsageResponse>();
     const usage = vi.fn(async () => read.promise);
     const scopes = vi.fn()
-      .mockReturnValueOnce({ sdk: conversation.sdk, settled: async () => {}, terminate: vi.fn() })
-      .mockReturnValueOnce({ sdk: foreign.sdk, settled: async () => {}, terminate: vi.fn() })
-      .mockReturnValueOnce({ sdk: routed.sdk, settled: async () => {}, terminate: vi.fn() })
+      .mockReturnValueOnce({ sdk: conversation.sdk, close: vi.fn() })
+      .mockReturnValueOnce({ sdk: foreign.sdk, close: vi.fn() })
+      .mockReturnValueOnce({ sdk: routed.sdk, close: vi.fn() })
       .mockReturnValueOnce({ sdk: {
         ...account.sdk,
         createQuery: (input: Parameters<ClaudeSdkFacade["createQuery"]>[0]) =>
           Object.assign(account.sdk.createQuery(input), { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: usage }),
-      }, settled: async () => {}, terminate: vi.fn() });
+      }, close: vi.fn() });
     const host = new ClaudeRuntimeWorkerHost({ sdk: conversation.sdk, queryProcessScope: scopes, peer: inertPeer() });
     try {
       await host.handlers.initialize({ executablePath: process.execPath, configDirectory, initializationTimeoutMs: 1_000,
@@ -901,7 +901,7 @@ describe("ClaudeRuntimeWorkerHost", () => {
       // A resumed native session changes incarnation. Recheck it without a second CLI or quota read.
       await host.handlers.closeQuery({ queryId: QUERY_ID }, context());
       await expect(check(observation.observationId)).resolves.toEqual({ observation: { ...observation, verifiedSessions: [] } });
-      scopes.mockReturnValueOnce({ sdk: conversation.sdk, settled: async () => {}, terminate: vi.fn() });
+      scopes.mockReturnValueOnce({ sdk: conversation.sdk, close: vi.fn() });
       const resumed = await host.handlers.openQuery({
         queryId: QUERY_ID, sessionId: SESSION_ID, cwd: "/workspace", launch: "resume", enableCanUseTool: false, environment: {},
       }, context());
@@ -916,7 +916,7 @@ describe("ClaudeRuntimeWorkerHost", () => {
       // A fresh failed probe invalidates the previous observation immediately.
       const unavailable = queryFacade();
       vi.mocked(unavailable.sdk.readCliAuthStatus).mockRejectedValue(new Error("login_expired"));
-      scopes.mockReturnValueOnce({ sdk: unavailable.sdk, settled: async () => {}, terminate: vi.fn() });
+      scopes.mockReturnValueOnce({ sdk: unavailable.sdk, close: vi.fn() });
       await expect(check()).rejects.toThrow("login_expired");
       await expect(check(observation.observationId)).resolves.toEqual({ observation: null });
       await host.handlers.closeQuery({ queryId: routedQuery }, context());

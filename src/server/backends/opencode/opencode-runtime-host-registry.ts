@@ -43,10 +43,14 @@ export class OpenCodeRuntimeHostRegistry {
     readonly environment: Readonly<NodeJS.ProcessEnv>;
     readonly services: PersistentSidecarServiceRegistry;
     readonly agentTools?: OpenCodeRuntimeInput["agentTools"];
-    readonly beforeOwnedLaunch?: () => Promise<void>;
+    readonly launchRecorder?: OpenCodeRuntimeInput["launchRecorder"];
     readonly createRuntime?: (input: OpenCodeRuntimeInput) => OpenCodeRuntime;
   }) {
     input.services.assertScope({ ...input.services.scope, ...input.scope, executionEnvironmentId: input.executionEnvironmentId });
+    if (input.launchRecorder) {
+      input.services.assertScope(input.launchRecorder.owner.scope);
+      if (input.launchRecorder.owner.serviceIncarnation !== input.services.serviceIncarnation) throw error("configuration_scope_denied");
+    }
   }
 
   async ensure(configuration: OpenCodeRuntimeConfiguration, controllerEpoch: number, assertLaunch?: () => void, bindLaunch?: (runtime: OpenCodeRuntime) => void): Promise<OpenCodeRuntime> {
@@ -230,16 +234,14 @@ export class OpenCodeRuntimeHostRegistry {
   }
   async #start(configuration: OpenCodeRuntimeConfiguration, controllerEpoch: number, assertLaunch?: () => void, bindLaunch?: (runtime: OpenCodeRuntime) => void): Promise<Resident> {
     const resolved = await resolveOpenCodeRuntimeInput({ configuration, scope: this.input.scope,
+      installationId: this.input.services.scope.installationId,
       executionEnvironmentId: this.input.executionEnvironmentId, hostIncarnation: this.input.services.serviceIncarnation,
       environmentChannel: this.input.environmentChannel, environment: this.input.environment,
       ...(this.input.agentTools ? { agentTools: { ...this.input.agentTools, bindRouteToEndpoint: true } } : {}) });
     assertLaunch?.(); this.input.services.assertAdmission(controllerEpoch);
-    if (configuration.connection.ownership === "owned" && this.input.beforeOwnedLaunch) {
-      await this.input.beforeOwnedLaunch();
-      assertLaunch?.(); this.input.services.assertAdmission(controllerEpoch);
-    }
     let resident: Resident;
     const runtime = (this.input.createRuntime ?? (input => new OpenCodeRuntime(input)))({ ...resolved,
+      launchRecorder: this.input.launchRecorder,
       assertLaunchAdmission: () => {
         assertLaunch?.(); this.input.services.assertAdmission(controllerEpoch);
         if (resident.frozen || resident.retiring) throw error("stopping");

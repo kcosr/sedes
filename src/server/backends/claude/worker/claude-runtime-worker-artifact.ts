@@ -16,6 +16,7 @@ export const CLAUDE_RUNTIME_WORKER_KIND = registerManagedWorkerKind({
   filename: CLAUDE_RUNTIME_WORKER_FILENAME,
   modes: ["claude_runtime"],
   stateNamespace: "claude_runtime",
+  ownsProcessGroups: true,
   inheritedEnvironmentNames: ["CLAUDE_CONFIG_DIR"],
   minimumNodeVersion: CLAUDE_RUNTIME_WORKER_MINIMUM_NODE_VERSION,
   maximumArtifactBytes: CLAUDE_RUNTIME_WORKER_MAXIMUM_ARTIFACT_BYTES,

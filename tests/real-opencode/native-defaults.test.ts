@@ -32,7 +32,7 @@ async function isolatedAccount() {
 
 function runtime(root: string, environment: NodeJS.ProcessEnv, backendInstanceId = randomUUID()) {
   return new OpenCodeRuntime({
-    hostIncarnation: randomUUID(),
+    installationId: "fixture", hostIncarnation: randomUUID(),
     ownershipDirectory: path.join(root, "owners"),
     authority: { tenantId: "native-defaults", principalId: "native-defaults", backendInstanceId, executionEnvironmentId: "local" },
     environment,
@@ -144,7 +144,7 @@ it.runIf(RUN_REAL_OPENCODE)("allows distinct Sedes runtime authorities to share 
 it.runIf(RUN_REAL_OPENCODE)("discovers an external daemon's native database without a configured path and leaves it running on Disconnect", async () => {
   const native = await startOpencodeNativeFixture();
   const owner = new OpenCodeRuntime({
-    hostIncarnation: randomUUID(),
+    installationId: "fixture", hostIncarnation: randomUUID(),
     ownershipDirectory: path.join(native.rootDirectory, "owners"),
     authority: { tenantId: "native-defaults", principalId: "native-defaults", backendInstanceId: randomUUID(), executionEnvironmentId: "local" },
     // External database identity comes from the authenticated daemon's process,

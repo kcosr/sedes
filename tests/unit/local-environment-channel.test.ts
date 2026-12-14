@@ -31,6 +31,7 @@ import {
   type PreparedEnvironmentOwnedProcess,
 } from "../../src/server/execution/environment-channel.js";
 import { LocalEnvironmentChannelProvider } from "../../src/server/execution/local-environment-channel.js";
+import * as processTable from "../../src/server/runtime/process-table.js";
 
 const scope = Object.freeze({
   tenantId: "tenant-environment",
@@ -186,37 +187,70 @@ describe("LocalEnvironmentChannelProvider", () => {
 
   it.skipIf(process.platform === "win32")("rechecks launch authority after recording intent and before spawning the child", async () => {
     let admitted = true;
-    const recordSpawn = vi.fn();
+    const recordSpawn = vi.fn(), complete = vi.fn();
     const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
-      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => { admitted = false; return { recordSpawn }; } } });
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => { admitted = false; return { recordSpawn, complete }; } } });
     const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
     const spawn = vi.spyOn(ChildProcess.prototype as unknown as { spawn(): number }, "spawn");
     await expect(provider.openOwnedProcess(scope, { prepared, arguments: ["--version"], environment: {}, cleanup: cleanupPolicy,
       assertLaunchAdmission() { if (!admitted) throw new Error("backend_policy_denied"); } }, new AbortController().signal)).rejects.toThrow("backend_policy_denied");
     expect(spawn).not.toHaveBeenCalled();
     expect(recordSpawn).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
   });
 
-  it.skipIf(process.platform === "win32")("rejects failed identity publication and cleans only its direct child handle", async () => {
+  it.skipIf(process.platform === "win32")("cleans the verified group before settling a failed launch publication", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "sedes-failed-publication-"));
+    temporaryDirectories.push(root);
     let pid: number | undefined;
+    let member: number | undefined;
+    const complete = vi.fn(async () => {
+      expect(processExists(pid!)).toBe(false);
+      expect(processExists(member!)).toBe(false);
+    });
     const provider = new LocalEnvironmentChannelProvider({
       scope, executionEnvironmentId: scope.executionEnvironmentId,
       launchRecorder: {
-        armOwnedProcess: async () => ({ recordSpawn: async childPid => {
+        armOwnedProcess: async () => ({ complete, recordSpawn: async childPid => {
           pid = childPid;
+          await vi.waitFor(async () => {
+            member = Number(await readFile(path.join(root, "member"), "utf8"));
+            expect(member).toBeGreaterThan(1);
+          });
           throw new Error("identity_write_failed");
         } }),
         markUnsupported: vi.fn(),
       },
     });
-    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: "/bin/sh", workingDirectory: root });
     const kill = vi.spyOn(process, "kill");
     await expect(provider.openOwnedProcess(scope, {
-      prepared, arguments: ["-e", "setInterval(() => {}, 1000)"], environment: {}, cleanup: cleanupPolicy,
+      prepared, arguments: ["-c", "trap '' TERM; sleep 15 & echo $! > member; wait"],
+      environment: { PATH: "/usr/bin:/bin" }, cleanup: cleanupPolicy,
     }, new AbortController().signal)).rejects.toThrow("identity_write_failed");
-    expect(kill).not.toHaveBeenCalled();
-    expect(pid).toBeDefined();
-    expect(processExists(pid!)).toBe(false);
+    expect(kill).toHaveBeenCalledWith(-pid!, "SIGKILL");
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === "win32")("retains incomplete launch proof after a targeted identity read fails", async () => {
+    const recordSpawn = vi.fn();
+    const complete = vi.fn().mockRejectedValueOnce(new Error("ledger_busy")).mockResolvedValue(undefined);
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => ({ complete, recordSpawn }) } });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
+    const denied = vi.spyOn(processTable, "readProcessEntrySync").mockImplementationOnce(() => {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    });
+    const signals = vi.spyOn(process, "kill");
+    await expect(provider.openOwnedProcess(scope, {
+      prepared, arguments: ["-e", "setTimeout(()=>{},15000)"], environment: {}, cleanup: cleanupPolicy,
+    }, new AbortController().signal)).rejects.toThrow("environment_owned_process_cleanup_unconfirmed");
+    expect(recordSpawn).not.toHaveBeenCalled();
+    expect(processExists(denied.mock.calls[0]![0])).toBe(false);
+    expect(signals.mock.calls.every(([, signal]) => signal === 0)).toBe(true);
+    expect(complete).toHaveBeenCalledOnce();
+    await provider.close();
+    expect(complete).toHaveBeenCalledTimes(2);
   });
 
   it.skipIf(process.platform === "win32")("keeps fast probe output and exit while waiting for durable child identity", async () => {
@@ -227,7 +261,7 @@ describe("LocalEnvironmentChannelProvider", () => {
     const provider = new LocalEnvironmentChannelProvider({
       scope, executionEnvironmentId: scope.executionEnvironmentId,
       launchRecorder: {
-        armOwnedProcess: async () => ({ recordSpawn: pid => { identify(pid); return durable; } }),
+        armOwnedProcess: async () => ({ complete: vi.fn(), recordSpawn: pid => { identify(pid); return durable; } }),
         markUnsupported: vi.fn(),
       },
     });
@@ -250,6 +284,108 @@ describe("LocalEnvironmentChannelProvider", () => {
       expect(Buffer.concat(stderr).toString()).toBe("warning");
       await expect(channel.closed).resolves.toMatchObject({ exitCode: 3 });
     } finally { await channel.close("test_complete"); }
+  });
+
+  it.skipIf(process.platform === "win32")("settles failed exec without claiming a child identity", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "sedes-failed-exec-"));
+    temporaryDirectories.push(root);
+    const executablePath = path.join(root, "invalid");
+    await writeFile(executablePath, "#!/definitely-not-an-interpreter\n", { mode: 0o700 });
+    const complete = vi.fn(), recordSpawn = vi.fn();
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => ({ complete, recordSpawn }) } });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath, workingDirectory: root });
+    await expect(provider.openOwnedProcess(scope, {
+      prepared, arguments: [], environment: {}, cleanup: cleanupPolicy,
+    }, new AbortController().signal)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(recordSpawn).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === "win32")("cleans a cancelled launch while its durable identity is pending", async () => {
+    const abort = new AbortController();
+    let identify!: (pid: number) => void;
+    const captured = new Promise<number>(resolve => { identify = resolve; });
+    let release!: () => void;
+    const durable = new Promise<void>(resolve => { release = resolve; });
+    const complete = vi.fn();
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => ({
+        complete, recordSpawn: pid => { identify(pid); return durable; },
+      }) } });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
+    const opened = provider.openOwnedProcess(scope, {
+      prepared, arguments: ["-e", "setTimeout(() => {}, 15000)"], environment: {}, cleanup: cleanupPolicy,
+    }, abort.signal);
+    const pid = await captured;
+    abort.abort(new Error("cancelled"));
+    try {
+      await vi.waitFor(() => expect(processExists(pid)).toBe(false), { timeout: 2_000 });
+      expect(complete).not.toHaveBeenCalled();
+    } finally { release(); }
+    await expect(opened).rejects.toThrow("cancelled");
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === "win32")("retains the original launch after incomplete nested cleanup and retries it", async () => {
+    const complete = vi.fn().mockRejectedValueOnce(new Error("nested_group_live")).mockResolvedValue(undefined);
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => ({
+        complete, recordSpawn: async () => {}, workerLedger: "private",
+      }) } });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
+    const channel = await provider.openOwnedProcess(scope, {
+      prepared, arguments: ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1))); process.stdin.resume();"],
+      environment: {}, cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    // An ordinary provider cannot receive a managed worker's launch authority.
+    const output = await channel.stdout[Symbol.asyncIterator]().next();
+    expect(Buffer.from(output.value!).toString()).toBe("[]");
+    await expect(channel.close("stop")).rejects.toThrow("environment_owned_process_cleanup_unconfirmed");
+    await Promise.all([channel.close("retry"), channel.close("concurrent_retry")]);
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it.skipIf(process.platform === "win32")("joins all active stdio groups at environment shutdown and retains failed cleanup", async () => {
+    const complete = vi.fn().mockRejectedValueOnce(new Error("ledger_busy")).mockResolvedValue(undefined);
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => ({ complete, recordSpawn: async () => {} }) } });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
+    const start = () => provider.openOwnedProcess(scope, {
+      prepared, arguments: ["-e", "process.on('SIGTERM',()=>{}); setTimeout(()=>{},15000); process.stdout.write('ready');"],
+      environment: {}, cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    const channels = await Promise.all([start(), start()]);
+    await Promise.all(channels.map(channel => channel.stdout[Symbol.asyncIterator]().next()));
+    const closing = provider.close();
+    expect(provider.close()).toBe(closing);
+    await expect(closing).rejects.toThrow("environment_owned_process_cleanup_unconfirmed");
+    expect(complete).toHaveBeenCalledTimes(2);
+    for (const channel of channels) await expect(channel.closed).resolves.toMatchObject({ signal: "SIGKILL" });
+    await provider.close();
+    // Only the channel whose proof failed remains for the retry.
+    expect(complete).toHaveBeenCalledTimes(3);
+  });
+
+  it.skipIf(process.platform === "win32")("fences an opening channel and waits for no-spawn evidence before closing", async () => {
+    const complete = vi.fn(), recordSpawn = vi.fn();
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported: vi.fn(), armOwnedProcess: async () => {
+        await blocked;
+        return { complete, recordSpawn };
+      } } });
+    const prepared = await provider.prepareOwnedProcess(scope, { executablePath: process.execPath, workingDirectory: process.cwd() });
+    const opening = provider.openOwnedProcess(scope, {
+      prepared, arguments: ["--version"], environment: {}, cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    const closing = provider.close();
+    release();
+    await expect(opening).rejects.toThrow("execution_environment_channel_unavailable");
+    await closing;
+    expect(recordSpawn).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
   });
 
   it("resolves operator executables from PATH unless an explicit path is configured", async () => {
@@ -534,6 +670,104 @@ describe("LocalEnvironmentChannelProvider", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")("joins PTY cleanup after onExit with a surviving group member", async () => {
+    const provider = providerFor(scope);
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: "/bin/sh", workingDirectory: path.dirname(process.execPath),
+    });
+    const channel = await provider.openOwnedPty(scope, {
+      prepared,
+      arguments: ["-c", "trap '' HUP TERM; sleep 15 & printf '%s\\n' \"$!\"; IFS= read -r value; exit 0"],
+      environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    ownedPtyChannels.push(channel);
+    const first = await channel.bytes[Symbol.asyncIterator]().next();
+    const child = Number(Buffer.from(first.value!).toString().trim());
+    const group = processTable.readProcessEntrySync(child)!.processGroupId;
+    expect(group).not.toBe(child);
+    const signal = vi.spyOn(process, "kill");
+    await channel.write(Buffer.from("exit\n"));
+    await expect(channel.closed).resolves.toMatchObject({ reason: "exit", exitCode: 0 });
+    await provider.close();
+    expect(processExists(child)).toBe(false);
+    expect(signal.mock.calls.filter(([, value]) => value !== 0)).toEqual([
+      [-group, "SIGHUP"], [-group, "SIGTERM"], [-group, "SIGKILL"],
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("retains a failed PTY capture after onExit until group absence is proven", async () => {
+    const provider = providerFor(scope);
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: "/bin/sh", workingDirectory: path.dirname(process.execPath),
+    });
+    vi.spyOn(processTable, "readProcessEntrySync").mockImplementation(() => { throw new Error("stat denied"); });
+    const signal = vi.spyOn(process, "kill").mockReturnValue(true);
+    await expect(provider.openOwnedPty(scope, {
+      prepared, arguments: ["-c", "exit 0"], environment: {},
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, new AbortController().signal)).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    await expect(provider.close()).rejects.toThrow("environment_owned_process_ownership_unavailable");
+    signal.mockImplementation(() => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
+    await provider.close();
+    expect(signal.mock.calls.every(([pid, value]) => pid < -1 && value === 0)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("finishes private session setup before cleaning a cancelled PTY open", async () => {
+    const provider = providerFor(scope);
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: "/bin/sh", workingDirectory: path.dirname(process.execPath),
+    });
+    const controller = new AbortController();
+    const read = processTable.readProcessEntrySync;
+    let leader!: number;
+    vi.spyOn(processTable, "readProcessEntrySync").mockImplementationOnce(pid => {
+      leader = pid;
+      controller.abort(new Error("pty_cancelled"));
+      return { ...read(pid)!, processGroupId: process.pid, sessionId: process.pid };
+    });
+    const kill = process.kill;
+    const signal = vi.spyOn(process, "kill").mockImplementation((pid, value) => {
+      if (value !== 0 && pid !== -leader) throw new Error("unexpected_signal_target");
+      return kill(pid, value);
+    });
+    await expect(provider.openOwnedPty(scope, {
+      prepared, arguments: ["-c", "exec sleep 15"], environment: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, controller.signal)).rejects.toThrow("pty_cancelled");
+    await provider.close();
+    expect(processExists(leader)).toBe(false);
+    expect(signal).toHaveBeenCalledWith(-leader, "SIGHUP");
+    expect(signal).not.toHaveBeenCalledWith(-process.pid, "SIGHUP");
+  });
+
+  it.skipIf(process.platform === "win32")("joins pending PTY admission without launching after environment close", async () => {
+    let release!: () => void, started!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const pending = new Promise<void>(resolve => { started = resolve; });
+    const markUnsupported = vi.fn(async () => { started(); await blocked; });
+    const provider = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId,
+      launchRecorder: { markUnsupported, armOwnedProcess: vi.fn() } });
+    const prepared = await provider.prepareOwnedProcess(scope, {
+      executablePath: process.execPath, workingDirectory: path.dirname(process.execPath),
+    });
+    const assertLaunchAdmission = vi.fn();
+    const opening = provider.openOwnedPty(scope, {
+      prepared, assertLaunchAdmission, arguments: ["--version"], environment: {},
+      initialSize: { columns: 80, rows: 24 }, terminalType: "xterm", cleanup: cleanupPolicy,
+    }, new AbortController().signal);
+    await pending;
+    let closed = false;
+    const closing = provider.close().then(() => { closed = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(closed).toBe(false);
+    release();
+    await expect(opening).rejects.toThrow("environment_owned_pty_spawn_failed");
+    await closing;
+    expect(markUnsupported).toHaveBeenCalledWith("owned_pty");
+    expect(assertLaunchAdmission).toHaveBeenCalledOnce();
+  });
+
   it.skipIf(process.platform === "win32")(
     "cleans up active PTYs when the environment owner closes",
     async () => {
@@ -557,7 +791,7 @@ describe("LocalEnvironmentChannelProvider", () => {
     ownedPtyChannels.push(channel);
     await channel.bytes[Symbol.asyncIterator]().next();
 
-    provider.close();
+    await provider.close();
 
     await expect(channel.closed).resolves.toMatchObject({ reason: "exit" });
     },

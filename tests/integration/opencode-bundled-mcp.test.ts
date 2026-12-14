@@ -1,3 +1,4 @@
+import { openCodeFixtureOwnerBytes } from "../helpers/opencode-launch-lease.js";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -40,14 +41,14 @@ describe("built OpenCode MCP entrypoints", () => {
     const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" };
     const environment = { SEDES_AGENT_TOOL_CLI_MODE: "invalid", SEDES_AGENT_TOOL_ENDPOINT: "invalid" };
     const command = (args: string[]) => run(process.execPath, [executable, "opencode-owner", ...args], { env: environment, timeout: 10_000 });
-    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, ownership: "external", label: "built CLI", hostIncarnation: "dispatch" }).acquire();
+    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, ownership: "external", label: "built CLI", installationId: "fixture", hostIncarnation: "dispatch" }).acquire();
     const live = JSON.parse((await command(["inspect", "--authority-key", lease.authorityKey, "--ownership-directory", root])).stdout);
     expect(live).toMatchObject({ ownerPid: process.pid, ownership: "external", inspectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) });
     await expect(command(["recover", "--authority-key", lease.authorityKey, "--ownership-directory", root, "--expected-inspection", live.inspectionFingerprint]))
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("already_owned") });
     const ownerPath = path.join(root, (await readdir(root)).find(name => name.endsWith(".lock"))!, "owner.json");
     const record = JSON.parse(await readFile(ownerPath, "utf8")); record.process.pid = 2_000_000_000;
-    await writeFile(ownerPath, JSON.stringify(record));
+    await writeFile(ownerPath, openCodeFixtureOwnerBytes(record));
     const dead = JSON.parse((await command(["inspect", "--authority-key", lease.authorityKey, "--ownership-directory", root])).stdout);
     await expect(command(["recover", "--authority-key", lease.authorityKey, "--ownership-directory", root, "--expected-inspection", live.inspectionFingerprint]))
       .rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("recovery_changed") });

@@ -7,6 +7,13 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
+- Stop older sidecars and OpenCode runtimes cleanly before upgrading the
+  server, sidecars and workers together. Upgrade installations sharing one
+  account before restarting OpenCode. Earlier locks and crash records need
+  host inspection. OpenCode recovery now uses `--terminate-owned-group`. See
+  [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
+  ([#243](https://github.com/kcosr/sedes/pull/243))
+
 - Upgrade server and clients together for client protocol **211**, native voice bridge **25** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
 
@@ -673,6 +680,13 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Fixed
+
+- OpenCode locks now distinguish installations with the same configured IDs.
+  Unrelated SSH logins no longer block owned OpenCode shutdown. Unix backend
+  cleanup checks each managed process group, including members left after
+  its leader exits. A crashed sidecar with complete records can be replaced
+  after its groups clear. [Detached tools can survive a forced stop](docs/operator/operations.md#owned-backend-processes).
+  ([#243](https://github.com/kcosr/sedes/pull/243))
 
 - [Android dictation](docs/operator/clients/voice.md) silently tries once more
   when detected speech produces a blank transcript. This also works after

@@ -47,6 +47,7 @@ export async function resolveOpenCodeRuntimeInput(input: {
   readonly scope: RequestScope;
   readonly executionEnvironmentId: string;
   readonly hostIncarnation: string;
+  readonly installationId: string;
   readonly environmentChannel: ExecutionEnvironmentChannelProvider;
   readonly environment: Readonly<NodeJS.ProcessEnv>;
   readonly agentTools?: OpenCodeRuntimeInput["agentTools"];
@@ -55,6 +56,7 @@ export async function resolveOpenCodeRuntimeInput(input: {
   if (input.environmentChannel.executionEnvironmentId !== input.executionEnvironmentId ||
       input.environmentChannel.scope.tenantId !== input.scope.tenantId ||
       input.environmentChannel.scope.principalId !== input.scope.principalId ||
+      !id.safeParse(input.installationId).success ||
       !id.safeParse(input.hostIncarnation).success) throw new OpenCodeRuntimeError("opencode_runtime_configuration_scope_denied");
   const baseline = { ...input.environment };
   const environment = configuration.connection.ownership === "owned"
@@ -64,7 +66,7 @@ export async function resolveOpenCodeRuntimeInput(input: {
   const connection = configuration.connection;
   let secretGeneration = 0;
   return {
-    authority, hostIncarnation: input.hostIncarnation,
+    authority, installationId: input.installationId, hostIncarnation: input.hostIncarnation,
     ...(configuration.nativeStorePath ? { nativeStorePath: configuration.nativeStorePath } : {}),
     ...(configuration.configDirectory ? { configDirectory: configuration.configDirectory } : {}),
     environment,

@@ -315,6 +315,20 @@ describe("Antigravity execution host", () => {
     expect(open).toHaveBeenCalledOnce();
     await f.host.close();
   });
+  it.runIf(process.platform === "linux")("retains unresolved quota launch cleanup and still closes independent sessions on Stop", async () => {
+    const f = await fixture(1000, true);
+    const { handleId, generation } = await f.host.attach({ sessionId: "quota-launch", cwd: f.cwd });
+    const open = vi.spyOn(f.channels, "openOwnedProcess").mockRejectedValueOnce(new Error("environment_owned_process_cleanup_unconfirmed"));
+    const input = { handles: [{ handleId, generation }] }, signal = AbortSignal.timeout(5000);
+    await expect(f.host.readAccountUsage(input, signal)).rejects.toThrow("antigravity_quota_launch_cleanup_unproven");
+    await expect(stat(open.mock.calls[0]![1].prepared.workingDirectory.canonicalPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.host.snapshot().blockers).toContain("cleanup_unproven");
+    expect(await f.host.readAccountUsage(input, signal)).toBeNull();
+    expect(open).toHaveBeenCalledOnce();
+    await expect(f.host.close()).rejects.toThrow("antigravity_cleanup_unproven");
+    expect(f.history.close).toHaveBeenCalledOnce();
+    await f.channels.close();
+  });
   it.runIf(process.platform === "linux")("refreshes on the source timer when the second read reaches the host sooner", async () => {
     const f = await fixture(1000, true);
     const { handleId, generation } = await f.host.attach({ sessionId: "refresh", cwd: f.cwd });

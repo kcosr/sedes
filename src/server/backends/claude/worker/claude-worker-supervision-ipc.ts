@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { OwnedProcessGroupIdentity } from "../../../runtime/owned-process-group.js";
 import { isRecord } from "../../../../shared/json-guards.js";
 
 export type ClaudeWorkerSupervisionMessage =
@@ -11,25 +12,15 @@ export type ClaudeWorkerSupervisionMessage =
       readonly sessionNonce: string;
     }>
   | Readonly<{
-      readonly type: "process_group_registered";
+      readonly type: "process_group_registered" | "process_group_unregistered" | "process_group_registered_ack";
       readonly token: string;
-      readonly processGroupId: number;
-    }>
-  | Readonly<{
-      readonly type: "process_group_unregistered";
-      readonly token: string;
-      readonly processGroupId: number;
-    }>
-  | Readonly<{
-      readonly type: "process_group_registered_ack";
-      readonly token: string;
-      readonly processGroupId: number;
+      readonly group: OwnedProcessGroupIdentity;
     }>;
 
 export interface ClaudeProcessGroupRegistrar {
-  register(processGroupId: number): Promise<void>;
-  unregister(processGroupId: number): void;
-  close(): void;
+  register(group: OwnedProcessGroupIdentity): void | Promise<void>;
+  unregister(group: OwnedProcessGroupIdentity): void;
+  close(): void | Promise<void>;
 }
 
 export function createClaudeWorkerParentToken(): string {
@@ -52,6 +43,7 @@ export function createClaudeProcessGroupRegistrar(input: {
   const pending = new Map<
     number,
     {
+      readonly startTime: string;
       readonly resolve: () => void;
       readonly reject: (error: Error) => void;
       readonly timer: ReturnType<typeof setTimeout>;
@@ -61,6 +53,7 @@ export function createClaudeProcessGroupRegistrar(input: {
     if (failed) return;
     failed = true;
     process.removeListener("message", onMessage);
+    process.removeListener("disconnect", disconnected);
     for (const waiter of pending.values()) {
       clearTimeout(waiter.timer);
       waiter.reject(error);
@@ -74,11 +67,11 @@ export function createClaudeProcessGroupRegistrar(input: {
       if (message.type !== "process_group_registered_ack") {
         throw new Error("claude_runtime_worker_parent_ipc_ack_invalid");
       }
-      const waiter = pending.get(message.processGroupId);
-      if (!waiter) {
+      const waiter = pending.get(message.group.pid);
+      if (waiter?.startTime !== message.group.startTime) {
         throw new Error("claude_runtime_worker_parent_ipc_ack_unknown");
       }
-      pending.delete(message.processGroupId);
+      pending.delete(message.group.pid);
       clearTimeout(waiter.timer);
       waiter.resolve();
     } catch (error) {
@@ -89,16 +82,18 @@ export function createClaudeProcessGroupRegistrar(input: {
       );
     }
   };
+  const disconnected = () => fail(new Error("claude_runtime_worker_parent_ipc_disconnected"));
   process.on("message", onMessage);
+  process.once("disconnect", disconnected);
   const send = (
     type: "process_group_registered" | "process_group_unregistered",
-    processGroupId: number,
+    group: OwnedProcessGroupIdentity,
   ) => {
-    if (failed || !process.connected || !Number.isSafeInteger(processGroupId) || processGroupId <= 1) {
+    if (failed || !process.connected || !validGroup(group)) {
       throw new Error("claude_runtime_worker_parent_ipc_unavailable");
     }
     process.send!(
-      { type, token: input.token, processGroupId } satisfies ClaudeWorkerSupervisionMessage,
+      { type, token: input.token, group } satisfies ClaudeWorkerSupervisionMessage,
       (error) => {
         if (!error || failed) return;
         fail(
@@ -108,33 +103,34 @@ export function createClaudeProcessGroupRegistrar(input: {
     );
   };
   return Object.freeze({
-    register: (processGroupId: number) =>
+    register: (group: OwnedProcessGroupIdentity) =>
       new Promise<void>((resolve, reject) => {
-        if (pending.has(processGroupId)) {
+        if (pending.has(group.pid)) {
           reject(new Error("claude_runtime_worker_parent_ipc_registration_duplicate"));
           return;
         }
         const timer = setTimeout(() => {
-          pending.delete(processGroupId);
+          pending.delete(group.pid);
           const error = new Error("claude_runtime_worker_parent_ipc_ack_timeout");
           reject(error);
           fail(error);
         }, 5_000);
         timer.unref?.();
-        pending.set(processGroupId, { resolve, reject, timer });
+        pending.set(group.pid, { startTime: group.startTime, resolve, reject, timer });
         try {
-          send("process_group_registered", processGroupId);
+          send("process_group_registered", group);
         } catch (error) {
           clearTimeout(timer);
-          pending.delete(processGroupId);
+          pending.delete(group.pid);
           reject(error);
         }
       }),
-    unregister: (processGroupId: number) => send("process_group_unregistered", processGroupId),
+    unregister: (group: OwnedProcessGroupIdentity) => send("process_group_unregistered", group),
     close: () => {
       if (failed) return;
       failed = true;
       process.removeListener("message", onMessage);
+      process.removeListener("disconnect", disconnected);
       const error = new Error("claude_runtime_worker_parent_ipc_closed");
       for (const waiter of pending.values()) {
         clearTimeout(waiter.timer);
@@ -150,6 +146,12 @@ export function validParentToken(value: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/u.test(value);
 }
 
+function validGroup(value: unknown): value is OwnedProcessGroupIdentity {
+  return isRecord(value) && Object.keys(value).sort().join(",") === "pid,startTime" &&
+    typeof value.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 1 && value.pid <= 2_147_483_647 &&
+    typeof value.startTime === "string" && /^[A-Za-z0-9 :]{1,64}$/u.test(value.startTime);
+}
+
 export function parseClaudeWorkerSupervisionMessage(
   value: unknown,
   expectedToken: string,
@@ -159,22 +161,12 @@ export function parseClaudeWorkerSupervisionMessage(
   }
   if (
     value.type === "process_group_registered" ||
-    value.type === "process_group_unregistered"
+    value.type === "process_group_unregistered" ||
+    value.type === "process_group_registered_ack"
   ) {
     if (
-      Object.keys(value).sort().join("\0") !== "processGroupId\0token\0type" ||
-      !Number.isSafeInteger(value.processGroupId) ||
-      (value.processGroupId as number) <= 1
-    ) {
-      throw new Error("claude_runtime_worker_parent_ipc_message_invalid");
-    }
-    return value as ClaudeWorkerSupervisionMessage;
-  }
-  if (value.type === "process_group_registered_ack") {
-    if (
-      Object.keys(value).sort().join("\0") !== "processGroupId\0token\0type" ||
-      !Number.isSafeInteger(value.processGroupId) ||
-      (value.processGroupId as number) <= 1
+      Object.keys(value).sort().join("\0") !== "group\0token\0type" ||
+      !validGroup(value.group)
     ) {
       throw new Error("claude_runtime_worker_parent_ipc_message_invalid");
     }

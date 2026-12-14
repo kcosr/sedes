@@ -1,5 +1,8 @@
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { SidecarOperationError } from "../../../internal/sidecar-protocol/operation-registry.js";
 
 export type ClaudeChildEnvironment = Readonly<
   Record<string, string | undefined>
@@ -44,4 +47,31 @@ export function assertClaudeSdkHelperEnvironment(
   ) {
     throw new Error("claude_sdk_helper_environment_mismatch");
   }
+}
+
+export async function resolveClaudeExecutable(requestedPath: string, searchPath = process.env.PATH): Promise<string> {
+  if (requestedPath !== "claude") {
+    const executableRealPath = await realpath(requestedPath).catch(() => "");
+    if (executableRealPath !== requestedPath) {
+      throw new SidecarOperationError("claude_runtime_executable_invalid");
+    }
+    return executableRealPath;
+  }
+  for (const directory of (searchPath ?? "").split(path.delimiter)) {
+    if (!path.isAbsolute(directory)) continue;
+    const candidate = path.join(directory, "claude");
+    try {
+      const metadata = await lstat(candidate);
+      if (!metadata.isFile() && !metadata.isSymbolicLink()) continue;
+      await access(candidate, fsConstants.X_OK);
+      const executableRealPath = await realpath(candidate);
+      const executableMetadata = await lstat(executableRealPath);
+      if (executableMetadata.isFile() && !executableMetadata.isSymbolicLink()) {
+        return executableRealPath;
+      }
+    } catch {
+      // Match executable PATH lookup: unusable entries do not shadow later ones.
+    }
+  }
+  throw new SidecarOperationError("claude_runtime_executable_invalid");
 }

@@ -1,11 +1,14 @@
 import { createThreadRequestSchema, createThreadResultSchema, threadApplicationOperationSchema } from "../../src/shared/protocol/api.js";
 import { toolPolicySetMutationResultSchema } from "../../src/shared/protocol/tool-policies.js";
 import { boundedOpenCodeProcessFile } from "../../src/server/backends/opencode/opencode-native-identity.js";
+import { inspectOpenCodeRuntimeOwner, openCodeRuntimeAuthorityKey } from "../../src/server/backends/opencode/opencode-runtime-ownership.js";
+import { captureOwnedProcessGroup, destroyOwnedProcessPipes, stopUnverifiedProcess, type OwnedProcessGroup } from "../../src/server/runtime/owned-process-group.js";
+import { parseLinuxProcessStat } from "../../src/server/runtime/process-table.js";
 import { savedAgentOptionsResultSchema } from "../../src/shared/protocol/saved-agents.js";
 import { qualifiedOpenCodeModelId } from "../../src/server/backends/opencode/opencode-model-selection.js";
 import { execFile as execFileCallback, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readlink, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +20,7 @@ import { SingleUserIdentityProvider } from "../../src/server/identity/identity-p
 import { startProductionApplication, type RunningApplication } from "../../src/server/production-application.js";
 import { deriveSidecarInstallationIdentity, loadOrCreateToolProvenanceKey } from "../../src/server/security/installation-secret.js";
 import type { SidecarArtifactRegistration } from "../../src/server/sidecar/sidecar-artifact.js";
-import { inspectAtEndpoint } from "../../src/server/sidecar/persistent-sidecar-bootstrap.js";
+import { assertPreviousServiceRetired, inspectAtEndpoint } from "../../src/server/sidecar/persistent-sidecar-bootstrap.js";
 import { persistentSidecarPaths } from "../../src/server/sidecar/persistent-sidecar-paths.js";
 import { sidecarSocketByteStream } from "../../src/server/sidecar/sidecar-socket-byte-stream.js";
 import { readSidecarManagementRecord, writeSidecarManagementRecord } from "../../src/internal/sidecar-protocol/service-management-channel.js";
@@ -33,7 +36,6 @@ import { compiledBackendModuleCatalog } from "../../src/server/backends/compiled
 import type { OpenCodeBackendModule } from "../../src/server/backends/opencode/opencode-backend-module.js";
 import { OpenCodeRuntime } from "../../src/server/backends/opencode/opencode-runtime.js";
 import { buildProductionSidecarArtifact, buildProductionOutboundConnector, startProductionSshServer, terminateChild } from "./production-carrier-fixture.js";
-import { terminateProcessesReferencing } from "./process-cleanup.js";
 
 const execFile = promisify(execFileCallback);
 const PASSWORD_VARIABLE = "SEDES_OPENCODE_FIXTURE_PASSWORD";
@@ -60,6 +62,7 @@ export class OpenCodeProductionFixture {
   streamText = "";
   port = 0;
   private connectorEnrolled = false;
+  private connectorGroup: OwnedProcessGroup | undefined;
   private previousPath: string | undefined;
   private restoreNativeRuntimeFactory: (() => void) | undefined;
   private constructor(readonly topology: OpenCodeProductionTopology, readonly ownership: OpenCodeProductionOwnership,
@@ -178,15 +181,27 @@ export class OpenCodeProductionFixture {
     const enrollment = this.connectorEnrolled ? [] : ["--pairing-code", this.authentication.createPairing({ kind: "sidecar" }).token];
     this.connectorEnrolled = true;
     this.connector = spawn(this.hostNodeExecutable, [this.connectorPath, "connect", "--server", this.url, "--state-directory", path.join(this.hostHome, "connector"), ...enrollment],
-      { env: this.hostEnvironment, stdio: ["ignore", "pipe", "pipe"] });
+      { env: this.hostEnvironment, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    this.connector.on("error", () => { this.logs += "fixture_connector_failed"; });
+    this.connectorGroup = captureOwnedProcessGroup(this.connector);
     for (const output of [this.connector.stdout, this.connector.stderr]) output?.on("data", data => { this.logs = (this.logs + String(data)).slice(-16_384); });
   }
-  async stopConnector() { const child = this.connector; this.connector = undefined; if (child) await terminateChild(child); }
+  async stopConnector() {
+    const child = this.connector;
+    if (!child) return;
+    try {
+      // Only the carrier belongs to this group. The detached service stays up.
+      if (this.connectorGroup) await this.connectorGroup.stop({ gracefulCloseMilliseconds: 0, terminateMilliseconds: 1_000, killMilliseconds: 1_000 });
+      else await stopUnverifiedProcess(child, 1_000);
+    } finally { destroyOwnedProcessPipes(child); }
+    this.connector = undefined;
+    this.connectorGroup = undefined;
+  }
   async addBackend(waitReady = true) {
     const snapshot = await this.configuration(); const configuration = snapshot.configuration;
     configuration.backends.push({ id: this.backendId, kind: "opencode", label: "Stock OpenCode v2", enabled: true, modelPolicy: { type: "catalog" },
       ...(this.ownership === "owned" ? { environmentVariables: { execution: {}, startup: Object.fromEntries(
-        ["OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_MODELS_PATH", "OPENCODE_DISABLE_FFF", "OPENCODE_FILEWATCHER_DISABLE", "OPENCODE_PRODUCTION_FIXTURE_OWNER"]
+        ["OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_MODELS_PATH", "OPENCODE_DISABLE_FFF", "OPENCODE_FILEWATCHER_DISABLE"]
           .map(name => [name, { kind: "literal" as const, value: this.account.environment[name]! }])) } } : {}), moduleConfiguration: {
       nativeStorePath: this.account.nativeStorePath, configDirectory: this.account.configDirectory,
       connection: this.ownership === "owned" ? { ownership: "owned", channel: { type: "process_stdio", executablePath: this.account.executable, workingDirectory: this.workspace } }
@@ -308,15 +323,27 @@ export class OpenCodeProductionFixture {
   }
   async nativePid(): Promise<number> {
     if (this.native) return this.native.pid;
-    for (const name of await readdir("/proc")) {
-      if (!/^[1-9]\d*$/u.test(name)) continue;
-      try {
-        if (await readlink(`/proc/${name}/exe`) !== this.account.executable) continue;
-        const environment = (await boundedOpenCodeProcessFile(`/proc/${name}/environ`, 1024 * 1024)).toString("utf8");
-        if (environment.split("\0").includes(`OPENCODE_DB=${this.account.nativeStorePath}`)) return Number(name);
-      } catch { /* The process may have exited or belong to another account. */ }
-    }
-    throw new Error("fixture_owned_native_missing");
+    // The isolated app and its execution hosts share a fixture principal.
+    // Read the exact installed authority, then verify only its recorded leader.
+    const db = new Database(path.join(this.stateDirectory, "overlay.sqlite"), { readonly: true });
+    let authorityKey: string;
+    const installationId = deriveSidecarInstallationIdentity(await loadOrCreateToolProvenanceKey(this.stateDirectory));
+    try {
+      authorityKey = openCodeRuntimeAuthorityKey({ ...new SingleUserIdentityProvider(db).getScope(),
+        backendInstanceId: this.backendId, executionEnvironmentId: this.environmentId }, installationId);
+    } finally { db.close(); }
+    const ownershipDirectory = this.topology === "local"
+      ? path.join(this.directory, "main-owners")
+      : path.join(this.hostHome, ".local", "state", "sedes", "opencode-owners");
+    const { record } = await inspectOpenCodeRuntimeOwner({ authorityKey, ownershipDirectory });
+    if (record.launch?.state !== "identified" || record.launch.kind !== "serve") throw new Error("fixture_owned_native_missing");
+    const { pid, startTime } = record.launch.group;
+    const stat = parseLinuxProcessStat(pid, await readFile(`/proc/${pid}/stat`, "utf8"));
+    if (!stat || stat.exited || stat.startTime !== startTime || stat.processGroupId !== pid ||
+        await readlink(`/proc/${pid}/exe`) !== this.account.executable) throw new Error("fixture_owned_native_mismatch");
+    const environment = (await boundedOpenCodeProcessFile(`/proc/${pid}/environ`, 1024 * 1024)).toString("utf8");
+    if (!environment.split("\0").includes(`OPENCODE_DB=${this.account.nativeStorePath}`)) throw new Error("fixture_owned_store_mismatch");
+    return pid;
   }
   async waitFor(predicate: () => Promise<boolean>, timeout = 30_000) {
     const deadline = Date.now() + timeout;
@@ -344,12 +371,22 @@ export class OpenCodeProductionFixture {
       throw new Error("fixture_service_stop_unconfirmed");
     });
     if (this.ssh) await attempt(() => terminateChild(this.ssh!.child));
-    await attempt(() => terminateProcessesReferencing(this.directory));
-    await attempt(() => this.native ? this.native.stop() : this.account.close());
+    if (scope) await attempt(async () => {
+      const { descriptorPath } = persistentSidecarPaths(this.hostHome, process.getuid!(), scope);
+      await this.waitFor(async () => {
+        try { await assertPreviousServiceRetired(descriptorPath); return true; }
+        catch (error) {
+          if (error instanceof Error && error.message === "sidecar_service_retirement_in_progress") return false;
+          throw error;
+        }
+      }, 5_000);
+    });
+    if (this.native) await attempt(() => this.native!.stop());
+    else if (!failures.length) await attempt(() => this.account.close());
     await attempt(() => this.model.stop()); this.authentication.close();
     this.restoreNativeRuntimeFactory?.(); this.restoreNativeRuntimeFactory = undefined;
     if (this.ssh) { if (this.previousPath === undefined) delete process.env.PATH; else process.env.PATH = this.previousPath; }
-    if (scope) await attempt(() => rm(persistentSidecarPaths(this.hostHome, process.getuid!(), scope).socketDirectory, { recursive: true, force: true }));
+    if (scope && !failures.length) await attempt(() => rm(persistentSidecarPaths(this.hostHome, process.getuid!(), scope).socketDirectory, { recursive: true, force: true }));
     if (!failures.length) await rm(this.directory, { recursive: true, force: true });
     if (failures.length) throw new AggregateError(failures, "OpenCode production fixture cleanup failed; retained fixture directory");
   }

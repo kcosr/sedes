@@ -206,7 +206,10 @@ export class CodexRuntimeHostRegistry {
       : undefined;
     let resolved: ResolvedCodexRuntimeConfiguration;
     try {
-      resolved = await resolveCodexRuntimeConfiguration({ ...configuration, scope: this.input.scope, environmentChannel: this.input.environmentChannel, environment: this.input.environment });
+      resolved = await resolveCodexRuntimeConfiguration({ ...configuration, scope: this.input.scope,
+        environmentChannel: this.input.environmentChannel, environment: this.input.environment, nativeStoreOwnership: ownership,
+        assertLaunchAdmission: () => { this.input.services.assertAdmission(controllerEpoch); admission?.assertCurrent(); },
+      });
       this.input.services.assertAdmission(controllerEpoch);
       admission?.assertCurrent();
     } catch (error) {

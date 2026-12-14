@@ -11,9 +11,11 @@ import {
   type SDKSessionInfo,
   type SessionMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { execFile } from "node:child_process";
+import { ClaudeChildProcessSupervisor } from "./worker/claude-child-process-supervisor.js";
+import { ClaudeOuterProcessSupervisor } from "./worker/claude-outer-process-supervisor.js";
 import {
   assertClaudeSdkHelperEnvironment,
+  resolveClaudeExecutable,
   type ClaudeChildEnvironment,
 } from "./claude-child-environment.js";
 import {
@@ -32,38 +34,6 @@ export interface ClaudeCliAuthStatus {
   readonly apiProvider?: string;
   readonly subscriptionType?: string;
   readonly apiKeySource?: string;
-}
-
-export async function readClaudeCliAuthStatus(
-  executablePath: string,
-  timeoutMs: number,
-  environment?: Readonly<Record<string, string | undefined>>,
-  cwd?: string,
-  signal?: AbortSignal,
-): Promise<ClaudeCliAuthStatus> {
-  const stdout = await new Promise<string>((resolve, reject) => {
-    execFile(
-      executablePath,
-      ["auth", "status", "--json"],
-      {
-        encoding: "utf8",
-        timeout: timeoutMs,
-        windowsHide: true,
-        maxBuffer: 4_096,
-        ...(signal ? { signal } : {}),
-        ...(environment ? { env: { ...environment } } : {}),
-        ...(cwd ? { cwd } : {}),
-      },
-      (error, value) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve(value);
-      },
-    );
-  });
-  return parseClaudeCliAuthStatus(stdout);
 }
 
 /** The worker consumes identity locally and projects only non-identifying fields. */
@@ -171,57 +141,71 @@ export interface ClaudeSdkFacade {
   ): Promise<void>;
 }
 
-export class OfficialClaudeSdkFacade implements ClaudeSdkFacade {
-  readCliRelease(
+export class ClaudeCliProbes {
+  constructor(private readonly runProbe: ClaudeChildProcessSupervisor["executeProbe"]) {}
+
+  async readCliRelease(
     executablePath: string,
     timeoutMs: number,
     environment?: Readonly<Record<string, string | undefined>>,
     cwd?: string,
     signal?: AbortSignal,
   ): Promise<string> {
-    return new Promise((resolve, reject) => {
-      execFile(
-        executablePath,
-        ["--version"],
-        {
-          encoding: "utf8",
-          timeout: timeoutMs,
-          windowsHide: true,
-          maxBuffer: 4_096,
-          ...(signal ? { signal } : {}),
-          ...(environment ? { env: { ...environment } } : {}),
-          ...(cwd ? { cwd } : {}),
-        },
-        (error, stdout) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          const match = /^([^\s]+) \(Claude Code\)\s*$/u.exec(stdout);
-          if (!match) {
-            reject(new Error("claude_cli_release_output_invalid"));
-            return;
-          }
-          resolve(match[1]!);
-        },
-      );
+    const stdout = await this.runProbe({
+      executablePath,
+      arguments: ["--version"],
+      timeoutMilliseconds: timeoutMs,
+      ...(environment ? { environment } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(signal ? { signal } : {}),
     });
+    const match = /^([^\s]+) \(Claude Code\)\s*$/u.exec(stdout);
+    if (!match) throw new Error("claude_cli_release_output_invalid");
+    return match[1]!;
   }
 
-  readCliAuthStatus(
+  async readCliAuthStatus(
     executablePath: string,
     timeoutMs: number,
     environment?: Readonly<Record<string, string | undefined>>,
     cwd?: string,
     signal?: AbortSignal,
   ): Promise<ClaudeCliAuthStatus> {
-    return readClaudeCliAuthStatus(
+    const stdout = await this.runProbe({
       executablePath,
-      timeoutMs,
-      environment,
-      cwd,
-      signal,
-    );
+      arguments: ["auth", "status", "--json"],
+      timeoutMilliseconds: timeoutMs,
+      ...(environment ? { environment } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    return parseClaudeCliAuthStatus(stdout);
+  }
+}
+
+// Direct SDK qualification has no worker IPC. Use the same verified gates
+// and cleanup with an in-process registrar. Managed workers supply their
+// own supervisor, including sidecar launch evidence, in TrackedClaudeSdkFacade.
+const standaloneProbe: ClaudeChildProcessSupervisor["executeProbe"] = async input => {
+  const supervisor = new ClaudeChildProcessSupervisor({
+    processGroupRegistrar: new ClaudeOuterProcessSupervisor({ workerPid: process.pid }),
+  });
+  try {
+    const environment = input.environment ?? process.env;
+    return await supervisor.executeProbe({
+      ...input, environment,
+      executablePath: input.executablePath === "claude"
+        ? await resolveClaudeExecutable("claude", environment.PATH)
+        : input.executablePath,
+    });
+  } finally {
+    await supervisor.close();
+  }
+};
+
+export class OfficialClaudeSdkFacade extends ClaudeCliProbes implements ClaudeSdkFacade {
+  constructor() {
+    super(standaloneProbe);
   }
 
   createQuery(input: ClaudeQueryInput): Query {

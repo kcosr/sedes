@@ -18,7 +18,7 @@ afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(directories.splice
 function input(config = configuration) {
   const discard = vi.fn(), resolveSecret = vi.fn(async () => ({ value: "execution-host-password", discard }));
   const environmentChannel = { scope, executionEnvironmentId, resolveSecret } as unknown as ExecutionEnvironmentChannelProvider;
-  return { configuration: config, scope, executionEnvironmentId, hostIncarnation: "host-incarnation", environmentChannel,
+  return { configuration: config, scope, executionEnvironmentId, installationId: "fixture", hostIncarnation: "host-incarnation", environmentChannel,
     environment: { HOST_VALUE: "host-value", KEEP: "frozen", REMOVE: "remove" }, resolveSecret, discard };
 }
 

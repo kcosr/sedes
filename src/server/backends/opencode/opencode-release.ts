@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { access, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
@@ -10,7 +9,6 @@ export const OPENCODE_RUNTIME_TESTED_THROUGH_RELEASE = "2.3.0";
 // Regressions may exclude exact stable releases, regardless of build metadata.
 const OPENCODE_RUNTIME_EXCLUDED_RELEASES: readonly string[] = Object.freeze([]);
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
-export const OPENCODE_PROCESS_MARKER = "SEDES_OPENCODE_RUNTIME_OWNER";
 const incompatibleProfileInputs = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CLIENT", "OPENCODE_MODELS_URL"] as const;
 
 export class OpenCodeRuntimeError extends Error {
@@ -100,11 +98,10 @@ export function openCodeOwnedEnvironment(input: {
   readonly nativeStorePath?: string;
   readonly configDirectory?: string;
   readonly password: string;
-  readonly marker: string;
 }): NodeJS.ProcessEnv {
   if ((input.nativeStorePath !== undefined && !path.isAbsolute(input.nativeStorePath)) ||
       (input.configDirectory !== undefined && !path.isAbsolute(input.configDirectory)) ||
-      !input.environment.HOME || !path.isAbsolute(input.environment.HOME) || !input.password || !input.marker) {
+      !input.environment.HOME || !path.isAbsolute(input.environment.HOME) || !input.password) {
     throw new OpenCodeRuntimeError("opencode_launch_environment_invalid");
   }
   const environment = { ...input.environment };
@@ -119,40 +116,5 @@ export function openCodeOwnedEnvironment(input: {
   if (input.configDirectory !== undefined) environment.OPENCODE_CONFIG_DIR = input.configDirectory;
   environment.OPENCODE_DISABLE_AUTOUPDATE = "1";
   environment.OPENCODE_PASSWORD = input.password;
-  environment[OPENCODE_PROCESS_MARKER] = input.marker;
   return environment;
-}
-
-/** The version probe is bounded and never retains stderr or a child-process error object. */
-export async function probeOpenCodeRelease(executablePath: string, environment: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
-  if (signal?.aborted) throw new OpenCodeRuntimeError("opencode_request_aborted");
-  const version = await new Promise<string>((resolve, reject) => {
-    const child = spawn(executablePath, ["--version"], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
-    let failed = false;
-    child.stderr.resume();
-    const finishFailure = (code: string) => {
-      failed = true; child.kill("SIGKILL"); clearTimeout(timer);
-      signal?.removeEventListener("abort", aborted);
-      // The owning launcher drains its marked process cleanup before releasing
-      // its lease, including descendants retaining these stdio descriptors.
-      reject(new OpenCodeRuntimeError(code));
-    };
-    const aborted = () => finishFailure("opencode_request_aborted");
-    const timer = setTimeout(() => finishFailure("opencode_version_probe_failed"), 10_000);
-    signal?.addEventListener("abort", aborted, { once: true });
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (failed) return;
-      if (Buffer.byteLength(output) + chunk.length > 128) { finishFailure("opencode_version_probe_failed"); return; }
-      output += chunk.toString("utf8");
-    });
-    child.once("error", () => finishFailure("opencode_version_probe_failed"));
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", aborted);
-      if (failed || code !== 0) reject(new OpenCodeRuntimeError("opencode_version_probe_failed"));
-      else resolve(output);
-    });
-  });
-  return decodeOpenCodeReleaseProbe(version);
 }

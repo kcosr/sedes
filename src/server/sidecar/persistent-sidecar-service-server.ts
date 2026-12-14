@@ -47,7 +47,7 @@ export class PersistentSidecarServiceServer {
   readonly #resolveClosed: () => void;
   #endpointIdentity: { readonly dev: number; readonly ino: number } | undefined;
   #endpointKey: Buffer | undefined;
-  #started = false;
+  #ready: Promise<void> | undefined;
   #listening = false;
   #closePromise: Promise<void> | undefined;
 
@@ -90,8 +90,16 @@ export class PersistentSidecarServiceServer {
   }
 
   async listen(): Promise<void> {
-    if (this.#started) throw new Error("sidecar_service_already_started");
-    this.#started = true;
+    if (this.#ready) throw new Error("sidecar_service_already_started");
+    this.#ready = this.#listen();
+    try { await this.#ready; }
+    catch (error) {
+      if (this.#listening) await this.#closeEndpoint();
+      throw error;
+    }
+  }
+
+  async #listen(): Promise<void> {
     if (process.platform === "win32") this.#endpointKey = await windowsSidecarIpc.prepareKey(this.#endpointPath);
     await new Promise<void>((resolve, reject) => {
       const error = (failure: Error) => reject(failure);
@@ -123,6 +131,11 @@ export class PersistentSidecarServiceServer {
   }
 
   async #accept(socket: Socket): Promise<void> {
+    // Unix connect can succeed while chmod or the identity lookup is still
+    // pending. A failed startup can only publish "stopped" if neither a
+    // controller nor any runtime work was admitted in that window.
+    await this.#ready;
+    if (socket.destroyed || this.#closePromise) { socket.destroy(); return; }
     if (this.#endpointKey) await windowsSidecarIpc.authenticate(socket, this.#endpointKey, "server");
     const original = sidecarSocketByteStream(socket);
     const { value: request, stream } = await readSidecarManagementRecord(original, sidecarManagementRequestSchema, AbortSignal.timeout(10_000));

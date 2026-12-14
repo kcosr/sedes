@@ -3,37 +3,36 @@ import type {
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 import {
-  execFileSync,
   spawn,
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import type { Writable } from "node:stream";
 import path from "node:path";
 import {
-  cleanUpOwnedProcessTrees,
-  OwnedProcessTree,
-} from "../../../runtime/owned-process-tree.js";
-import {
-  readProcessEntrySync,
-  readProcessTable,
-  readProcessTableSync,
-} from "../../../runtime/process-table.js";
+  captureOwnedProcessGroup,
+  destroyOwnedProcessPipes,
+  stopUnverifiedProcess,
+  type OwnedProcessGroup,
+} from "../../../runtime/owned-process-group.js";
+import type { SidecarWorkerLaunchRecorder } from "../../../sidecar/sidecar-launch-ledger.js";
 import type { ClaudeProcessGroupRegistrar } from "./claude-worker-supervision-ipc.js";
 
 const DEFAULT_GRACEFUL_CLOSE_MILLISECONDS = 2_250;
 const DEFAULT_TERMINATE_MILLISECONDS = 1_000;
 const DEFAULT_KILL_MILLISECONDS = 1_000;
-const DEFAULT_DESCENDANT_OBSERVATION_MILLISECONDS = 1_000;
+const PIPE_DRAIN_MILLISECONDS = 500;
 const MAXIMUM_PROBE_OUTPUT_BYTES = 4_096;
-const CLAUDE_GATE_STOP_TIMEOUT_MILLISECONDS = 2_000;
-const CLAUDE_GATE_SOURCE = 'kill -STOP $$; exec "$@"';
+// FD 3 is a one-shot gate independent of buffered SDK stdin. EOF on worker
+// death before registration makes the gate exit without running the CLI.
+const CLAUDE_GATE_SOURCE = 'IFS= read -r ack <&3 && [ "$ack" = run ] || exit 1; exec 3<&-; exec "$@"';
 
 interface TrackedClaudeProcess {
   readonly child: ChildProcessWithoutNullStreams;
-  readonly processGroupId: number;
-  readonly tree: OwnedProcessTree;
-  readonly exited: Promise<void>;
+  readonly group: OwnedProcessGroup;
+  readonly gate: Writable;
+  readonly launch?: ReturnType<SidecarWorkerLaunchRecorder["armOwnedProcess"]>;
+  readonly drained: Promise<void>;
   readonly removeAbortListener: () => void;
   killRequested: boolean;
   registeredWithParent: boolean;
@@ -45,40 +44,28 @@ export interface ClaudeChildProcessSupervisorOptions {
   readonly gracefulCloseMilliseconds?: number;
   readonly terminateMilliseconds?: number;
   readonly killMilliseconds?: number;
-  /** Interval for recording descendants while their ancestry is still visible. */
-  readonly descendantObservationMilliseconds?: number;
+  readonly launchRecorder?: SidecarWorkerLaunchRecorder;
   readonly processGroupRegistrar: ClaudeProcessGroupRegistrar;
   /** Automatic record cleanup uncertainty is fatal to the worker generation. */
   readonly onCleanupFailure?: (error: unknown) => void;
 }
 
 /**
- * Owns every Claude CLI process tree in one runtime worker generation.
- *
- * The SDK gets ordinary Node streams and events. Signals target the detached
- * leader group and every observed descendant. Claude Code runs Bash tool
- * shells in their own sessions, outside the leader group, so descendants are
- * recorded periodically and before every supervisor signal, while their
- * ancestry is still visible. Cleanup is proven only when the leader group and
- * every recorded descendant and descendant group are gone. A descendant that
- * starts and is orphaned between two observations cannot be attributed. The
- * SDK itself escalates to SIGKILL only 5 s after SIGTERM, so a leader can
- * outlive its query for that long; the per-record cleanup below starts only
- * after the leader closes.
+ * The SDK owns its tools. Sedes owns each registered CLI group independently
+ * of its query, the other groups and the managed worker's own group.
  */
 export class ClaudeChildProcessSupervisor {
   readonly #gracefulCloseMilliseconds: number;
   readonly #terminateMilliseconds: number;
   readonly #killMilliseconds: number;
-  readonly #observationMilliseconds: number;
+  readonly #launchRecorder?: SidecarWorkerLaunchRecorder;
+  readonly #failedLaunches = new Set<Promise<void>>();
   readonly #tracked = new Set<TrackedClaudeProcess>();
   readonly #records = new WeakMap<SpawnedProcess, TrackedClaudeProcess>();
   readonly #processGroupRegistrar: ClaudeProcessGroupRegistrar;
   readonly #onCleanupFailure: (error: unknown) => void;
   #closePromise: Promise<void> | undefined;
   #closed = false;
-  #observer: ReturnType<typeof setInterval> | undefined;
-  #observing: Promise<void> | undefined;
 
   constructor(options: ClaudeChildProcessSupervisorOptions) {
     this.#gracefulCloseMilliseconds = boundedDuration(
@@ -93,10 +80,7 @@ export class ClaudeChildProcessSupervisor {
       options.killMilliseconds,
       DEFAULT_KILL_MILLISECONDS,
     );
-    this.#observationMilliseconds = boundedDuration(
-      options.descendantObservationMilliseconds,
-      DEFAULT_DESCENDANT_OBSERVATION_MILLISECONDS,
-    );
+    this.#launchRecorder = options.launchRecorder;
     this.#processGroupRegistrar = options.processGroupRegistrar;
     this.#onCleanupFailure = options.onCleanupFailure ?? (() => undefined);
     if (process.platform === "win32") {
@@ -108,138 +92,122 @@ export class ClaudeChildProcessSupervisor {
     return this.#tracked.size;
   }
 
-  /** Descendants currently attributed to tracked leaders. */
-  get observedDescendantCount(): number {
-    let count = 0;
-    for (const record of this.#tracked) count += record.tree.observedDescendantCount;
-    return count;
-  }
-
   spawnClaudeCodeProcess = (options: SpawnOptions): SpawnedProcess => {
     return this.spawn(options);
   };
 
-  /**
-   * Settles after this supervised process has closed and its whole tree is
-   * proven gone; rejects when that cleanup is unproven. A short-lived probe
-   * can request termination immediately instead of waiting for natural exit.
-   */
-  processCleanup(spawned: SpawnedProcess, mode: "after_exit" | "terminate"): Promise<void> {
+  /** The caller already asked the SDK to close its query. Bound that grace period. */
+  processCleanup(spawned: SpawnedProcess): Promise<void> {
     const record = this.#records.get(spawned);
     if (!record) return Promise.reject(new Error("claude_worker_process_unknown"));
-    return mode === "terminate" ? this.#cleanupRecord(record) : record.exited.then(() => this.#cleanupRecord(record));
+    return this.#cleanupRecord(record);
   }
 
   spawn(options: SpawnOptions): SpawnedProcess {
     if (this.#closed) throw new Error("claude_worker_supervisor_closed");
     validateSpawnOptions(options);
-    const child = spawn(
-      "/bin/sh",
-      [
-        "-c",
-        CLAUDE_GATE_SOURCE,
-        "sedes-claude-process-gate",
-        options.command,
-        ...options.args,
-      ],
-      {
-        cwd: options.cwd,
-        env: { ...options.env },
-        detached: true,
-        shell: false,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    options.signal.throwIfAborted();
+    const launch = this.#launchRecorder?.armOwnedProcess();
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(
+        "/bin/sh",
+        ["-c", CLAUDE_GATE_SOURCE, "sedes-claude-process-gate", options.command, ...options.args],
+        {
+          cwd: options.cwd,
+          env: { ...options.env },
+          detached: true,
+          shell: false,
+          stdio: ["pipe", "pipe", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      ) as ChildProcessWithoutNullStreams;
+    } catch (error) {
+      launch?.complete();
+      throw error;
+    }
     if (!child.pid) {
-      child.kill("SIGKILL");
+      child.once("error", () => undefined);
+      launch?.complete();
       throw new Error("claude_worker_child_pid_unavailable");
     }
-    // The SDK custom-spawn contract has no stderr stream. Always drain it so
-    // a verbose provider cannot deadlock; never retain its secret-bearing text.
-    child.stderr.resume();
-    const events = new EventEmitter();
-    let tree: OwnedProcessTree;
+    const gate = child.stdio[3];
+    let group: OwnedProcessGroup;
     try {
-      waitForStoppedGate(child.pid);
-      // The stopped gate is the future Claude leader; exec keeps its identity.
-      const leader = readProcessEntrySync(child.pid);
-      if (!leader) throw new Error("claude_worker_process_identity_unavailable");
-      tree = new OwnedProcessTree(leader);
-    } catch (error) {
+      if (!gate || !("end" in gate)) throw new Error("claude_worker_child_gate_unavailable");
+      group = captureOwnedProcessGroup(child);
+      launch?.recordSpawn(child.pid);
+    } catch (cause) {
       child.once("error", () => undefined);
-      killStoppedGate(child);
-      throw new Error("claude_worker_process_gate_stop_unproven", {
-        cause: error,
-      });
+      gate?.destroy();
+      // The synchronous SDK hook must throw now. Keep ownership through
+      // verified cleanup, even if the worker is closed in this same turn.
+      const pending = stopUnverifiedProcess(child, this.#killMilliseconds).then(() => launch?.complete());
+      this.#failedLaunches.add(pending);
+      void pending.then(() => this.#failedLaunches.delete(pending), error => this.#onCleanupFailure(error));
+      throw new Error("claude_worker_process_gate_unproven", { cause });
     }
-    let abort = () => undefined;
+    child.stderr.resume();
+    // Closing before ACK races the gate write. Exit and group proof remain
+    // authoritative even when the child has already broken this pipe.
+    gate.on("error", () => undefined);
+    const events = new EventEmitter();
+    // The SDK may remove its handlers on cancellation before a late child
+    // error or failed ACK arrives. Emitting an unobserved "error" would throw.
+    const reportError = (error: Error) => {
+      if (events.listenerCount("error")) events.emit("error", error);
+    };
     const record: TrackedClaudeProcess = {
-      child,
-      processGroupId: child.pid,
-      tree,
-      exited: new Promise<void>((resolve) =>
-        child.once("close", () => resolve()),
-      ),
-      removeAbortListener: () =>
-        options.signal.removeEventListener("abort", abort),
+      child, group, gate, launch,
+      drained: new Promise<void>(resolve => child.once("close", () => resolve())),
+      removeAbortListener: () => options.signal.removeEventListener("abort", abort),
       killRequested: false,
       registeredWithParent: false,
       registrationSettled: Promise.resolve(),
     };
-    abort = () => {
-      record.killRequested = true;
-      signalOwnedTree(record, "SIGTERM");
+    const cleanup = () => {
+      if (record.cleanupPromise) return;
+      void this.#cleanupRecord(record).catch(error => {
+        const failure = new Error("claude_worker_closed_leader_cleanup_failed", { cause: error });
+        this.#onCleanupFailure(failure);
+        reportError(failure);
+      });
     };
-    child.on("error", (error) => events.emit("error", error));
-    child.on("exit", (code, signal) => events.emit("exit", code, signal));
-    child.once("close", () => {
-      record.removeAbortListener();
-      void this.#cleanupRecord(record).catch((error) => {
-        const failure = new Error(
-          "claude_worker_closed_leader_cleanup_failed",
-          { cause: error },
-        );
-        try {
-          this.#onCleanupFailure(failure);
-        } catch {
-          // A fatal observer cannot restore cleanup proof.
-        }
-        events.emit("error", failure);
-      });
+    const kill = (signal: NodeJS.Signals) => {
+      record.killRequested = true;
+      try {
+        return group.signal(signal);
+      } catch {
+        return false;
+      } finally {
+        cleanup();
+      }
+    };
+    // The SDK forwards its abort only after its own EOF grace window.
+    const abort = () => { kill("SIGTERM"); };
+    child.on("error", reportError);
+    child.once("exit", (code, signal) => {
+      // A member or detached tool may still hold the pipes. Never wait for
+      // 'close' to begin group cleanup.
+      cleanup();
+      events.emit("exit", code, signal);
     });
-    options.signal.addEventListener("abort", abort, { once: true });
     this.#tracked.add(record);
-    this.#startObserver();
+    options.signal.addEventListener("abort", abort, { once: true });
+    const registration = async () => {
+      await this.#processGroupRegistrar.register(group.identity);
+      record.registeredWithParent = true;
+      if (this.#closed || record.killRequested || record.cleanupPromise) {
+        gate.destroy();
+        return;
+      }
+      gate.end("run\n");
+    };
+    record.registrationSettled = registration().catch(cause => {
+      kill("SIGKILL");
+      reportError(new Error("claude_worker_process_group_registration_failed", { cause }));
+    });
     if (options.signal.aborted) abort();
-    const registration = this.#processGroupRegistrar
-      .register(record.processGroupId)
-      .then(() => {
-        record.registeredWithParent = true;
-        if (this.#closed || record.killRequested) {
-          signalOwnedTree(record, "SIGKILL");
-          return;
-        }
-        if (!signalProcessGroup(record, "SIGCONT")) {
-          throw new Error("claude_worker_process_gate_disappeared");
-        }
-      })
-      .catch((error) => {
-        record.killRequested = true;
-        signalOwnedTree(record, "SIGKILL");
-        queueMicrotask(() =>
-          events.emit(
-            "error",
-            new Error("claude_worker_process_group_registration_failed", {
-              cause: error,
-            }),
-          ),
-        );
-      });
-    record.registrationSettled = registration.then(
-      () => undefined,
-      () => undefined,
-    );
 
     const spawned: SpawnedProcess = {
       stdin: child.stdin,
@@ -253,10 +221,7 @@ export class ClaudeChildProcessSupervisor {
       get signalCode() {
         return child.signalCode;
       },
-      kill: (signal) => {
-        record.killRequested = true;
-        return signalOwnedTree(record, signal);
-      },
+      kill,
       on: (event, listener) => {
         events.on(event, listener);
       },
@@ -291,6 +256,7 @@ export class ClaudeChildProcessSupervisor {
     ) {
       throw new Error("claude_worker_probe_invalid");
     }
+    const timeout = boundedDuration(input.timeoutMilliseconds, input.timeoutMilliseconds);
     input.signal?.throwIfAborted();
     const abortController = new AbortController();
     const abortFromCaller = () => abortController.abort(input.signal?.reason);
@@ -322,58 +288,36 @@ export class ClaudeChildProcessSupervisor {
       }
       output = Buffer.concat([output, chunk]);
     });
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const escalateAbort = () => {
-      if (killTimer) return;
-      killTimer = setTimeout(
-        () => process.kill("SIGKILL"),
-        this.#terminateMilliseconds,
-      );
-      killTimer.unref?.();
-    };
-    abortController.signal.addEventListener("abort", escalateAbort, {
-      once: true,
-    });
-    if (abortController.signal.aborted) escalateAbort();
-    return await new Promise<string>((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(
-        () => {
-          abortController.abort(new Error("claude_worker_probe_timeout"));
-        },
-        boundedDuration(input.timeoutMilliseconds, input.timeoutMilliseconds),
-      );
-      timer.unref?.();
-      process.once("error", (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        abortController.abort(error);
-        reject(new Error("claude_worker_probe_failed", { cause: error }));
-      });
-      // A successful exit does not prove stdout has drained. The SDK-shaped
-      // process exposes exit only, so observe the owned child's close event.
-      // Otherwise overlapping short probes can return an empty auth response.
-      this.#records.get(process)!.child.once("close", (code, signal) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (killTimer) clearTimeout(killTimer);
-        if (outputTooLarge) {
-          reject(new Error("claude_worker_probe_output_too_large"));
-        } else if (abortController.signal.aborted) {
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => abortController.abort(new Error("claude_worker_probe_timeout")), timeout);
+        timer.unref?.();
+        const aborted = () => {
+          clearTimeout(timer);
           reject(abortController.signal.reason);
-        } else if (code !== 0 || signal !== null) {
-          reject(new Error("claude_worker_probe_failed"));
-        } else {
-          resolve(output.toString("utf8"));
-        }
+        };
+        abortController.signal.addEventListener("abort", aborted, { once: true });
+        if (abortController.signal.aborted) aborted();
+        process.once("error", error => {
+          clearTimeout(timer);
+          reject(new Error("claude_worker_probe_failed", { cause: error }));
+        });
+        // 'exit' proves neither pipe drainage nor a complete probe result.
+        const { child } = this.#records.get(process)!;
+        child.once("close", (code, signal) => {
+          clearTimeout(timer);
+          abortController.signal.removeEventListener("abort", aborted);
+          if (code !== 0 || signal !== null || !child.stdout.readableEnded) {
+            reject(new Error("claude_worker_probe_failed"));
+          } else {
+            resolve(output.toString("utf8"));
+          }
+        });
       });
-    }).finally(() => {
+    } finally {
       input.signal?.removeEventListener("abort", abortFromCaller);
-      abortController.signal.removeEventListener("abort", escalateAbort);
-      if (killTimer) clearTimeout(killTimer);
-    });
+      await this.processCleanup(process);
+    }
   }
 
   close(): Promise<void> {
@@ -383,15 +327,11 @@ export class ClaudeChildProcessSupervisor {
 
   async #closeAll(): Promise<void> {
     const records = [...this.#tracked];
-    // EOF lets leaders exit and orphan their descendants; record them first.
-    await this.#observeDescendants().catch(() => undefined);
-    for (const record of records) record.child.stdin.end();
-    const results = await Promise.allSettled(
-      records.map(async (record) => await this.#cleanupRecord(record)),
-    );
-    this.#processGroupRegistrar.close();
-    this.#tracked.clear();
-    this.#stopObserver();
+    const results = await Promise.allSettled([
+      ...records.map(record => this.#cleanupRecord(record)),
+      ...this.#failedLaunches,
+    ]);
+    await this.#processGroupRegistrar.close();
     const failed = results.find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
     );
@@ -408,94 +348,37 @@ export class ClaudeChildProcessSupervisor {
 
   async #performRecordCleanup(record: TrackedClaudeProcess): Promise<void> {
     record.removeAbortListener();
-    let proven: boolean;
+    record.gate.destroy();
+    record.child.stdin.end();
     try {
-      proven = await cleanUpOwnedProcessTrees([record.tree], {
-        gracefulMilliseconds: this.#gracefulCloseMilliseconds,
+      await record.group.stop({
+        gracefulCloseMilliseconds: record.killRequested ? this.#terminateMilliseconds : this.#gracefulCloseMilliseconds,
         terminateMilliseconds: this.#terminateMilliseconds,
         killMilliseconds: this.#killMilliseconds,
       });
-    } catch (error) {
-      throw new Error("claude_worker_child_cleanup_unproven", { cause: error });
+      // Drain already-written stdout before closing handles retained by a
+      // detached tool. A truncated probe must never qualify a runtime.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          record.drained,
+          new Promise<void>(resolve => { timer = setTimeout(resolve, PIPE_DRAIN_MILLISECONDS); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (cause) {
+      throw new Error("claude_worker_child_cleanup_unproven", { cause });
+    } finally {
+      destroyOwnedProcessPipes(record.child);
     }
-    if (!proven) throw new Error("claude_worker_child_cleanup_unproven");
-    // Registration may still be awaiting the outer ACK when the leader exits.
-    // Do not unregister or let supervisor.close() close the registrar until
-    // that bounded registration handshake has settled.
+    // An exit can race an outstanding ACK. Do not unregister a different
+    // incarnation, or let close disconnect the registrar before this settles.
     await record.registrationSettled;
-    this.#unregister(record);
+    if (record.registeredWithParent) this.#processGroupRegistrar.unregister(record.group.identity);
+    record.launch?.complete();
     this.#tracked.delete(record);
-    if (this.#tracked.size === 0) this.#stopObserver();
   }
-
-  #startObserver(): void {
-    if (this.#observer || this.#closed) return;
-    this.#observer = setInterval(() => {
-      void this.#observeDescendants().catch(() => {
-        // A missed sample only narrows attribution; cleanup reads again and
-        // fails closed if the process table stays unavailable.
-      });
-    }, this.#observationMilliseconds);
-    this.#observer.unref?.();
-  }
-
-  #stopObserver(): void {
-    if (this.#observer) clearInterval(this.#observer);
-    this.#observer = undefined;
-  }
-
-  #observeDescendants(): Promise<void> {
-    if (this.#tracked.size === 0) return Promise.resolve();
-    return (this.#observing ??= readProcessTable()
-      .then((table) => {
-        for (const record of this.#tracked) record.tree.observe(table);
-      })
-      .finally(() => {
-        this.#observing = undefined;
-      }));
-  }
-
-  #unregister(record: TrackedClaudeProcess): void {
-    if (!record.registeredWithParent) return;
-    record.registeredWithParent = false;
-    this.#processGroupRegistrar.unregister(record.processGroupId);
-  }
-}
-
-function waitForStoppedGate(processGroupId: number): void {
-  const deadline = Date.now() + CLAUDE_GATE_STOP_TIMEOUT_MILLISECONDS;
-  while (Date.now() < deadline) {
-    if (gateState(processGroupId) === "T") return;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-  }
-  throw new Error("claude_worker_process_gate_stop_timeout");
-}
-
-function gateState(processGroupId: number): string | undefined {
-  try {
-    if (process.platform === "linux") {
-      const stat = readFileSync(`/proc/${processGroupId}/stat`, "utf8");
-      const suffix = stat.slice(stat.lastIndexOf(")") + 2);
-      return suffix[0];
-    }
-    if (process.platform === "darwin") {
-      return execFileSync(
-        "/bin/ps",
-        ["-o", "state=", "-p", String(processGroupId)],
-        {
-          encoding: "utf8",
-          timeout: 250,
-          maxBuffer: 128,
-          windowsHide: true,
-        },
-      )
-        .trim()
-        .slice(0, 1);
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 /** Initiates bounded child cleanup whenever the owning carrier disappears. */
@@ -551,59 +434,4 @@ function boundedDuration(value: number | undefined, fallback: number): number {
     throw new Error("claude_worker_cleanup_duration_invalid");
   }
   return duration;
-}
-
-function signalProcessGroup(
-  record: TrackedClaudeProcess,
-  signal: NodeJS.Signals,
-): boolean {
-  try {
-    globalThis.process.kill(-record.processGroupId, signal);
-    return true;
-  } catch (error) {
-    if (isErrno(error, "ESRCH")) return false;
-    try {
-      return record.child.kill(signal);
-    } catch {
-      return false;
-    }
-  }
-}
-
-/** Records current descendants, then signals the leader group and all of them. */
-function signalOwnedTree(
-  record: TrackedClaudeProcess,
-  signal: NodeJS.Signals,
-): boolean {
-  let table: ReturnType<typeof readProcessTableSync>;
-  try {
-    table = readProcessTableSync();
-  } catch {
-    // The leader group remains reachable; cleanup rereads and fails closed.
-    return signalProcessGroup(record, signal);
-  }
-  record.tree.observe(table);
-  return record.tree.signal(table, signal) || signalProcessGroup(record, signal);
-}
-
-function killStoppedGate(child: ChildProcessWithoutNullStreams): void {
-  try {
-    globalThis.process.kill(-child.pid!, "SIGKILL");
-  } catch (error) {
-    if (isErrno(error, "ESRCH")) return;
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // The spawn failure below remains authoritative.
-    }
-  }
-}
-
-function isErrno(error: unknown, code: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === code
-  );
 }

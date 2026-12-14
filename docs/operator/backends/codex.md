@@ -224,7 +224,10 @@ lock. It forwards a closed environment set plus normal `HOME`; an explicit
 
 All configured profiles share one concurrent app-server client generation in
 the principal/backend runtime. Logical Sedes threads do not create a daemon
-each. Shutdown kills the owned process group before releasing the store lock.
+each. Shutdown first requests graceful cancellation and closes stdin. Sedes
+escalates to TERM and KILL if needed and verifies the group has ended before
+releasing its store lock. Independently detached tools may outlive a forced
+stop. Windows retains Job Object supervision.
 
 After the last retained conversation is evicted (one hour by default), Sedes
 releases the shared runtime once outstanding operations finish. Owned stdio

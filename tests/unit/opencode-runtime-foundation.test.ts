@@ -69,7 +69,7 @@ describe("OpenCode v2 transport admission", () => {
     vi.spyOn(ownedProcesses, "startOpenCodeOwnedProcess").mockResolvedValue({ pid: process.pid,
       executablePath: process.execPath, runtimeVersion: "2.3.0", endpoint: fixture.endpoint, client,
       exited: new Promise(() => {}), shellEnvironment: {}, stop });
-    const runtime = new OpenCodeRuntime({ hostIncarnation: "fixture-host", authority, nativeStorePath: store,
+    const runtime = new OpenCodeRuntime({ installationId: "fixture", hostIncarnation: "fixture-host", authority, nativeStorePath: store,
       ownershipDirectory: root, environment: {}, connection: { ownership: "owned", channel: { type: "process_stdio" } } });
     try {
       await expect(runtime.start()).rejects.toThrow("opencode_release_incompatible");
@@ -91,7 +91,7 @@ describe("OpenCode v2 transport admission", () => {
   it("records the observed runtime version and clears assessment when its same-process identity changes version", async () => {
     const root = await directory(), store = path.join(root, "opencode.db"); await writeFile(store, "native history");
     const input = { version: "2.3.1+vendor.1" }, fixture = await server(input), observeVersion = vi.fn();
-    const runtime = new OpenCodeRuntime({ hostIncarnation: "fixture-host", authority, nativeStorePath: store,
+    const runtime = new OpenCodeRuntime({ installationId: "fixture", hostIncarnation: "fixture-host", authority, nativeStorePath: store,
       ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       onRuntimeVersionAssessment: observeVersion,
       connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } } });
@@ -124,7 +124,7 @@ describe("OpenCode v2 transport admission", () => {
       SEDES_CODEX_REMOTE_TOKEN: "other-codex-secret", SEDES_CODEX_TOKEN_LOCAL: "another-token",
     };
     const environment = { ...ambientSedesSecrets, HOME: "/operator", XDG_CONFIG_HOME: "/operator/config", PROVIDER_API_KEY: "native-secret", OPENCODE_SIMULATE: "1", OPENCODE_CONFIG: "/wrong", OPENCODE_CONFIG_CONTENT: "secret-content", OPENCODE_CLIENT: "wrong", OPENCODE_MODELS_URL: "https://wrong", OPENCODE_SERVER_PASSWORD: "old", OPENCODE_PASSWORD: "old", OPENCODE_DISABLE_AUTOUPDATE: "0" };
-    const launch = openCodeOwnedEnvironment({ environment, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password, marker: "marker" });
+    const launch = openCodeOwnedEnvironment({ environment, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password });
     expect(launch.HOME).toBe(environment.HOME);
     expect(launch.PROVIDER_API_KEY).toBe("native-secret");
     for (const name of Object.keys(ambientSedesSecrets)) expect(launch[name]).toBeUndefined();
@@ -139,12 +139,12 @@ describe("OpenCode v2 transport admission", () => {
     for (const name of ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CLIENT", "OPENCODE_MODELS_URL"]) {
       expect(() => admitOpenCodeNativeProfile([`${name}=incompatible-canary`])).toThrow("opencode_native_profile_incompatible");
     }
-    expect(openCodeOwnedEnvironment({ environment: { ...environment, OPENCODE_DB: "/another/db", OPENCODE_CONFIG_DIR: "/another/config" }, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password, marker: "marker" })).toMatchObject({ OPENCODE_DB: "/operator/data/opencode.db", OPENCODE_CONFIG_DIR: "/operator/config/opencode" });
+    expect(openCodeOwnedEnvironment({ environment: { ...environment, OPENCODE_DB: "/another/db", OPENCODE_CONFIG_DIR: "/another/config" }, nativeStorePath: "/operator/data/opencode.db", configDirectory: "/operator/config/opencode", password })).toMatchObject({ OPENCODE_DB: "/operator/data/opencode.db", OPENCODE_CONFIG_DIR: "/operator/config/opencode" });
   });
   it("leaves native database and config selection untouched when no overrides are selected", () => {
     const native = { HOME: "/operator", OPENCODE_DB: "custom.db", OPENCODE_CONFIG_DIR: "/native/config", XDG_DATA_HOME: "/native/data" };
-    expect(openCodeOwnedEnvironment({ environment: native, password, marker: "marker" })).toMatchObject(native);
-    const defaults = openCodeOwnedEnvironment({ environment: { HOME: "/operator" }, password, marker: "marker" });
+    expect(openCodeOwnedEnvironment({ environment: native, password })).toMatchObject(native);
+    const defaults = openCodeOwnedEnvironment({ environment: { HOME: "/operator" }, password });
     expect(defaults).not.toHaveProperty("OPENCODE_DB");
     expect(defaults).not.toHaveProperty("OPENCODE_CONFIG_DIR");
   });
@@ -208,7 +208,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
     servers.push(http);
     await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
     const address = http.address(); if (!address || typeof address === "string") throw new Error();
-    const runtime = new OpenCodeRuntime({ authority, hostIncarnation: "cancel-test", ownershipDirectory: root,
+    const runtime = new OpenCodeRuntime({ authority, installationId: "fixture", hostIncarnation: "cancel-test", ownershipDirectory: root,
       environment: {}, externalPassword: async () => { passwordRequested = true; return phase === "password" ? passwordWait : password; },
       connection: { ownership: "external", channel: { type: "http", url: `http://127.0.0.1:${address.port}` } } });
     const controller = new AbortController();
@@ -266,7 +266,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
   it("retains host tool routing and native observation after the caller's last port closes", async () => {
     const root = await directory(), store = path.join(root, "opencode.db"); await writeFile(store, "native history");
     const fixture = await server({ sessionDirectory: root });
-    const runtime = new OpenCodeRuntime({ hostIncarnation: "fixture-host",
+    const runtime = new OpenCodeRuntime({ installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" },
       nativeStorePath: store, ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },
@@ -299,14 +299,14 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
   it("excludes duplicate Sedes owners and never deletes the canonical native database", async () => {
     const root = await directory();
     const store = path.join(root, "opencode.db"); await writeFile(store, "native history");
-    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, label: "test", ownership: "external", hostIncarnation: "fixture-host" });
+    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, label: "test", ownership: "external", installationId: "fixture", hostIncarnation: "fixture-host" });
     const lease = await lifecycle.acquire();
     await expect(lifecycle.acquire()).rejects.toThrow("opencode_runtime_owner_already_owned");
     await lease.release(); await lease.release();
     expect(await readFile(store, "utf8")).toBe("native history");
     const next = await lifecycle.acquire();
     const independent = await createOpenCodeRuntimeOwnershipLifecycle({ authority: { ...authority, backendInstanceId: "another-backend" },
-      ownershipDirectory: root, label: "test", ownership: "external", hostIncarnation: "fixture-host" }).acquire();
+      ownershipDirectory: root, label: "test", ownership: "external", installationId: "fixture", hostIncarnation: "fixture-host" }).acquire();
     await next.release(); await independent.release();
   });
   it("rejects symlink aliases rather than silently changing the durable native namespace", async () => {
@@ -318,7 +318,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
   });
   it("retains tampered ownership evidence instead of releasing an unproved lease", async () => {
     const root = await directory(); const store = path.join(root, "opencode.db"); await writeFile(store, "native history");
-    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, label: "test", ownership: "external", hostIncarnation: "fixture-host" });
+    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, label: "test", ownership: "external", installationId: "fixture", hostIncarnation: "fixture-host" });
     const lease = await lifecycle.acquire();
     const lock = (await readdir(root)).find(name => name.endsWith(".lock"))!;
     await writeFile(path.join(root, lock, "owner.json"), JSON.stringify({ token: "replacement" }));
@@ -329,7 +329,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
     const root = await directory(); const store = path.join(root, "opencode.db"); await writeFile(store, "native history");
     const fixture = await server();
     const runtime = new OpenCodeRuntime({
-      hostIncarnation: "fixture-host",
+      installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" },
       nativeStorePath: store, ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },
@@ -373,7 +373,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
         client: new OpenCodeHttpClient({ endpoint: fixture.endpoint, password }), shellEnvironment: {},
         exited: new Promise<void>(resolve => { exited = resolve; }), stop: async () => {} });
     }
-    const runtime = new OpenCodeRuntime({ hostIncarnation: "fixture-host", authority, nativeStorePath: store,
+    const runtime = new OpenCodeRuntime({ installationId: "fixture", hostIncarnation: "fixture-host", authority, nativeStorePath: store,
       ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       connection: ownership === "owned" ? { ownership, channel: { type: "process_stdio" } }
         : { ownership, channel: { type: "http", url: fixture.endpoint } } });
@@ -401,7 +401,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
     const root = await directory(); const store = path.join(root, "opencode.db"); await writeFile(store, "native history");
     const fixture = await server();
     const runtime = new OpenCodeRuntime({
-      hostIncarnation: "fixture-host",
+      installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" },
       nativeStorePath: store, ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },
@@ -431,7 +431,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
     const root = await directory(); const store = path.join(root, "opencode.db"); await writeFile(store, "native history");
     const fixture = await server();
     const runtime = new OpenCodeRuntime({
-      hostIncarnation: "fixture-host",
+      installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" },
       nativeStorePath: store, ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },
@@ -447,11 +447,28 @@ describe.skipIf(process.platform !== "linux")("OpenCode native store and externa
       expect(fixture.requests.every(request => request === "GET /api/info")).toBe(true);
     } finally { lease.release(); await retiring; }
   });
+  it("can retry retirement of the unchanged lease after a temporary inspection failure", async () => {
+    const root = await directory(), store = path.join(root, "opencode.db"); await writeFile(store, "native history");
+    const fixture = await server();
+    const runtime = new OpenCodeRuntime({
+      installationId: "fixture", hostIncarnation: "fixture-host", authority, nativeStorePath: store, ownershipDirectory: root, environment: {},
+      externalPassword: async () => password, connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },
+    });
+    await runtime.start();
+    const lock = (await readdir(root)).find(name => name.endsWith(".lock"))!;
+    const obstacle = path.join(root, lock, "unrecognized");
+    await writeFile(obstacle, "");
+    await expect(runtime.close()).rejects.toThrow("opencode_owned_cleanup_unproved");
+    await expect(runtime.start()).rejects.toThrow("opencode_runtime_requires_explicit_cleanup");
+    await rm(obstacle);
+    await expect(runtime.close()).resolves.toEqual({ cleanup: "proved", nativeInterrupts: "not_owned" });
+    expect(await readdir(root)).not.toContain(lock);
+  });
   it("fences restart when native ownership evidence cannot be safely released", async () => {
     const root = await directory(); const store = path.join(root, "opencode.db"); await writeFile(store, "native history");
     const fixture = await server();
     const runtime = new OpenCodeRuntime({
-      hostIncarnation: "fixture-host",
+      installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" },
       nativeStorePath: store, ownershipDirectory: root, environment: {}, externalPassword: async () => password,
       connection: { ownership: "external", channel: { type: "http", url: fixture.endpoint } },

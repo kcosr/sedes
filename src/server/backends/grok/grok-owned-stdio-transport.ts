@@ -15,6 +15,7 @@ export class GrokOwnedStdioTransportFactory {
   constructor(input: {
     readonly runtime: ResolvedGrokWorkspaceRuntimeConfiguration;
     readonly channels: ExecutionEnvironmentChannelProvider;
+    readonly assertLaunchAdmission?: () => void;
   }) {
     this.#scope = Object.freeze({
       ...input.runtime.scope,
@@ -27,6 +28,7 @@ export class GrokOwnedStdioTransportFactory {
       retainStderr: false,
       scope: this.#scope,
       channels: input.channels,
+      assertLaunchAdmission: input.assertLaunchAdmission,
       process: input.runtime.process,
       environment: input.runtime.environment,
       sensitiveValues: [

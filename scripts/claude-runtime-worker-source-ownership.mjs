@@ -34,7 +34,12 @@ const ALLOWED_REPOSITORY_SOURCES = new Set([
   "src/server/conversations/payload-policy.ts",
   "src/server/runtime/with-abort.ts",
   "src/server/runtime/process-table.ts",
-  "src/server/runtime/owned-process-tree.ts",
+  "src/server/runtime/owned-process-group.ts",
+  // The worker receives a private subledger for its own detached CLI launches.
+  "src/server/sidecar/sidecar-launch-ledger.ts",
+  "src/server/sidecar/sidecar-process-ownership.ts",
+  "src/server/sidecar/sidecar-darwin-platform.ts",
+  "src/server/sidecar/sidecar-windows-platform.ts",
 ]);
 
 const FORBIDDEN_INPUT_FRAGMENTS = Object.freeze([

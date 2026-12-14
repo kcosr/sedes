@@ -30,7 +30,7 @@ it.runIf(RUN_REAL_OPENCODE)("installs complete isolated shell maps with cleanup 
     await writeFile(path.join(configDirectory, "opencode.json"), JSON.stringify({ update: "disable", permission: { shell: "allow" } }));
     const probe = path.join(workspace, "probe.mjs");
     await writeFile(probe, `import {writeFileSync} from 'node:fs'; writeFileSync(process.argv[2], JSON.stringify(Object.fromEntries(['INHERITED','REMOVE_ME','EMPTY','TOKEN','PATH','OPENCODE_PASSWORD','OPENCODE_SERVER_PASSWORD','SEDES_AGENT_TOOL_SOURCE_CAPABILITY','SEDES_OPENCODE_MCP_CREDENTIAL','SEDES_OPENCODE_RUNTIME_OWNER'].map(key=>[key,process.env[key]??null]))));`);
-    runtime = new OpenCodeRuntime({ ownershipDirectory: path.join(root, "owners"), hostIncarnation: "fixture-host", authority: { tenantId: "fixture", principalId: "fixture", backendInstanceId: "fixture", executionEnvironmentId: "local" },
+    runtime = new OpenCodeRuntime({ ownershipDirectory: path.join(root, "owners"), installationId: "fixture", hostIncarnation: "fixture-host", authority: { tenantId: "fixture", principalId: "fixture", backendInstanceId: "fixture", executionEnvironmentId: "local" },
       nativeStorePath, configDirectory, environment,
       agentTools: { cli: () => ({ endpoint: "http://127.0.0.1:4784", executableDirectory: "/fixture/helper" }),
         invoke: async () => { throw new Error("fixture has no tool calls"); } }, connection: { ownership: "owned", channel: { type: "process_stdio", workingDirectory: workspace,
@@ -88,7 +88,7 @@ it.runIf(RUN_REAL_OPENCODE)("installs complete isolated shell maps with cleanup 
     const first = await read("ses_environment_a", "a.json");
     expect(first).toMatchObject({ INHERITED: "startup-fixed", REMOVE_ME: null, EMPTY: "", TOKEN: "scoped-secret-canary",
       SEDES_AGENT_TOOL_SOURCE_CAPABILITY: "exact-thread-canary", SEDES_OPENCODE_MCP_CREDENTIAL: null, OPENCODE_PASSWORD: null, OPENCODE_SERVER_PASSWORD: null });
-    expect(first.PATH).toMatch(/^\/fixture\/helper:/u); expect(first.SEDES_OPENCODE_RUNTIME_OWNER).toMatch(/^[0-9a-f]{64}$/u);
+    expect(first.PATH).toMatch(/^\/fixture\/helper:/u); expect(first.SEDES_OPENCODE_RUNTIME_OWNER).toBeNull();
     expect(await read("ses_environment_b", "b.json")).toMatchObject({ INHERITED: "startup-fixed", REMOVE_ME: "remove", EMPTY: null, TOKEN: null,
       SEDES_AGENT_TOOL_SOURCE_CAPABILITY: null, SEDES_OPENCODE_MCP_CREDENTIAL: null });
     const history = await new OpenCodeNativeApi(lease.client).getHistoryPage("ses_environment_a", { order: "asc", limit: 200 });

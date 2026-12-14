@@ -200,11 +200,14 @@ provider history and backend configuration remain intact. Carrier loss or a main
 server restart preserves sidecar-hosted queries and running work. Remote eviction
 requires sidecar runtime protocol 8.
 
-The inner worker and outer supervisor use the same process-tree completion
-check during cleanup. Exited processes awaiting reaping do not count as running
-work; live descendants, unknown process groups, and failed process-table reads
-still block cleanup. Rebuild local workers and upgrade remote sidecars to apply
-this fix; no database or protocol migration is required.
+Each Claude CLI and probe has its own process group. The outer supervisor
+can stop those groups after an inner worker crash. Persistent sidecars also
+record them for crash recovery. Unresolved group ownership can prevent a
+replacement. Other logins under the same Unix account need no special handling.
+Claude Code controls its own tools, so a tool running in a separate process
+group may survive a crash or forced stop. Check any affected work before
+retrying it. Rebuild the local worker and cleanly upgrade remote sidecars
+to install this behavior.
 
 One principal/backend runtime owns the SDK queries admitted by Sedes's shared
 conversation-runtime budget for that execution environment. A live Sedes

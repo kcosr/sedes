@@ -185,7 +185,7 @@ in Linux's ` (deleted)` suffix are distinguished using descriptor/file identity.
 Symlink and hardlink store aliases are rejected. Non-Linux execution hosts have no qualified identity/cleanup path; local,
 SSH and outbound Linux hosts use this same process observation.
 
-A private runtime ownership lease is keyed by tenant, principal, backend and
+A private runtime ownership lease is keyed by installation, tenant, principal, backend and
 execution environment, independently of the database. Multiple configured
 runtimes and ordinary native clients may share a database. The lease lives in
 the execution account’s Sedes state directory and fences duplicate startup or
@@ -193,31 +193,30 @@ unproved cleanup of that exact configured runtime. The native database namespace
 still identifies sessions and prevents duplicate application binding of a native
 session within its principal scope.
 
-The versioned record identifies the hosting incarnation, ownership kind, exact
-owner process and owned descendant marker. A dead external owner can release
-only its proved exact lease. A dead owned owner requires proof that its marked
-descendants are gone; uncertain or malformed records retain the fence. Explicit
-host recovery reinspects the record and process identities before signaling
-positively identified descendants or releasing the lease. Failure while first
-writing the record removes only the proved newly created directory and partial
-record. Unexpected remnants retain the fence for inspection.
+The version 2 owner record binds the host incarnation, exact process, target
+lifetime, ownership mode and installation. Local owners derive the same public
+installation identity as persistent services. A retained unscoped v1 lock
+blocks acquisition without reading or translating its old record.
+The digest covers the entire lease, including an empty launch. Before each owned
+launch, persist intent in the lease and any sidecar ledger. The version probe
+must finish and clear its own group before the server starts. Record each
+private group leader and birth identity. Keep the server PID unchanged for
+native identity checks. External mode has no owned group.
 
-Owned shutdown first tries bounded native session interrupts, then closes stdin,
-then escalates through TERM/KILL and verifies descendants. Process identity and
-an inherited ownership marker identify detached children. Processes deliberately
-stripping that marker before escaping cannot be inventoried without OS
-containment; this is a same-account trust boundary, not a sandbox. Cleanup never
-deletes native history or credentials. A clean restart keeps the store and
-acquires a new runtime generation. Incomplete native interruption and unproved
-process cleanup are distinct outcomes.
-Cleanup signals positively identified children even when another process's
-ownership cannot be proved. A new same-account non-dumpable orphan can remain
-ambiguous and keep restart fenced after all identified children have stopped.
-Sedes reevaluates that uncertainty during bounded cleanup. Explicit Stop can
-retry cleanup using the retained owned-process handle after the ambiguity
-resolves; it never starts a replacement owner or steals a lease. A failed
-startup retains a retryable cleanup callback when the launcher can still prove
-its owned descendants; otherwise operator inspection remains required.
+Stop requests bounded native session interrupts and closes server stdin.
+Use the shared Unix TERM/KILL escalation for remaining group members and
+observe direct exit separately from pipe closure. A failed startup keeps its
+cleanup handle for retry when cleanup cannot be verified. Internal tools that
+leave the group can survive a crash or forced stop. No unrelated account
+processes or inherited cleanup markers participate in ownership checks.
+
+Dead-owner recovery rechecks target lifetime, lease fingerprint and exact
+process identity before releasing a lease. Only explicit operator recovery
+can signal a surviving recorded group with verified leadership. An uncertain
+launch, stale record format or ambiguous group retains the fence. Failure
+while first writing a record removes only a proved new directory and partial
+record. Recovery leaves native history, credentials, operation receipts and
+the independent service replacement checks intact.
 
 ## Configuration and authority
 
@@ -261,11 +260,10 @@ and configuration overrides replace the corresponding native selectors. It
 forces `OPENCODE_DISABLE_AUTOUPDATE=1` and removes inherited process-mode/password
 controls. Both ownership modes reject simulation and incompatible
 config/client/model-URL profiles during admission.
-Owned launch removes all ambient `SEDES_*` variables before installing its
-private runtime ownership marker. Native tools therefore cannot inherit another
-Sedes thread's capabilities, an MCP channel credential or another backend's
-Sedes-managed secret. Generated per-thread CLI variables enter only the exact
-admitted session's separate shell map.
+Owned launch removes all ambient `SEDES_*` variables. Native tools therefore
+cannot inherit another Sedes thread's capabilities, an MCP channel credential
+or another backend's Sedes-managed secret. Generated per-thread CLI variables
+enter only the exact admitted session's separate shell map.
 
 Native project configuration, plugins, hooks, MCP registrations, provider
 credentials, custom models and saved permission grants remain operator authority.
@@ -444,7 +442,7 @@ HTTP response limits, runtime identity replacement, runtime ownership leases and
 scoped operation evidence. Opt-in isolated native tests qualify stock
 `opencode2` 2.3.0 with fixture-owned state. They exercise owned startup, malformed/expired
 readiness, background-shell survival after reference release, external
-Disconnect, detached-descendant cleanup, retained database identity and restart.
+Disconnect, group cleanup with escaped children, retained database identity and restart.
 History qualification also exercises the actual driver/handle/actor with native
 multi-turn history and a deterministic loopback model: older-turn lookup during
 streaming, delta/final replacement, stable cursors and native interrupted-idle

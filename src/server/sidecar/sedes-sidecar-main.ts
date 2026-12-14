@@ -178,6 +178,7 @@ async function main(): Promise<void> {
       workspaceContext.close(); workspaceSkills.close();
       await policyRoutes.close();
       await environmentChannel.close();
+      await launchLedger?.finish();
       await recordPersistentSidecar(input.scope, serviceRegistry.serviceIncarnation, "stopped");
     },
     onRuntimeAttachment: ({ registry, peer, controllerEpoch, sessionNonce, assertAdmission, assertController }) => {
@@ -351,7 +352,7 @@ async function main(): Promise<void> {
   });
 
   const openCodeHosts = new OpenCodeRuntimeHostRegistry({
-    ...(launchLedger ? { beforeOwnedLaunch: () => launchLedger.markUnsupported("opencode_owned_process") } : {}),
+    ...(launchLedger ? { launchRecorder: launchLedger } : {}),
     scope: { tenantId: input.scope.tenantId, principalId: input.scope.principalId },
     executionEnvironmentId: input.scope.executionEnvironmentId, environment: process.env, environmentChannel, services: serviceRegistry,
     agentTools: {
@@ -451,7 +452,7 @@ async function main(): Promise<void> {
   const workspaceContext = new WorkspaceContextSidecarHost({policyGuard});
   const workspaceSkills = new WorkspaceSkillsSidecarHost({policyGuard});
   const workspaceToolsShell = new WorkspaceToolsShellHost({policyGuard,
-    ...(launchLedger ? { beforeLaunch: () => launchLedger.markUnsupported("workspace_shell") } : {}),
+    ...(launchLedger ? { launchRecorder: launchLedger } : {}),
     captureAdmission,
     acknowledgeOperation: (operationId) => { workspaceTools.handlers.mutationAcknowledge({ operationId }, { requestId: operationId, signal: new AbortController().signal }); },
     resolveWorkspace: (workspaceHandle) =>
@@ -471,8 +472,7 @@ async function main(): Promise<void> {
         operation,
       ),
     onCleanupFailure: () => {
-      void currentPeer()
-        .close("workspace_tools_shell_cleanup_unproven")
+      void attachment.currentPeer?.close("workspace_tools_shell_cleanup_unproven")
         .catch(() => undefined);
     },
   });
@@ -498,8 +498,8 @@ async function main(): Promise<void> {
   serviceRegistry.register({ resourceId: "composer-attachments", kind: "transfer", snapshot: () => composerAttachments.snapshot(), stop: () => composerAttachments.stop() });
   try { await server.listen(); }
   catch (error) {
-    // No endpoint was exposed and no resource work was admitted, so this
-    // incarnation retires truthfully instead of demanding ownership recovery.
+    // The endpoint admits no work until startup has completed.
+    await launchLedger?.finish();
     await recordPersistentSidecar(input.scope, serviceRegistry.serviceIncarnation, "stopped").catch(() => undefined);
     throw error;
   }

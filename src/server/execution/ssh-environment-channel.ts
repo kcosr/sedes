@@ -395,8 +395,9 @@ export class SshEnvironmentChannelProvider implements ExecutionEnvironmentChanne
       return channel;
     } catch (error) {
       delegate?.destroyClient("ssh_carrier_start_failed");
-      localProvider.close();
       let cleanupFailure: unknown;
+      try { await localProvider.close(); }
+      catch (cleanupError) { cleanupFailure = cleanupError; }
       try {
         await terminateExactSshChild(tunnel, SSH_STOP_TIMEOUT_MILLISECONDS);
       } catch (cleanupError) {
@@ -639,7 +640,7 @@ class SshPrivateUnixStreamChannel implements EnvironmentPrivateUnixStreamChannel
         failure = error;
       }
       try {
-        this.#localProvider.close();
+        await this.#localProvider.close();
       } catch (error) {
         failure ??= error;
       }

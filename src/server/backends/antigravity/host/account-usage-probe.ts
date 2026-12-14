@@ -5,14 +5,14 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream";
 import { promisify } from "node:util";
-import type { ExecutionEnvironmentChannelProvider, EnvironmentOwnedProcessChannel } from "../../../execution/environment-channel.js";
+import { isOwnedProcessCleanupUncertain, type ExecutionEnvironmentChannelProvider, type EnvironmentOwnedProcessChannel } from "../../../execution/environment-channel.js";
 import { withAbort } from "../../../runtime/with-abort.js";
 import { MAXIMUM_ACCOUNT_USAGE_AGE_MS, type BackendAccountUsageReport } from "../../../../shared/protocol/account-usage.js";
 import { projectAntigravityQuota } from "../account-usage-projection.js";
 import type { AntigravityQuotaHandle, AntigravityQuotaObservation, AntigravityRuntimeConfiguration } from "../port.js";
 
 type Sample = { observationId: string; usage: BackendAccountUsageReport; context: string; measuredAt: number };
-type ProbeCleanup = { cwd: string; channel?: EnvironmentOwnedProcessChannel };
+type ProbeCleanup = { cwd: string; channel?: EnvironmentOwnedProcessChannel; launchCleanupUnproven?: boolean };
 export type QuotaProcessContext = { executablePath: string; appDataDirectory: string; environment: Readonly<Record<string, string>>; fingerprint: string };
 
 const APP_DATA_DIRECTORY = "antigravity-cli";
@@ -129,6 +129,9 @@ export class AntigravityQuotaProbe {
       if (closure.exitCode !== 0) return null;
       try { return projectAntigravityQuota(JSON.parse(stdout.toString("utf8")), Date.now()); }
       catch { this.#disabled = true; return null; }
+    } catch (error) {
+      if (!cleanup.channel && isOwnedProcessCleanupUncertain(error)) cleanup.launchCleanupUnproven = true;
+      throw error;
     } finally {
       try { await this.#clean(cleanup, "antigravity_quota_complete"); }
       catch (error) { this.#incompleteCleanup = cleanup; throw error; }
@@ -137,6 +140,7 @@ export class AntigravityQuotaProbe {
 
   async #clean(cleanup: ProbeCleanup, reason: string): Promise<void> {
     try {
+      if (cleanup.launchCleanupUnproven) throw new Error("antigravity_quota_launch_cleanup_unproven");
       await cleanup.channel?.close(reason);
       cleanup.channel = undefined;
     } finally {
