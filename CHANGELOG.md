@@ -685,6 +685,7 @@ User-facing changes are collected here before release. See the
   can now reach a running thread in order while an earlier Steer is still in
   flight. Queued messages keep their place. If the target turn ends before
   dispatch, Sedes queues the callback for a later turn.
+  ([#245](https://github.com/kcosr/sedes/pull/245))
 
 - OpenCode locks now distinguish installations with the same configured IDs.
   Unrelated SSH logins no longer block owned OpenCode shutdown. Unix backend
