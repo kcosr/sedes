@@ -4107,12 +4107,35 @@ async function main(): Promise<void> {
           async release() {
             if (released) throw new Error("e2e_background_burst_already_released");
             released = true;
+            const binding = bindings.findByBackendConversation(scope, backend.id, record.backendConversationId);
+            if (!binding) throw new Error("e2e_background_burst_binding_missing");
+            const hub = threadHubs.thread(scope, binding.applicationThreadId);
             // Small producer batches let the real actor consume each event;
             // this models an accumulated stream without overrunning its queue.
             for (let index = 0; index < 640; index += 1) {
               const line = `Background update ${String(index + 1).padStart(3, "0")}: `.padEnd(63, ".") + "\n";
               assistant.markdown = { text: assistant.markdown.text + line };
               record.snapshot.itemsById[assistant.backendItemId] = { ...assistant };
+              // An event-loop turn alone need not flush the actor's coalescer.
+              // Observe 10, 20, 30 and 40 KiB publications so retained replay
+              // exceeds both the small-replay allowance and the final snapshot.
+              if ((index + 1) % 160 === 0) {
+                await new Promise<void>((resolve, reject) => {
+                  const subscription = hub.subscribeInternal(({ event }) => {
+                    if (event.type !== "item_upsert" || event.item.kind !== "assistant_message" ||
+                        event.item.markdown.text !== assistant.markdown.text) return;
+                    clearTimeout(timer);
+                    subscription.close();
+                    resolve();
+                  });
+                  const timer = setTimeout(() => {
+                    subscription.close();
+                    reject(new Error("e2e_background_burst_publication_missing"));
+                  }, 5_000);
+                  driver.emit(record, { type: "item_updated", item: assistant });
+                });
+                continue;
+              }
               driver.emit(record, { type: "item_updated", item: assistant });
               if (index % 16 === 15) await nextEventLoopTurn();
             }
