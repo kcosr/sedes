@@ -1295,8 +1295,13 @@ atomically creates a callback-origin queued-input row while marking the
 callback materialized in `thread_completion_callbacks`, whose rows are
 `registered`, `materialized`, or `cancelled`. Materialization is deterministic
 and idempotent across all sends from one caller consumed by the same
-target turn, including replay after a process restart. The
-existing queued-input dispatcher then owns Steer, stale-turn demotion, retry,
+target turn, including replay after a process restart. A running caller can
+receive callbacks as ordered Steers behind earlier Steers. Ordinary queued
+input and unacknowledged failures still block Steer admission. If admission
+races with another input, later callbacks for that caller wait for the retry.
+If an earlier Steer blocks dispatch again during reconciliation, the waiting
+callback stays pending.
+The existing queued-input dispatcher then owns Steer, stale-turn demotion, retry,
 delivery uncertainty, idle submission, and restart recovery. Callback queue
 rows carry immutable `agent_result` provenance distinct from composer or
 ordinary agent-control input: the `callbackId`, the source thread, and its

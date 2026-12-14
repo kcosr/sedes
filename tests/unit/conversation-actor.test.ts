@@ -4563,7 +4563,7 @@ describe("ConversationActorManager", () => {
     expect(resolvedIds[1]).toBe(resolvedIds[0]);
   });
 
-  it("rejects a steer when the active turn changed before the actor mailbox executes it", async () => {
+  it("reports a stale Steer target when the turn changes before the actor mailbox executes it", async () => {
     const { driver, handle, manager } = fixture();
     handle.establishmentSnapshots.splice(0, 1, snapshot("running"));
     const acquired = await manager.acquire({
@@ -4588,6 +4588,7 @@ describe("ConversationActorManager", () => {
     ).rejects.toMatchObject({
       category: "invalid_state",
       crossedSubmissionBoundary: false,
+      steerRejectionReason: "target_no_longer_active",
     });
     expect(handle.steer).not.toHaveBeenCalled();
 

@@ -1,7 +1,10 @@
 import type { SteerTarget } from "../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../shared/protocol/payload.js";
 import type { InventoryRepository } from "../db/repositories/inventory-repository.js";
-import type { QueuedInputRepository } from "../db/repositories/queued-input-repository.js";
+import {
+  type QueuedInputRepository,
+  SteerBlockedByEarlierInputError,
+} from "../db/repositories/queued-input-repository.js";
 import {
   completionCallbackText,
   type ReadyThreadCompletionCallback,
@@ -110,7 +113,10 @@ export class ThreadCompletionCallbackDispatcher {
 
   async #materializeReady(scope: RequestScope): Promise<void> {
     const permanentFailures: unknown[] = [];
+    const retryingCallers = new Set<string>();
     for (const ready of this.#callbacks.listReadyForMaterialization(scope)) {
+      // Preserve this caller's ready order across a retry without delaying other callers.
+      if (retryingCallers.has(ready.callback.callerThreadId)) continue;
       let plan: CallbackDeliveryPlan | undefined;
       try {
         plan = await this.#plan(scope, ready);
@@ -150,7 +156,8 @@ export class ThreadCompletionCallbackDispatcher {
           enqueue,
         );
       } catch (error) {
-        if (this.#isRetryableMaterializationRace(scope, ready, plan, error)) {
+        if (this.#isRetryableMaterializationRace(scope, ready, error)) {
+          retryingCallers.add(ready.callback.callerThreadId);
           this.#scheduleRetry(scope);
           continue;
         }
@@ -175,23 +182,11 @@ export class ThreadCompletionCallbackDispatcher {
   #isRetryableMaterializationRace(
     scope: RequestScope,
     ready: ReadyThreadCompletionCallback,
-    plan: CallbackDeliveryPlan,
     error: unknown,
   ): boolean {
     if (!(error instanceof DomainError)) return false;
-    const current = this.#callbacks.find(scope, ready.callback.id);
-    if (current?.state !== "registered") return false;
-    if (error.code === "conflict") return true;
-    if (
-      error.code !== "invalid_transition" ||
-      plan.resolvedDeliveryMode !== "steer"
-    ) {
-      return false;
-    }
-    return (
-      this.#repository.findActiveHead(scope, ready.callback.callerThreadId) !==
-      undefined
-    );
+    if (error.code !== "conflict" && !(error instanceof SteerBlockedByEarlierInputError)) return false;
+    return this.#callbacks.find(scope, ready.callback.id)?.state === "registered";
   }
 
   async #plan(
@@ -231,19 +226,10 @@ export class ThreadCompletionCallbackDispatcher {
     let requestedSteerTarget: SteerTarget | undefined;
     let resolvedDeliveryMode: "submit" | "queue" | "steer" = "queue";
     let resolvedSteerTarget: SteerTarget | undefined;
-    if (caller.thread.availability !== "available") {
-      return {
-        expectedThreadRevision: caller.thread.revision,
-        sourceThreadLabel,
-        requestedDeliveryMode,
-        resolvedDeliveryMode,
-      };
-    }
-    const existingHead = this.#repository.findActiveHead(
-      scope,
-      ready.callback.callerThreadId,
-    );
-    if (existingHead) {
+    if (
+      caller.thread.availability !== "available" ||
+      this.#repository.hasSteerBlockingInput(scope, ready.callback.callerThreadId)
+    ) {
       return {
         expectedThreadRevision: caller.thread.revision,
         sourceThreadLabel,
@@ -264,7 +250,11 @@ export class ThreadCompletionCallbackDispatcher {
             resolvedSteerTarget = steerTarget;
             return;
           }
-          if (conversation.authoritativelySettled) {
+          // Even an idle caller must wait for earlier Steers before a new Submit.
+          if (
+            conversation.authoritativelySettled &&
+            !this.#repository.findActiveHead(scope, ready.callback.callerThreadId)
+          ) {
             requestedDeliveryMode = "submit";
             resolvedDeliveryMode = "submit";
           }

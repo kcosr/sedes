@@ -158,6 +158,13 @@ export function isResolvedSteer(
   return item.resolvedDeliveryMode === "steer";
 }
 
+/** The Steer was refused before dispatch solely because an earlier input must go first. */
+export class SteerBlockedByEarlierInputError extends DomainError {
+  constructor(message: string) {
+    super("invalid_transition", message);
+  }
+}
+
 /**
  * SQL predicate for a queued Steer that crossed its provider boundary and now
  * awaits exact materialization evidence (its receipt is
@@ -817,8 +824,7 @@ export class QueuedInputRepository {
       this.#assertActiveCapacity(scope, applicationThreadId, input.source.kind === "automation");
       if ("resolvedDeliveryMode" in input.source && input.source.resolvedDeliveryMode === "steer") {
         if (this.hasSteerBlockingInput(scope, applicationThreadId)) {
-          throw new DomainError(
-            "invalid_transition",
+          throw new SteerBlockedByEarlierInputError(
             "Deliver, steer, or clear the existing queued input before adding another Steer.",
           );
         }
@@ -1752,8 +1758,7 @@ export class QueuedInputRepository {
           current.state,
         );
       if (changed.changes !== 1) {
-        throw new DomainError(
-          "invalid_transition",
+        throw new SteerBlockedByEarlierInputError(
           "Only the current queued-input head, or a resolved Steer behind Steers awaiting materialization, can be steered.",
         );
       }

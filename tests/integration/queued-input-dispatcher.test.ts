@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { BackendError } from "../../src/server/backends/contracts.js";
 import { stagedAttachmentFingerprint } from "../../src/server/backends/staged-attachment-manifest.js";
 import type {
@@ -1776,6 +1776,142 @@ describe("ThreadCompletionCallbackDispatcher", () => {
     }
   });
 
+  async function startCallbackSteer(
+    targetKind: "turn" | "conversation",
+    status: "dispatched" | "pending_materialization" = "dispatched",
+  ) {
+    const fixture = createFixture();
+    const { database, scope, threadIds: [callerThreadId, targetThreadId] } = fixture;
+    const repository = new QueuedInputRepository(database);
+    const gateway = new FakeGateway();
+    gateway.authoritativelySettled = false;
+    gateway.steerTargetKind = targetKind;
+    const { dispatcher: queue } = createDispatcher(repository, gateway, { now: { value: 700 } });
+    const dispatcher = new ThreadCompletionCallbackDispatcher({
+      callbacks: new ThreadCompletionCallbackRepository(database),
+      inventory: new InventoryRepository(database), repository, gateway, queue, now: () => 700,
+    });
+    onTestFinished(async () => {
+      await dispatcher.close();
+      await queue.close();
+      database.close();
+    });
+    await queue.recover(scope);
+    const ready = (callbackId: string) => {
+      readyCallback(fixture, { callerThreadId, targetThreadId, operationId: `source-${callbackId}`, callbackId });
+    };
+    const deliver = async (callbackId: string = randomUUID()) => {
+      ready(callbackId);
+      await dispatcher.deliverReady(scope);
+      return callbackId;
+    };
+    const first = randomUUID();
+    gateway.steerBehaviors.push({ status, reconciliationToken: first, completionCorrelation: first });
+    await deliver(first);
+    await vi.waitFor(() => expect(gateway.steered).toHaveLength(1));
+    const acceptFirst = async () => {
+      gateway.reconciliationByOperation.set(first, { status: "accepted" });
+      await queue.onSteerStatusChanged(scope, callerThreadId, first);
+    };
+    return { fixture, scope, callerThreadId, repository, gateway, queue, first, ready, deliver, acceptFirst };
+  }
+
+  it.each(["turn", "conversation"] as const)(
+    "delivers overlapping callbacks in order behind an in-flight %s Steer while the caller keeps running",
+    async (targetKind) => {
+      const { scope, callerThreadId, repository, gateway, first, deliver, acceptFirst } = await startCallbackSteer(targetKind);
+      const target = targetKind === "turn" ? { kind: "turn", turnId: gateway.activeTurnId } : { kind: "conversation" };
+      const ids = [first, await deliver(), await deliver()];
+      expect(repository.list(scope, callerThreadId)).toMatchObject(ids.map(id => ({
+        id, state: id === first ? "dispatching" : "pending",
+        resolvedDeliveryMode: "steer", resolvedSteerTarget: target,
+      })));
+      expect(gateway.steered).toHaveLength(1);
+
+      await acceptFirst();
+      await vi.waitFor(() => expect(repository.list(scope, callerThreadId))
+        .toMatchObject(ids.map(id => ({ id, state: "accepted" }))));
+      expect(gateway.steered).toMatchObject(ids.map(applicationOperationId => ({ applicationOperationId, target })));
+      expect(gateway.submitted).toEqual([]);
+    },
+  );
+
+  it("delivers ready callbacks while an earlier exact-turn Steer awaits materialization", async () => {
+    const { scope, callerThreadId, repository, gateway, first, ready, deliver, acceptFirst } =
+      await startCallbackSteer("turn", "pending_materialization");
+    // The fixture gives both completions the same timestamp, so ID breaks the tie.
+    const second = "00000000-0000-4000-8000-000000000002";
+    const third = "00000000-0000-4000-8000-000000000003";
+    ready(second);
+    await deliver(third);
+    await vi.waitFor(() => expect(repository.list(scope, callerThreadId)).toMatchObject([
+      { id: first, state: "dispatching" },
+      { id: second, state: "accepted" },
+      { id: third, state: "accepted" },
+    ]));
+    await acceptFirst();
+    expect(gateway.steered.map(input => input.applicationOperationId)).toEqual([first, second, third]);
+    expect(gateway.submitted).toEqual([]);
+  });
+
+  it.each([false, true])("keeps a callback pending when an earlier Steer is withdrawn during dispatch (retryable %s)", async retryable => {
+    const { scope, callerThreadId, repository, gateway, queue, first, deliver } =
+      await startCallbackSteer("conversation", "pending_materialization");
+    const next = randomUUID();
+    vi.spyOn(gateway, "reconcileSubmission").mockImplementationOnce(async () => {
+      // The next Steer is scheduled while the first still permits dispatch behind it.
+      await deliver(next);
+      return { status: "not_accepted", retryable };
+    });
+    await queue.onSteerStatusChanged(scope, callerThreadId, first);
+    if (!retryable) {
+      expect(repository.get(scope, callerThreadId, first).state).toBe("failed");
+      await queue.acknowledgeFailure(scope, callerThreadId, first);
+    }
+    await vi.waitFor(() => expect(repository.get(scope, callerThreadId, next).state).toBe("accepted"));
+    expect(gateway.steered.map(input => input.applicationOperationId))
+      .toEqual(retryable ? [first, first, next] : [first, next]);
+  });
+
+  it("queues a callback when the caller is idle but an earlier Steer is unresolved", async () => {
+    const { scope, callerThreadId, repository, gateway, deliver } =
+      await startCallbackSteer("conversation", "pending_materialization");
+    gateway.authoritativelySettled = true;
+    gateway.activeTurnId = null;
+    const next = await deliver();
+    expect(repository.get(scope, callerThreadId, next)).toMatchObject({
+      state: "pending", resolvedDeliveryMode: "queue", resolvedSteerTarget: null,
+    });
+    expect(gateway.submitted).toEqual([]);
+  });
+
+  it("keeps a callback behind user input queued after an in-flight Steer", async () => {
+    const { fixture, scope, callerThreadId, repository, gateway, first, deliver, acceptFirst } = await startCallbackSteer("turn");
+    enqueueUser(fixture, repository, callerThreadId, "user", 710);
+    const next = await deliver();
+    await acceptFirst();
+    expect(repository.list(scope, callerThreadId)).toMatchObject([
+      { id: first, state: "accepted" },
+      { id: "user", state: "pending", resolvedDeliveryMode: "queue" },
+      { id: next, state: "pending", resolvedDeliveryMode: "queue", resolvedSteerTarget: null },
+    ]);
+    expect(gateway.steered).toHaveLength(1);
+    expect(gateway.submitted).toEqual([]);
+  });
+
+  it("queues a waiting callback without retargeting it when the caller changes turns", async () => {
+    const { scope, callerThreadId, repository, gateway, deliver, acceptFirst } = await startCallbackSteer("turn");
+    const next = await deliver();
+    gateway.activeTurnId = "replacement-turn";
+    await acceptFirst();
+    await vi.waitFor(() => expect(repository.get(scope, callerThreadId, next)).toMatchObject({
+      state: "pending", requestedSteerTarget: { kind: "turn", turnId: "active-turn-1" },
+      resolvedDeliveryMode: "queue", resolvedSteerTarget: null,
+    }));
+    expect(gateway.steered).toHaveLength(1);
+    expect(gateway.submitted).toEqual([]);
+  });
+
   it("immediately submits a new turn when the caller is authoritatively idle", async () => {
     const fixture = createFixture();
     try {
@@ -1882,19 +2018,21 @@ describe("ThreadCompletionCallbackDispatcher", () => {
     }
   });
 
-  it("retries a Steer plan invalidated by a concurrent queue insert and continues later callbacks", async () => {
+  it("keeps callbacks in order across a concurrent queue insert while other callers proceed", async () => {
     const fixture = createFixture();
     try {
       const [firstThreadId, secondThreadId] = fixture.threadIds;
       const repository = new QueuedInputRepository(fixture.database);
       const gateway = new FakeGateway();
+      gateway.authoritativelySettled = false;
       const now = { value: 700 };
       const { dispatcher: queue } = createDispatcher(repository, gateway, {
         now,
       });
       await queue.recover(fixture.scope);
       const firstCallbackId = "110f7240-5170-469a-99fe-c33af3c68b76";
-      const secondCallbackId = "fb6f9068-f963-416b-881a-74164eb10c79";
+      const nextCallbackId = "240f7240-5170-469a-99fe-c33af3c68b76";
+      const otherCallerCallbackId = "fb6f9068-f963-416b-881a-74164eb10c79";
       const callbacks = readyCallback(fixture, {
         callerThreadId: firstThreadId,
         targetThreadId: secondThreadId,
@@ -1902,10 +2040,16 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         callbackId: firstCallbackId,
       });
       readyCallback(fixture, {
+        callerThreadId: firstThreadId,
+        targetThreadId: secondThreadId,
+        operationId: "callback-operation-next",
+        callbackId: nextCallbackId,
+      });
+      readyCallback(fixture, {
         callerThreadId: secondThreadId,
         targetThreadId: firstThreadId,
         operationId: "callback-operation-later-caller",
-        callbackId: secondCallbackId,
+        callbackId: otherCallerCallbackId,
       });
       gateway.onSteerTargetBoundary = () => {
         gateway.onSteerTargetBoundary = undefined;
@@ -1928,8 +2072,9 @@ describe("ThreadCompletionCallbackDispatcher", () => {
       expect(callbacks.get(fixture.scope, firstCallbackId).state).toBe(
         "registered",
       );
+      expect(callbacks.get(fixture.scope, nextCallbackId).state).toBe("registered");
       await vi.waitFor(() =>
-        expect(callbacks.get(fixture.scope, secondCallbackId).state).toBe(
+        expect(callbacks.get(fixture.scope, otherCallerCallbackId).state).toBe(
           "materialized",
         ),
       );
@@ -1937,30 +2082,31 @@ describe("ThreadCompletionCallbackDispatcher", () => {
 
       retryScheduler.runLatest();
       await vi.waitFor(() =>
-        expect(callbacks.get(fixture.scope, firstCallbackId).state).toBe(
+        expect(callbacks.get(fixture.scope, nextCallbackId).state).toBe(
           "materialized",
         ),
       );
-      expect(
-        repository
-          .list(fixture.scope, firstThreadId)
-          .map(({ id, state }) => ({ id, state })),
-      ).toEqual([
-        { id: "concurrent-user", state: "accepted" },
-        { id: firstCallbackId, state: "pending" },
-      ]);
+      expect(repository.list(fixture.scope, firstThreadId)).toMatchObject(
+        ["concurrent-user", firstCallbackId, nextCallbackId].map(id => ({
+          id, state: "pending", resolvedDeliveryMode: "queue",
+        })),
+      );
+      expect(gateway.submitted).toEqual([]);
 
       gateway.steerAvailable = false;
       gateway.authoritativelySettled = true;
-      await queue.onAuthoritativeSettled(fixture.scope, firstThreadId);
+      const expected = ["operation-concurrent-user", firstCallbackId, nextCallbackId];
+      for (const operationId of expected) {
+        await queue.onAuthoritativeSettled(fixture.scope, firstThreadId);
+        expect(gateway.submitted.at(-1)?.applicationOperationId).toBe(operationId);
+      }
       expect(
         gateway.submitted.map(
           ({ applicationOperationId }) => applicationOperationId,
         ),
-      ).toEqual(["operation-concurrent-user", firstCallbackId]);
-      expect(
-        repository.get(fixture.scope, firstThreadId, firstCallbackId).state,
-      ).toBe("accepted");
+      ).toEqual(expected);
+      expect(repository.list(fixture.scope, firstThreadId).map(row => row.state))
+        .toEqual(["accepted", "accepted", "accepted"]);
 
       await dispatcher.close();
       await queue.close();

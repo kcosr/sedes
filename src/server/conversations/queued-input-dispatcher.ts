@@ -12,6 +12,7 @@ import {
 import {
   isResolvedSteer,
   MAXIMUM_ACTIVE_QUEUED_INPUTS,
+  SteerBlockedByEarlierInputError,
   type QueuedInputRecord,
   type QueuedInputRepository,
   type QueueRetryPolicy,
@@ -1956,6 +1957,9 @@ export class QueuedInputDispatcher {
         );
       })
       .catch((error: unknown) => {
+        // Reconciliation can put an earlier Steer back at the head between
+        // scheduling and reservation. Leave this one pending for its turn.
+        if (error instanceof SteerBlockedByEarlierInputError) return;
         if (error instanceof QueuedInputConversationAcquisitionError) {
           deferredRetryScheduled = true;
           this.schedulePendingDispatch(scope, item.applicationThreadId);

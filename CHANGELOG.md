@@ -681,6 +681,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- Overlapping [agent callbacks](docs/internals/agent-tools.md#durable-callback-lifecycle)
+  can now reach a running thread in order while an earlier Steer is still in
+  flight. Queued messages keep their place. If the target turn ends before
+  dispatch, Sedes queues the callback for a later turn.
+
 - OpenCode locks now distinguish installations with the same configured IDs.
   Unrelated SSH logins no longer block owned OpenCode shutdown. Unix backend
   cleanup checks each managed process group, including members left after

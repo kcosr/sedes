@@ -1535,6 +1535,7 @@ export class ConversationActor {
             retryable: false,
             crossedSubmissionBoundary: false,
             safeMessage: "The active turn changed before steering.",
+            steerRejectionReason: "target_no_longer_active",
           });
         }
         const backendTurnId = this.#projector.backendTurnId(target.turnId);
