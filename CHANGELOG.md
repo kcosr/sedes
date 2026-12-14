@@ -674,6 +674,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- [Android dictation](docs/operator/clients/voice.md) silently tries once more
+  when detected speech produces a blank transcript. This also works after
+  spoken summaries and per-thread Full replies. A second blank or a no-speech
+  timeout ends listening.
+
 - Switching a thread's model keeps a supported reasoning level. **Default**
   follows the new model. If the saved level is unavailable and the model
   has no allowed default, the picker asks you to choose a supported level.

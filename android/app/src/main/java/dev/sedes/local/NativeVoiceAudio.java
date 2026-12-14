@@ -90,6 +90,7 @@ final class NativeVoiceAudio {
     private final ArrayDeque<PlaybackDrain> playbackDrainsForTest = BuildConfig.DEBUG ? new ArrayDeque<>() : null;
     private AudioRecord recorder;
     private Focus focus;
+    private String interruptedCaptureId;
     private long generation, focusRelease, warmUntil;
     private String request, submittedRequest, drainedRequest;
     private int rate, previousMode;
@@ -105,7 +106,7 @@ final class NativeVoiceAudio {
         final String name = "sedes-voice-focus-" + FOCUS_IDS.incrementAndGet();
         AudioFocusRequest request;
         String ownerRequestId;
-        boolean ducked;
+        boolean ducked, retryPending;
         Focus(boolean recording, String ownerRequestId) { this.recording = recording; this.ownerRequestId = ownerRequestId; }
         @Override public void onAudioFocusChange(int change) { focusChanged(this, change); }
         // AudioManager derives the focus client ID from toString(); each entry needs its own.
@@ -124,8 +125,12 @@ final class NativeVoiceAudio {
             if (change != AudioManager.AUDIOFOCUS_LOSS && change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT &&
                 change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) return;
             current = generation;
-            // Recognition drain after a graceful microphone stop does not own audio focus.
-            if (entry.recording && (!capture || captureFinishing)) { abandonFocus(); return; }
+            // Keep the draining transcript, but a silent retry must not reclaim focus after an interruption.
+            if (entry.recording && (!capture || captureFinishing)) {
+                interruptedCaptureId = entry.ownerRequestId;
+                if (!entry.retryPending) { abandonFocus(); return; }
+                // Once a retry is pending, interrupt validation or startup just like an active capture.
+            }
             id = request == null ? entry.ownerRequestId : request;
             abandonFocus();
         }
@@ -448,11 +453,24 @@ final class NativeVoiceAudio {
         begin(id);
         pcm(id, NativeVoiceCue.SAMPLE_RATE, NativeVoiceCue.pcm(kind), percent / 100f); end(id);
     }
-    void record(String id, NativeVoiceInput inputDevice) {
-        stop();
+    /** Preserve recognition already draining, then transfer any held focus to retry preparation. */
+    boolean prepareCaptureRetry(String previousId) {
+        synchronized (lock) {
+            if (previousId.equals(interruptedCaptureId)) return false;
+            if (focus != null && focus.recording && previousId.equals(focus.ownerRequestId)) focus.retryPending = true;
+            return true;
+        }
+    }
+    boolean record(String id, NativeVoiceInput inputDevice, String continuingCaptureId) {
         final long current;
-        synchronized (lock) { request = id; capture = true; captureFinishing = false; current = generation; focusRelease++; }
+        synchronized (lock) {
+            // A focus callback can win the lock just before its cancellation reaches the runtime.
+            if (continuingCaptureId != null && continuingCaptureId.equals(interruptedCaptureId)) return false;
+            stop();
+            request = id; capture = true; captureFinishing = false; current = generation; focusRelease++;
+        }
         new Thread(() -> capture(current, id, inputDevice), "sedes-voice-capture").start();
+        return true;
     }
     /**
      * Closes physical capture without invalidating its generation. The capture worker delivers captureEnded only
@@ -743,7 +761,9 @@ final class NativeVoiceAudio {
     // Focus methods run under lock. A held entry of the same kind is reused across consecutive requests.
     private boolean requestFocus(boolean recording) {
         focusRelease++;
-        if (focus != null && focus.recording == recording) { focus.ownerRequestId = request; return true; }
+        if (focus != null && focus.recording == recording) {
+            focus.ownerRequestId = request; focus.retryPending = false; return true;
+        }
         if (manager == null) return false;
         Focus previous = focus, next = new Focus(recording, request);
         int gain = recording ? AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE : AudioManager.AUDIOFOCUS_GAIN_TRANSIENT;
