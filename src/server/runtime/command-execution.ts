@@ -49,6 +49,7 @@ export async function waitForPosixCommand(
   if (options.signal?.aborted) cancel();
   else options.signal?.addEventListener("abort", cancel, { once: true });
   let drain: NodeJS.Timeout | undefined;
+  let finalPoll: NodeJS.Immediate | undefined;
   try {
     // Descriptor exhaustion can leave no stdio, exit or close event.
     if (!child.pid) {
@@ -80,7 +81,13 @@ export async function waitForPosixCommand(
     const outputComplete = await Promise.race([
       closed,
       new Promise<boolean>((resolve) => {
-        drain = setTimeout(() => resolve(false), PIPE_DRAIN_MS);
+        drain = setTimeout(() => {
+          // After an event-loop stall the deadline can beat an already queued
+          // EOF. Give ready pipes one poll before reporting incomplete output.
+          finalPoll = setImmediate(() =>
+            resolve(Boolean(child.stdout?.readableEnded && child.stderr?.readableEnded)),
+          );
+        }, PIPE_DRAIN_MS);
       }),
     ]);
     // The caller can still cancel while group cleanup or pipe drain is pending.
@@ -91,6 +98,7 @@ export async function waitForPosixCommand(
   } finally {
     clearTimeout(timeout);
     clearTimeout(drain);
+    if (finalPoll) clearImmediate(finalPoll);
     options.signal?.removeEventListener("abort", cancel);
     destroyOwnedProcessPipes(child);
   }

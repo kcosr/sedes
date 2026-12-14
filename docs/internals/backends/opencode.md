@@ -260,11 +260,10 @@ and configuration overrides replace the corresponding native selectors. It
 forces `OPENCODE_DISABLE_AUTOUPDATE=1` and removes inherited process-mode/password
 controls. Both ownership modes reject simulation and incompatible
 config/client/model-URL profiles during admission.
-Owned launch removes all ambient `SEDES_*` variables before installing its
-private runtime ownership marker. Native tools therefore cannot inherit another
-Sedes thread's capabilities, an MCP channel credential or another backend's
-Sedes-managed secret. Generated per-thread CLI variables enter only the exact
-admitted session's separate shell map.
+Owned launch removes all ambient `SEDES_*` variables. Native tools therefore
+cannot inherit another Sedes thread's capabilities, an MCP channel credential
+or another backend's Sedes-managed secret. Generated per-thread CLI variables
+enter only the exact admitted session's separate shell map.
 
 Native project configuration, plugins, hooks, MCP registrations, provider
 credentials, custom models and saved permission grants remain operator authority.

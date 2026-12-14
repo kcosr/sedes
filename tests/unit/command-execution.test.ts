@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commandEnvironment,
   executePosixShellCommand,
+  waitForPosixCommand,
 } from "../../src/server/runtime/command-execution.js";
+import * as groups from "../../src/server/runtime/owned-process-group.js";
 
 const directories: string[] = [];
 
@@ -21,6 +23,28 @@ afterEach(async () => {
 });
 
 describe("execution-environment shell commands", () => {
+  it("accepts a queued close during the final poll after the drain deadline", async () => {
+    const child = Object.assign(new ChildProcess(), { pid: 1234 });
+    vi.spyOn(groups, "captureOwnedProcessGroup").mockReturnValue({
+      identity: { pid: child.pid, startTime: "1" },
+      gone: () => true,
+      stopMonitoring: vi.fn(),
+      signal: vi.fn(),
+      stop: async () => {},
+    });
+    vi.useFakeTimers();
+    try {
+      const done = waitForPosixCommand(child, { timeoutMilliseconds: 5_000 });
+      child.emit("exit", 0, null);
+      await vi.advanceTimersByTimeAsync(250);
+      child.emit("close", 0, null);
+      await expect(done).resolves.toEqual({ reason: "exited", outputComplete: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("runs a shell command in the canonical workspace and bounds previews", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "sedes-command-"));
     directories.push(directory);

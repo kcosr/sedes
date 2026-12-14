@@ -163,7 +163,17 @@ async function readLinuxEntries(pids: readonly number[]): Promise<Map<number, Pr
 
 function readLinuxEntrySync(pid: number): ProcessTableEntry | undefined {
   try {
-    const entry = parseLinuxProcessStat(pid, readFileSync(`/proc/${pid}/stat`, "utf8"));
+    const path = `/proc/${pid}/stat`;
+    const text = readFileSync(path, "utf8");
+    let entry = parseLinuxProcessStat(pid, text);
+    if (!entry && text.startsWith(`${pid} (`)) {
+      // A concurrent reap can detach both IDs during the stat read. Retry
+      // that shape once. An invalid record never proves process absence.
+      const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+      if (fields[2] === "-1" && fields[3] === "-1" && /^[0-9]+$/u.test(fields[19] ?? "")) {
+        entry = parseLinuxProcessStat(pid, readFileSync(path, "utf8"));
+      }
+    }
     if (!entry) throw new Error("process_table_output_invalid");
     return entry;
   } catch (error) {
