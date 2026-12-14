@@ -858,6 +858,12 @@ whether a request took effect. Sedes does not search other logins' process
 environments, signal every process belonging to an account, or stop external
 OpenCode and Codex servers.
 
+In a Linux container, use an init process that reaps orphaned children.
+If PID 1 leaves zombies in an owned group, the kernel can still report
+the group as present. Sedes cannot reap another process's children and
+keeps cleanup unconfirmed. Check the container's init and the exact group
+before retrying. Sending another signal cannot reap a zombie.
+
 ### Persistent remote services
 
 Each admitted SSH environment uses an owner-only persistent sidecar for remote
@@ -1008,8 +1014,8 @@ When the management endpoint is missing, the runtime status distinguishes:
 - `sidecar_service_recovery_required`: the saved ownership record or process
   identity cannot be validated. Inspect the exact service's files and host
   identity before repairing anything.
-- `sidecar_service_live_child` means the previous service still has a
-  live group leader. `sidecar_service_containment_unproven` can mean a group
+- `sidecar_service_live_child` means the kernel still reports the recorded
+  group and leader. `sidecar_service_containment_unproven` can mean a group
   remains after its leader exited. Wait for shutdown and retry. If the
   group persists, verify the exact launch on the host. Never signal a saved
   group number on its own.
@@ -1052,18 +1058,20 @@ See [Codex stdio store recovery](backends/codex.md#stdio-store-recovery).
 
 Each configured OpenCode runtime has a separate Sedes ownership record under
 `${XDG_STATE_HOME:-$HOME/.local/state}/sedes/opencode-owners` on its execution
-host. The key identifies its tenant, principal, backend and execution
-environment; it does not claim exclusive ownership of the database. Symlinked
+host. The key identifies its installation, tenant, principal, backend and
+execution environment. Native clients can share the database. Symlinked
 home/state ancestors are resolved consistently; the ownership directory itself
 must be a private directory owned by the execution account, not a symlink. The record
-tracks the exact host lifetime, Sedes owner and sidecar installation where
-applicable. Each owned version probe and server has its own group entry in
-turn. A killed owner alone cannot clear the lease. Independent installations
-must use independent identities. A copied configuration with the same four
-IDs will still contend for that key.
+tracks the exact host lifetime, Sedes owner and installation. Each owned
+version probe and server has its own group entry in turn. A killed owner
+alone cannot clear the lease. Independent installations can use the same
+configured IDs. Keep their installation keys separate.
 
 Cleanly stop owned OpenCode and disconnect external attachments before
-upgrading. Version 1 lease files require the original version's recovery
+upgrading. Upgrade all installations sharing the account before restarting
+owned runtimes. An older release does not recognize installation-specific
+locks. An existing unscoped lock blocks acquisition even if its record is
+unreadable. Version 1 lease files require the original version's recovery
 procedure. If the original owner cannot run, preserve its records and
 verify that specific runtime's shutdown on the host before quarantining
 its lock directory. Keep native history and the record intact whenever

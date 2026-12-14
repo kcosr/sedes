@@ -1,7 +1,8 @@
 import { openCodeFixtureOwnerBytes } from "../helpers/opencode-launch-lease.js";
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, readdir, writeFile, rm, link, symlink, unlink, rename } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, writeFile, rm, link, symlink, unlink, rename } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,17 +13,24 @@ import { assertSidecarLaunchesRetired, recordSidecarLaunchRetirement, assertSide
   createSidecarLaunchLedger, type SidecarLaunchOwner } from "../../src/server/sidecar/sidecar-launch-ledger.js";
 import { sidecarProcessOwnership, type SidecarProcessIdentity } from "../../src/server/sidecar/sidecar-process-ownership.js";
 
-const claim = vi.hoisted(() => ({ pause: undefined as undefined | (() => Promise<void>) }));
+const claim = vi.hoisted(() => ({} as Partial<Record<"pause" | "move" | "unlink" | "rmdir", () => Promise<void>>>));
 vi.mock("node:fs/promises", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return { ...fs, rename: async (...args: Parameters<typeof fs.rename>) => {
     if (String(args[1]).includes("released-")) await claim.pause?.();
+    if (String(args[1]).includes(".lock.retired-")) await claim.move?.();
     return fs.rename(...args);
+  }, unlink: async (file: string) => {
+    if (String(file).includes("/released-")) await claim.unlink?.();
+    return fs.unlink(file);
+  }, rmdir: async (dir: string) => {
+    if (String(dir).includes(".lock.retired-")) await claim.rmdir?.();
+    return fs.rmdir(dir);
   } };
 });
 const roots: string[] = [], children: ChildProcess[] = [], descendants: SidecarProcessIdentity[] = [];
 afterEach(async () => {
-  claim.pause = undefined;
+  claim.pause = claim.move = claim.unlink = claim.rmdir = undefined;
   vi.restoreAllMocks();
   for (const child of children.splice(0)) { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
   for (const identity of descendants.splice(0)) {
@@ -33,7 +41,7 @@ afterEach(async () => {
 async function fixture(ownership: "owned" | "external" = "owned") {
   const root = await mkdtemp(path.join(os.tmpdir(), "oc-owner-recovery-")); roots.push(root);
   const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" };
-  const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: root, authority, label: "test", ownership, hostIncarnation: "test-incarnation" });
+  const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ installationId: "srv", ownershipDirectory: root, authority, label: "test", ownership, hostIncarnation: "test-incarnation" });
   return { root, authority, target: { authorityKey: lifecycle.authorityKey, ownershipDirectory: root }, lifecycle };
 }
 async function ownerFile(root: string) {
@@ -49,7 +57,7 @@ async function makeStale(f: Awaited<ReturnType<typeof fixture>>) {
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 async function killedOwner(f: Awaited<ReturnType<typeof fixture>>, ownership: "owned" | "external",
-  mode: "unused" | "live" | "armed" | "leaderless" | "sidecar") {
+  mode: "unused" | "live" | "armed" | "leaderless" | "sidecar" | "releasing") {
   const source = fileURLToPath(new URL("../../src/server/backends/opencode/opencode-runtime-ownership.ts", import.meta.url));
   const modulePath = (name: string) => JSON.stringify(fileURLToPath(new URL("../../src/server/" + name + ".ts", import.meta.url)));
   const script = `import { createOpenCodeRuntimeOwnershipLifecycle } from ${JSON.stringify(source)};
@@ -63,9 +71,21 @@ async function killedOwner(f: Awaited<ReturnType<typeof fixture>>, ownership: "o
       serviceIncarnation: "killed-service", process: await sidecarProcessOwnership.readProcess(process.pid),
       lifetime: await sidecarProcessOwnership.readTargetLifetime() };
     const launchRecorder = mode === "sidecar" || mode === "armed" ? await createSidecarLaunchLedger(root, owner) : undefined;
-    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ownershipDirectory:root, authority:${JSON.stringify(f.authority)},
+    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ installationId: "srv",ownershipDirectory:root, authority:${JSON.stringify(f.authority)},
       label:'killed fixture', ownership:${JSON.stringify(ownership)}, hostIncarnation:owner.serviceIncarnation, launchRecorder}).acquire();
     let pid = null, member = null;
+    if (mode === "releasing") {
+      const fs = (await import('node:fs/promises')).default;
+      const rename = fs.rename;
+      fs.rename = async (source, destination) => {
+        if (!destination.includes(".lock.retired-")) return rename(source, destination);
+        process.stdout.write(JSON.stringify({pid, member, owner})+'\\n');
+        await new Promise(() => setInterval(() => {}, 1000));
+      };
+      (await import('node:module')).syncBuiltinESMExports();
+      await lease.release();
+      throw new Error("fixture missed directory retirement");
+    }
     if (mode !== "unused") {
       const launch = await lease.armLaunch(mode === "armed" ? "probe" : "serve");
       if (mode !== "armed") {
@@ -98,7 +118,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
     "leases runtime authority independently when only %s differs", async field => {
       const f = await fixture("external");
       const first = await f.lifecycle.acquire();
-      const other = createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: f.root,
+      const other = createOpenCodeRuntimeOwnershipLifecycle({ installationId: "srv", ownershipDirectory: f.root,
         authority: { ...f.authority, [field]: "another" }, ownership: "external", label: "other", hostIncarnation: "other-host" });
       const second = await other.acquire();
       try {
@@ -109,6 +129,58 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
       } finally { await first.release(); await second.release(); }
       expect(await readdir(f.root)).toEqual([]);
     });
+
+  it("allows identical backend authorities from different installations and preserves both fences", async () => {
+    const f = await fixture(), srv = await f.lifecycle.acquire();
+    const pc = createOpenCodeRuntimeOwnershipLifecycle({ installationId: "pc", authority: f.authority,
+      ownershipDirectory: f.root, ownership: "owned", label: "other", hostIncarnation: "other-host" });
+    const other = await pc.acquire(), target = { ...f.target, authorityKey: pc.authorityKey };
+    expect(pc.authorityKey).not.toBe(f.target.authorityKey);
+    const snapshot = await inspectOpenCodeRuntimeOwner(target);
+    expect(snapshot.record.installationId).toBe("pc");
+    expect((await inspectOpenCodeRuntimeOwner(f.target)).record.installationId).toBe("srv");
+    await expect(pc.acquire()).rejects.toThrow("already_owned");
+    await srv.release();
+    expect(await inspectOpenCodeRuntimeOwner(target)).toEqual(snapshot);
+    await other.release();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
+  it("keeps even a partial unscoped v1 lock fenced across installations", async () => {
+    const f = await fixture(), a = f.authority;
+    const key = createHash("sha256").update(JSON.stringify(["sedes.opencode.runtime-owner.v1",
+      a.tenantId, a.principalId, a.backendInstanceId, a.executionEnvironmentId])).digest("hex");
+    const lock = path.join(f.root, key + ".lock");
+    await mkdir(lock, { mode: 0o700 });
+    await expect(f.lifecycle.acquire()).rejects.toThrow("recovery_required");
+    await writeFile(path.join(lock, "owner.json"), "{");
+    const pc = createOpenCodeRuntimeOwnershipLifecycle({ installationId: "pc", authority: a,
+      ownershipDirectory: f.root, ownership: "owned", label: "other", hostIncarnation: "other-host" });
+    await expect(pc.acquire()).rejects.toThrow("recovery_required");
+    expect(await readdir(f.root)).toEqual([key + ".lock"]);
+    expect(await readFile(path.join(lock, "owner.json"), "utf8")).toBe("{");
+  });
+
+  it("rejects another installation's recorder and durably rolls back a denied no-spawn", async () => {
+    const f = await fixture();
+    const owner = { serviceIncarnation: "sidecar", scope: { installationId: "srv", tenantId: "tenant", principalId: "principal",
+      executionEnvironmentId: "local" }, process: (await sidecarProcessOwnership.readProcess(process.pid))!,
+      lifetime: await sidecarProcessOwnership.readTargetLifetime() };
+    const armOwnedProcess = vi.fn(async () => {
+      expect((await inspectOpenCodeRuntimeOwner(f.target)).record.launch).toEqual({ state: "armed", kind: "probe" });
+      throw new Error("sidecar admission denied");
+    });
+    const acquire = (installationId: string) => createOpenCodeRuntimeOwnershipLifecycle({ installationId, authority: f.authority,
+      ownershipDirectory: f.root, ownership: "owned", label: "test", hostIncarnation: owner.serviceIncarnation,
+      launchRecorder: { owner, armOwnedProcess } }).acquire();
+    await expect(acquire("pc")).rejects.toThrow("lease_mismatch");
+    expect(await readdir(f.root)).toEqual([]);
+    const lease = await acquire("srv");
+    await expect(lease.armLaunch("probe")).rejects.toThrow("sidecar admission denied");
+    expect(armOwnedProcess).toHaveBeenCalledOnce();
+    expect((await inspectOpenCodeRuntimeOwner(f.target)).record.launch).toBeNull();
+    await lease.release();
+  });
 
   it("persists the owner and host incarnation before any launch", async () => {
     const f = await fixture(), lease = await f.lifecycle.acquire();
@@ -134,7 +206,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
 
   it("refuses a surviving group after SIGKILL and recovers only the inspected owner", async () => {
     const f = await fixture();
-    const otherLease = await createOpenCodeRuntimeOwnershipLifecycle({ authority: { ...f.authority, backendInstanceId: "other-backend" },
+    const otherLease = await createOpenCodeRuntimeOwnershipLifecycle({ installationId: "srv", authority: { ...f.authority, backendInstanceId: "other-backend" },
       ownershipDirectory: f.root, ownership: "owned", label: "unrelated runtime", hostIncarnation: "unrelated-host" }).acquire();
     const canary = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {
       stdio: "ignore", detached: true,
@@ -173,13 +245,13 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
     expect(inspected.record).toMatchObject({ installationId: "srv", hostIncarnation: owner.serviceIncarnation,
       launch: { state: "identified", kind: "serve", group: { pid } } });
     await expect(assertSidecarLaunchesRetired(f.root, owner)).rejects.toThrow("sidecar_service_live_child");
-    await expect(f.lifecycle.acquire()).rejects.toThrow("already_owned"); // The local host cannot retire the sidecar.
+    await expect(f.lifecycle.acquire()).rejects.toThrow("recovery_required");
     await recoverOpenCodeRuntimeOwner({ ...f.target, expectedInspectionFingerprint: inspected.fingerprint, terminateOwnedGroup: true });
     await recordSidecarLaunchRetirement(f.root, owner);
     await assertSidecarLaunchRetirementRecorded(f.root, owner);
     const recorder = await createSidecarLaunchLedger(f.root, { ...owner, serviceIncarnation: "replacement",
       process: (await sidecarProcessOwnership.readProcess(process.pid))! });
-    const next = await createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: f.root, authority: f.authority, ownership: "owned",
+    const next = await createOpenCodeRuntimeOwnershipLifecycle({ installationId: "srv", ownershipDirectory: f.root, authority: f.authority, ownership: "owned",
       label: "replacement", hostIncarnation: recorder.owner.serviceIncarnation, launchRecorder: recorder }).acquire();
     await next.release(); await recorder.finish();
   });
@@ -232,6 +304,72 @@ describe.skipIf(process.platform !== "linux")("OpenCode persisted owner recovery
     await expect(inspectOpenCodeRuntimeOwner(f.target)).rejects.toThrow("opencode_runtime_owner_recovery_required");
     await expect(f.lifecycle.acquire()).rejects.toThrow("opencode_runtime_owner_recovery_required");
   });
+  it("resumes retirement after the claimant is killed before the directory move", async () => {
+    const f = await fixture();
+    await killedOwner(f, "owned", "releasing");
+    const inspected = await inspectOpenCodeRuntimeOwner(f.target);
+    const lock = path.dirname(await ownerFile(f.root));
+    expect((await readdir(lock))[0]).toContain("released-" + inspected.record.token + ".");
+    const signal = vi.spyOn(process, "kill");
+    const replacement = await f.lifecycle.acquire();
+    expect(signal.mock.calls.every(([, sig]) => sig === 0)).toBe(true);
+    expect((await inspectOpenCodeRuntimeOwner(f.target)).record.token).not.toBe(inspected.record.token);
+    await replacement.release();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
+  it("allows a same-process retry after failing to move the release claim", async () => {
+    const f = await fixture(), lease = await f.lifecycle.acquire(), inspected = await inspectOpenCodeRuntimeOwner(f.target);
+    claim.move = async () => { claim.move = undefined; throw new Error("transient move failure"); };
+    await expect(lease.release()).rejects.toThrow("release_unproved");
+    expect(await inspectOpenCodeRuntimeOwner(f.target)).toEqual(inspected);
+    expect(await readdir(path.dirname(await ownerFile(f.root)))).toEqual(["released-" + inspected.record.token]);
+    await lease.release();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
+  it.each(["unlink", "rmdir"] as const)("never retries %s on the replacement lease after directory retirement", async step => {
+    const f = await fixture(), lease = await f.lifecycle.acquire();
+    claim[step] = async () => { claim[step] = undefined; throw new Error("interrupted disposal"); };
+    await expect(lease.release()).rejects.toThrow("release_unproved");
+    const next = await f.lifecycle.acquire(), replacement = await inspectOpenCodeRuntimeOwner(f.target);
+    await lease.release();
+    expect(await inspectOpenCodeRuntimeOwner(f.target)).toEqual(replacement);
+    await next.release();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
+  it("never authorizes signalling from a release marker or accepts an unrelated token", async () => {
+    const f = await fixture(), { pid } = await killedOwner(f, "owned", "live");
+    const inspected = await inspectOpenCodeRuntimeOwner(f.target), filename = await ownerFile(f.root);
+    const marker = path.join(path.dirname(filename), "released-" + inspected.record.token);
+    await rename(filename, marker);
+    const signal = vi.spyOn(process, "kill");
+    await expect(recoverOpenCodeRuntimeOwner({ ...f.target, expectedInspectionFingerprint: inspected.fingerprint,
+      terminateOwnedGroup: true })).rejects.toThrow("recovery_required");
+    expect(signal.mock.calls.every(([, sig]) => sig === 0)).toBe(true);
+    expect(alive(pid!)).toBe(true);
+    await rename(marker, marker + "x");
+    await expect(inspectOpenCodeRuntimeOwner(f.target)).rejects.toThrow("recovery_required");
+  });
+
+  it("never steals a live release claim between its last check and the directory move", async () => {
+    const f = await fixture("external"), inspected = await makeStale(f);
+    let pause!: () => void, proceed!: () => void;
+    const paused = new Promise<void>(resolve => { pause = resolve; });
+    const resume = new Promise<void>(resolve => { proceed = resolve; });
+    claim.move = () => { claim.move = undefined; pause(); return resume; };
+    const reclaim = recoverOpenCodeRuntimeOwner({ ...f.target, expectedInspectionFingerprint: inspected.fingerprint,
+      terminateOwnedGroup: false });
+    await paused;
+    try {
+      await expect(f.lifecycle.acquire()).rejects.toThrow("release_unproved");
+      expect(await inspectOpenCodeRuntimeOwner(f.target)).toEqual(inspected);
+    } finally { proceed(); await reclaim; }
+    const next = await f.lifecycle.acquire(); await next.release();
+    expect(await readdir(f.root)).toEqual([]);
+  });
+
   it("never moves a replacement lease when another reclaimer wins after the last verification", async () => {
     const f = await fixture("external"), inspected = await makeStale(f);
     let pause!: () => void, proceed!: () => void;

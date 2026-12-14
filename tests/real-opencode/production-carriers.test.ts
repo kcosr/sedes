@@ -86,7 +86,7 @@ describe.skipIf(!RUN_REAL_OPENCODE || process.platform !== "linux")("stock OpenC
             // The artifact installer admits HOME but not the connector's
             // provider-specific XDG overrides into the persistent host.
             ownershipDirectory: path.join(value.hostHome, ".local", "state", "sedes", "opencode-owners"),
-            label: "Fixture-held external authority", ownership: "external", hostIncarnation: "fixture-held-owner" });
+            label: "Fixture-held external authority", ownership: "external", installationId: value.serviceScope!.installationId, hostIncarnation: "fixture-held-owner" });
           ownerTarget = { authorityKey: lifecycle.authorityKey, ownershipDirectory: lifecycle.ownershipDirectory };
           held = await lifecycle.acquire();
           original = await inspectOpenCodeRuntimeOwner(ownerTarget);

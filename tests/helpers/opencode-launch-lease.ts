@@ -12,6 +12,6 @@ export function openCodeFixtureOwnerBytes({ digest: _digest, ...fields }: Record
 export function openCodeFixtureLaunchLease(root: string, backendInstanceId = "fixture") {
   return createOpenCodeRuntimeOwnershipLifecycle({
     authority: { tenantId: "test", principalId: "test", executionEnvironmentId: "local", backendInstanceId },
-    ownershipDirectory: path.join(root, "fixture-owners"), label: "OpenCode test", ownership: "owned", hostIncarnation: "fixture",
+    ownershipDirectory: path.join(root, "fixture-owners"), label: "OpenCode test", ownership: "owned", installationId: "fixture", hostIncarnation: "fixture",
   }).acquire();
 }

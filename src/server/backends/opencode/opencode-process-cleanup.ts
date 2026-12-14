@@ -33,7 +33,7 @@ export async function launchOpenCodeProcess(
   const stop = () => stopping ??= (async () => {
     lifetime.abort();
     if (child) {
-      child.stdin.end();
+      child.stdin?.end();
       try {
         if (group) await group.stop({ ...cleanup, gracefulCloseMilliseconds:
           kind === "serve" && child.exitCode === null && child.signalCode === null ? 5_000 : 0 });
@@ -48,12 +48,13 @@ export async function launchOpenCodeProcess(
     input.assertLaunchAdmission?.();
     assertActive();
     child = spawn();
-    // Handle an asynchronous spawn failure even when no PID was returned.
+    // EMFILE/ENFILE can leave a ChildProcess with no PID or stdio.
+    // Its error event is still delivered asynchronously.
     child.on("error", () => {});
+    if (!child.pid) throw new OpenCodeRuntimeError(kind === "probe" ? "opencode_version_probe_failed" : "opencode_owned_start_failed");
     child.stdin.on("error", () => {});
     child.stderr.on("error", () => {});
     child.stderr.resume();
-    if (!child.pid) throw new OpenCodeRuntimeError(kind === "probe" ? "opencode_version_probe_failed" : "opencode_owned_start_failed");
     group = captureOwnedProcessGroup(child);
     const recording = launch.recordSpawn(group);
     const signal = input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal;

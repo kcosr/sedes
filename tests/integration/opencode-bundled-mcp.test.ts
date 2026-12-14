@@ -41,7 +41,7 @@ describe("built OpenCode MCP entrypoints", () => {
     const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" };
     const environment = { SEDES_AGENT_TOOL_CLI_MODE: "invalid", SEDES_AGENT_TOOL_ENDPOINT: "invalid" };
     const command = (args: string[]) => run(process.execPath, [executable, "opencode-owner", ...args], { env: environment, timeout: 10_000 });
-    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, ownership: "external", label: "built CLI", hostIncarnation: "dispatch" }).acquire();
+    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: root, ownership: "external", label: "built CLI", installationId: "fixture", hostIncarnation: "dispatch" }).acquire();
     const live = JSON.parse((await command(["inspect", "--authority-key", lease.authorityKey, "--ownership-directory", root])).stdout);
     expect(live).toMatchObject({ ownerPid: process.pid, ownership: "external", inspectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) });
     await expect(command(["recover", "--authority-key", lease.authorityKey, "--ownership-directory", root, "--expected-inspection", live.inspectionFingerprint]))

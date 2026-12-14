@@ -31,7 +31,7 @@ async function run(args: string[]) {
 async function fixture(ownership: "owned" | "external" = "external") {
   const root = await mkdtemp(path.join(os.tmpdir(), "oc-owner-cli-")); roots.push(root);
   const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" };
-  const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: root, authority, label: "CLI test", ownership, hostIncarnation: "cli-test" });
+  const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: root, authority, label: "CLI test", ownership, installationId: "fixture", hostIncarnation: "cli-test" });
   return { root, authority, target: { authorityKey: lifecycle.authorityKey, ownershipDirectory: root }, lifecycle };
 }
 async function staleOwner(f: Awaited<ReturnType<typeof fixture>>) {
@@ -46,7 +46,7 @@ async function killedOwner(f: Awaited<ReturnType<typeof fixture>>) {
   const script = `import { createOpenCodeRuntimeOwnershipLifecycle } from ${JSON.stringify(source)};
     import { spawn } from 'node:child_process';
     import { captureOwnedProcessGroup } from ${JSON.stringify(fileURLToPath(new URL("../../src/server/runtime/owned-process-group.ts", import.meta.url)))};
-    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ownershipDirectory:${JSON.stringify(f.root)},authority:${JSON.stringify(f.authority)},label:'CLI test',ownership:'owned',hostIncarnation:'killed-cli-test'}).acquire();
+    const lease = await createOpenCodeRuntimeOwnershipLifecycle({ownershipDirectory:${JSON.stringify(f.root)},authority:${JSON.stringify(f.authority)},label:'CLI test',ownership:'owned',installationId: "fixture", hostIncarnation:'killed-cli-test'}).acquire();
     const launch = await lease.armLaunch('serve');
     const child = spawn(process.execPath, ['-e','setTimeout(()=>{},60000)'], {detached:true,stdio:'ignore'});
     await launch.recordSpawn(captureOwnedProcessGroup(child));
@@ -89,7 +89,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode host owner recovery", ()
     vi.stubEnv("HOME", variable === "HOME" ? alias : root);
     vi.stubEnv("XDG_STATE_HOME", variable === "XDG_STATE_HOME" ? alias : undefined);
     const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" };
-    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, label: "alias test", ownership: "external", hostIncarnation: "alias-test" });
+    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, label: "alias test", ownership: "external", installationId: "fixture", hostIncarnation: "alias-test" });
     const canonical = path.join(actual, ...(variable === "HOME" ? [".local", "state"] : []), "sedes", "opencode-owners");
     expect(lifecycle.ownershipDirectory).toBe(canonical);
     const lease = await lifecycle.acquire();
@@ -110,7 +110,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode host owner recovery", ()
     else if (kind === "permissions") { await mkdir(target); await chmod(target, 0o755); }
     else await writeFile(path.join(f.root, "file"), "private path contents");
     const ownershipDirectory = kind === "parent_file" ? path.join(f.root, "file", "owners") : target;
-    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority: f.authority, ownershipDirectory, label: "unsafe directory", ownership: "external", hostIncarnation: "test" });
+    const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority: f.authority, ownershipDirectory, label: "unsafe directory", ownership: "external", installationId: "fixture", hostIncarnation: "test" });
     await expect(lifecycle.acquire()).rejects.toMatchObject({ code: "opencode_runtime_owner_directory_invalid" });
     const result = await run(["inspect", "--authority-key", lifecycle.authorityKey, "--ownership-directory", ownershipDirectory]);
     expect(result.code).toBe(1); expect(result.stderr).toContain("opencode_runtime_owner_directory_invalid");
@@ -121,7 +121,7 @@ describe.skipIf(process.platform !== "linux")("OpenCode host owner recovery", ()
     try {
       const result = await run(["inspect", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root]); expect(result.code).toBe(0);
       const value = JSON.parse(result.stdout);
-      expect(value).toEqual({ authorityKey: f.target.authorityKey, authority: f.authority, ownership: "external", hostIncarnation: "cli-test", installationId: null, launch: null, ownerPid: process.pid, inspectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+      expect(value).toEqual({ authorityKey: f.target.authorityKey, authority: f.authority, ownership: "external", installationId: "fixture", hostIncarnation: "cli-test", launch: null, ownerPid: process.pid, inspectionFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u) });
       const refused = await run(["recover", "--authority-key", f.target.authorityKey, "--ownership-directory", f.root, "--expected-inspection", value.inspectionFingerprint]);
       expect(refused.code).toBe(1); expect(refused.stderr).toContain("already_owned");
       expect((await inspectOpenCodeRuntimeOwner(f.target)).fingerprint).toBe(value.inspectionFingerprint);

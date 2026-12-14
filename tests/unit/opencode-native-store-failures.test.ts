@@ -12,6 +12,9 @@ vi.mock("node:fs/promises", async importOriginal => {
     ...actual,
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       if (faults.next === "metadata" && String(args[0]).endsWith(".lock")) {
+        // Let the separate preflight for an absent unscoped lock return
+        // ENOENT. Inject failure only after a directory was created.
+        await actual.lstat(...args);
         faults.next = ""; throw failed();
       }
       return await actual.lstat(...args);
@@ -52,7 +55,7 @@ afterEach(async () => {
 });
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "sedes-opencode-lock-failure-")); roots.push(root);
-  return { root, lifecycle: createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: root, authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" }, label: "fixture", ownership: "owned", hostIncarnation: "fixture-host" }) };
+  return { root, lifecycle: createOpenCodeRuntimeOwnershipLifecycle({ ownershipDirectory: root, authority: { tenantId: "tenant", principalId: "principal", backendInstanceId: "backend", executionEnvironmentId: "local" }, label: "fixture", ownership: "owned", installationId: "fixture", hostIncarnation: "fixture-host" }) };
 }
 
 describe.skipIf(process.platform !== "linux")("OpenCode runtime ownership initialization rollback", () => {

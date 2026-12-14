@@ -234,6 +234,7 @@ export class OpenCodeRuntimeHostRegistry {
   }
   async #start(configuration: OpenCodeRuntimeConfiguration, controllerEpoch: number, assertLaunch?: () => void, bindLaunch?: (runtime: OpenCodeRuntime) => void): Promise<Resident> {
     const resolved = await resolveOpenCodeRuntimeInput({ configuration, scope: this.input.scope,
+      installationId: this.input.services.scope.installationId,
       executionEnvironmentId: this.input.executionEnvironmentId, hostIncarnation: this.input.services.serviceIncarnation,
       environmentChannel: this.input.environmentChannel, environment: this.input.environment,
       ...(this.input.agentTools ? { agentTools: { ...this.input.agentTools, bindRouteToEndpoint: true } } : {}) });

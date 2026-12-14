@@ -31,6 +31,7 @@ export type OpenCodeRuntimeConnection =
   | { readonly ownership: "owned"; readonly channel: { readonly type: "process_stdio"; readonly executablePath?: string; readonly workingDirectory?: string } }
   | { readonly ownership: "external"; readonly channel: { readonly type: "http"; readonly url: string } };
 export interface OpenCodeRuntimeInput {
+  readonly installationId: string;
   readonly hostIncarnation: string;
   readonly onRuntimeVersionAssessment?: (assessment: VerifiedOpenCodeRuntimeVersion | undefined) => void;
   /** Host admission is checked synchronously immediately before every launch. */
@@ -101,7 +102,8 @@ export class OpenCodeRuntime {
   #stopping?: Promise<OpenCodeRuntimeStopResult>;
 
   constructor(input: OpenCodeRuntimeInput) {
-    if (!input.hostIncarnation || input.hostIncarnation.length > 256) throw new OpenCodeRuntimeError("opencode_runtime_authority_invalid");
+    if (!input.installationId || input.installationId.length > 160 ||
+        !input.hostIncarnation || input.hostIncarnation.length > 256) throw new OpenCodeRuntimeError("opencode_runtime_authority_invalid");
     if (Object.values(input.authority).some(value => typeof value !== "string" || !value || value.length > 256)) throw new OpenCodeRuntimeError("opencode_runtime_authority_invalid");
     this.#input = { ...input, authority: { ...input.authority }, environment: { ...input.environment },
       connection: input.connection.ownership === "owned"
@@ -236,10 +238,11 @@ export class OpenCodeRuntime {
       if (this.#input.ownershipLease) {
         if (this.#input.launchRecorder || this.#input.ownershipLease.ownership !== this.#input.connection.ownership ||
             this.#input.ownershipLease.hostIncarnation !== this.#input.hostIncarnation ||
-            this.#input.ownershipLease.authorityKey !== openCodeRuntimeAuthorityKey(this.#input.authority)) throw new OpenCodeRuntimeError("opencode_runtime_owner_lease_mismatch");
+            this.#input.ownershipLease.authorityKey !== openCodeRuntimeAuthorityKey(this.#input.authority, this.#input.installationId)) throw new OpenCodeRuntimeError("opencode_runtime_owner_lease_mismatch");
         this.#lease = this.#input.ownershipLease;
       } else {
         this.#lease = await createOpenCodeRuntimeOwnershipLifecycle({ authority: this.#input.authority,
+          installationId: this.#input.installationId,
           ...(this.#input.ownershipDirectory ? { ownershipDirectory: this.#input.ownershipDirectory } : {}),
           label: "OpenCode runtime", ownership: this.#input.connection.ownership, hostIncarnation: this.#input.hostIncarnation,
           launchRecorder: this.#input.launchRecorder }).acquire();

@@ -1,3 +1,4 @@
+import { deriveSidecarInstallationIdentity } from "../../security/installation-secret.js";
 import { NO_BACKEND_ACCOUNT_USAGE } from "../backend-account-usage.js";
 import { OpenCodeRemoteRuntime } from "./opencode-remote-runtime.js";
 import { recoverOpenCodeRuntimeAdministration } from "./opencode-runtime-administration.js";
@@ -427,6 +428,7 @@ class OpenCodeModuleRuntime implements BackendModuleRuntime {
       const resolved = await resolveOpenCodeRuntimeInput({ configuration: runtimeConfiguration,
         scope: this.context.scope,
         executionEnvironmentId: this.context.environmentChannel.executionEnvironmentId,
+        installationId: deriveSidecarInstallationIdentity(this.context.toolProvenanceKey),
         hostIncarnation: this.#incarnation,
         environmentChannel: this.context.environmentChannel,
         environment: this.input.environment,

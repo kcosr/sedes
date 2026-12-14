@@ -55,7 +55,7 @@ it.skipIf(!enabled)("releases a dead native group with an escaped tool and a new
     await mkdir(configDirectory);
     await writeFile(path.join(root, "models.json"), "{}");
     await writeFile(path.join(configDirectory, "opencode.json"), JSON.stringify({ update: "disable" }));
-    runtime = new OpenCodeRuntime({ hostIncarnation: "fixture-host",
+    runtime = new OpenCodeRuntime({ installationId: "fixture", hostIncarnation: "fixture-host",
       authority: { tenantId: "qualification", principalId: "qualification", backendInstanceId: "uncertainty", executionEnvironmentId: "local" },
       nativeStorePath, configDirectory, ownershipDirectory,
       environment: { HOME: root, PATH: process.env.PATH, SHELL: "/bin/sh",

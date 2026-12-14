@@ -20,12 +20,21 @@ const authoritySchema = z.strictObject({
   tenantId: z.string().min(1).max(256), principalId: z.string().min(1).max(256),
   backendInstanceId: z.string().min(1).max(256), executionEnvironmentId: z.string().min(1).max(256),
 });
-export function openCodeRuntimeAuthorityKey(authority: OpenCodeRuntimeOwnershipAuthority): string {
+const installationSchema = z.string().min(1).max(160);
+export function openCodeRuntimeAuthorityKey(authority: OpenCodeRuntimeOwnershipAuthority, installationId: string): string {
   const admitted = authoritySchema.parse(authority);
-  // Keep the existing lock address. Changing the record shape must never let
-  // a successor bypass an incompatible or unrecovered lease.
-  return createHash("sha256").update(JSON.stringify(["sedes.opencode.runtime-owner.v1",
+  return createHash("sha256").update(JSON.stringify(["sedes.opencode.runtime-owner.v2", installationSchema.parse(installationId),
     admitted.tenantId, admitted.principalId, admitted.backendInstanceId, admitted.executionEnvironmentId])).digest("hex");
+}
+
+/** Old unscoped locks cannot safely be assigned to any one installation.
+ * Even a partial record or an unreadable path must prevent a new acquisition. */
+async function requireUnscopedLockAbsent(directory: string, authority: OpenCodeRuntimeOwnershipAuthority) {
+  const address = createHash("sha256").update(JSON.stringify(["sedes.opencode.runtime-owner.v1",
+    authority.tenantId, authority.principalId, authority.backendInstanceId, authority.executionEnvironmentId])).digest("hex");
+  try { await lstat(path.join(directory, `${address}.lock`)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; }
+  throw new OpenCodeRuntimeError("opencode_runtime_owner_recovery_required");
 }
 
 /** Host-account ownership is independent of the provider's database and launch
@@ -106,7 +115,7 @@ const ownerIdentitySchema = z.strictObject({
   hostIncarnation: z.string().min(1).max(256),
   process: z.custom<SidecarProcessIdentity>(sidecarProcessOwnership.validProcess),
   lifetime: z.custom<SidecarTargetLifetime>(sidecarProcessOwnership.validLifetime),
-  installationId: z.string().min(1).max(160).nullable(),
+  installationId: installationSchema,
 });
 const ownerSchema = ownerIdentitySchema.extend({ launch: launchSchema.nullable() }).refine(record => {
   if (record.process.pid > 2_147_483_647 || !sidecarProcessOwnership.lifetimeMatchesProcess(record.lifetime, record.process) ||
@@ -141,14 +150,20 @@ function ownerFingerprint(identity: BigIntStats, metadata: BigIntStats, serializ
   return createHash("sha256").update(JSON.stringify([identity.dev.toString(), identity.ino.toString(),
     metadata.dev.toString(), metadata.ino.toString(), serialized])).digest("hex");
 }
-async function readOwner(target: ReturnType<typeof ownerTarget>, filename = "owner.json"): Promise<OpenCodeRuntimeOwnerInspection> {
-  const directory = lockPath(target);
+function releaseClaim(inspection: OpenCodeRuntimeOwnerInspection, claimant: SidecarProcessIdentity): string {
+  const id = `${claimant.pid}.${claimant.startTime}`;
+  const digest = createHash("sha256").update(`${inspection.fingerprint}.${id}`).digest("hex");
+  return `released-${inspection.record.token}.${id}.${digest}`;
+}
+
+async function readOwnerFile(target: ReturnType<typeof ownerTarget>, directory = lockPath(target)) {
   try {
     await assertOwnershipDirectory(target.ownershipDirectory);
     const identity = await lstat(directory, { bigint: true });
     if (!identity.isDirectory() || identity.uid !== BigInt(process.getuid!()) || (identity.mode & 0o777n) !== 0o700n) throw new Error();
     const entries = await readdir(directory);
-    if (entries.length !== 1 || entries[0] !== filename) throw new Error();
+    if (entries.length !== 1) throw new Error();
+    const filename = entries[0]!;
     const descriptor = await open(path.join(directory, filename), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const metadata = await descriptor.stat({ bigint: true });
@@ -161,12 +176,20 @@ async function readOwner(target: ReturnType<typeof ownerTarget>, filename = "own
       const { digest: _digest, ...fields } = JSON.parse(serialized);
       const record = ownerSchema.parse(fields);
       if (ownerBytes(record) !== serialized) throw new Error();
-      if (record.authorityKey !== target.authorityKey || record.authorityKey !== openCodeRuntimeAuthorityKey(record.authority)) throw new Error();
+      if (record.authorityKey !== target.authorityKey || record.authorityKey !== openCodeRuntimeAuthorityKey(record.authority, record.installationId)) throw new Error();
       const currentDirectory = await lstat(directory, { bigint: true }), currentOwner = await lstat(path.join(directory, filename), { bigint: true });
       if (currentDirectory.dev !== identity.dev || currentDirectory.ino !== identity.ino ||
           currentOwner.dev !== metadata.dev || currentOwner.ino !== metadata.ino ||
           currentOwner.mtimeNs !== metadata.mtimeNs || currentOwner.ctimeNs !== metadata.ctimeNs) throw new Error();
-      return { record, fingerprint: ownerFingerprint(identity, metadata, serialized) };
+      const inspection = { record, fingerprint: ownerFingerprint(identity, metadata, serialized) };
+      let claimant: SidecarProcessIdentity | undefined;
+      if (filename !== "owner.json" && filename !== `released-${record.token}`) {
+        const [, pid, startTime] = filename.split(".");
+        if (!startTime || !/^(?:0|[1-9][0-9]{0,19})$/u.test(startTime)) throw new Error();
+        claimant = { ...record.process, pid: Number(pid), startTime };
+        if (!sidecarProcessOwnership.validProcess(claimant) || filename !== releaseClaim(inspection, claimant)) throw new Error();
+      }
+      return { inspection, filename, claimant };
     } finally { await descriptor.close(); }
   } catch (error) {
     if (error instanceof OpenCodeRuntimeError && error.code === "opencode_runtime_owner_directory_invalid") throw error;
@@ -175,33 +198,67 @@ async function readOwner(target: ReturnType<typeof ownerTarget>, filename = "own
 }
 
 /** Read-only inspection does not confer permission to signal the owner. */
-export function inspectOpenCodeRuntimeOwner(input: OpenCodeRuntimeOwnerTarget): Promise<OpenCodeRuntimeOwnerInspection> {
-  return readOwner(ownerTarget(input));
+export async function inspectOpenCodeRuntimeOwner(input: OpenCodeRuntimeOwnerTarget): Promise<OpenCodeRuntimeOwnerInspection> {
+  return (await readOwnerFile(ownerTarget(input))).inspection;
 }
 
-async function retireOwner(target: ReturnType<typeof ownerTarget>, inspection: OpenCodeRuntimeOwnerInspection): Promise<void> {
+interface Retirement {
+  moved?: { path: string; identity: BigIntStats; filename: string; unlinked?: boolean; removed?: boolean };
+}
+
+async function retireOwner(target: ReturnType<typeof ownerTarget>, inspection: OpenCodeRuntimeOwnerInspection,
+  progress: Retirement = {}): Promise<void> {
   const lock = lockPath(target);
-  // Pin the directory, as for the sidecar startup lock. Two reclaimers may
-  // both have verified the dead owner before either reaches rename. Only one
-  // can move this inode's owner.json, even if a new lease now owns the path.
   try {
-    const directory = await open(lock, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    try {
-      const pinned = await directory.stat({ bigint: true });
-      const verify = async (filename: string) => {
-        const current = await lstat(lock, { bigint: true });
-        if (current.dev !== pinned.dev || current.ino !== pinned.ino ||
-            (await readOwner(target, filename)).fingerprint !== inspection.fingerprint) throw new Error();
-      };
-      const retired = `released-${inspection.record.token}`;
-      const base = `/proc/self/fd/${directory.fd}`;
-      await verify("owner.json");
-      await rename(path.join(base, "owner.json"), path.join(base, retired));
-      await verify(retired);
-      await unlink(path.join(base, retired));
-      await rmdir(lock);
-      await syncDirectory(target.ownershipDirectory);
-    } finally { await directory.close(); }
+    if (!progress.moved?.removed) {
+      const directory = await open(progress.moved?.path ?? lock, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        const pinned = await directory.stat({ bigint: true });
+        const base = `/proc/self/fd/${directory.fd}`;
+        const verify = async (address: string) => {
+          const current = await lstat(address, { bigint: true });
+          if (current.dev !== pinned.dev || current.ino !== pinned.ino) throw new Error();
+          const file = await readOwnerFile(target, address);
+          if (file.inspection.fingerprint !== inspection.fingerprint) throw new Error();
+          return file;
+        };
+        if (!progress.moved) {
+          const self = await sidecarProcessOwnership.readProcess(process.pid);
+          if (!self || !sidecarProcessOwnership.sameLifetime(inspection.record.lifetime, await sidecarProcessOwnership.readTargetLifetime()) ||
+              !sidecarProcessOwnership.lifetimeMatchesProcess(inspection.record.lifetime, self)) throw new Error();
+          const file = await verify(lock);
+          // Only a dead claimant can be superseded. A stale contender paused
+          // before claiming can rename only inside this pinned generation.
+          if (file.claimant && await sidecarProcessOwnership.processMatches(file.claimant)) throw new Error();
+          const released = `released-${inspection.record.token}`, claim = releaseClaim(inspection, self);
+          const source = path.join(base, file.filename), held = path.join(base, claim);
+          await rename(source, held);
+          try {
+            if ((await verify(lock)).filename !== claim) throw new Error();
+            // Keep the owner intact until the canonical lock disappears in
+            // one move. No other reclaimer can move it while this claim lives.
+            const retired = `${lock}.retired-${randomUUID()}`;
+            await rename(lock, retired);
+            progress.moved = { path: retired, identity: pinned, filename: claim };
+          } catch (error) {
+            // A retry in this process can resume the same intact record.
+            await rename(held, path.join(base, released));
+            throw error;
+          }
+        }
+        const moved = progress.moved;
+        // A failure after the move must never send retries to a newer lease.
+        if (pinned.dev !== moved.identity.dev || pinned.ino !== moved.identity.ino) throw new Error();
+        if (!moved.unlinked) {
+          if ((await verify(moved.path)).filename !== moved.filename) throw new Error();
+          await unlink(path.join(base, moved.filename));
+          moved.unlinked = true;
+        }
+        await rmdir(moved.path);
+        moved.removed = true;
+      } finally { await directory.close(); }
+    }
+    await syncDirectory(target.ownershipDirectory);
   } catch {
     throw new OpenCodeRuntimeError("opencode_runtime_owner_release_unproved");
   }
@@ -213,25 +270,27 @@ export async function recoverOpenCodeRuntimeOwner(input: OpenCodeRuntimeOwnerTar
   readonly expectedInspectionFingerprint: string;
   readonly terminateOwnedGroup: boolean;
 }): Promise<void> {
-  const target = ownerTarget(input), inspection = await readOwner(target), record = inspection.record;
+  const target = ownerTarget(input), { inspection, filename } = await readOwnerFile(target), record = inspection.record;
   if (inspection.fingerprint !== input.expectedInspectionFingerprint) throw new OpenCodeRuntimeError("opencode_runtime_owner_recovery_changed");
-  const assertDeadOwner = async () => {
+  const assertDeadOwner = async (signalling = false) => {
     const lifetime = await sidecarProcessOwnership.readTargetLifetime();
     // A changed namespace or time namespace cannot grant signal authority in
     // another process tree. Keep its fence for explicit host repair.
     if (!sidecarProcessOwnership.sameLifetime(lifetime, record.lifetime)) throw new OpenCodeRuntimeError("opencode_runtime_owner_recovery_required");
     if (await sidecarProcessOwnership.processMatches(record.process)) throw new OpenCodeRuntimeError("opencode_runtime_owner_already_owned");
-    const current = await readOwner(target);
-    if (current.fingerprint !== inspection.fingerprint) throw new OpenCodeRuntimeError("opencode_runtime_owner_recovery_changed");
+    const current = await readOwnerFile(target);
+    if (current.inspection.fingerprint !== inspection.fingerprint || (signalling && current.filename !== "owner.json")) {
+      throw new OpenCodeRuntimeError("opencode_runtime_owner_recovery_changed");
+    }
   };
   await assertDeadOwner();
   if (record.launch) {
     try {
       if (record.launch.state !== "identified") throw new Error();
       const group = recoverOwnedProcessGroup(record.launch.group);
-      if (input.terminateOwnedGroup) {
+      if (input.terminateOwnedGroup && filename === "owner.json") {
         await group.stop({ gracefulCloseMilliseconds: 0, terminateMilliseconds: 5_000, killMilliseconds: 3_000,
-          beforeSignal: assertDeadOwner });
+          beforeSignal: () => assertDeadOwner(true) });
       }
       if (!group.gone()) throw new Error();
     } catch { throw new OpenCodeRuntimeError("opencode_runtime_owner_recovery_required"); }
@@ -242,6 +301,7 @@ export async function recoverOpenCodeRuntimeOwner(input: OpenCodeRuntimeOwnerTar
 /** The probe and resident server never overlap. Cover each independently. */
 export function createOpenCodeRuntimeOwnershipLifecycle(input: {
   readonly authority: OpenCodeRuntimeOwnershipAuthority;
+  readonly installationId: string;
   readonly ownershipDirectory?: string;
   readonly label: string;
   readonly ownership: "owned" | "external";
@@ -249,7 +309,8 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
   readonly launchRecorder?: Pick<SidecarLaunchRecorder, "owner" | "armOwnedProcess">;
 }): OpenCodeRuntimeOwnershipLifecycle {
   const authority = authoritySchema.parse(input.authority);
-  const target = ownerTarget({ authorityKey: openCodeRuntimeAuthorityKey(authority), ownershipDirectory: input.ownershipDirectory });
+  const installationId = installationSchema.parse(input.installationId);
+  const target = ownerTarget({ authorityKey: openCodeRuntimeAuthorityKey(authority, installationId), ownershipDirectory: input.ownershipDirectory });
   const { authorityKey, ownershipDirectory } = target;
   return {
     authorityKey, ownershipDirectory, label: input.label,
@@ -259,25 +320,26 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
       try { await mkdir(parent, { recursive: true, mode: 0o700 }); }
       catch { throw new OpenCodeRuntimeError("opencode_runtime_owner_directory_invalid"); }
       await assertOwnershipDirectory(parent);
+      await requireUnscopedLockAbsent(parent, authority);
       const ownerProcess = await sidecarProcessOwnership.readProcess(process.pid);
       const lifetime = await sidecarProcessOwnership.readTargetLifetime();
       const recorder = input.launchRecorder;
       const service = recorder?.owner;
-      if (service && (service.serviceIncarnation !== input.hostIncarnation ||
+      if (service && (service.serviceIncarnation !== input.hostIncarnation || service.scope.installationId !== installationId ||
           service.scope.tenantId !== authority.tenantId || service.scope.principalId !== authority.principalId ||
           service.scope.executionEnvironmentId !== authority.executionEnvironmentId ||
           !sidecarProcessOwnership.sameProcess(ownerProcess, service.process) ||
           !sidecarProcessOwnership.sameLifetime(lifetime, service.lifetime))) {
         throw new OpenCodeRuntimeError("opencode_runtime_owner_lease_mismatch");
       }
-      const token = randomUUID(), installationId = service?.scope.installationId ?? null;
+      const token = randomUUID();
       const record = ownerSchema.parse({ version: 2, token, authorityKey, authority, installationId,
         ownership: input.ownership, hostIncarnation: input.hostIncarnation, process: ownerProcess, lifetime, launch: null });
       const lock = lockPath(target);
       try { await mkdir(lock, { mode: 0o700 }); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new OpenCodeRuntimeError("opencode_runtime_owner_already_owned");
-        const existing = await readOwner(target);
+        const { inspection: existing } = await readOwnerFile(target);
         if (existing.record.installationId !== installationId) throw new OpenCodeRuntimeError("opencode_runtime_owner_already_owned");
         await recoverOpenCodeRuntimeOwner({ ...target,
           expectedInspectionFingerprint: existing.fingerprint, terminateOwnedGroup: false });
@@ -349,7 +411,8 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
           try {
             await file.writeFile(bytes); await file.sync();
             const metadata = await file.stat({ bigint: true });
-            if ((await readOwner(target)).fingerprint !== inspection.fingerprint) throw new Error();
+            const current = await readOwnerFile(target);
+            if (current.filename !== "owner.json" || current.inspection.fingerprint !== inspection.fingerprint) throw new Error();
             await rename(temporary, `/proc/self/fd/${directory.fd}/owner.json`);
             pending = false;
             inspection = { record: next, fingerprint: ownerFingerprint(identity, metadata, bytes) };
@@ -362,6 +425,7 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
         }
       };
 
+      const retirement: Retirement = {};
       let active = false, retiring = false, release: Promise<void> | undefined;
       return {
         authorityKey, ownership: record.ownership, hostIncarnation: record.hostIncarnation,
@@ -373,7 +437,10 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
             await publish({ state: "armed", kind });
             sidecar = await recorder?.armOwnedProcess();
           } catch (error) {
-            active = false; // No child could have launched.
+            // No launch control reached the caller. Clear even an arm that
+            // reached rename before an fsync or sidecar admission failure.
+            try { if (inspection.record.launch?.state === "armed") await publish(null); }
+            finally { active = false; }
             throw error;
           }
           let group: OwnedProcessGroup | undefined;
@@ -404,7 +471,7 @@ export function createOpenCodeRuntimeOwnershipLifecycle(input: {
         release() {
           if (active) return Promise.reject(new OpenCodeRuntimeError("opencode_runtime_owner_release_unproved"));
           retiring = true;
-          return release ??= retireOwner(target, inspection).catch(error => { release = undefined; throw error; });
+          return release ??= retireOwner(target, inspection, retirement).catch(error => { release = undefined; throw error; });
         },
       };
     },

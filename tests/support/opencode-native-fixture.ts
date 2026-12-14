@@ -73,7 +73,7 @@ export async function prepareOpencodeNativeAccount(input: {
     await writeFile(path.join(configDirectory, "opencode.json"), JSON.stringify({ ...input.config, update: "disable" }), { mode: 0o600 });
     ownershipLease = await createOpenCodeRuntimeOwnershipLifecycle({
       authority: { tenantId: "fixture", principalId: "fixture", executionEnvironmentId: "local", backendInstanceId: "opencode" },
-      ownershipDirectory: path.join(rootDirectory, "fixture-owners"), label: "Fixture OpenCode", ownership: "owned", hostIncarnation: "fixture",
+      ownershipDirectory: path.join(rootDirectory, "fixture-owners"), label: "Fixture OpenCode", ownership: "owned", installationId: "fixture", hostIncarnation: "fixture",
     }).acquire();
     runtimeVersion = await probeOpenCodeRelease(executable, environment, { ownershipLease, workingDirectory: workspace });
   } catch (error) {

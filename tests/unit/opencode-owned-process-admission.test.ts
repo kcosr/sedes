@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOpenCodeRuntimeOwnershipLifecycle } from "../../src/server/backends/opencode/opencode-runtime-ownership.js";
 import { startOpenCodeOwnedProcess } from "../../src/server/backends/opencode/opencode-owned-process.js";
-import { OpenCodeOwnedCleanupUnprovedError } from "../../src/server/backends/opencode/opencode-process-cleanup.js";
+import { launchOpenCodeProcess, OpenCodeOwnedCleanupUnprovedError } from "../../src/server/backends/opencode/opencode-process-cleanup.js";
 import { OpenCodeRuntimeError } from "../../src/server/backends/opencode/opencode-release.js";
 import { createSidecarLaunchLedger, type SidecarLaunchRecorder } from "../../src/server/sidecar/sidecar-launch-ledger.js";
 import { sidecarProcessOwnership } from "../../src/server/sidecar/sidecar-process-ownership.js";
@@ -31,7 +31,7 @@ async function fixture(version = "2.3.0", stall?: "--version" | "serve",
   armOwnedProcess?: SidecarLaunchRecorder["armOwnedProcess"] | "ledger", installationId = "installation", sharedRoot?: string) {
   const root = await mkdtemp(path.join(os.tmpdir(), "oc-launch-admission-")); cleanups.push(() => rm(root, { recursive: true, force: true }));
   const nativeStorePath = path.join(root, "opencode.db");
-  const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: installationId, executionEnvironmentId: "host" };
+  const authority = { tenantId: "tenant", principalId: "principal", backendInstanceId: "shared-backend", executionEnvironmentId: "host" };
   const hostIncarnation = `launcher-${installationId}`;
   const service = {
     serviceIncarnation: hostIncarnation, scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "host", installationId },
@@ -40,7 +40,7 @@ async function fixture(version = "2.3.0", stall?: "--version" | "serve",
   const ledger = armOwnedProcess === "ledger" ? await createSidecarLaunchLedger(root, service) : undefined;
   const launchRecorder = typeof armOwnedProcess === "function" ? { armOwnedProcess, owner: service } : ledger;
   const lifecycle = createOpenCodeRuntimeOwnershipLifecycle({ authority, ownershipDirectory: sharedRoot ?? root,
-    label: "test", ownership: "owned", hostIncarnation, launchRecorder });
+    label: "test", ownership: "owned", installationId, hostIncarnation, launchRecorder });
   const lease = await lifecycle.acquire();
   cleanups.push(() => lease.release());
   const owner = path.join(lifecycle.ownershipDirectory, `${lease.authorityKey}.lock`, "owner.json");
@@ -59,6 +59,20 @@ else { process.stdout.write(JSON.stringify({url:'http://127.0.0.1:47999'})+'\\n'
 }
 
 describe.skipIf(process.platform !== "linux")("OpenCode owned launch admission", () => {
+  it.each(["probe", "serve"] as const)("settles the %s launch when resource exhaustion returns neither PID nor stdio", async kind => {
+    const f = await fixture("2.3.0", undefined, "ledger");
+    const readStartup = vi.fn();
+    await expect(launchOpenCodeProcess(f.input, kind, () => {
+      const failed = new ChildProcess();
+      process.nextTick(() => failed.emit("error", Object.assign(new Error("spawn failed"), { code: "EMFILE" })));
+      return failed as ChildProcessWithoutNullStreams;
+    }, readStartup)).rejects.toThrow(kind === "probe" ? "opencode_version_probe_failed" : "opencode_owned_start_failed");
+    expect(readStartup).not.toHaveBeenCalled();
+    expect(JSON.parse(await readFile(f.owner, "utf8")).launch).toBeNull();
+    await f.ledger!.finish();
+    await f.lease.release();
+  });
+
   it.each(["2.3.0", "2.3.0+vendor.1", "2.3.1+vendor.1", "3.0.0"])("admits stable executable %s before resident launch", async version => {
     const f = await fixture(version);
     const owner = await startOpenCodeOwnedProcess(f.input); cleanups.push(() => owner.stop());

@@ -185,7 +185,7 @@ in Linux's ` (deleted)` suffix are distinguished using descriptor/file identity.
 Symlink and hardlink store aliases are rejected. Non-Linux execution hosts have no qualified identity/cleanup path; local,
 SSH and outbound Linux hosts use this same process observation.
 
-A private runtime ownership lease is keyed by tenant, principal, backend and
+A private runtime ownership lease is keyed by installation, tenant, principal, backend and
 execution environment, independently of the database. Multiple configured
 runtimes and ordinary native clients may share a database. The lease lives in
 the execution account’s Sedes state directory and fences duplicate startup or
@@ -194,7 +194,10 @@ still identifies sessions and prevents duplicate application binding of a native
 session within its principal scope.
 
 The version 2 owner record binds the host incarnation, exact process, target
-lifetime, ownership mode and, for a sidecar, installation. Before each owned
+lifetime, ownership mode and installation. Local owners derive the same public
+installation identity as persistent services. A retained unscoped v1 lock
+blocks acquisition without reading or translating its old record.
+The digest covers the entire lease, including an empty launch. Before each owned
 launch, persist intent in the lease and any sidecar ledger. The version probe
 must finish and clear its own group before the server starts. Record each
 private group leader and birth identity. Keep the server PID unchanged for

@@ -327,9 +327,10 @@ export class OpenCodeProductionFixture {
     // Read the exact installed authority, then verify only its recorded leader.
     const db = new Database(path.join(this.stateDirectory, "overlay.sqlite"), { readonly: true });
     let authorityKey: string;
+    const installationId = deriveSidecarInstallationIdentity(await loadOrCreateToolProvenanceKey(this.stateDirectory));
     try {
       authorityKey = openCodeRuntimeAuthorityKey({ ...new SingleUserIdentityProvider(db).getScope(),
-        backendInstanceId: this.backendId, executionEnvironmentId: this.environmentId });
+        backendInstanceId: this.backendId, executionEnvironmentId: this.environmentId }, installationId);
     } finally { db.close(); }
     const ownershipDirectory = this.topology === "local"
       ? path.join(this.directory, "main-owners")
