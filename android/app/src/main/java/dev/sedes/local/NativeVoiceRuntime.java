@@ -359,6 +359,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (!visible) {
                 if (foregroundVisible && active == null) invalidateIdleTarget();
                 foregroundVisible = false; foregroundComposerAvailable = false; foregroundThread = null; foregroundTitle = null;
+                retireUnseenInputRequests();
             }
             if (becameVisible && nativeVisible) { expireEarlyReplies(); resumeEnabledSession(); }
             observeRealtimeStatus();
@@ -878,9 +879,10 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             if (!previous.mode().equals(next.mode()) && active != null && active.automatic && active.admission == null)
                 cancelPresentation("audio_mode_changed");
             queue.reconfigure(next);
+            if (!previous.mode().equals(next.mode())) retireUnseenInputRequests();
             if (!next.flag("autoListen") && active != null && (active.automatic || active.replayListening || active.automaticStart && waitingBeforeAudio(active)) && !phase.equals("submitting") &&
                 (phase.equals("validating") || phase.equals("announcing") || phase.equals("arming") || phase.equals("listening") || phase.equals("recognizing"))) cancelActive(true, "auto_listen_disabled");
-            if (active != null && active.automatic && active.notification != null && !eligible(active.notification)) cancelPresentation("voice_filter_changed");
+            if (active != null && active.automatic && active.notification != null && !policyAllows(active.notification)) cancelPresentation("voice_filter_changed");
             if (!sessionStarted && !realtime.running() && userInitiated) requestSessionStart();
             if (previous.realtime()) resumeClientAdmissions();
         }
@@ -1029,6 +1031,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         boolean nextComposerAvailable = nextVisible && thread != null && composerAvailable;
         if (foregroundVisible != nextVisible) composerVisibilityContext = new Object();
         boolean viewedThreadChanged = nextThread != null && !Objects.equals(lastViewedThread, nextThread);
+        boolean leftThread = foregroundThread != null && !foregroundThread.equals(nextThread);
         boolean cancelledVoice = false;
         if (foregroundVisible && nextVisible && !Objects.equals(foregroundThread, nextThread)) {
             boolean ownNavigation = active != null && active.clientNavigationPending && Objects.equals(active.targetId, nextThread);
@@ -1046,6 +1049,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         foregroundTitle = foregroundVisible ? title : null;
         traceComposer(NativeVoiceDiagnostics.ComposerEvent.FOREGROUND_CONTEXT, active);
         if (nextThread != null) lastViewedThread = nextThread;
+        // A cancelled silent start leaves navigation free to choose the idle destination.
+        if (leftThread) retireUnseenInputRequests();
         if (active == null && viewedThreadChanged) {
             clearRetainedVoiceTarget();
             retainVoiceTarget(nextThread, foregroundTitle);
@@ -1582,7 +1587,29 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
         else if (active != null && active.notification != null && active.notification.predatesPark(threadId, revision)) skip();
         else publish();
     }
+    /** Input has no audible context. A silent completion belongs only to the current visit. */
+    private void retireUnseenInputRequests() {
+        if (!settings.mode().equals("input")) return;
+        queue.discardAutomaticExcept(visibleThread(), "ineligible");
+        // Keep listening by default can adopt the journal before the mic is opened.
+        // A capture already in progress, including its eventual send, keeps its destination.
+        if (active != null && active.notification != null && (active.automatic || active.automaticStart) &&
+            (phase.equals("validating") || phase.equals("arming") && captureOwner != active) &&
+            !viewingTarget(active.notification)) {
+            // Cancellation can publish an idle snapshot before foreground() finishes.
+            retainVoiceTarget(visibleThread(), foregroundTitle);
+            cancelPresentation("ineligible");
+        }
+    }
+    private String visibleThread() { return nativeVisible && foregroundVisible ? foregroundThread : null; }
+    private boolean viewingTarget(NativeVoiceQueue.Item item) {
+        String thread = visibleThread();
+        return thread != null && thread.equals(item.targetId());
+    }
     private boolean eligible(NativeVoiceQueue.Item item) {
+        return policyAllows(item) && (!settings.mode().equals("input") || viewingTarget(item));
+    }
+    private boolean policyAllows(NativeVoiceQueue.Item item) {
         if (!sessionStarted || !settings.active() || !policyKnown || policy == null || !policy.optBoolean("enabled") ||
             policy.optBoolean("silenced") || item.policyGeneration != policyGeneration) return false;
         if (settings.flag("ignoreOtherDevices") && item.event.startsWith("turn.") && item.origin != null && !item.origin.equals(originId)) return false;

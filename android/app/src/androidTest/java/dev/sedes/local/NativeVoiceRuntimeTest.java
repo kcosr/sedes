@@ -1288,7 +1288,8 @@ public class NativeVoiceRuntimeTest {
     @Test public void automaticOperationalStartupFailuresKeepFailureFeedbackAndDiscardEmptyRecordings() throws Exception {
         for (boolean held : new boolean[] { false, true }) for (String stage : new String[] { "preflight", "journal", "handshake", "arming_timeout" }) {
             try (Fixture f = new Fixture(false, false)) {
-                f.readyClientVoice("input"); f.settings(NativeVoiceJson.object("autoListen", true, "keepListeningByDefault", held, "recognitionCues", true));
+                f.readyClientVoice("input"); f.foreground(f.target);
+                f.settings(NativeVoiceJson.object("autoListen", true, "keepListeningByDefault", held, "recognitionCues", true));
                 f.policy(true, false, "speakThenListen"); f.holdRecordingPreflight = true;
                 NativeVoiceAudio.setTestCuePlayer((id, kind, gain) -> f.cues.add(new Cue(id, kind, gain)));
                 f.receiveReply("Automatic follow-up", true);
@@ -1337,7 +1338,9 @@ public class NativeVoiceRuntimeTest {
                 Object original = field(f.runtime, "active"); String recordingId = (String) field(original, "recordingId");
                 assertEquals(java.util.Collections.singleton(unrelated.getString("id")), f.stagedClientActions());
                 assertSame(submissionContext, field(f.runtime, "inputSubmissionContext"));
-                JSONObject source = f.clientSwitch(UUID.randomUUID().toString(), false); NativeVoiceJson.put(source, "sourceTurnId", "unrelated-turn");
+                // A settled switch from the reply's own turn suppresses its automatic recording.
+                JSONObject source = f.clientSwitch(UUID.randomUUID().toString(), false);
+                NativeVoiceJson.put(source, "sourceTurnId", stale ? "unrelated-turn" : "independent-turn");
                 assertEquals("accepted", f.clientCommand(source).getString("status"));
                 assertEquals("accepted", f.settleClientSwitch(source, noticeId).getString("status"));
                 assertEquals("Settling source actions during the gate cannot clear unrelated ones", 2, f.stagedClientActions().size());
@@ -1400,6 +1403,8 @@ public class NativeVoiceRuntimeTest {
                 gate.done(200, f.automaticContext(), null); assertTrue(firstSample.await(10, TimeUnit.SECONDS)); f.flush();
                 assertSame(original, field(f.runtime, "captureOwner")); assertEquals("listening", f.runtime.snapshot().getString("phase"));
                 recognition.ready(); f.flush(); assertTrue(f.contexts.isEmpty()); assertEquals(1, reads.get());
+                f.foreground(UUID.randomUUID().toString()); f.runtime.nativeVisibility(false); f.flush();
+                assertSame(original, field(f.runtime, "captureOwner"));
                 f.wire(NativeVoiceSse.PLAYBACK_CHANGED, NativeVoiceJson.object("threadId", f.target, "revision", 1));
                 f.policy(true, true, "speakThenListen"); f.settings(NativeVoiceJson.object("autoListen", false));
                 assertSame("Established held capture retains manual independence", original, field(f.runtime, "active"));
@@ -2076,14 +2081,105 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void inputAutoListenRequiresTheVisibleThreadWhenTheCompletionArrives() throws Exception {
+        for (String view : new String[] { "other", "none", "hidden", "paused" }) {
+            try (Fixture f = new Fixture(false, false)) {
+                f.readyClientVoice("input"); f.settings(NativeVoiceJson.object("autoListen", true));
+                f.policy(true, false, "speakThenListen");
+                f.foreground(view.equals("other") ? UUID.randomUUID().toString() : f.target);
+                if (view.equals("none")) f.foreground(null);
+                if (view.equals("hidden")) assertNull(f.command("setForegroundContext", NativeVoiceJson.object(
+                    "visible", false, "threadId", f.target, "composerAvailable", false)));
+                if (view.equals("paused")) { f.runtime.nativeVisibility(false); f.flush(); }
+                f.receiveReply("No silent recording", true);
+                f.foreground(f.target);
+                assertTrue(view, f.runtime.snapshot().isNull("active"));
+                assertEquals(0, f.queued()); assertTrue(f.contexts.isEmpty()); assertTrue(f.cues.isEmpty());
+                assertTrue(f.speech.transcriptions.isEmpty());
+                String fresh = f.receiveReply("Now visible", true);
+                assertNotNull(f.takeClientTarget(f.target));
+                assertEquals(fresh, f.runtime.snapshot().getJSONObject("active").getString("id"));
+            }
+        }
+    }
+
+    @Test public void leavingDuringInputAutoListenPreparationFencesLateValidation() throws Exception {
+        for (boolean held : new boolean[] { false, true }) for (boolean hide : new boolean[] { false, true }) {
+            try (Fixture f = new Fixture(false, false)) {
+                RecognitionJob job = f.automaticBeforeAudio(held);
+                f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false));
+                JSONObject current = f.automaticContext();
+                job.ready(); NativeVoiceHttp.Result pending = f.takeClientTarget(f.target);
+                String other = UUID.randomUUID().toString();
+                if (hide) { f.runtime.nativeVisibility(false); f.flush(); }
+                else f.foreground(other);
+                assertEquals(hide ? f.target : other, f.runtime.snapshot().getJSONObject("retainedVoiceTarget").getString("threadId"));
+                f.foreground(f.target);
+                pending.done(200, current, null); f.flush();
+                assertTrue(f.runtime.snapshot().isNull("active"));
+                assertNull(field(f.runtime, "captureOwner")); assertNull(field(f.runtime, "retainedDictation"));
+                assertEquals(0, f.runtime.snapshot().getJSONArray("errors").length());
+                assertEquals(0, f.inputAttempts.get());
+            }
+        }
+    }
+
+    @Test public void leavingInputThreadPreservesRecognitionButDoesNotOpenANewMicOnBlankSpeech() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            String request = f.automaticRecognizing(false);
+            Object original = field(f.runtime, "active");
+            f.foreground(UUID.randomUUID().toString());
+            f.settings(NativeVoiceJson.object("recognitionCues", true));
+            assertSame(original, field(f.runtime, "active"));
+            assertEquals("recognizing", f.runtime.snapshot().getString("phase"));
+            f.result(request, false, "", false, "empty_transcript");
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertTrue(f.contexts.isEmpty()); assertTrue(f.cues.isEmpty());
+            assertTrue(f.speech.transcriptions.isEmpty()); assertEquals(0, f.inputAttempts.get());
+            assertEquals(0, f.runtime.snapshot().getJSONArray("errors").length());
+        }
+    }
+
+    @Test public void switchingToInputDropsUnseenFollowupsEvenWhileReplayOwnsTheQueue() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("speak"); f.foreground(null);
+            f.settings(NativeVoiceJson.object("autoListen", true)); f.policy(true, false, "speakThenListen");
+            f.replay(false, f.target, "first", "Explicit playback");
+            SpeechJob job = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(job);
+            f.receiveReply("Unseen answer", true); assertEquals(1, f.queued());
+            f.settings(NativeVoiceJson.object("audioMode", "input"));
+            f.foreground(f.target);
+            assertFalse(job.cancelled); assertEquals(0, f.queued()); assertTrue(f.contexts.isEmpty());
+        }
+    }
+
+    @Test public void leavingInputThreadRetiresSilentFollowupButPreservesExplicitPlayback() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input"); f.foreground(f.target);
+            f.settings(NativeVoiceJson.object("autoListen", true)); f.policy(true, false, "speakThenListen");
+            f.replay(false, f.target, "first", "Explicit playback");
+            SpeechJob job = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(job);
+            f.receiveReply("Silent follow-up", true);
+            f.replay(false, f.target, "second", "Another replay");
+            assertEquals(2, f.queued()); assertEquals(1, f.runtime.snapshot().getJSONObject("queue").getInt("audibleCount"));
+            f.foreground(UUID.randomUUID().toString()); f.foreground(f.target);
+            assertEquals(1, f.queued()); assertEquals(1, f.runtime.snapshot().getJSONObject("queue").getInt("audibleCount"));
+            assertNull(f.command("skipCurrentPlayback", new JSONObject()));
+            SpeechJob next = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(next);
+            assertEquals("Another replay", next.text);
+            assertTrue(f.contexts.isEmpty());
+        }
+    }
+
     @Test public void silentFollowupRetainsItsDestinationOnlyAfterValidationAcceptsIt() throws Exception {
         for (boolean accepted : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {
                 f.readyClientVoice("input"); f.settings(NativeVoiceJson.object("pinDefaultVoiceThread", false));
+                String spoken = UUID.randomUUID().toString(), destination = UUID.randomUUID().toString();
+                f.foreground(destination);
                 f.idleReplay(f.target, "retained-turn");
                 JSONObject retained = f.runtime.snapshot().getJSONObject("retainedVoiceTarget");
                 f.settings(NativeVoiceJson.object("autoListen", true)); f.policy(true, false, "speakThenListen");
-                String spoken = UUID.randomUUID().toString(), destination = UUID.randomUUID().toString();
                 f.receiveFollowupNotice(spoken, destination);
                 JSONObject pending = f.runtime.snapshot();
                 assertEquals("validating", pending.getString("phase"));
@@ -2120,6 +2216,7 @@ public class NativeVoiceRuntimeTest {
                 f.readyClientVoice(spoken ? "speak" : "input"); f.settings(NativeVoiceJson.object("autoListen", true));
                 f.policy(true, false, "speakThenListen");
                 String noticeThread = UUID.randomUUID().toString(), destination = UUID.randomUUID().toString();
+                if (!spoken) f.foreground(destination);
                 f.receiveFollowupNotice(noticeThread, destination);
                 if (spoken) {
                     SpeechJob reply = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(reply);
@@ -2151,8 +2248,13 @@ public class NativeVoiceRuntimeTest {
                     assertNotNull(f.speech.transcriptions.poll(10, TimeUnit.SECONDS));
                 } else {
                     assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.speech.transcriptions.isEmpty());
-                    if (spoken) { assertNotNull(retained); assertEquals(noticeThread, retained.getString("threadId")); }
-                    else assertNull(retained);
+                    assertNotNull(retained);
+                    if (spoken) assertEquals(noticeThread, retained.getString("threadId"));
+                    else {
+                        // Returning to idle restores the visible route, without the rejected server title.
+                        assertEquals(destination, retained.getString("threadId"));
+                        assertTrue(retained.isNull("threadTitle"));
+                    }
                 }
                 assertEquals(0, f.inputAttempts.get());
             }
@@ -4063,11 +4165,11 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void switchingToInputCancelsAutomaticSpeechAndPreservesQueuedSilentFollowup() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
-            f.readyClientVoice("speak"); f.policy(true, false, "speakThenListen");
+            f.readyClientVoice("speak"); f.foreground(f.target); f.policy(true, false, "speakThenListen");
             f.settings(NativeVoiceJson.object("autoListen", true));
             f.receiveReply("Current answer", true);
             SpeechJob spoken = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(spoken);
-            spoken.listener.pcm(spoken.id, 24000, new byte[960]); f.flush();
+            f.runtime.playbackSubmitted(spoken.id); f.flush();
             assertEquals("speaking", f.runtime.snapshot().getString("phase"));
             String queued = f.receiveReply("Queued answer", true); assertEquals(1, f.queued());
 
@@ -8396,7 +8498,8 @@ public class NativeVoiceRuntimeTest {
             return nextRecognition();
         }
         RecognitionJob automaticBeforeAudio(boolean held) throws Exception {
-            readyClientVoice("input"); settings(NativeVoiceJson.object("autoListen", true, "keepListeningByDefault", held));
+            readyClientVoice("input"); foreground(target);
+            settings(NativeVoiceJson.object("autoListen", true, "keepListeningByDefault", held));
             policy(true, false, "speakThenListen"); holdReadyValidation = true;
             receiveReply("Automatic follow-up", true);
             for (int validation = 0; validation < 2; validation++) {
@@ -8650,6 +8753,7 @@ public class NativeVoiceRuntimeTest {
         }
         String automaticRecognizing(boolean cuesEnabled) throws Exception { return automaticRecognizing(cuesEnabled, false); }
         String automaticRecognizing(boolean cuesEnabled, boolean defaultHeld) throws Exception {
+            foreground(target);
             String request = recognizing(cuesEnabled);
             settings(NativeVoiceJson.object("keepListeningByDefault", defaultHeld));
             policy(true, false, "speakThenListen");

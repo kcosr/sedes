@@ -416,11 +416,13 @@ final class NativeVoiceQueue {
     /** An explicit Stop removes pending playback without reporting loss or forgetting notification dedupe. */
     void clearPending() { while (!pending.isEmpty()) trace(NativeVoiceDiagnostics.Event.DROPPED, take(), "stopped"); }
     /** Notification loss and policy changes clear automatic notices; user-requested replays stay queued. */
-    void clearAutomatic(String reason) {
+    void clearAutomatic(String reason) { discardAutomaticExcept(null, reason); }
+    void discardAutomaticExcept(String targetId, String reason) {
         Iterator<Item> iterator = pending.iterator();
         while (iterator.hasNext()) {
             Item item = iterator.next();
-            if (item.automatic) { bytes -= item.bytes; iterator.remove(); drop(item, reason); }
+            if (!item.automatic || targetId != null && targetId.equals(item.targetId())) continue;
+            bytes -= item.bytes; iterator.remove(); drop(item, reason);
         }
     }
     void discardPlayback(String changedThread) {

@@ -148,7 +148,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   #catalog: ElectronSpeechCatalog | undefined;
   #catalogRequest = 0;
   #speechGeneration = 0;
-  #windowVisible = true;
+  #windowState = { visible: true, focused: false };
   #reportedForeground: NativeVoiceState["foreground"] = { visible: false, threadId: null, threadTitle: null, composerAvailable: false };
   #composerMode: "queue" | "steer" = "queue";
   #lastViewedThread: string | null = null;
@@ -210,12 +210,15 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         const active = this.#active;
         if (active?.recording?.requestId === event.requestId) active.recording.fail(new Error(event.message));
       }));
-      const windowState = await this.#speech.getWindowState();
-      this.#windowVisible = windowState.visible;
-      handles.push(await this.#speech.addWindowStateListener(({ visible }) => {
-        this.#windowVisible = visible;
+      // Subscribe first so a blur during startup cannot leave a stale focused snapshot.
+      let changed = false;
+      handles.push(await this.#speech.addWindowStateListener(state => {
+        changed = true;
+        this.#windowState = state;
         this.#foregroundChanged();
       }));
+      const initial = await this.#speech.getWindowState();
+      if (!changed) this.#windowState = initial;
     })().catch(async error => {
       await Promise.allSettled(handles.map(handle => handle.remove()));
       this.#initialized = undefined; throw error;
@@ -257,7 +260,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const session = this.#sessionReady(), playing = !!active && playbackPhases.has(state.phase);
     const capturing = !!active?.recording && state.phase === "listening" && !active.finishing;
     state.realtime = this.#realtime.state;
-    state.foreground = { ...this.#reportedForeground, visible: this.#reportedForeground.visible && this.#windowVisible };
+    state.foreground = { ...this.#reportedForeground, visible: this.#reportedForeground.visible && this.#windowState.visible };
     state.ready = session && this.#policy !== null && this.#notificationsConnected;
     state.readiness = !this.#binding ? "disconnected" : !this.#connection?.registration ? this.#connectionFailed ? "error" : "connecting" :
       !isSpeechMode(state.settings.audioMode) ? "off" : !this.#configured() ? "speechConfigurationRequired" :
@@ -560,7 +563,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       if (!this.#active) this.#state.phase = "idle";
     }
     if (!next.autoListen && this.#active?.automatic && this.#active.recordingId && !this.#active.finalized) this.#cancelActive();
-    if (this.#active?.automatic && this.#active.item && !this.#active.finalized && !this.#eligible(this.#active.item)) this.#cancelActive();
+    if (this.#active?.automatic && this.#active.item && !this.#active.finalized && !this.#policyAllows(this.#active.item)) this.#cancelActive();
     if (next.audioMode === "realtime" && !this.#connection?.registration) return this.setConnection({ ...this.#binding, reconnect: true });
     this.#rememberIdleTarget(); this.#scheduleDrain();
     return this.#publish(true);
@@ -574,16 +577,6 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const parsed = z.strictObject({ expectedConnectionGeneration: z.number(), visible: z.boolean(), threadId: z.string().min(1).nullable().optional(),
       threadTitle: z.string().max(512).nullable().optional(), composerMode: z.enum(["queue", "steer"]).optional(), composerAvailable: z.boolean() }).parse(input);
     const threadId = parsed.threadId ?? null;
-    if (parsed.visible && threadId !== this.#lastViewedThread) {
-      this.#navigationRevision++;
-      if (this.#active?.clientTarget !== threadId) {
-        this.#clearControls();
-        if (this.#active?.clientTarget && !this.#active.captureStarted) { this.#cancelActive(); this.#scheduleDrain(); }
-      }
-      if (this.#state.settings.audioMode !== "realtime" && !this.#active && !this.#state.nextRecordingTarget &&
-          !this.#state.settings.pinDefaultVoiceThread) this.#retain(threadId, parsed.threadTitle ?? null);
-      this.#lastViewedThread = threadId;
-    }
     this.#reportedForeground = { visible: parsed.visible, threadId, threadTitle: parsed.threadTitle ?? null, composerAvailable: parsed.composerAvailable };
     this.#composerMode = parsed.composerMode ?? "queue";
     this.#foregroundChanged();
@@ -591,7 +584,19 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   #foregroundChanged(): void {
     const { visible, threadId, threadTitle } = this.#reportedForeground;
-    if (!visible || !this.#windowVisible) {
+    // A cancelled silent start leaves navigation free to choose the idle destination.
+    if (this.#state.settings.audioMode === "input") this.#retireUnseenInputRequests();
+    if (visible && threadId !== this.#lastViewedThread) {
+      this.#navigationRevision++;
+      if (this.#active?.clientTarget !== threadId) {
+        this.#clearControls();
+        if (this.#active?.clientTarget && !this.#active.captureStarted) { this.#cancelActive(); this.#scheduleDrain(); }
+      }
+      if (this.#state.settings.audioMode !== "realtime" && !this.#active && !this.#state.nextRecordingTarget &&
+          !this.#state.settings.pinDefaultVoiceThread) this.#retain(threadId, threadTitle);
+      this.#lastViewedThread = threadId;
+    }
+    if (!visible || !this.#windowState.visible) {
       for (const action of this.#controls.values()) action.voiceOnly = true;
     } else if (threadId && threadId !== this.#lastVisibleThread) {
       // Visiting a non-thread page and returning to the same thread is not a new destination.
@@ -599,6 +604,20 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       if (this.#active?.continuous) this.#followThread(this.#active, threadId, threadTitle);
     }
     this.#rememberIdleTarget(); this.#publish();
+  }
+  #retireUnseenInputRequests(): void {
+    const active = this.#active, pending = this.#queue.items.length;
+    for (let i = pending - 1; i >= 0; i--) {
+      const item = this.#queue.items[i]!;
+      if (item.notification && !this.#viewingTarget(item.notification)) {
+        this.#queue.items.splice(i, 1);
+        this.#discardQueuedItem(item);
+        this.#queue.drop("ineligible");
+      }
+    }
+    if (active?.automatic && active.item?.notification && !active.captureStarted && !active.finishing &&
+        !this.#viewingTarget(active.item.notification)) this.#cancelActive();
+    if (pending !== this.#queue.items.length || active !== this.#active) this.#scheduleDrain();
   }
   #followThread(active: ActiveInteraction, threadId: string, threadTitle: string | null): void {
     if (active.retargeting === "manual") return;
@@ -691,13 +710,13 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (input.expectedSettingsRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
     const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice } = this.#state.settings;
     if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");
-    if (!this.#windowVisible) throw new Error("Open the Sedes window before starting a call.");
+    if (!this.#windowState.visible) throw new Error("Open the Sedes window before starting a call.");
     const kind = z.enum(["thread", "responses"]).parse(input.target);
     if (kind === "thread" && !voiceThreadId) throw new Error("Choose a default thread before starting a call.");
     // A conventional capture may still be releasing its worklet after user cancellation.
     await this.#captureStopped;
     this.#assertGeneration(input);
-    if (input.expectedSettingsRevision !== this.#state.settingsRevision || !this.#windowVisible)
+    if (input.expectedSettingsRevision !== this.#state.settingsRevision || !this.#windowState.visible)
       throw new Error("Voice settings or window visibility changed. Try the action again.");
     const target: NativeRealtimeVoiceTarget = kind === "thread"
       ? { kind, threadId: z.uuid().parse(voiceThreadId), threadTitle: voiceThreadTitle } : { kind };
@@ -1104,7 +1123,15 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     }
     this.#scheduleDrain(); this.#publish();
   }
+  #viewingTarget(notice: VoiceNotification): boolean {
+    const { visible, threadId } = this.#reportedForeground;
+    return this.#windowState.visible && this.#windowState.focused && visible && threadId !== null && threadId === notice.recognitionTarget?.threadId;
+  }
   #eligible(item: ElectronVoiceQueueItem): boolean {
+    return this.#policyAllows(item) && (!item.notification || this.#state.settings.audioMode !== "input" ||
+      this.#viewingTarget(item.notification));
+  }
+  #policyAllows(item: ElectronVoiceQueueItem): boolean {
     if (item.early && !item.notification) return this.#earlyEligible(item.early);
     if (item.event === "turn.summary_published" && [...this.#controls.values()].some(action =>
       action.command.expiresAt > this.#now() && isSourceSummary(item, action.command))) return false;

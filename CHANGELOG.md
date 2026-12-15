@@ -145,6 +145,7 @@ User-facing changes are collected here before release. See the
   on Android and Electron. The microphone follows thread switches between messages.
   Choose whether to hear the first spoken update before listening again, and toggle
   recognition cues in the Voice sheet. The queue count shows only pending audio.
+  In Input mode, only the thread on screen can trigger Auto-listen when it finishes.
   ([#247](https://github.com/kcosr/sedes/pull/247))
 
 - Android can record the last 20 launches and resumes to help diagnose slow

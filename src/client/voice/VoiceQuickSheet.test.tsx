@@ -146,7 +146,7 @@ describe("voice quick sheet", () => {
   it("reports readiness while a mode is on but voice is not ready", async () => {
     const { store, sheet } = await renderSheet(voiceSnapshot({ phase: "starting", readiness: "starting", settings: voiceSettings({ audioMode: "input", speechEndpoint }) }));
     expect(within(sheet).getByRole("status")).toHaveTextContent("Voice is starting…");
-    expect(sheet).toHaveTextContent("Input keeps speech silent. Auto-listen can still reopen the mic.");
+    expect(sheet).toHaveTextContent("Input keeps replies silent. Auto-listen applies only to the thread on screen.");
     store.dispose();
   });
   it("remembers Read aloud across Input and Off while keeping auto-listen separate", async () => {

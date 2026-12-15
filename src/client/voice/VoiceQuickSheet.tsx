@@ -25,7 +25,7 @@ import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
 
 const modes = [
   ["off", "Off", MicOff, "pauses voice. Choose an audio mode to use voice."],
-  ["input", "Input", Mic, "keeps speech silent. Auto-listen can still reopen the mic."],
+  ["input", "Input", Mic, "keeps replies silent. Auto-listen applies only to the thread on screen."],
   ["speak", "Speak", Volume2, "reads selected notifications aloud."],
   ["realtime", "Realtime", Phone, "uses the Voice bar’s waveform for a GPT call and the handset for your default thread."],
 ] as const;

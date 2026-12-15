@@ -42,7 +42,7 @@ afterEach(async () => {
 function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia" | "realtimeNow"> = {}) {
   let capture: ElectronVoiceCaptureOptions | undefined;
   let audioListener: (event: ElectronSpeechAudioChunk) => void = () => {};
-  let windowListener: (event: { visible: boolean }) => void = () => {};
+  let windowListener: (event: { visible: boolean; focused: boolean }) => void = () => {};
   let recognitionError: (event: ElectronSpeechRecognitionError) => void = () => {};
   let interrupted: () => void = () => {};
   const handles: Array<{ remove: ReturnType<typeof vi.fn> }> = [];
@@ -58,7 +58,7 @@ function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia
     commitRecognition: vi.fn(async () => ({ transcript: "Recognized speech." })),
     speak: vi.fn(async ({ requestId }: { requestId: string; text: string }) => { audioListener({ requestId, sequence: 0, pcm: pcmBase64(microphonePcm()) }); }),
     acknowledgeAudio: vi.fn(async () => {}), cancel: vi.fn(async () => {}), cancelAll: vi.fn(async () => {}),
-    setAudioActive: vi.fn(async () => {}), getWindowState: vi.fn(async () => ({ visible: true })),
+    setAudioActive: vi.fn(async () => {}), getWindowState: vi.fn(async () => ({ visible: true, focused: true })),
     addAudioListener: vi.fn(async (listener: typeof audioListener) => { audioListener = listener; return handle(); }),
     addWindowStateListener: vi.fn(async (listener: typeof windowListener) => { windowListener = listener; return handle(); }),
     addRecognitionErrorListener: vi.fn(async (listener: typeof recognitionError) => { recognitionError = listener; return handle(); }),
@@ -114,7 +114,7 @@ function harness(realtime: Pick<ElectronVoiceRuntimeDependencies, "realtimeMedia
   const send = async () => { const state = await runtime.getState(); return runtime.sendRecording({ expectedConnectionGeneration: state.connectionGeneration, recordingId: state.active!.recording!.id }); };
   const emitPolicy = () => { current().callbacks.frame("notification_policy", policy(), current().voiceStreamId!); current().callbacks.notificationsChanged(true); };
   return { runtime, speech, audio, playback, handles, storage, requests, connections, resumeTokens, current, command, enable, foreground, begin, send, emitPolicy,
-    pcm: (pcm = microphonePcm()) => capture!.onPcm(pcm), window: (visible: boolean) => windowListener({ visible }), interrupted: () => interrupted(),
+    pcm: (pcm = microphonePcm()) => capture!.onPcm(pcm), window: (visible: boolean, focused = visible) => windowListener({ visible, focused }), interrupted: () => interrupted(),
     recognitionError: (requestId: string) => recognitionError({ requestId, code: "recognition_disconnected", message: "Speech connection stopped." }),
     request: (implementation: typeof requestImpl) => { requestImpl = implementation; } };
 }
@@ -755,6 +755,62 @@ describe("Electron app-session voice", () => {
     expect(h.requests.some(request => request.path.endsWith("/inputs"))).toBe(false);
   });
 
+  it.each(["other thread", "no thread", "hidden document", "hidden window", "unfocused window"] as const)(
+    "drops silent Input completions outside the viewed thread (%s) without reviving them later", async reason => {
+      const h = harness(); await h.enable(); h.emitPolicy();
+      if (reason === "no thread") await h.runtime.setForegroundContext({ ...await h.command(), visible: true, threadId: null, composerAvailable: false });
+      else await h.foreground(reason !== "hidden document", reason === "other thread" ? OTHER : THREAD, false);
+      if (reason === "hidden window") h.window(false);
+      if (reason === "unfocused window") h.window(true, false);
+      const before = (await h.runtime.getState()).retainedVoiceTarget;
+      h.current().callbacks.frame("notification", notification("unseen"), h.current().voiceStreamId!);
+      expect(await h.runtime.getState()).toMatchObject({ active: null, queue: { count: 0 }, retainedVoiceTarget: before });
+      h.window(true); await h.foreground(true, THREAD, false);
+      expect(h.requests.filter(r => r.path.endsWith("/input-context"))).toHaveLength(0);
+      h.current().callbacks.frame("notification", notification("visible"), h.current().voiceStreamId!);
+      await vi.waitFor(async () => expect((await h.runtime.getState()).phase).toBe("listening"));
+      expect((await h.runtime.getState()).active).toMatchObject({ id: "visible", automatic: true, recognitionThreadId: THREAD });
+      expect(h.audio.startCapture).toHaveBeenCalledOnce();
+      expect(h.speech.speak).not.toHaveBeenCalled();
+      await h.foreground(true, OTHER); h.window(false);
+      await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
+        patch: { recognitionCues: true } });
+      expect(await h.runtime.getState()).toMatchObject({ phase: "listening", active: { id: "visible", recognitionThreadId: THREAD } });
+    });
+
+  it.each(["navigate", "hide", "blur"] as const)("withdraws Input Auto-listen during microphone preparation on %s", async action => {
+    const h = harness(); await h.enable({ recognitionCues: true, keepListeningByDefault: true }); h.emitPolicy(); await h.foreground();
+    const cue = deferred<void>(); h.audio.playCue.mockImplementationOnce(() => cue.promise);
+    h.current().callbacks.frame("notification", notification("arming"), h.current().voiceStreamId!);
+    await vi.waitFor(() => expect(h.audio.playCue).toHaveBeenCalledOnce());
+    if (action === "navigate") await h.foreground(true, OTHER);
+    else h.window(action === "blur", false);
+    expect((await h.runtime.getState()).retainedVoiceTarget?.threadId).toBe(action === "navigate" ? OTHER : THREAD);
+    h.window(true); await h.foreground();
+    cue.resolve();
+    expect(await h.runtime.getState()).toMatchObject({ phase: "idle", active: null, errors: [] });
+    expect(h.speech.startRecognition).not.toHaveBeenCalled();
+    expect(h.audio.startCapture).not.toHaveBeenCalled();
+  });
+
+  it.each(["input", "speak"] as const)("preserves explicit replay when an unseen follow-up leaves the %s queue", async audioMode => {
+    const h = harness(); await h.enable({ audioMode }); h.emitPolicy();
+    await h.foreground(true, audioMode === "input" ? THREAD : OTHER);
+    const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
+    await h.runtime.speakReply({ ...await h.command(), threadId: OTHER, turnId: "explicit", variant: "full", text: "Play this one." });
+    await vi.waitFor(() => expect(h.playback.finish).toHaveBeenCalledOnce());
+    h.current().callbacks.frame("notification", notification("queued"), h.current().voiceStreamId!);
+    expect((await h.runtime.getState()).queue.count).toBe(1);
+    if (audioMode === "speak") await h.runtime.updateSettings({ ...await h.command(),
+      expectedRevision: (await h.runtime.getState()).settingsRevision, patch: { audioMode: "input" } });
+    else await h.foreground(true, OTHER);
+    await h.foreground();
+    expect(await h.runtime.getState()).toMatchObject({ phase: "speaking", active: { threadId: OTHER }, queue: { count: 0 } });
+    expect(h.playback.cancel).not.toHaveBeenCalled();
+    drained.resolve();
+    await vi.waitFor(async () => expect(await h.runtime.getState()).toMatchObject({ phase: "listening", active: { recognitionThreadId: OTHER } }));
+  });
+
   it("waits for physical playback drain before starting automatic microphone capture", async () => {
     const h = harness(); await h.enable({ audioMode: "speak" }); h.emitPolicy();
     const drained = deferred<void>(); h.playback.finish.mockImplementationOnce(() => drained.promise);
@@ -1082,6 +1138,7 @@ describe("Electron app-session voice", () => {
     const errors = vi.fn(); await h.runtime.addListener("runtimeError", errors);
     if (kind === "manual") await h.begin();
     else {
+      await h.foreground(true, THREAD, false);
       h.emitPolicy(); h.current().callbacks.frame("notification", notification("unanswered-followup"), h.current().voiceStreamId!);
       await vi.waitFor(async () => expect((await h.runtime.getState()).phase).toBe("listening"));
     }
@@ -1196,7 +1253,7 @@ describe("Electron app-session voice", () => {
   it("cleans partially registered native listeners before an explicit reconnect", async () => {
     const h = harness(); h.speech.getWindowState.mockRejectedValueOnce(new Error("bridge unavailable"));
     await h.runtime.setConnection(BINDING);
-    expect(h.handles).toHaveLength(3); expect(h.handles.every(handle => handle.remove.mock.calls.length === 1)).toBe(true);
+    expect(h.handles).toHaveLength(4); expect(h.handles.every(handle => handle.remove.mock.calls.length === 1)).toBe(true);
     await h.runtime.setConnection({ ...BINDING, reconnect: true });
     expect(h.speech.addAudioListener).toHaveBeenCalledTimes(2);
   });
@@ -1362,10 +1419,13 @@ describe("continuous dictation navigation", () => {
   });
 
   it("counts explicit replay independently of silent listen-only notices in Input", async () => {
-    const h = harness(); await h.enable(); h.emitPolicy(); await h.begin(THREAD, true);
+    const h = harness(); await h.enable(); h.emitPolicy(); await h.foreground(); await h.begin(THREAD, true);
     h.current().callbacks.frame("notification", notification("silent-listen"), h.current().voiceStreamId!);
     await h.runtime.speakReply({ ...await h.command(), threadId: THREAD, turnId: "manual", variant: "full", text: "Play this." });
     expect((await h.runtime.getState()).queue).toMatchObject({ count: 2, audibleCount: 1 });
+    h.window(false); h.window(true);
+    expect(await h.runtime.getState()).toMatchObject({ phase: "listening", active: { continuous: true },
+      queue: { count: 1, audibleCount: 1 } });
   });
 });
 
@@ -2355,11 +2415,14 @@ describe("early Electron reply playback", () => {
     expect(h.texts().slice(beforeSeal).join("")).toBe(intervening ? progressPreamble : "draft thread title");
   });
 
-  it("honors Input mode at terminal even after an early slice drained in Speak", async () => {
+  it.each([true, false])("honors Input mode at terminal after an early slice drained in Speak (thread visible %s)", async visible => {
     const h = await setup(); h.early(opening); await h.waiting();
+    await h.foreground(true, visible ? THREAD : OTHER, false);
     await h.runtime.updateSettings({ ...await h.command(), expectedRevision: (await h.runtime.getState()).settingsRevision,
       patch: { audioMode: "input", autoListen: true } });
-    h.complete(); await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledOnce());
+    h.complete();
+    if (visible) await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledOnce());
+    else { await h.idle(); expect(h.audio.startCapture).not.toHaveBeenCalled(); }
     expect(h.texts()).toEqual([firstBody]);
   });
 

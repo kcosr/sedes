@@ -484,8 +484,12 @@ qualified final answer as it streams. Its sentences share the reply's queue
 position and controls. The desktop may prepare one more request while the
 current audio drains. See [voice settings and phrasing](voice.md#early-reply-playback).
 
-Voice runs only while the application is open, including while minimized.
+Voice runs while the application is open, including while minimized.
 This includes [Realtime GPT-Live calls](voice.md#gpt-live-calls-on-android-and-electron).
+In **Input**, a completion can trigger Auto-listen only while its thread is
+visible in the focused Sedes window. Switching to another app drops the pending
+request. A screen lock does the same on systems that report it to Electron.
+A recording already in progress keeps its destination.
 For a managed Local server, set `SEDES_OPENAI_LIVE_API_KEY_FILE` in the
 environment used to launch Electron. The app passes the key file path to Local.
 Closing or quitting the application stops voice. Computer sleep stops the

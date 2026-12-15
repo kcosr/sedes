@@ -98,7 +98,7 @@ export async function runDesktopTiming(endpoint: string, mode: "responsive" | "o
       acknowledgeAudio: input => window.timingAck(input), cancel: input => window.timingCancel(input), cancelAll: async () => {},
       addAudioListener: async listener => { window.timingAudio = listener; return { remove: async () => { delete window.timingAudio; } }; },
       addInterruptedListener: noopListener, addRecognitionErrorListener: noopListener, addWindowStateListener: noopListener,
-      getWindowState: async () => ({ visible: false }), setAudioActive: async () => {},
+      getWindowState: async () => ({ visible: false, focused: false }), setAudioActive: async () => {},
     },
   });
   const waitState = (predicate: (state: NativeVoiceState) => boolean) => new Promise<void>((resolve, reject) => {

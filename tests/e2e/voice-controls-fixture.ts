@@ -80,7 +80,7 @@ export async function installElectronVoiceFixture(page: Page): Promise<void> {
           if (plugin === "ElectronConnectionRuntime" && method === "getCapabilities") return { localServer: false };
           if (plugin === "ElectronSpeech") {
             if (method === "configure") return { ...args, credentialConfigured: true };
-            if (method === "getWindowState") return { visible: true };
+            if (method === "getWindowState") return { visible: true, focused: true };
             if (method === "getCapabilities") return { transcriptionModels: [], speechModels: [] };
             if (method === "setAudioActive" || method === "cancelAll") return;
           }

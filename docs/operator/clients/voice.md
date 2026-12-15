@@ -302,7 +302,7 @@ of them.
 | Mode | Completion | Other selected events | Explicit microphone |
 | --- | --- | --- | --- |
 | Off | Disabled | Disabled | Select Input or Speak first |
-| Input | Silent; may listen afterward | Silent; does not listen afterward | Available |
+| Input | Silent, may listen if this thread is on screen | Silent, no follow-up | Available |
 | Speak | Reads the selected content; may listen afterward | Reads the selected content | Available |
 
 The quick sheet and Voice settings both offer **Off**, **Input**, and **Speak**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
@@ -389,12 +389,18 @@ The caller's reply follows its own settings. A one-way handoff with
 `callback: false` leaves automatic voice enabled as configured.
 
 Automatic recognition requires **Speak then listen**, **Auto-listen**, and a
-still-current eligible target. In Input mode only completions listen
-afterward. Progress, partial answers, approvals, blocking input, and nonblocking questions are
-speak-only when Speak is enabled. They never answer a structured form with free text.
-Input does not require hearing a response before an eligible completion opens
-the microphone. Explicit reply playback, optional recording-destination
-announcements, and recording cues remain available independently of automatic speech.
+still-current eligible target. Progress, partial answers, approvals, blocking
+input, and nonblocking questions are speak-only when Speak is enabled. They
+never answer a structured form with free text.
+
+In **Input**, only a completion in the thread on screen can trigger Auto-listen.
+Keep that thread visible until the microphone opens. Switching threads or apps,
+minimizing the window, or locking the phone drops the pending request. Returning to the
+thread won't start an old request. A recording already listening keeps its
+destination. If Android receives a blank transcript, a silent Auto-listen
+retry also requires the thread to be visible. Continuous dictation and
+manual replay keep their own behavior.
+Recording cues and destination announcements remain available.
 
 Automatic turn notices check for newer messages before speaking. A typed or
 recognized message accepted by Sedes in the same thread, including a queued

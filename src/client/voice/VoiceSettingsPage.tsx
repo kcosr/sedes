@@ -144,7 +144,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     </Callout> : null}
     <SettingsSection title="Voice session" card>
       <SettingsField label="Audio mode" description={realtime ? realtime.canStart ? "Use the waveform in the Voice bar for a GPT call, or the handset for your default thread." : undefined : speechBlocked ? setupHelp
-        : "Input keeps automatic speech silent. Speak reads selected notifications aloud. Both can auto-listen."}>
+        : "Input keeps replies silent and limits Auto-listen to the thread on screen. Speak reads selected notifications aloud."}>
         <NativeSelect value={settings.audioMode} disabled={state.pending} onChange={event => {
           const audioMode = event.target.value as NativeVoiceSettings["audioMode"];
           if (!isSpeechMode(audioMode) || !speechBlocked) update({ audioMode });

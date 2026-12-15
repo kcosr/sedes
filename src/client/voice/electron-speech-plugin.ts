@@ -24,7 +24,7 @@ const audioChunkSchema = z.strictObject({
   requestId: z.uuid(), sequence: z.number().int().nonnegative(), pcm: z.string().max(12_800),
 });
 const interruptedSchema = z.strictObject({ reason: z.enum(["suspend", "renderer_closed"]) });
-const windowStateSchema = z.strictObject({ visible: z.boolean() });
+const windowStateSchema = z.strictObject({ visible: z.boolean(), focused: z.boolean() });
 const recognitionErrorSchema = z.strictObject({ requestId: z.uuid(), code: z.string().max(160), message: z.string().max(1024) });
 const recognitionReadySchema = z.strictObject({
   maxBufferBytes: z.number().int().positive(), maxRecordingSeconds: z.number().positive(), maxSessionSeconds: z.number().positive(),
@@ -94,7 +94,7 @@ export const electronSpeech = Object.freeze({
   addRecognitionErrorListener(listener: (event: ElectronSpeechRecognitionError) => void) {
     return native.addListener("recognitionError", (event) => listener(recognitionErrorSchema.parse(event)));
   },
-  addWindowStateListener(listener: (event: { visible: boolean }) => void) {
+  addWindowStateListener(listener: (event: z.infer<typeof windowStateSchema>) => void) {
     return native.addListener("windowState", (event) => listener(windowStateSchema.parse(event)));
   },
 });

@@ -11,7 +11,8 @@ import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CO
 
 const voice = vi.hoisted(() => ({ android: true, fake: undefined as unknown as ReturnType<typeof fakeVoicePlugin> }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => voice.android, isElectronClient: () => !voice.android }));
-vi.mock("@capacitor/app", () => ({ App: { addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })) } }));
+const app = vi.hoisted(() => ({ addListener: vi.fn(async (_event: string, _listener: () => void) => ({ remove: vi.fn(async () => undefined) })) }));
+vi.mock("@capacitor/app", () => ({ App: app }));
 vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./native-voice-plugin.js")>(),
   hasNativeVoice: () => true,
@@ -69,7 +70,7 @@ function clickAtTime(element: HTMLElement, at: number, detail = 1, x = 20) {
   fireEvent(element, event);
 }
 beforeEach(() => {
-  voice.android = true;
+  voice.android = true; app.addListener.mockClear();
   voice.fake = fakeVoicePlugin(); navigate("/", { replace: true });
   // Another tab clearing storage resets the preference to its default.
   localStorage.clear(); window.dispatchEvent(new StorageEvent("storage", { key: null }));
@@ -2560,6 +2561,20 @@ describe("voice controls card lifecycle", () => {
     await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(6));
     expect(voice.fake.plugin.setForegroundContext).toHaveBeenLastCalledWith({ expectedConnectionGeneration: 2, visible: true,
       threadId: "long", threadTitle: "L".repeat(512), composerMode: "steer", composerAvailable: false });
+  });
+  it("restores the visible thread on Android resume without a WebView visibility change", async () => {
+    const native = ready({ settings: voiceSettings({ audioMode: "input", autoListen: true }) });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    navigate(threadPath("named"), { replace: true });
+    renderControls();
+    await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(1));
+    const resume = app.addListener.mock.calls.findLast(([name]) => name === "resume")![1];
+    act(() => voice.fake.emit("stateChanged", { ...native, stateRevision: native.stateRevision + 1,
+      foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false } }));
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(1);
+    act(() => resume());
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(2);
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true, threadId: "named" }));
   });
   it("resends foreground after a successful mode write even when native readiness stays unchanged", async () => {
     const native = ready({ foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false } });

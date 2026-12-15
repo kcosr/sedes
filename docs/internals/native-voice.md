@@ -134,7 +134,15 @@ notices follow the call's regular error handling.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
-Android settings v13 and Electron preferences v5 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.
+Android settings v13 and Electron preferences v5 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Queued items rebuild from their original envelope after a setting change.
+
+In Input mode, a silent completion can request Auto-listen only for the visible
+foreground thread on that device. Android requires a resumed activity and
+Electron requires a visible, focused window. Both runtimes check the notification target
+against the displayed thread independently of the default target and composer
+availability. Leaving the thread retires queued requests and cancels preparation
+before capture starts. Active recordings, continuous rearming, and explicit
+replays keep their own lifecycles.
 
 Native voice bridge v20 removes the device-local recipient reply exception. Server-owned playback overrides are scoped to the principal and thread. The server includes the resolved `playbackOverride` in the automatic voice envelope and publishes `thread_playback_changed` after edits. A full-reply override supplies final and unclassified completion text independently of the script’s selected response phases. Device audio mode, origin and thread filters, pause, quiet recipient policy and source freshness still apply. Threads with overrides use completed notification bodies for reply playback. Published summaries use their source thread and input revision. A manual result updates the view quietly.
 

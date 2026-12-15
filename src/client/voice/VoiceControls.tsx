@@ -1,3 +1,4 @@
+import { App as CapacitorApp } from "@capacitor/app";
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ArrowUp, AudioLines, ChevronDown, ChevronsDown, ChevronsUp, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, Repeat2, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
@@ -114,8 +115,14 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     };
     publish();
     document.addEventListener("visibilitychange", publish);
-    return () => { alive = false; document.removeEventListener("visibilitychange", publish); };
-  }, [store, threadId, threadTitle, composerMode, composerAvailable, state.native?.connectionGeneration, state.native?.settingsRevision, state.native?.readiness]);
+    // Android can pause and clear its target while the WebView stays visible.
+    const resume = android ? CapacitorApp.addListener("resume", publish) : undefined;
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", publish);
+      void resume?.then(handle => handle.remove()).catch(() => undefined);
+    };
+  }, [android, store, threadId, threadTitle, composerMode, composerAvailable, state.native?.connectionGeneration, state.native?.settingsRevision, state.native?.readiness]);
   const native = state.native;
   // A lost connection closes the sheet, picker and discard confirmation, so none reopens by itself when voice reconnects.
   if (!native && (sheet || picker || discarding)) { setSheet(false); setPicker(null); setDiscarding(null); }
