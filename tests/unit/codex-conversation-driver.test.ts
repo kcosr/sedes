@@ -23232,14 +23232,14 @@ describe("Codex provider residency release for tool changes", () => {
     const harness = new RpcHarness();
     const failed = nativeThread({ status: { type: "systemError" } });
     harness.enqueue("thread/read", ...(stage === "metadata" ? [] : [{ thread: nativeThread() }]), { thread: failed });
-    await expect(driver(harness).releaseConversationResidency(attachInput())).rejects.toMatchObject({
+    await expect(driver(harness).releaseConversationResidency({ ...attachInput(), purpose: "tool_refresh" })).rejects.toMatchObject({
       category: "invalid_state", backendCode: "codex_residency_refresh_after_failure", retryable: true,
     });
     expect(harness.calls.some(call => call.method === "thread/unsubscribe")).toBe(false);
     expect(harness.retirements).toEqual([]);
   });
 
-  it.each(["idle", "notLoaded"] as const)("unsubscribes an %s thread without attaching or changing sibling sessions", async status => {
+  it.each(["idle", "notLoaded", "systemError"] as const)("unsubscribes a %s thread for ordinary cleanup without attaching or changing sibling sessions", async status => {
     const persistent = { reattachThread: vi.fn(), detachThread: vi.fn() };
     const harness = new RpcHarness(persistent);
     harness.enqueue("thread/read", { thread: nativeThread({ status: { type: status } }) }, { thread: nativeThread({ status: { type: status } }) });

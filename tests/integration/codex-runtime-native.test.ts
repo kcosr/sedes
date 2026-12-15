@@ -140,7 +140,7 @@ native("offline prepares an empty resident thread and archives its completed col
       },
     };
     const prepare = () => releaseCodexThreadResidency(client, () => ({ state: "ready", generation }), threadId,
-      empty.thread.cwd, { signal: AbortSignal.timeout(10_000), markObserved() {} });
+      empty.thread.cwd, { purpose: "archive", signal: AbortSignal.timeout(10_000), markObserved() {} });
     await expect(prepare()).resolves.toBe("released");
     await expect(f.client.request("thread/loaded/list", {})).resolves.toMatchObject({ data: [threadId] });
     await f.send(threadId, "Complete one offline fixture turn.");

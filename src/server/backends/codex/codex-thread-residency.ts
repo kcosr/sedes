@@ -9,10 +9,12 @@ import { CodexRpcRemoteError } from "./rpc/errors.js";
 
 export async function releaseCodexThreadResidency(
   client: Pick<CodexSharedClientFacade, "requestWithReceipt">, lifecycle: CodexSharedClientFacade["lifecycleSnapshot"],
-  threadId: string, workspace: string, archive?: {
+  threadId: string, workspace: string, request: { purpose: "cleanup" | "tool_refresh" } | {
+    purpose: "archive";
     signal: AbortSignal; inspectionOnly?: boolean; markObserved(): void; beforeUnsubscribe?(): void; onUnsubscribe?(generation: number): void;
   },
 ): Promise<"released" | "busy"> {
+  const archive = request.purpose === "archive" ? request : undefined;
   const options = { timeoutMilliseconds: CODEX_HISTORY_TIMEOUT_MILLISECONDS, signal: archive?.signal };
   try {
     const inspected = await client.requestWithReceipt(
@@ -38,9 +40,9 @@ export async function releaseCodexThreadResidency(
     };
     assertGeneration(generation);
     // A loaded systemError thread accepts unsubscribe but ignores config on
-    // resume. Archive does not need to reconstruct the tool presentation.
+    // resume. Archive and location removal only need to release the thread.
     const canRelease = (status: CodexThreadStatus) => {
-      if (!archive && status.type === "systemError") {
+      if (request.purpose === "tool_refresh" && status.type === "systemError") {
         throw codexError("invalid_state",
           "Codex retained this thread after a failed turn. Tool settings were not saved. Retry after a successful turn or after Codex unloads the thread.",
           "codex_residency_refresh_after_failure", true);

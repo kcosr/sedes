@@ -588,7 +588,7 @@ export class ThreadRuntimeCoordinator {
   async releaseProviderResidency(
     scope: RequestScope,
     applicationThreadId: string,
-    options?: { readonly failurePolicy?: "propagate"; readonly purpose?: "archive"; readonly signal?: AbortSignal; readonly onStage?: PrepareConversationArchiveInput["onStage"] },
+    options?: { readonly failurePolicy?: "propagate"; readonly purpose?: "archive" | "tool_refresh"; readonly signal?: AbortSignal; readonly onStage?: PrepareConversationArchiveInput["onStage"] },
   ): Promise<void> {
     if (options?.purpose === "archive") {
       return this.#prepareArchive(scope, applicationThreadId, options.signal ?? AbortSignal.timeout(15_000), options.onStage);
@@ -605,6 +605,7 @@ export class ThreadRuntimeCoordinator {
     let outcome: "released" | "busy" | "undelivered";
     try {
       outcome = await release.call(target.driver, {
+        ...(options?.purpose === "tool_refresh" ? { purpose: options.purpose } : {}),
         scope: target.scope,
         binding: target.binding,
         workspace: target.workspace,

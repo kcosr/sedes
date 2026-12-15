@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { ProjectManagementService } from "../../src/server/application/project-management-service.js";
+import type { ReleaseConversationResidencyInput } from "../../src/server/backends/contracts.js";
+import { releaseCodexThreadResidency } from "../../src/server/backends/codex/codex-thread-residency.js";
+import { projectApiError } from "../../src/server/http/errors.js";
 import type { ThreadEventEnvelope } from "../../src/shared/protocol/conversation.js";
 import { createInMemoryThreadRuntimeHarness } from "../support/in-memory-thread-runtime-harness.js";
+import { threadAgentToolPolicyRepository } from "../support/thread-agent-tool-policy.js";
 
 type Harness = Awaited<ReturnType<typeof createInMemoryThreadRuntimeHarness>>;
 
@@ -109,6 +113,56 @@ async function maintain(harness: Harness, threadId: string) {
 }
 
 describe("project membership changes against live runtimes", () => {
+  it("refuses a tool edit on a retained failed Codex thread but unsubscribes when removing its location", async () => {
+    const harness = await createInMemoryThreadRuntimeHarness();
+    const { scope, workspaceRecord, inventoryRepository, mutations } = harness;
+    try {
+      const viewed = await viewedIdleThread(harness);
+      try {
+        const { threadId } = viewed;
+        const calls: string[] = [];
+        // Use the real provider release check with a daemon retaining the failed session.
+        Object.assign(harness.driver, {
+          releaseConversationResidency({ binding, workspace, purpose }: ReleaseConversationResidencyInput) {
+            const thread = {
+              id: binding.backendConversationId, cwd: workspace.canonicalPath, source: "appServer",
+              ephemeral: false, parentThreadId: null, historyMode: "legacy", status: { type: "systemError" },
+            };
+            const requestWithReceipt = vi.fn().mockImplementation(async ({ method }: { method: string }) => {
+              calls.push(method);
+              const receipt = { generation: 1, inboundSequence: calls.length };
+              switch (method) {
+                case "thread/read": return { ...receipt, result: { thread } };
+                case "thread/goal/get": return { ...receipt, result: { goal: null } };
+                case "thread/unsubscribe": return { ...receipt, result: { status: "unsubscribed" } };
+                default: throw new Error(`Unexpected Codex request ${method}`);
+              }
+            });
+            return releaseCodexThreadResidency({ requestWithReceipt }, () => ({ state: "ready", generation: 1 }),
+              thread.id, thread.cwd, { purpose: purpose ?? "cleanup" });
+          },
+        });
+        const policies = threadAgentToolPolicyRepository(harness.database);
+        const before = policies.get(scope, threadId);
+        const result = await mutations.mutate(scope, threadId, {
+          kind: "set_agent_tool_policy", mutationId: randomUUID(), expectedPolicyRevision: before.revision,
+          enabled: true, enabledToolIds: ["thread.status"], presentation: { surface: "native", mode: "individual" },
+          resourceScope: before.resourceScope,
+        }).catch(projectApiError);
+        expect(result).toMatchObject({ status: 409, body: { error: {
+          code: "backend_invalid_state", retryable: true, message: expect.stringContaining("Tool settings were not saved"),
+        } } });
+        expect(policies.get(scope, threadId)).toEqual(before);
+        expect(calls).toEqual(["thread/read"]);
+
+        const location = inventoryRepository.getWorkspace(scope, workspaceRecord.id);
+        await projectManagement(harness).removeLocation(scope, location.id, { expectedRevision: location.revision });
+        expect(inventoryRepository.isWorkspaceRemoved(scope, location.id)).toBe(true);
+        expect(calls.at(-1)).toBe("thread/unsubscribe");
+      } finally { viewed.close(); }
+    } finally { await harness.close(); }
+  }, 60_000);
+
   it("rejects a move when a provider turn starts after the thread set was observed, then moves the idle runtime without retiring it and streams its project", async () => {
     const harness = await createInMemoryThreadRuntimeHarness();
     const { scope, workspaceRecord, inventoryRepository, runtimes } = harness;

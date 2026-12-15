@@ -457,8 +457,9 @@ existing sidecars before reconnecting.
 
 The offline `npm run probe:codex-tool-refresh` regression uses the pinned Codex
 binary with isolated UDS, MCP, and mock model servers. It checks additions and
-removals in the first model request after editing a populated catalog. It also
-checks environment refresh, unchanged launch configuration, empty threads, presentation
+removals in the first model request after editing or clearing a populated
+catalog. It also checks failed-turn recovery, environment refresh,
+unchanged launch configuration, empty threads, presentation
 switches, retained subscribers, active turns, and sibling isolation without
 calling a live provider. Results are written to
 `test-results/codex-tool-refresh.json`.

@@ -173,7 +173,7 @@ describe("Codex agent-tool CLI environment", () => {
     ).toThrow("codex_agent_tool_mcp_platform_unsupported");
   });
 
-  it("isolates each MCP catalog while keeping durable request fingerprints stable", () => {
+  it.each(["thread/start", "thread/resume", "thread/fork"])("isolates MCP catalogs while keeping %s fingerprints stable", (method) => {
     const registration = () => ({
       threadId: "native-thread",
       config: withCodexAgentToolCliEnvironment({}, {
@@ -189,9 +189,10 @@ describe("Codex agent-tool CLI environment", () => {
     expect(catalogId).toBeTruthy();
     expect(entry(resumed).env.SEDES_MCP_CATALOG_ID).not.toBe(catalogId);
     expect(entry(resumed).env.SEDES_AGENT_TOOL_SOURCE_CAPABILITY).toBe(available.sourceCapability);
-    const fingerprint = codexEnvironmentFingerprintInput("thread/resume", params);
-    expect(codexEnvironmentFingerprintInput("thread/resume", resumed)).toEqual(fingerprint);
+    const fingerprint = codexEnvironmentFingerprintInput(method, params);
+    expect(codexEnvironmentFingerprintInput(method, resumed)).toEqual(fingerprint);
     const projected = JSON.stringify(fingerprint);
+    expect(projected).toContain("SEDES_MCP_CATALOG_ID");
     expect(projected).not.toContain(catalogId);
     expect(projected).not.toContain(available.sourceCapability);
     expect(projected).toContain("SEDES_AGENT_TOOL_SOURCE_CAPABILITY");

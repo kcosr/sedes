@@ -1015,6 +1015,8 @@ Injection is per thread and never changes operator configuration:
   Codex can keep the native thread and its MCP process loaded until that
   resume. A retained `systemError` thread ignores new config, so Sedes refuses
   edits requiring a rebuild until a successful turn or a native unload.
+  Archiving a thread or removing its location or project can still release
+  the subscription after a failed turn.
   Another external client subscribed to the same native thread can prevent
   reconstruction, so close that client's thread before changing presentation.
   Runtime request fingerprints record only the entry's variable names.

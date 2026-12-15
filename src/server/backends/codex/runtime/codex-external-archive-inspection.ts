@@ -36,7 +36,7 @@ export async function inspectExternalCodexThread(
     const generation = observer.client.currentReadyGeneration();
     if (!generation) return "inconclusive";
     return await releaseCodexThreadResidency(generation, () => observer.client.lifecycleSnapshot(),
-      target.threadId, target.workspace, { signal, inspectionOnly: true, markObserved });
+      target.threadId, target.workspace, { purpose: "archive", signal, inspectionOnly: true, markObserved });
   } finally {
     signal.removeEventListener("abort", abort);
     await observer.close();
