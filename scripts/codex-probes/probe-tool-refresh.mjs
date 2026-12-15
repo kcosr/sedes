@@ -12,7 +12,9 @@ import {
 import http from "node:http";
 import path from "node:path";
 import os from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import WebSocket from "ws";
+import { codexSedesMcpServer } from "../../src/server/backends/codex/codex-agent-tool-cli-environment.ts";
 import {
   assertPinnedCodexRelease,
   codexBinary as binary,
@@ -215,27 +217,27 @@ async function fixture(label, tools = [label]) {
   const policyFile = path.join(dir, "policy.json");
   const log = path.join(dir, "events.jsonl");
   await writeFile(policyFile, JSON.stringify({ tools }));
+  const files = { label, policyFile, log };
+  return { ...files, config: fixtureConfig(files) };
+}
+function fixtureConfig({ label, policyFile, log }) {
+  // Use production registration settings, substituting a fixture that reads
+  // its policy from a file and never contacts the Sedes endpoint.
+  const server = codexSedesMcpServer({
+    executable: process.execPath,
+    mode: "individual",
+    endpoint: "http://127.0.0.1:1",
+    sourceCapability: "offline-fixture",
+  });
   return {
-    label,
-    policyFile,
-    log,
-    config: {
-      "mcp_servers.sedes": {
-        command: process.execPath,
-        args: [
-          path.join(here, "tool-refresh-mcp-fixture.mjs"),
-          policyFile,
-          log,
-        ],
-        env: { SEDES_REFRESH_MCP_MARKER: label },
-        required: true,
-        startup_timeout_sec: 10,
-        tool_timeout_sec: 10,
-      },
-      shell_environment_policy: {
-        inherit: "all",
-        set: { SEDES_REFRESH_MARKER: label },
-      },
+    "mcp_servers.sedes": {
+      ...server,
+      args: [path.join(here, "tool-refresh-mcp-fixture.mjs"), policyFile, log],
+      env: { ...server.env, SEDES_REFRESH_MCP_MARKER: label },
+    },
+    shell_environment_policy: {
+      inherit: "all",
+      set: { SEDES_REFRESH_MARKER: label },
     },
   };
 }
@@ -265,6 +267,24 @@ async function turn(c, id, prompt = "Materialize isolated fixture.") {
   const done = await c.notification("turn/completed", id, after);
   assert.equal(done.params.turn.status, "completed", JSON.stringify(done));
   return response;
+}
+async function heldTurn(c, id, action) {
+  const job = { hold: true };
+  queue.push(job);
+  const after = c.events.length;
+  const { turn } = await c.request("turn/start", {
+    threadId: id,
+    input: [{ type: "text", text: "Held offline response.", text_elements: [] }],
+  });
+  await bounded(() => job.release, "held model request");
+  let result;
+  try {
+    result = await action(turn.id);
+  } finally {
+    job.release();
+  }
+  const done = await c.notification("turn/completed", id, after);
+  return { result, status: done.params.turn.status };
 }
 async function catalog(c, id) {
   const response = await c.request("mcpServerStatus/list", { threadId: id });
@@ -536,6 +556,34 @@ try {
       processEvents: await logs(f),
     };
   });
+  await record("edit-populated-catalog", async () => {
+    const f = await fixture("edit", ["kept", "removed"]);
+    const id = await start(c, f);
+    // Inspect the actual inference request before any tool call or status
+    // query can start a deferred server and hide stale model-visible tools.
+    const modelTools = async () => {
+      const first = requests.length;
+      await turn(c, id);
+      return toolNames(requests[first])
+        .filter((name) => name.startsWith("mcp__sedes."))
+        .sort();
+    };
+    const edit = async (tools) => {
+      await c.request("thread/unsubscribe", { threadId: id });
+      await writeFile(f.policyFile, JSON.stringify({ tools }));
+      const reloaded = await resume(c, id, fixtureConfig(f));
+      assert.equal(reloaded.threadId, id, JSON.stringify(reloaded));
+      return modelTools();
+    };
+    const before = await modelTools();
+    const after = await edit(["kept", "added"]);
+    const stopped = await heldTurn(c, id, (turnId) =>
+      c.request("turn/interrupt", { threadId: id, turnId }),
+    );
+    assert.equal(stopped.status, "interrupted");
+    const afterStop = await edit(["kept", "replacement"]);
+    return { before, after, afterStop, processEvents: await logs(f) };
+  });
   await record("no-mcp-to-mcp", async () => {
     const f = await fixture("added");
     const id = await start(c, f, {
@@ -630,24 +678,10 @@ try {
     const b = await fixture("active_b");
     const id = await start(c, a);
     await turn(c, id);
-    const job = { hold: true };
-    queue.push(job);
-    const after = c.events.length;
-    await c.request("turn/start", {
-      threadId: id,
-      input: [
-        { type: "text", text: "Held offline response.", text_elements: [] },
-      ],
-    });
-    await bounded(() => job.release, "held model request");
-    let reloaded;
-    try {
+    const { result: reloaded } = await heldTurn(c, id, async () => {
       await c.request("thread/unsubscribe", { threadId: id });
-      reloaded = await resume(c, id, b.config);
-    } finally {
-      job.release();
-    }
-    await c.notification("turn/completed", id, after);
+      return resume(c, id, b.config);
+    });
     return {
       reloaded,
       old: await identity(c, id, "active_a"),
@@ -660,6 +694,7 @@ try {
   const byName = Object.fromEntries(report.cases.map((c) => [c.name, c]));
   const single = byName["changed-config-single-subscriber"];
   const policy = byName["unchanged-config-policy-enabled"];
+  const edit = byName["edit-populated-catalog"];
   const multiple = byName["second-subscriber-retained"];
   const switching = byName["native-cli-native"];
   const active = byName["active-turn-reload"];
@@ -679,6 +714,10 @@ try {
     unchangedLaunchEnabledTools:
       policy.identity?.ok &&
       policy.modelToolNames?.includes("mcp__sedes.policy_enabled"),
+    populatedCatalogRefreshed:
+      isDeepStrictEqual(edit.before, ["mcp__sedes.kept", "mcp__sedes.removed"]) &&
+      isDeepStrictEqual(edit.after, ["mcp__sedes.added", "mcp__sedes.kept"]) &&
+      isDeepStrictEqual(edit.afterStop, ["mcp__sedes.kept", "mcp__sedes.replacement"]),
     addedMcpAndEnvironment:
       byName["no-mcp-to-mcp"].after?.ok &&
       byName["no-mcp-to-mcp"].shellAfter?.marker === "added",

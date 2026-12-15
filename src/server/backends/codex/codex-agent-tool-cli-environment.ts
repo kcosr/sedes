@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ResolvedEnvironmentVariables } from "../../environment-variables/runtime-environment.js";
 import { ConversationCreationProvenanceRepository } from "../../db/repositories/conversation-creation-provenance-repository.js";
 import { normalizedAbsolutePath } from "../../../shared/absolute-path.js";
@@ -39,6 +40,28 @@ const SEDES_MCP_STARTUP_TIMEOUT_SECONDS = 30;
  * turn interruption still cancels the call.
  */
 const SEDES_MCP_TOOL_TIMEOUT_SECONDS = 86_400;
+
+export function codexSedesMcpServer(input: {
+  readonly executable: string;
+  readonly mode: AgentToolPresentationMode;
+  readonly endpoint: string;
+  readonly sourceCapability: string;
+}) {
+  return Object.freeze({
+    command: input.executable,
+    args: ["mcp", "--mode", input.mode],
+    env: Object.freeze({
+      [SEDES_AGENT_TOOL_ENDPOINT_VARIABLE]: input.endpoint,
+      [SEDES_AGENT_TOOL_SOURCE_CAPABILITY_VARIABLE]: input.sourceCapability,
+      // Codex can serve a cached nonempty catalog without starting stdio.
+      // Give each registration a fresh transport identity while the scoped
+      // reference stays stable. This value carries no authority.
+      SEDES_MCP_CATALOG_ID: randomUUID(),
+    }),
+    startup_timeout_sec: SEDES_MCP_STARTUP_TIMEOUT_SECONDS,
+    tool_timeout_sec: SEDES_MCP_TOOL_TIMEOUT_SECONDS,
+  });
+}
 
 export type CodexAgentToolCliEnvironmentUnavailableReason =
   | "imported_thread"
@@ -391,16 +414,11 @@ export function withCodexAgentToolCliEnvironment(
     return Object.freeze({
       ...base,
       shell_environment_policy: sanitizedShellEnvironmentPolicy,
-      [CODEX_SEDES_MCP_SERVER_CONFIG_KEY]: Object.freeze({
-        command: executablePath.join(executableDirectory, SEDES_EXECUTABLE),
-        args: ["mcp", "--mode", input.resolution.mode],
-        env: Object.freeze({
-          [SEDES_AGENT_TOOL_ENDPOINT_VARIABLE]: endpoint,
-          [SEDES_AGENT_TOOL_SOURCE_CAPABILITY_VARIABLE]:
-            input.resolution.sourceCapability,
-        }),
-        startup_timeout_sec: SEDES_MCP_STARTUP_TIMEOUT_SECONDS,
-        tool_timeout_sec: SEDES_MCP_TOOL_TIMEOUT_SECONDS,
+      [CODEX_SEDES_MCP_SERVER_CONFIG_KEY]: codexSedesMcpServer({
+        executable: executablePath.join(executableDirectory, SEDES_EXECUTABLE),
+        mode: input.resolution.mode,
+        endpoint,
+        sourceCapability: input.resolution.sourceCapability,
       }),
     });
   }

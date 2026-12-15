@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConfigurationDocument } from "../../src/shared/protocol/configuration-admin.js";
+import { codexSedesMcpServer } from "../../src/server/backends/codex/codex-agent-tool-cli-environment.js";
 import { startLiveAgentToolListener } from "../helpers/live-agent-tool-listener.js";
 
 const roots: string[] = [];
@@ -183,16 +184,12 @@ async function nativeRun(mode: "progressive" | "individual", prompt: string | ((
         },
       }),
     );
-    const server = {
-      command: path.resolve("dist/cli/provider-bin/sedes"),
-      args: ["mcp", "--mode", mode],
-      env: {
-        SEDES_AGENT_TOOL_ENDPOINT: listener.endpoint,
-        SEDES_AGENT_TOOL_SOURCE_CAPABILITY: reference,
-      },
-      startup_timeout_sec: 30,
-      tool_timeout_sec: 86_400,
-    };
+    const server = codexSedesMcpServer({
+      executable: path.resolve("dist/cli/provider-bin/sedes"),
+      mode,
+      endpoint: listener.endpoint,
+      sourceCapability: reference,
+    });
     const execution = await runCodex({
       cwd: workspace,
       stdin: typeof prompt === "function" ? prompt(sourcePath) : prompt,

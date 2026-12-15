@@ -4706,6 +4706,11 @@ Never update durable presentation while retaining a provider runtime with the
 old mode, and never fall back to another surface when retirement is busy or
 cannot be proved.
 
+For providers that cache tool definitions, verify both additions and removals
+from an already populated catalog in the first model request after a policy
+edit. Querying the provider's tool status or invoking a tool first can trigger
+discovery and mask a stale catalog.
+
 Retirement must not leave open clients with the old saved policy revision.
 Publish the principal-scoped saved policy independently of provider residency,
 using the latest retained projection for unrelated fields and ignoring captures

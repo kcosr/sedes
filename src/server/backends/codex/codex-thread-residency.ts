@@ -1,5 +1,5 @@
 import type { CodexSharedClientFacade } from "./codex-client-facade.js";
-import { codexThreadReadMethod, codexThreadTurnsListMethod, codexThreadUnsubscribeMethod } from "./codex-c1-protocol.js";
+import { type CodexThreadStatus, codexThreadReadMethod, codexThreadTurnsListMethod, codexThreadUnsubscribeMethod } from "./codex-c1-protocol.js";
 import { hasActiveCodexGoal } from "./codex-goal-activity.js";
 import { CODEX_HISTORY_TIMEOUT_MILLISECONDS } from "./codex-history-timeouts.js";
 import { codexError, mapCodexReadError } from "./codex-read-errors.js";
@@ -37,8 +37,17 @@ export async function releaseCodexThreadResidency(
       }
     };
     assertGeneration(generation);
-    const status = inspected.result.thread.status.type;
-    if (status === "active") return "busy";
+    // A loaded systemError thread accepts unsubscribe but ignores config on
+    // resume. Archive does not need to reconstruct the tool presentation.
+    const canRelease = (status: CodexThreadStatus) => {
+      if (!archive && status.type === "systemError") {
+        throw codexError("invalid_state",
+          "Codex retained this thread after a failed turn. Tool settings were not saved. Retry after a successful turn or after Codex unloads the thread.",
+          "codex_residency_refresh_after_failure", true);
+      }
+      return status.type !== "active";
+    };
+    if (!canRelease(inspected.result.thread.status)) return "busy";
     // A newly created native thread may still exist only in memory. Prove
     // that its history is materialized before dropping the subscription;
     // otherwise the next resume can fail with "no rollout found".
@@ -59,7 +68,7 @@ export async function releaseCodexThreadResidency(
         );
         assertGeneration(history.generation);
         assertThreadBinding(history.result.thread, threadId, workspace);
-        if (history.result.thread.status.type === "active") return "busy";
+        if (!canRelease(history.result.thread.status)) return "busy";
       }
     } catch (error) {
       const thread = inspected.result.thread;
