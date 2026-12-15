@@ -144,6 +144,7 @@ User-facing changes are collected here before release. See the
 - Hold **Record** or **Send** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
   on Android and Electron. Each successful send reopens the mic on the same thread
   ahead of queued playback. The Voice sheet also lets you toggle recognition cues.
+  ([#247](https://github.com/kcosr/sedes/pull/247))
 
 - Android can record the last 20 launches and resumes to help diagnose slow
   returns. Enable [Startup and resume diagnostics](docs/user/settings.md#diagnostics)
