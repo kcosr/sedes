@@ -141,6 +141,12 @@ User-facing changes are collected here before release. See the
 
 ### Added
 
+- Android can record the last 20 launches and resumes to help diagnose slow
+  returns. Enable [Startup and resume diagnostics](docs/user/settings.md#diagnostics)
+  and use **Copy log** to compare WebView responsiveness, JavaScript work and
+  rendering times.
+  ([#244](https://github.com/kcosr/sedes/pull/244))
+
 - Agents can [group delegated threads](docs/user/provider-features.md#delegate-work-to-another-thread)
   with the caller, filter by creator, and see which saved Agent started a thread.
   Turns that return a callback skip automatic speech and auto-listen. The

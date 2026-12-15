@@ -2,6 +2,7 @@ import { canEnableVoice, lastEnabledVoiceMode, rememberEnabledVoiceMode } from "
 import type { PluginListenerHandle } from "@capacitor/core";
 import { initialThreadDeliveryPreference } from "../../shared/protocol/conversation.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
+import { beginResumeWork } from "../app/android-resume-timing.js";
 import { nativeRecordingTextSchema, nativeVoiceComposerHandoffSchema, nativeVoiceInputSubmittedSchema, nativeVoiceStateSchema, type NativeDictationEnvironment, type NativeRecordingRecoveryCommandContext, type NativeReplySpeech, type NativeVoiceCommandContext, type NativeVoiceComposerHandoff, type NativeVoiceInputSubmitted, type NativeVoiceInteractionCommandContext, type NativeVoicePlugin, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
 
 type NativeVoiceError = NativeVoiceState["errors"][number];
@@ -380,7 +381,11 @@ export class NativeVoiceStore {
 
   async initialize(): Promise<void> {
     try {
-      const accept = (state: NativeVoiceState) => { try { this.#accept(state); } catch (error) { this.#error(error); } };
+      const accept = (state: NativeVoiceState) => {
+        const finish = beginResumeWork("voiceUpdate");
+        try { this.#accept(state); } catch (error) { this.#error(error); }
+        finally { finish?.(); }
+      };
       const results = await Promise.allSettled([
         this.plugin.addListener("stateChanged", accept),
         this.plugin.addListener("settingsChanged", accept),
@@ -436,8 +441,13 @@ export class NativeVoiceStore {
   /** The app became visible, came back online, or resumed: reconnect a missing connection now, otherwise rehydrate. */
   foreground(): void {
     if (this.#disposed || !this.#listening) return;
-    if (this.#state.native) void this.refresh().catch(() => undefined);
-    else void this.#attemptConnect().catch(error => this.#error(error));
+    if (this.#state.native) {
+      const finish = beginResumeWork("voiceRefresh");
+      void this.refresh().then(() => finish?.(), () => finish?.());
+    } else {
+      const finish = beginResumeWork("voiceConnect");
+      void this.#attemptConnect().then(() => finish?.(), error => { finish?.(); this.#error(error); });
+    }
   }
   /** One connection attempt at a time; a failure retries with capped exponential backoff until native state is restored. */
   #attemptConnect(reconnect = false): Promise<NativeVoiceState> {

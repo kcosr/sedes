@@ -1,4 +1,5 @@
 import { authenticatedFetch } from "../authentication/auth-transport.js";
+import { markResumeSignal, useResumeCommit } from "./android-resume-timing.js";
 import { authenticationStatusSchema } from "../../shared/authentication.js";
 import { AuthenticationGate } from "../authentication/AuthenticationGate.js";
 import { getCredential, removeProfileCredentials } from "./client-credentials.js";
@@ -687,6 +688,7 @@ function ConnectedApp({
   electronConnectionSettings?: ElectronConnectionSettingsControls;
   panelTenants: WorkspacePanelTenantRegistry;
 }): React.JSX.Element {
+  useResumeCommit("appRenderToCommit");
   // Deliveries read the advisory origin when sent. It arrives after startup on Android and changes on native reconnects,
   // neither of which may rebuild the API client, transport, or stores.
   const clientOrigin = useClientOrigin();
@@ -762,8 +764,11 @@ function ConnectedApp({
         }
       });
     };
-    const resumeOnline = () => resume(true);
-    const resumeVisible = () => resume();
+    const resumeOnline = () => { markResumeSignal("appOnline"); resume(true); };
+    const resumeVisible = () => {
+      if (document.visibilityState === "visible") markResumeSignal("appVisible");
+      resume();
+    };
     window.addEventListener("online", resumeOnline);
     document.addEventListener("visibilitychange", resumeVisible);
     let removeNativeResume: (() => void) | undefined;
@@ -777,6 +782,7 @@ function ConnectedApp({
           dependencies.transport.markAllNativeSuspended();
           return;
         }
+        markResumeSignal("appActive");
         resume(true);
       })
         .then((handle) => {

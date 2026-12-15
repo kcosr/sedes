@@ -1,4 +1,5 @@
 import { ThreadPlaybackStore } from "./ThreadPlaybackStore.js";
+import { beginResumeWork } from "../app/android-resume-timing.js";
 import { NotificationSettingsStore } from "./NotificationSettingsStore.js";
 import { useSyncExternalStore } from "react";
 import type {
@@ -887,12 +888,16 @@ export class ApplicationClientStore {
     terminalOnFailure = !refresh,
   ): Promise<void> {
     const requestSequence = ++this.#sessionRequestSequence;
+    const finish = refresh ? beginResumeWork("sessionRefresh") : undefined;
     try {
       const session = await this.api.session(
         refresh ? { refresh: true } : undefined,
       );
       if (this.#disposed || requestSequence !== this.#sessionRequestSequence) return;
-      const result = this.normalized.installSession(session);
+      const installed = beginResumeWork("sessionInstall");
+      let result;
+      try { result = this.normalized.installSession(session); }
+      finally { installed?.(); }
       if (result.kind === "resnapshot_required") {
         throw new ApiError(
           502,
@@ -914,6 +919,8 @@ export class ApplicationClientStore {
         error: messageFrom(error),
       });
       throw error;
+    } finally {
+      finish?.();
     }
   }
 

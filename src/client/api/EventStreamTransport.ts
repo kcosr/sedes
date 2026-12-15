@@ -26,6 +26,7 @@ import {
 import { authenticatedFetch, notifyUnauthorized } from "../authentication/auth-transport.js";
 import { FetchEventSource, type ClientEventSource } from "./FetchEventSource.js";
 import { recordStreamingDiagnostic } from "../app/diagnostics.js";
+import { beginResumeWork } from "../app/android-resume-timing.js";
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
 
 export interface StreamSubscription {
@@ -183,8 +184,17 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
     // Offline streams need a new handshake once WebView reports them OPEN.
     // Native-suspended streams are reopened immediately because Android can
     // leave EventSource CONNECTING on a delayed browser retry schedule.
-    for (const stream of this.#streams) {
-      if (stream.needsReconnect()) stream.reopen();
+    const finish = beginResumeWork("reconnectStreams");
+    let reopened = 0;
+    try {
+      for (const stream of this.#streams) {
+        if (stream.needsReconnect()) {
+          stream.reopen();
+          reopened++;
+        }
+      }
+    } finally {
+      finish?.(reopened);
     }
   }
 
@@ -289,6 +299,8 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
       message: MessageEvent<string>,
     ) => {
       if (closed || attachedSource !== source) return;
+      const finish = eventName === "thread" ? beginResumeWork("threadEvent")
+        : eventName === "application" ? beginResumeWork("applicationEvent") : undefined;
       try {
         // The normalized application/thread stores are the single schema and
         // semantic validation boundary. Parsing the complete envelope here as
@@ -338,6 +350,8 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
         });
         input.onProtocolError?.(error);
         managed.reopen();
+      } finally {
+        finish?.();
       }
     };
     const attach = () => {
@@ -414,6 +428,7 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
           message: MessageEvent<string>,
         ) => {
           if (closed || attachedSource !== source) return;
+          const finish = beginResumeWork("threadCheckpoint");
           try {
             const startedAt = performance.now();
             // Schema and semantic validation belong to the normalized store,
@@ -437,6 +452,8 @@ export class BrowserEventStreamTransport implements EventStreamTransport {
               new Error("Invalid normalized thread checkpoint.", { cause }),
             );
             managed.reopen();
+          } finally {
+            finish?.();
           }
         }) as EventListener);
         attachedSource.addEventListener("thread-load-error", ((

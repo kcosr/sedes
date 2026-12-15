@@ -1,3 +1,4 @@
+import { clearAndroidStartupLog, readAndroidStartupLog, type AndroidStartupLog } from "./android-startup-diagnostics.js";
 import { clearNativeVoiceDiagnostics, readNativeVoiceDiagnostics, type NativeVoiceDiagnosticsExport } from "../voice/native-voice-diagnostics.js";
 import {
   getDiagnosticCategoryEnabled,
@@ -291,7 +292,7 @@ export function readDiagnostics(): readonly DiagnosticEntry[] {
   }));
 }
 
-export function exportDiagnostics(nativeVoice?: NativeVoiceDiagnosticsExport): string {
+export function exportDiagnostics(nativeVoice?: NativeVoiceDiagnosticsExport, androidStartup?: AndroidStartupLog): string {
   return JSON.stringify(
     {
       format: "sedes-client-diagnostics-v1",
@@ -310,6 +311,7 @@ export function exportDiagnostics(nativeVoice?: NativeVoiceDiagnosticsExport): s
         window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       entries: readDiagnostics(),
       ...(nativeVoice ? { nativeVoice } : {}),
+      ...(androidStartup ? { androidStartup } : {}),
     },
     null,
     2,
@@ -317,11 +319,12 @@ export function exportDiagnostics(nativeVoice?: NativeVoiceDiagnosticsExport): s
 }
 
 export async function copyDiagnostics(): Promise<void> {
-  await navigator.clipboard.writeText(exportDiagnostics(await readNativeVoiceDiagnostics()));
+  const [voice, startup] = await Promise.all([readNativeVoiceDiagnostics(), readAndroidStartupLog()]);
+  await navigator.clipboard.writeText(exportDiagnostics(voice, startup));
 }
 
-/** Clear both bounded copy buffers without changing their independent recording gates. */
+/** Clear all bounded copy buffers without changing their independent recording gates. */
 export async function clearCopyDiagnostics(): Promise<void> {
   clearDiagnostics();
-  await clearNativeVoiceDiagnostics();
+  await Promise.all([clearNativeVoiceDiagnostics(), clearAndroidStartupLog()]);
 }
