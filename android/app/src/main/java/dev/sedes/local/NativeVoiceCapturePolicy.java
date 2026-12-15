@@ -11,7 +11,7 @@ final class NativeVoiceCapturePolicy {
     private int frameSamples;
     private double squares;
     private End end = End.CONTINUE;
-    private boolean held, sawSpeech;
+    private boolean held, sawSpeech, awaitingTarget;
     private VoiceInputCapture.Clip trace;
 
     void observe(VoiceInputCapture.Clip trace) { this.trace = trace; }
@@ -42,7 +42,7 @@ final class NativeVoiceCapturePolicy {
                 }
                 frameSamples = 0; squares = 0;
                 if (!held) {
-                    if (firstSpeech < 0 && samples - intervalStart >= startSamples) end = End.NO_SPEECH;
+                    if (!awaitingTarget && firstSpeech < 0 && samples - intervalStart >= startSamples) end = End.NO_SPEECH;
                     else if (firstSpeech >= 0 && samples - firstSpeech >= completionSamples) end = End.MAX_DURATION;
                     else if (firstSpeech >= 0 && samples - lastSpeech >= silenceSamples) end = End.SILENCE;
                 }
@@ -64,11 +64,18 @@ final class NativeVoiceCapturePolicy {
         lastSpeech = samples;
         frameSamples = 0; squares = 0;
     }
-    /** A new continuous destination gets the whole speech-start interval. Keep partial frame evidence. */
-    boolean restartBeforeSpeech() {
+    /** Pause only the pre-speech deadline. Keep partial frames and normal speech endpoints. */
+    boolean awaitTargetBeforeSpeech() {
         if (end != End.CONTINUE || sawSpeech || firstSpeech >= 0) return false;
-        intervalStart = samples;
+        awaitingTarget = true;
         return true;
+    }
+    void targetReady() {
+        if (awaitingTarget) restartSpeechWait();
+        awaitingTarget = false;
+    }
+    void restartSpeechWait() {
+        if (!sawSpeech && firstSpeech < 0) intervalStart = samples;
     }
     long samples() { return samples; }
     boolean sawSpeech() { return sawSpeech; }

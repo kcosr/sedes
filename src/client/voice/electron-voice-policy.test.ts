@@ -32,7 +32,7 @@ function replay(id = "replay", text = "Replay answer", turnId = "turn-1"): Elect
 }
 const context = (patch: Partial<ThreadInputContext> = {}): ThreadInputContext => ({ threadId: THREAD, threadTitle: "Review",
   authority: "current", runState: null, progressMuted: false, progressParkRevision: 0, activityToken: "activity", sourceTurnId: "turn-1", userInputRevision: 7,
-  manualListenEligible: true, automaticListenEligible: true, steer: { availability: "unsupported" }, ...patch });
+  manualListenStatus: "ready", automaticListenEligible: true, steer: { availability: "unsupported" }, ...patch });
 
 describe("desktop voice notification policy", () => {
   it("requires the current enabled policy and limits other-device notices while keeping unowned automation notices", () => {

@@ -454,10 +454,11 @@ still requires validation on the target application; the automated TLS tests
 control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
-Keep listening controls. Hold Record or Send for [continuous dictation](voice.md#continuous-dictation).
+Keep listening controls. Hold **Record** to start [continuous dictation](voice.md#continuous-dictation).
+During a recording, hold **Send** to turn it on or off without sending.
 Switching threads before speech starts changes the current destination. Once
 speech begins, the switch applies to the next recording. Wait for **Listening**
-before speaking again. Hold Send again to send the final message and exit.
+before speaking again. Tap **Send** to finish the current message.
 The Voice sheet includes **Recognition cues**. With **Speak** and **Read aloud →
 Messages**, enable **Wait for first update** to hear the first spoken reply to
 a new turn before listening again. This requires spoken turn progress.

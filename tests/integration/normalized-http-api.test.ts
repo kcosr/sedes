@@ -776,7 +776,7 @@ async function fixture(
   // Real durable activity authority; no conversation runtime is ever observed here.
   const inputActivity = new ThreadActivityService({
     database,
-    actors: { observeInputRuntime: () => undefined, isInputRuntimeDormant: () => true, subscribeInputActivity: () => () => undefined,
+    actors: { observeInputRuntime: () => undefined, isInputRuntimeInitializing: () => false, isInputRuntimeDormant: () => true, subscribeInputActivity: () => () => undefined,
     },
     presentation: { readCached: async () => ({
       revision: "input-presentation", backend: { label: { text: "Input fixture" } },
@@ -5726,7 +5726,7 @@ describe("normalized HTTP application contract", () => {
       expect(context.body).toEqual({
         threadId, threadTitle: "Direct input", activityToken: expect.any(String), userInputRevision: 3, authority: "unavailable", runState: null,
         progressMuted: false, progressParkRevision: 0,
-        automaticListenEligible: false, manualListenEligible: true, steer: { availability: "unavailable" },
+        automaticListenEligible: false, manualListenStatus: "ready", steer: { availability: "unavailable" },
       });
       expect((await current
         .withHost(request(current.app).get(`/api/threads/${threadId}/input-context`,

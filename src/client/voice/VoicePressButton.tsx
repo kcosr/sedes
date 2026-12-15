@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 const holdMs = 550;
 
@@ -12,14 +12,15 @@ export function VoicePressButton({ label, title, holdLabel, pressId, className, 
   const press = useRef(onPress);
   useLayoutEffect(() => { press.current = onPress; }, [onPress]);
   const suppressClick = useRef(false);
-  // A silence endpoint can disable Send while the user is holding it to exit.
+  // A silence endpoint can disable Send during a hold to toggle continuous dictation.
   // Keep pointer and keyboard release events for that press alone.
-  const inert = disabled && !finishHold;
+  const [holding, setHolding] = useState(false);
+  const inert = disabled && !(holding && finishHold);
   const cancel = () => {
     if (!pending.current) return;
     clearTimeout(pending.current.timer);
     pending.current = null;
-    button.current?.removeAttribute("data-holding");
+    setHolding(false);
     suppressClick.current = true;
   };
   useLayoutEffect(() => {
@@ -35,7 +36,7 @@ export function VoicePressButton({ label, title, holdLabel, pressId, className, 
     if (pending.current) return;
     suppressClick.current = false;
     if (!holdLabel || disabled) return;
-    button.current?.setAttribute("data-holding", "");
+    setHolding(true);
     pending.current = { source, timer: setTimeout(() => {
       cancel();
       if (button.current && !button.current.disabled && !document.hidden) press.current(true);
@@ -43,6 +44,7 @@ export function VoicePressButton({ label, title, holdLabel, pressId, className, 
   };
   return <button type="button" className={className + " voice-press"} ref={button}
     aria-label={label} aria-description={holdLabel} title={holdLabel ? title + " · " + holdLabel : title} disabled={inert} aria-disabled={disabled || undefined}
+    data-holding={holding ? "" : undefined}
     style={{ "--voice-hold-time": holdMs + "ms" } as React.CSSProperties}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return;
@@ -72,7 +74,7 @@ export function VoicePressButton({ label, title, holdLabel, pressId, className, 
       if (pending.current?.source !== event.key) return;
       event.preventDefault();
       cancel();
-      onPress(false);
+      if (!disabled) onPress(false);
     }}
     onClick={event => {
       if (!disabled && (!event.detail || !suppressClick.current)) onPress(false);

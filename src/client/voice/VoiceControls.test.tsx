@@ -96,11 +96,34 @@ describe("voice controls card", () => {
       expectedConnectionGeneration: 1, threadId: "named", threadTitle: "Release review", continuous: true }));
   });
 
-  it("finishes an exit hold on the same recording when silence disables Send", async () => {
-    const capture = listening({ recognitionThreadId: "named", continuous: true });
+  it("holds Send to toggle continuous dictation on and off without submitting the recording", async () => {
+    const capture = listening({ recognitionThreadId: "named" });
     capture.actions.canSend = true;
     voice.fake.plugin.setConnection.mockResolvedValue(capture);
-    voice.fake.plugin.sendRecording.mockResolvedValue(ready());
+    voice.fake.plugin.setContinuousDictation.mockResolvedValueOnce({ ...capture, stateRevision: 2,
+      active: { ...capture.active!, continuous: true } }).mockResolvedValueOnce({ ...capture, stateRevision: 3 });
+    renderControls();
+    const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
+    vi.useFakeTimers();
+    try {
+      for (const enabled of [true, false]) {
+        fireEvent.keyDown(send, { key: "Enter" });
+        await act(async () => { await vi.advanceTimersByTimeAsync(550); });
+        fireEvent.keyUp(send, { key: "Enter" });
+        expect(voice.fake.plugin.setContinuousDictation).toHaveBeenLastCalledWith({
+          expectedConnectionGeneration: 1, recordingId: "recording", enabled });
+        expect(send).toHaveAttribute("aria-description", enabled ? "Hold to turn off continuous dictation" : "Hold to turn on continuous dictation");
+      }
+      expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
+      expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([true, false])("finishes a hold on the same recording when silence disables Send with continuous=%s", async continuous => {
+    const capture = listening({ recognitionThreadId: "named", ...(continuous && { continuous: true as const }) });
+    capture.actions.canSend = true;
+    voice.fake.plugin.setConnection.mockResolvedValue(capture);
+    voice.fake.plugin.setContinuousDictation.mockResolvedValue(ready());
     renderControls();
     const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
     vi.useFakeTimers();
@@ -109,10 +132,12 @@ describe("voice controls card", () => {
       act(() => vi.advanceTimersByTime(400));
       act(() => voice.fake.emit("stateChanged", { ...capture, stateRevision: 2, phase: "recognizing",
         actions: voiceActions({ canStop: true }) }));
+      expect(send).toHaveAttribute("aria-disabled", "true");
       await act(async () => { await vi.advanceTimersByTimeAsync(150); });
       fireEvent.keyUp(send, { key: " " });
-      expect(voice.fake.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({
-        expectedConnectionGeneration: 1, recordingId: "recording", continuous: false });
+      expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledExactlyOnceWith({
+        expectedConnectionGeneration: 1, recordingId: "recording", enabled: !continuous });
+      expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
 
@@ -120,7 +145,7 @@ describe("voice controls card", () => {
     const capture = listening({ recognitionThreadId: "named", recognitionThreadTitle: "Release review", continuous: true });
     capture.actions.canSend = true;
     voice.fake.plugin.setConnection.mockResolvedValue(capture);
-    voice.fake.plugin.sendRecording.mockResolvedValue(ready());
+    voice.fake.plugin.setContinuousDictation.mockResolvedValue(ready());
     renderControls();
     const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
     vi.useFakeTimers();
@@ -131,12 +156,12 @@ describe("voice controls card", () => {
         recording: { ...capture.active!.recording!, id: "another" } } }));
       act(() => vi.advanceTimersByTime(100));
       fireEvent.keyUp(send, { key: " " });
-      expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
+      expect(voice.fake.plugin.setContinuousDictation).not.toHaveBeenCalled();
       fireEvent.keyDown(send, { key: "Enter" });
       await act(async () => { await vi.advanceTimersByTimeAsync(550); });
       fireEvent.keyUp(send, { key: "Enter" });
-      expect(voice.fake.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({
-        expectedConnectionGeneration: 1, recordingId: "another", continuous: false });
+      expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledExactlyOnceWith({
+        expectedConnectionGeneration: 1, recordingId: "another", enabled: false });
     } finally { vi.useRealTimers(); }
   });
 

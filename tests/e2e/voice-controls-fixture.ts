@@ -4,7 +4,7 @@ import type { NativeVoiceComposerHandoff, NativeVoiceInputSubmitted, NativeVoice
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 26, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 27, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
     settings: { audioMode: "speak", autoListen: true, waitForFirstUpdate: false, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
@@ -238,7 +238,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
           header("App", ["exitApp"], true),
           header("NativeVoice", ["setDiagnosticsEnabled", "readDiagnostics", "clearDiagnostics", "setConnection", "getState", "disconnect", "setForegroundContext", "updateSettings", "startManualListen", "setNextRecordingTarget", "releaseRetainedVoiceTarget",
             "startRealtimeCall", "setRealtimeMuted", "endRealtimeCall",
-            "retargetActiveRecognition", "setKeepListening", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
+            "retargetActiveRecognition", "setKeepListening", "setContinuousDictation", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
             "sendRecoveredRecording", "copyRecognizedRecordingText", "readRecognizedRecordingText", "discardRecording", "resumeInput", "discardInput", "listInputDevices",
             "refreshSpeechCatalog", "setEarlyReplyPlayback", "setSpeechAudioQuality", "setDictationEnvironment", "openSpeechCredentialDialog", "speakReply", "claimComposerHandoff", "completeComposerHandoff", "settleComposerSubmission"], true),
         ],
@@ -349,11 +349,13 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             if (current.actions.canReleaseRetainedTarget && !current.active && args.expectedRetainedRevision === current.retainedVoiceTarget?.revision)
               fixture.publish({ retainedVoiceTarget: null, idleTargetRevision: current.idleTargetRevision + 1,
                 actions: { ...current.actions, canReleaseRetainedTarget: false } });
-          } else if (method === "setKeepListening" || method === "sendRecording" || method === "retargetActiveRecognition") {
+          } else if (method === "setKeepListening" || method === "setContinuousDictation" || method === "sendRecording" || method === "retargetActiveRecognition") {
             if (!current.active?.recording || args.recordingId !== current.active.recording.id || args.expectedConnectionGeneration !== current.connectionGeneration)
               throw new Error("The recording changed.");
             if (method === "setKeepListening") fixture.publish({ active: { ...current.active, automatic: false,
               recording: { ...current.active.recording, keepListening: args.enabled === true } } });
+            if (method === "setContinuousDictation") fixture.publish({ active: { ...current.active, automatic: false,
+              continuous: args.enabled === true ? true : undefined } });
             if (method === "sendRecording") {
               const threadId = current.active.recognitionThreadId;
               frozenComposerRoute = { recordingId: current.active.recording.id, threadId,

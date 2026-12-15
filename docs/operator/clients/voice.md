@@ -726,8 +726,9 @@ unavailable target and Stop actions so the text can use their space.
 Record/Send stays at the right edge, and microphone preparation shows progress
 there. During **Speaking**, the Android voice bar uses the thread of the item
 currently playing. During **Listening**, it uses the confirmed recording
-destination. The outline, status icon and label are blue when that chat is
-visible and the sidebar is closed. They are red elsewhere, including playback
+destination. When that chat is visible and the sidebar is closed, the outline,
+status icon and label are purple while recording in continuous mode. They
+are blue for other recordings and all playback. They are red elsewhere, including playback
 without a thread. New arrivals in the queue affect the color only when they
 start playing.
 
@@ -745,9 +746,12 @@ can start recording on its own thread again.
 ### Continuous dictation
 
 On Android and Electron, hold **Record** for about half a second to start
-continuous dictation. If you are already recording, hold **Send** to send the
-current message and continue. With a keyboard, hold Space or Enter on the
-focused button.
+continuous dictation. While recording, hold **Send** to turn continuous
+dictation on or off, even before you speak. The recording stays open and keeps
+any speech already captured. If silence ends the recording during the hold,
+the message sends as usual and the hold can still change whether the mic
+reopens while that send is in progress. With a keyboard, hold Space or Enter
+on the focused button.
 
 | While continuous dictation is on | Result |
 | --- | --- |
@@ -755,7 +759,7 @@ focused button.
 | Switch threads before speaking | The bar shows the new thread, **Target this thread** disappears and the wait for speech starts over. |
 | Switch threads after speech begins, including while sending | Finish the message on its original thread and listen next on the selected thread. |
 | Tap **Target this thread** or use the picker while listening | Move the entire unsent message to the chosen thread, including speech already recorded. |
-| Hold **Send** | Send this last message and end continuous dictation. |
+| Hold **Send** | Turn off continuous dictation and keep recording. Tap **Send** or pause to finish the message. |
 | Tap **Cancel** | Discard the current unsent recording and end the session. |
 | Say “stop listening” and pause | End without sending when stop commands and silence detection are enabled. |
 
@@ -771,6 +775,14 @@ continuous dictation, opening another thread changes where your next message
 goes. The thread shown in the voice bar is the destination of the current
 recording. Locking the screen keeps that destination. Ordinary recordings and
 notification-triggered Auto-listen keep their original targets.
+
+When you open a thread that is still loading, continuous dictation waits up to
+ten seconds for it. If the bar already says **Listening**, you can speak while
+it loads. The wait for speech starts over once the thread is ready if you
+haven't spoken yet. Sedes holds delivery until it confirms the destination.
+If the thread is read-only, unavailable or takes too long, the session ends
+without sending the message to either thread. Ordinary recordings are discarded.
+On Android, **Keep listening** preserves captured speech in saved dictation.
 
 By default the mic reopens as soon as the send succeeds. To hear an initial
 reply first, choose **Speak** and **Read aloud → Messages**, set **Turn progress**

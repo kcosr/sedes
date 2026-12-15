@@ -590,6 +590,16 @@ export class ConversationActorManager {
     };
   }
 
+  /** Only an existing execution owner still attaching can become ready by waiting for startup. */
+  isInputRuntimeInitializing(
+    scope: Pick<ExecutionScope, "tenantId" | "principalId">,
+    applicationThreadId: string,
+  ): boolean {
+    const entry = this.#observableExecutionEntry(scope, applicationThreadId);
+    return !!entry && !entry.established && !entry.actor?.closed && !entry.actor?.replacementRequired &&
+      !entry.actor?.projectionRecoveryRequired;
+  }
+
   /** Absence permits a fresh attach only when no live owner or retirement fence reserves this scoped thread. */
   isInputRuntimeDormant(
     scope: Pick<ExecutionScope, "tenantId" | "principalId">,

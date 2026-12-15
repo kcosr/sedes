@@ -66,6 +66,7 @@
   --accent-soft: oklch(0.235 0.01 260 / 0.05);
   --success: oklch(0.42 0.14 150);
   --info: oklch(0.43 0.13 250);
+  --purple: #a657de;
   --warning: oklch(0.47 0.12 75);
   --thread-find-match: oklch(0.86 0.12 88 / 0.62);
   --thread-find-current: oklch(0.73 0.16 68 / 0.9);
@@ -194,7 +195,7 @@
   --reasoning-medium: #3889e0;
   --reasoning-high: #21896d;
   --reasoning-extra-high: #ab7016;
-  --reasoning-maximum: #a657de;
+  --reasoning-maximum: var(--purple);
   --reasoning-ultra: #c04c08;
   --reasoning-persistent: #515ad6;
 
@@ -206,6 +207,10 @@
   --success-border: color-mix(in oklab, var(--success) 35%, var(--border));
   --info-soft: color-mix(in oklab, var(--info) 12%, transparent);
   --info-border: color-mix(in oklab, var(--info) 35%, var(--border));
+  --purple-soft: color-mix(in oklab, var(--purple) 12%, transparent);
+  --purple-border: color-mix(in oklab, var(--purple) 35%, var(--border));
+  /* Give small text more contrast than the purple used for icons and bars. */
+  --purple-text: color-mix(in oklab, var(--purple) 85%, var(--foreground));
   /* Light --warning is a deep amber-brown for text; a 12% mix of it reads
      greige, so the light pair mixes a clear, calm amber instead (text on it
      is --foreground, far past AA). The dark theme mixes --warning itself. */

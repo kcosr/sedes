@@ -20,7 +20,7 @@ const REGISTRATION: RegisteredClient = { clientId: CLIENT, connectionToken: "b".
 const policy = () => ({ generation: 1, settings: { enabled: true, silenced: false, revision: 1,
   scriptPath: "", arguments: [], timeoutSeconds: 30, assistantResultPhases: ["final"], recipientThreadId: null, allowRecipientVoice: false, defaultReplyView: "full", delivery: defaultNotificationDelivery() } });
 const context = (threadId = THREAD): ThreadInputContext => ({ threadId, threadTitle: `Thread ${threadId}`, authority: "current",
-  activityToken: "activity-1", userInputRevision: 1, progressParkRevision: 0, progressMuted: false, runState: null, sourceTurnId: "turn-1", automaticListenEligible: true, manualListenEligible: true,
+  activityToken: "activity-1", userInputRevision: 1, progressParkRevision: 0, progressMuted: false, runState: null, sourceTurnId: "turn-1", automaticListenEligible: true, manualListenStatus: "ready",
   steer: { availability: "available", target: { kind: "turn", turnId: "turn-1" } } });
 const notification = (id: string) => ({ payload: { schemaVersion: 6, notificationId: id, event: "turn.completed", occurredAt: new Date().toISOString(),
   title: "Done", message: "", thread: { id: THREAD, title: "Thread" }, turn: { id: "turn-1", outcome: "completed" }, assistantResult: { final: { text: "The reply." } } },
@@ -490,33 +490,74 @@ describe("Electron app-session voice", () => {
     expect((await h.runtime.getState()).queue.count).toBe(0);
   });
 
-  it("keeps silence and manual sends on the selected thread ahead of local playback until Send exits", async () => {
+  it.each([false, true])("toggles before speech without restarting the recording or changing Keep listening (%s)", async held => {
+    const h = harness(); await h.enable({ recognitionStartTimeoutMs: 1000, keepListeningByDefault: held });
+    await h.begin();
+    const recording = (await h.runtime.getState()).active!.recording!;
+    for (const enabled of [true, false, true]) {
+      for (let i = 0; i < 8; i++) h.pcm(new Uint8Array(4800));
+      const state = await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: recording.id, enabled });
+      expect(state.phase).toBe("listening");
+      expect(state.active?.recording).toEqual(recording);
+      expect(!!state.active?.continuous).toBe(enabled);
+    }
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+    expect(h.audio.stopCapture).not.toHaveBeenCalled();
+    expect(h.speech.commitRecognition).not.toHaveBeenCalled();
+    expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+    h.pcm(); await h.send();
+    await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
+    expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(1);
+  });
+
+  it("turns an Input auto-listen into continuous dictation before the first word", async () => {
+    const h = harness(); await h.enable(); await h.foreground(true, THREAD, false); h.emitPolicy();
+    h.current().callbacks.frame("notification", notification("start-continuous"), h.current().voiceStreamId!);
+    await vi.waitFor(async () => expect((await h.runtime.getState()).phase).toBe("listening"));
+    const first = (await h.runtime.getState()).active!;
+    expect(first.automatic).toBe(true);
+    const changed = await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: first.recording!.id, enabled: true });
+    expect(changed.active).toMatchObject({ id: first.id, automatic: false, continuous: true, recording: first.recording });
+    await h.foreground(true, OTHER, false);
+    await vi.waitFor(async () => expect((await h.runtime.getState()).actions.canSend).toBe(true));
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+    h.pcm(); await h.send();
+    await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
+    expect(h.requests.filter(r => r.path.endsWith("/inputs")).map(r => r.path)).toEqual(["/api/threads/" + OTHER + "/inputs"]);
+    expect((await h.runtime.getState()).active).toMatchObject({ continuous: true, recognitionThreadId: OTHER });
+  });
+
+  it("keeps silence and manual sends ahead of local playback until continuous dictation is turned off", async () => {
     const h = harness(); await h.enable({ audioMode: "speak", autoListen: false, recognitionEndSilenceMs: 100 }); h.emitPolicy();
     await h.begin(); h.pcm();
     const first = (await h.runtime.getState()).active!.recording!.id;
     h.current().callbacks.frame("notification", notification("queued-reply"), h.current().voiceStreamId!);
     await h.foreground(true, OTHER);
-    await h.runtime.sendRecording({ ...await h.command(), recordingId: first, continuous: true });
+    await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: first, enabled: true });
+    expect(h.speech.commitRecognition).not.toHaveBeenCalled();
+    await h.send();
     await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
     const second = nativeVoiceStateSchema.parse(await h.runtime.getState());
     expect(second).toMatchObject({ phase: "listening", queue: { count: 1 }, active: {
       automatic: false, continuous: true, recognitionThreadId: THREAD, recording: { keepListening: false } } });
     expect(second.active!.recording!.id).not.toBe(first);
-    await expect(h.runtime.sendRecording({ ...await h.command(), recordingId: first, continuous: false })).rejects.toThrow();
+    await expect(h.runtime.setContinuousDictation({ ...await h.command(), recordingId: first, enabled: false })).rejects.toThrow();
     h.pcm(); h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800));
     await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(3));
     h.pcm(); await h.send();
     await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(4));
     expect(h.speech.speak).not.toHaveBeenCalled();
     h.pcm();
-    await h.runtime.sendRecording({ ...await h.command(), recordingId: (await h.runtime.getState()).active!.recording!.id, continuous: false });
+    await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: (await h.runtime.getState()).active!.recording!.id, enabled: false });
+    expect((await h.runtime.getState()).phase).toBe("listening");
+    await h.send();
     await vi.waitFor(() => expect(h.speech.speak).toHaveBeenCalledOnce());
     expect(h.requests.filter(r => r.path.endsWith("/inputs")).map(r => r.path)).toEqual(Array(4).fill("/api/threads/" + THREAD + "/inputs"));
     expect(h.audio.startCapture).toHaveBeenCalledTimes(4);
     expect((await h.runtime.getState()).active).toBeNull();
   });
 
-  it.each([true, false])("allows only a late opt-out after silence wins with continuous=%s", async continuous => {
+  it.each([true, false])("finishes a hold after silence ends the same recording with continuous=%s", async continuous => {
     const h = harness(); await h.enable({ recognitionEndSilenceMs: 100 });
     const pending = deferred<{ transcript: string }>();
     h.speech.commitRecognition.mockImplementationOnce(() => pending.promise);
@@ -525,12 +566,19 @@ describe("Electron app-session voice", () => {
     const recordingId = (await h.runtime.getState()).active!.recording!.id;
     h.pcm(); h.pcm(new Uint8Array(4800)); h.pcm(new Uint8Array(4800));
     await vi.waitFor(() => expect(h.speech.commitRecognition).toHaveBeenCalledOnce());
-    const recognizing = await h.runtime.sendRecording({ ...await h.command(), recordingId, continuous: !continuous });
+    const recognizing = await h.runtime.setContinuousDictation({ ...await h.command(), recordingId, enabled: !continuous });
     expect(recognizing.phase).toBe("recognizing");
-    expect(recognizing.active?.continuous).toBeUndefined();
+    expect(!!recognizing.active?.continuous).toBe(!continuous);
     pending.resolve({ transcript: "One message only" });
-    await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
-    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+    if (continuous) {
+      await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
+      expect(h.audio.startCapture).toHaveBeenCalledOnce();
+    } else {
+      await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
+      const next = (await h.runtime.getState()).active!;
+      expect(next.continuous).toBe(true);
+      expect(next.recording!.id).not.toBe(recordingId);
+    }
     expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(1);
   });
 
@@ -546,7 +594,7 @@ describe("Electron app-session voice", () => {
     await h.runtime.claimComposerHandoff(input);
     const owned = await h.runtime.completeComposerHandoff({ ...input, outcome: "accepted", submissionPending: outcome !== "draft" });
     if (outcome !== "draft") expect(owned.phase).toBe("submitting");
-    if (outcome === "exit") await h.runtime.sendRecording({ ...await h.command(), recordingId: owned.active!.recording!.id, continuous: false });
+    if (outcome === "exit") await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: owned.active!.recording!.id, enabled: false });
     if (outcome === "stop") await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: owned.active!.id });
     expect(h.audio.startCapture).toHaveBeenCalledOnce();
     await h.runtime.settleComposerSubmission({ ...input, admittedMode: outcome !== "failure" ? "submit" : null });
@@ -593,10 +641,11 @@ describe("Electron app-session voice", () => {
         checks++;
         return Response.json({ ...context(), activityToken: "turn-progress-" + checks,
           userInputRevision: transition === "new input" && checks > 2 ? 3 : 2,
-          manualListenEligible: checks > 1 && transition !== "still unavailable" });
+          manualListenStatus: checks > 1 && transition !== "still unavailable" ? "ready" : "unavailable" });
       });
       vi.useFakeTimers();
-      await h.runtime.sendRecording({ ...await h.command(), recordingId: (await h.runtime.getState()).active!.recording!.id, continuous: true });
+      await h.runtime.setContinuousDictation({ ...await h.command(), recordingId: (await h.runtime.getState()).active!.recording!.id, enabled: true });
+      await h.send();
       await vi.advanceTimersByTimeAsync(0);
       expect((await h.runtime.getState()).phase).toBe("validating");
       if (transition === "disconnect") await h.runtime.disconnect(await h.command());
@@ -1326,12 +1375,7 @@ describe("continuous dictation navigation", () => {
     expect(state.actions.canSend).toBe(false);
     expect(h.speech.commitRecognition).not.toHaveBeenCalled();
     if (outcome === "cancelled") await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: state.active!.id });
-    if (outcome === "blocked") {
-      vi.useFakeTimers();
-      h.request(async () => Response.json({ ...context(third), manualListenEligible: false }));
-    }
-    latest.resolve(Response.json({ ...context(third), manualListenEligible: outcome !== "blocked" }));
-    if (outcome === "blocked") await vi.advanceTimersByTimeAsync(1500);
+    latest.resolve(Response.json({ ...context(third), manualListenStatus: outcome === "blocked" ? "unavailable" : "ready" }));
     if (outcome === "valid") await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
     else await vi.waitFor(async () => expect((await h.runtime.getState()).active).toBeNull());
     expect(h.requests.filter(r => r.path.endsWith("/inputs")).map(r => r.path)).toEqual(outcome === "valid" ? ["/api/threads/" + third + "/inputs"] : []);
@@ -1351,7 +1395,7 @@ describe("continuous dictation navigation", () => {
           if (!path.includes(OTHER)) return Response.json(context());
           checks++;
           if (result === "error") return new Response(null, { status: 503 });
-          return Response.json({ ...context(OTHER), manualListenEligible: result !== "unavailable" && checks > 1,
+          return Response.json({ ...context(OTHER), manualListenStatus: result === "unavailable" ? "unavailable" : checks > 8 ? "ready" : "initializing",
             userInputRevision: result === "changed" && checks > 1 ? 2 : 1 });
         });
         vi.useFakeTimers();
@@ -1363,18 +1407,138 @@ describe("continuous dictation navigation", () => {
         const pending = await h.runtime.getState();
         expect(pending.actions.canSend).toBe(false);
         if (result === "stopped") await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: pending.active!.id });
-        await vi.advanceTimersByTimeAsync(1500);
+        if (result === "unavailable") expect(pending.active).toBeNull();
+        await vi.advanceTimersByTimeAsync(5000);
         const state = await h.runtime.getState();
         if (result === "attached") {
           expect(state.active).toMatchObject({ continuous: true, recognitionThreadId: OTHER });
           expect(state.actions.canSend).toBe(true);
         } else {
           expect(state.active).toBeNull();
-          expect(checks).toBe(result === "changed" ? 2 : result === "unavailable" ? 7 : 1);
+          expect(checks).toBe(result === "changed" ? 2 : 1);
         }
         expect(h.audio.startCapture).toHaveBeenCalledTimes(timing === "after speech" && result === "attached" ? 2 : 1);
       });
   });
+
+  it.each(["silent", "speaking"] as const)("keeps capture during a cold switch and defers the endpoint (%s)", async input => {
+    const h = harness(); await h.enable({ recognitionStartTimeoutMs: 1000, recognitionEndSilenceMs: 100 });
+    await h.foreground(true, THREAD, false); await h.begin(THREAD, true);
+    const original = (await h.runtime.getState()).active!.recording!.id;
+    let ready = false;
+    h.request(async (path, init) => {
+      if (path.endsWith("/input-context")) return Response.json({ ...context(OTHER), manualListenStatus: ready ? "ready" : "initializing" });
+      const { mutationId } = JSON.parse(init.body as string);
+      return Response.json({ mutationId, operationId: mutationId, threadId: OTHER, admittedMode: "queue", currentMode: "queue", status: "queued" });
+    });
+    vi.useFakeTimers();
+    await h.foreground(true, OTHER, false);
+    for (let i = 0; i < 40; i++) h.pcm(new Uint8Array(4800));
+    if (input === "speaking") { h.pcm(); h.pcm(new Uint8Array(4800)); }
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(await h.runtime.getState()).toMatchObject({ phase: input === "silent" ? "listening" : "recognizing", actions: { canSend: false },
+      active: { recognitionThreadId: OTHER, recording: { id: original } } });
+    expect(h.audio.stopCapture).toHaveBeenCalledTimes(input === "speaking" ? 1 : 0);
+    expect(h.speech.commitRecognition).not.toHaveBeenCalled();
+    expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(500);
+    if (input === "silent") {
+      for (let i = 0; i < 9; i++) h.pcm(new Uint8Array(4800));
+      expect((await h.runtime.getState()).actions.canSend).toBe(true);
+      h.pcm(new Uint8Array(4800));
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await h.runtime.getState()).active).toBeNull();
+      expect(h.audio.startCapture).toHaveBeenCalledOnce();
+    } else {
+      expect(h.requests.filter(r => r.path.endsWith("/inputs")).map(r => r.path)).toEqual(["/api/threads/" + OTHER + "/inputs"]);
+      expect(h.audio.startCapture).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("stops held capture at its own time limit and waits for the destination before sending once", async () => {
+    const h = harness(); await h.enable({ keepListeningByDefault: true, longDictationTimeoutMs: 60_000 });
+    await h.foreground(true, THREAD, false);
+    vi.useFakeTimers();
+    await h.runtime.startManualListen({ ...await h.command(), threadId: THREAD, continuous: true });
+    await vi.advanceTimersByTimeAsync(58_000);
+    const pending = deferred<Response>();
+    vi.spyOn(h.current(), "request").mockImplementationOnce(() => pending.promise);
+    await h.foreground(true, OTHER, false);
+    h.pcm();
+    expect((await h.runtime.getState()).actions.canSend).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await h.runtime.getState()).phase).toBe("recognizing");
+    expect(h.audio.stopCapture).toHaveBeenCalledOnce();
+    expect(h.speech.commitRecognition).not.toHaveBeenCalled();
+    pending.resolve(Response.json(context(OTHER)));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.speech.commitRecognition).toHaveBeenCalledOnce();
+    expect(h.requests.filter(r => r.path.endsWith("/inputs")).map(r => r.path)).toEqual(["/api/threads/" + OTHER + "/inputs"]);
+    expect((await h.runtime.getState()).active).toBeNull();
+  });
+
+  it("gives a second silent switch its own deadline and ignores the superseded request", async () => {
+    const h = harness(); await h.enable(); await h.foreground(true, THREAD, false); await h.begin(THREAD, true);
+    const old = deferred<Response>();
+    let ready = false;
+    h.request(async path => path.includes(OTHER) ? old.promise
+      : Response.json({ ...context(THREAD), manualListenStatus: ready ? "ready" : "initializing" }));
+    vi.useFakeTimers();
+    await h.foreground(true, OTHER, false);
+    const signal = h.requests.at(-1)!.init.signal;
+    await vi.advanceTimersByTimeAsync(8_000);
+    await h.foreground(true, THREAD, false);
+    expect(signal?.aborted).toBe(true);
+    old.resolve(Response.json(context(OTHER)));
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect((await h.runtime.getState()).active?.recognitionThreadId).toBe(THREAD);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await h.runtime.getState()).toMatchObject({ phase: "listening", actions: { canSend: true },
+      active: { continuous: true, recognitionThreadId: THREAD } });
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
+  });
+
+  it.each(["initializing", "stalled", "after cue", "before capture"] as const)(
+    "bounds the whole navigation to ten seconds and rejects late permission (%s)", async stage => {
+      const h = harness(); await h.enable({ recognitionCues: true });
+      await h.foreground(true, THREAD, false); await h.begin(THREAD, true);
+      const late = deferred<Response>(), preflight = deferred<Response>();
+      let checks = 0;
+      h.request(async path => {
+        if (path.endsWith("/inputs")) throw new Error("Unexpected submission");
+        if (path.includes(THREAD)) return preflight.promise;
+        checks++;
+        if (stage === "initializing") return Response.json({ ...context(OTHER), manualListenStatus: "initializing" });
+        if (stage === "after cue" || stage === "before capture") {
+          if (checks === 1) return Response.json({ ...context(OTHER), manualListenStatus: "initializing" });
+          if (checks === 2 || stage === "before capture" && checks === 3) return Response.json(context(OTHER));
+        }
+        return late.promise;
+      });
+      vi.useFakeTimers();
+      if (stage === "after cue" || stage === "before capture") {
+        // Switch again while the first check still owns the mic startup slot.
+        await h.runtime.stopCurrentInteraction({ ...await h.command(), interactionId: (await h.runtime.getState()).active!.id });
+        await h.runtime.startManualListen({ ...await h.command(), threadId: THREAD, continuous: true });
+        await h.foreground(true, OTHER, false);
+        preflight.resolve(Response.json(context()));
+      } else {
+        await h.foreground(true, OTHER, false); h.pcm();
+      }
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect((await h.runtime.getState()).active?.recognitionThreadId).toBe(OTHER);
+      expect(checks).toBe(stage === "initializing" ? 21 : stage === "stalled" ? 1 : stage === "after cue" ? 3 : 4);
+      const request = h.requests.at(-1)!;
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await h.runtime.getState()).active).toBeNull();
+      if (stage !== "initializing") expect(request.init.signal?.aborted).toBe(true);
+      late.resolve(Response.json(context(OTHER)));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.audio.startCapture).toHaveBeenCalledOnce();
+      expect(h.requests.filter(r => r.path.endsWith("/inputs"))).toHaveLength(0);
+    });
 
   it("lets an explicit target move speech and supersede the next visible destination", async () => {
     const h = harness(); await h.enable(); await h.foreground(true, THREAD, false); await h.begin(THREAD, true); h.pcm();
@@ -1385,6 +1549,28 @@ describe("continuous dictation navigation", () => {
     await vi.waitFor(() => expect(h.audio.startCapture).toHaveBeenCalledTimes(2));
     expect(h.requests.filter(r => r.path.endsWith("/inputs")).map(r => r.path)).toEqual(["/api/threads/" + explicit + "/inputs"]);
     expect((await h.runtime.getState()).active?.recognitionThreadId).toBe(explicit);
+  });
+
+  it("gives a manual target a fresh speech interval after a longer silent startup", async () => {
+    const h = harness(); await h.enable({ recognitionStartTimeoutMs: 1000 });
+    await h.foreground(true, THREAD, false); await h.begin(THREAD, true);
+    const picked = "0959b3c9-c08f-4437-8cf1-18b28532a41f";
+    const ready = deferred<Response>();
+    h.request(async path => path.includes(picked) ? ready.promise
+      : Response.json({ ...context(OTHER), manualListenStatus: "initializing" }));
+    vi.useFakeTimers();
+    const pending = await h.foreground(true, OTHER, false);
+    for (let i = 0; i < 20; i++) h.pcm(new Uint8Array(4800));
+    const retarget = h.runtime.retargetActiveRecognition({ ...await h.command(),
+      recordingId: pending.active!.recording!.id, threadId: picked });
+    h.pcm(new Uint8Array(4800));
+    ready.resolve(Response.json(context(picked)));
+    await retarget;
+    for (let i = 0; i < 8; i++) h.pcm(new Uint8Array(4800));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await h.runtime.getState()).toMatchObject({ phase: "listening",
+      active: { continuous: true, recognitionThreadId: picked } });
+    expect(h.audio.startCapture).toHaveBeenCalledOnce();
   });
 
   it("keeps the initial pin across non-thread pages and lets an explicit target supersede an in-flight navigation", async () => {

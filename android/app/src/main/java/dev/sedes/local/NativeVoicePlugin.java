@@ -61,6 +61,7 @@ public final class NativeVoicePlugin extends Plugin {
     @PluginMethod public void releaseRetainedVoiceTarget(PluginCall call) { run("releaseRetainedVoiceTarget", call, true); }
     @PluginMethod public void retargetActiveRecognition(PluginCall call) { run("retargetActiveRecognition", call, false); }
     @PluginMethod public void setKeepListening(PluginCall call) { run("setKeepListening", call, false); }
+    @PluginMethod public void setContinuousDictation(PluginCall call) { run("setContinuousDictation", call, false); }
     @PluginMethod public void sendRecording(PluginCall call) { run("sendRecording", call, false); }
     @PluginMethod public void retryRecordingRecognition(PluginCall call) { run("retryRecordingRecognition", call, true); }
     @PluginMethod public void sendRecoveredRecording(PluginCall call) { run("sendRecoveredRecording", call, true); }

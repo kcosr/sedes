@@ -87,7 +87,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 26;
+export const NATIVE_VOICE_BRIDGE_VERSION = 27;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -165,7 +165,8 @@ export interface NativeVoicePlugin {
   releaseRetainedVoiceTarget(input: NativeVoiceCommandContext & { expectedRetainedRevision: number }): Promise<NativeVoiceState>;
   retargetActiveRecognition(input: NativeRecordingCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
   setKeepListening(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
-  sendRecording(input: NativeRecordingCommandContext & { continuous?: boolean }): Promise<NativeVoiceState>;
+  setContinuousDictation(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
+  sendRecording(input: NativeRecordingCommandContext): Promise<NativeVoiceState>;
   /** Interrupts this playback and records an explicit reply to its thread, independent of Auto-listen. */
   recordDuringPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
   /** During continuous dictation, listen now. Otherwise skip this interaction and advance the remaining queue. */

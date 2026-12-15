@@ -62,7 +62,7 @@ export function fakeVoicePlugin() {
     setRealtimeMuted: vi.fn(async (_input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     endRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["endRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     speakReply: vi.fn(async (_input: Parameters<NativeVoicePlugin["speakReply"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
-    setKeepListening: state(), sendRecording: state(), retryRecordingRecognition: state(), sendRecoveredRecording: state(),
+    setKeepListening: state(), setContinuousDictation: state(), sendRecording: state(), retryRecordingRecognition: state(), sendRecoveredRecording: state(),
     copyRecognizedRecordingText: state(), discardRecording: state(),
     readRecognizedRecordingText: vi.fn(async (): Promise<Awaited<ReturnType<NativeVoicePlugin["readRecognizedRecordingText"]>>> => ({
       recordingId: "saved-recording", revision: 1, threadId: "named", text: "Recovered dictation text.",

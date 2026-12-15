@@ -393,20 +393,28 @@ test("large Android controls stay docked through idle, queued playback and recor
   await expect(bar.locator(".voice-card-sub")).toHaveText("Listening·12 queued");
   await expect(bar.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-pressed", "true");
 
-  // A real touch hold must send exactly once, even if the action changes before the finger lifts.
+  // A hold changes the mode once. Lifting the finger must not submit the recording.
   const cdp = await page.context().newCDPSession(page);
-  const hold = async (button: Locator, expected: number) => {
+  const hold = async (button: Locator, expected: number, silenceDuringHold = false) => {
     const box = (await button.boundingBox())!;
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart",
       touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
+    if (silenceDuringHold) {
+      await publishVoiceState(page, { phase: "recognizing", actions: { ...base.actions, canStart: false, canStop: true } });
+    }
     await expect.poll(() => calls().then(actions => actions.length)).toBe(expected);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
   const calls = () => page.evaluate(() => window.__voiceFixture.calls.filter(call =>
-    call.method === "sendRecording" || call.method === "startManualListen"));
+    call.method === "setContinuousDictation" || call.method === "sendRecording" || call.method === "startManualListen"));
   const listening = await page.evaluate(() => window.__voiceFixture.state);
   const send = bar.getByRole("button", { name: "Send voice recording" });
   await hold(send, 1);
+  await expect(bar.getByRole("status")).toContainText("Continuous");
+  await expect(send).toHaveAttribute("aria-description", "Hold to turn off continuous dictation");
+  expect(await page.evaluate(() => window.__voiceFixture.state.phase)).toBe("listening");
+  await send.tap();
+  await expect.poll(() => page.evaluate(() => window.__voiceFixture.state.phase)).toBe("recognizing");
   await publishVoiceState(page, { phase: "waiting_for_update",
     settings: { ...listening.settings, waitForFirstUpdate: true },
     active: { ...listening.active!, continuous: true, recording: null },
@@ -437,14 +445,22 @@ test("large Android controls stay docked through idle, queued playback and recor
   expect(sizes.content).toBeLessThanOrEqual(sizes.available);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-continuous-narrow.png");
-  await hold(send, 2);
+  await hold(send, 3);
+  await expect(send).toHaveAttribute("aria-description", "Hold to turn on continuous dictation");
+  expect(await page.evaluate(() => window.__voiceFixture.state.phase)).toBe("listening");
+  // Silence can end capture while a finger is down. Only that existing press may finish.
+  await hold(send, 4, true);
+  await expect(send).toBeDisabled();
+  await expect(bar.getByRole("status")).toContainText("Recognizing");
   await publishVoiceState(page, { phase: "idle", active: null, actions: base.actions, queue: base.queue });
   await toggle.tap();
-  await hold(record, 3);
+  await hold(record, 5);
   await cdp.detach();
   expect(await calls()).toEqual([
-    { method: "sendRecording", args: { expectedConnectionGeneration: 1, recordingId: listening.active!.recording!.id, continuous: true } },
-    { method: "sendRecording", args: { expectedConnectionGeneration: 1, recordingId: "next-recording", continuous: false } },
+    { method: "setContinuousDictation", args: { expectedConnectionGeneration: 1, recordingId: listening.active!.recording!.id, enabled: true } },
+    { method: "sendRecording", args: { expectedConnectionGeneration: 1, recordingId: listening.active!.recording!.id } },
+    { method: "setContinuousDictation", args: { expectedConnectionGeneration: 1, recordingId: "next-recording", enabled: false } },
+    { method: "setContinuousDictation", args: { expectedConnectionGeneration: 1, recordingId: "next-recording", enabled: true } },
     { method: "startManualListen", args: { expectedConnectionGeneration: 1, threadId, threadTitle: "Review the release notes", continuous: true } },
   ]);
 });

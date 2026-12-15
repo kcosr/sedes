@@ -46,8 +46,8 @@ public class NativeVoiceRuntimeTest {
                 assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
                 f.runtime.nativeVisibility(false); f.flush();
                 if (result.equals("cancelled")) assertNull(f.command("stopCurrentInteraction", new JSONObject()));
-                if (result.equals("late_exit")) assertNull(f.command("sendRecording",
-                    NativeVoiceJson.object("recordingId", offer.getString("recordingId"), "continuous", false)));
+                if (result.equals("late_exit")) assertNull(f.command("setContinuousDictation",
+                    NativeVoiceJson.object("recordingId", offer.getString("recordingId"), "enabled", false)));
                 if (result.equals("expired")) watchdog.now.addAndGet(NativeVoiceComposerSubmissions.TIMEOUT_MS);
                 assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff,
                     "admittedMode", result.equals("failed") ? null : "submit")));
@@ -349,9 +349,13 @@ public class NativeVoiceRuntimeTest {
             assertFalse("Never use the first thread's Steer mode for the second", (boolean) field(active, "frozenSteer"));
             assertTrue(f.inputs.isEmpty());
             JSONObject attaching = Fixture.inputContext(second);
-            NativeVoiceJson.put(attaching, "manualListenEligible", false);
+            NativeVoiceJson.put(attaching, "manualListenStatus", "initializing");
             current.done(200, attaching, null); f.flush();
-            assertTrue(f.inputs.isEmpty());
+            // Stay cold beyond the former six retries. A completed transcript remains fenced.
+            for (int check = 0; check < 6; check++) {
+                f.takeClientTarget(second).done(200, attaching, null); f.flush();
+                assertTrue(f.inputs.isEmpty());
+            }
             f.takeClientTarget(second).done(200, Fixture.inputContext(second), null); f.flush();
             NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(post);
             assertEquals("/api/threads/" + Uri.encode(second) + "/inputs", f.lastInputPath.get());
@@ -360,9 +364,14 @@ public class NativeVoiceRuntimeTest {
             NativeVoiceJson.put(receipt, "threadId", second);
             NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
             post.done(200, receipt, null); f.flush();
+            NativeVoiceJson.put(attaching, "threadId", first);
+            for (int check = 0; check < 7; check++) {
+                f.takeClientTarget(first).done(200, attaching, null); f.flush();
+            }
             assertNotNull(f.takeClientTarget(first));
             assertEquals("validating", f.runtime.snapshot().getString("phase"));
             assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+            assertEquals(1, f.inputAttempts.get());
         }
     }
 
@@ -413,6 +422,54 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void coldNavigationFailsClosedOnRefusalOrNewInputAndHonorsStop() throws Exception {
+        for (String outcome : new String[]{"unavailable", "superseded", "stop"}) try (Fixture f = new Fixture(false, false)) {
+            NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
+            f.foreground(f.target); String capture = f.recognizing(false);
+            f.onOwner(() -> { set(field(f.runtime, "active"), "continuous", true); set(f.runtime, "phase", "listening"); });
+            String destination = UUID.randomUUID().toString();
+            f.foreground(destination);
+            JSONObject attaching = Fixture.inputContext(destination);
+            NativeVoiceJson.put(attaching, "manualListenStatus", "initializing");
+            f.takeClientTarget(destination).done(200, attaching, null); f.flush();
+            NativeVoiceHttp.Result retry = f.takeClientTarget(destination);
+            if (outcome.equals("stop")) {
+                assertNull(f.command("stopCurrentInteraction", NativeVoiceJson.object(
+                    "interactionId", f.runtime.snapshot().getJSONObject("active").getString("id"))));
+                retry.done(200, Fixture.inputContext(destination), null);
+            } else {
+                f.result(capture, true, "Do not send");
+                JSONObject current = Fixture.inputContext(destination);
+                if (outcome.equals("unavailable")) NativeVoiceJson.put(current, "manualListenStatus", "unavailable");
+                else NativeVoiceJson.put(current, "userInputRevision", 1);
+                retry.done(200, current, null);
+            }
+            f.flush();
+            assertTrue(outcome, f.runtime.snapshot().isNull("active"));
+            assertTrue(f.contexts.isEmpty()); assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
+    @Test public void stalledNavigationTimesOutAndIgnoresLateReadiness() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
+            f.foreground(f.target); String capture = f.recognizing(false);
+            f.onOwner(() -> { set(field(f.runtime, "active"), "continuous", true); set(f.runtime, "phase", "listening"); });
+            String destination = UUID.randomUUID().toString();
+            long started = android.os.SystemClock.elapsedRealtime();
+            f.foreground(destination); NativeVoiceHttp.Result stalled = f.takeClientTarget(destination);
+            f.result(capture, true, "Never send a stale recording");
+            while (!f.runtime.snapshot().isNull("active") && android.os.SystemClock.elapsedRealtime() - started < 15000)
+                Thread.sleep(50);
+            assertTrue(android.os.SystemClock.elapsedRealtime() - started >= 9900);
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals("target_start_timeout", f.lastError().getString("code"));
+            stalled.done(200, Fixture.inputContext(destination), null); f.flush();
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertEquals(0, f.inputAttempts.get());
+        }
+    }
+
     @Test public void rejectedNavigationCannotSendCapturedSpeechToEitherTarget() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
@@ -428,7 +485,7 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
-    @Test public void blockedSendCannotTurnOffContinuousDictation() throws Exception {
+    @Test public void blockedToggleCannotTurnOffContinuousDictation() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.recognizing(false);
             Object active = field(f.runtime, "active");
@@ -436,14 +493,48 @@ public class NativeVoiceRuntimeTest {
                 set(f.runtime, "phase", "listening"); set(active, "continuous", true);
                 set(active, "recordingMutationPending", true);
             });
-            assertEquals("recording_operation_pending", f.command("sendRecording", NativeVoiceJson.object(
-                "recordingId", field(active, "recordingId"), "continuous", false)));
+            assertEquals("recording_operation_pending", f.command("setContinuousDictation", NativeVoiceJson.object(
+                "recordingId", field(active, "recordingId"), "enabled", false)));
             assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
             assertFalse((boolean) field(active, "captureStopping"));
         }
     }
 
-    @Test public void explicitSendCanEnableContinuousDictationOnAnOrdinaryRecording() throws Exception {
+    @Test public void toggleBeforeSpeechDoesNotSendOrReplaceTheRecording() throws Exception {
+        for (boolean held : new boolean[]{false, true}) try (Fixture f = new Fixture(false, false)) {
+            NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
+            String capture = f.recognizing(false, held);
+            Object active = field(f.runtime, "active");
+            Object recording = field(active, "recording");
+            String id = (String) field(active, "recordingId");
+            f.onOwner(() -> {
+                set(f.runtime, "phase", "listening");
+                NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(1000, 5000, 100, NativeVoiceEnvironment.Preset.QUIET);
+                policy.setHeld(held);
+                set(active, "capturePolicy", policy);
+            });
+            for (boolean enabled : new boolean[]{true, false, true}) {
+                f.onOwner(() -> {
+                    NativeVoiceCapturePolicy policy = (NativeVoiceCapturePolicy) field(active, "capturePolicy");
+                    for (int i = 0; i < 8; i++) assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(captureFrame(0)));
+                });
+                assertNull(f.command("setContinuousDictation", NativeVoiceJson.object("recordingId", id, "enabled", enabled)));
+                JSONObject state = f.runtime.snapshot();
+                assertEquals("listening", state.getString("phase"));
+                assertEquals(enabled, state.getJSONObject("active").optBoolean("continuous"));
+                assertEquals(held, state.getJSONObject("active").getJSONObject("recording").getBoolean("keepListening"));
+                assertSame(recording, field(active, "recording"));
+                assertEquals(capture, field(active, "captureId"));
+                assertNull(field(active, "finishReason")); assertEquals(0, f.synthetic.commits);
+                assertEquals(0, f.inputAttempts.get());
+            }
+            assertEquals("recording_changed", f.command("setContinuousDictation",
+                NativeVoiceJson.object("recordingId", UUID.randomUUID().toString(), "enabled", false)));
+            assertTrue((boolean) field(active, "continuous"));
+        }
+    }
+
+    @Test public void toggleAfterSpeechPreservesTheRecordingUntilExplicitSendAndThenRearms() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
             String capture = f.recognizing(false);
@@ -454,7 +545,10 @@ public class NativeVoiceRuntimeTest {
                 f.invoke("publish", new Class<?>[0]);
             });
             String id = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
-            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id, "continuous", true)));
+            assertNull(f.command("setContinuousDictation", NativeVoiceJson.object("recordingId", id, "enabled", true)));
+            assertEquals("listening", f.runtime.snapshot().getString("phase"));
+            assertNull(field(active, "finishReason")); assertEquals(0, f.synthetic.commits);
+            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
             f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic);
             f.synthetic.complete("Please take a closer look"); f.flush();
             NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(post);
@@ -2380,7 +2474,7 @@ public class NativeVoiceRuntimeTest {
                 else { f.runtime.notificationAction(source); f.flush(); }
                 NativeVoiceHttp.Result validation = f.takeClientTarget(retained); JSONObject current = Fixture.inputContext(retained);
                 if (failure.equals("deleted")) validation.done(404, null, null);
-                else if (failure.equals("unwritable")) { NativeVoiceJson.put(current, "manualListenEligible", false); validation.done(200, current, null); }
+                else if (failure.equals("unwritable")) { NativeVoiceJson.put(current, "manualListenStatus", "unavailable"); validation.done(200, current, null); }
                 else {
                     validation.done(200, current, null); f.flush(); Cue cue = f.cue(NativeVoiceCue.Kind.START);
                     f.runtime.drained(cue.id); f.flush(); NativeVoiceJson.put(current, "activityToken", "newer-epoch");
@@ -3418,7 +3512,7 @@ public class NativeVoiceRuntimeTest {
             SpeechJob announcement = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(announcement);
             assertTrue(announcement.text.contains("Current server title")); f.runtime.drained(announcement.id); f.flush();
             Cue cue = f.cue(NativeVoiceCue.Kind.START); f.runtime.drained(cue.id); f.flush();
-            JSONObject changed = Fixture.inputContext(target); NativeVoiceJson.put(changed, "manualListenEligible", false);
+            JSONObject changed = Fixture.inputContext(target); NativeVoiceJson.put(changed, "manualListenStatus", "unavailable");
             f.takeClientTarget(target).done(200, changed, null); f.flush();
             assertTrue(f.runtime.snapshot().isNull("active")); assertTrue(f.speech.transcriptions.isEmpty()); assertTrue(f.openThreads.isEmpty());
         }
@@ -3725,7 +3819,7 @@ public class NativeVoiceRuntimeTest {
                         NativeVoiceHttp.Result validation = f.takeClientTarget(target);
                         if (blocker.equals("readiness_lost")) f.onOwner(() -> set(f.runtime, "speechCredential", null));
                         JSONObject context = Fixture.inputContext(target);
-                        if (blocker.equals("manual_ineligible")) NativeVoiceJson.put(context, "manualListenEligible", false);
+                        if (blocker.equals("manual_ineligible")) NativeVoiceJson.put(context, "manualListenStatus", "unavailable");
                         validation.done(200, context, null); f.flush();
                     }
                     assertTrue(f.speech.transcriptions.isEmpty());
@@ -4219,7 +4313,7 @@ public class NativeVoiceRuntimeTest {
             assertTrue((boolean) field(item, "followUp"));
             f.runtime.drained(playback); f.flush();
             JSONObject context = NativeVoiceJson.object("threadId", f.target, "threadTitle", "Current server title", "progressMuted", false, "progressParkRevision", 0, "activityToken", "automatic-retry-epoch", "userInputRevision", 0,
-                "authority", "current", "runState", "idle", "automaticListenEligible", true, "manualListenEligible", true,
+                "authority", "current", "runState", "idle", "automaticListenEligible", true, "manualListenStatus", "ready",
                 "steer", NativeVoiceJson.object("availability", "unavailable"));
             for (int validation = 0; validation < 2; validation++) {
                 NativeVoiceHttp.Result reply = f.contexts.poll(10, TimeUnit.SECONDS); assertNotNull(reply);
@@ -4662,6 +4756,35 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    @Test public void continuousBlankRetryWaitsForTheNewlySelectedColdThread() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.readyClientVoice("input"); f.foreground(f.target);
+            f.settings(NativeVoiceJson.object("recognitionEndSilenceMs", 100));
+            assertNull(f.command("startManualListen", NativeVoiceJson.object("continuous", true)));
+            for (int i = 0; i < 2; i++) { f.takeClientTarget(f.target).done(200, Fixture.inputContext(f.target), null); f.flush(); }
+            AtomicInteger reads = new AtomicInteger();
+            NativeVoiceAudio.setTestSource(() -> captureFrame(reads.getAndIncrement() == 0 ? 1000 : 0));
+            RecognitionJob first = f.nextRecognition();
+            first.ready(); awaitCommit(f, first);
+            String next = UUID.randomUUID().toString();
+            f.foreground(next);
+            f.holdReadyValidation = true;
+            first.complete(""); f.flush();
+            RecognitionJob retry = f.nextRecognition();
+            reads.set(0); retry.ready();
+            JSONObject starting = Fixture.inputContext(next);
+            NativeVoiceJson.put(starting, "manualListenStatus", "initializing");
+            f.takeClientTarget(next).done(200, starting, null); f.flush();
+            NativeVoiceHttp.Result validation = f.takeClientTarget(next);
+            assertEquals(0, reads.get()); assertFalse(retry.cancelled);
+            validation.done(200, Fixture.inputContext(next), null); f.flush();
+            awaitCommit(f, retry); retry.complete("Continue here"); f.flush();
+            assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS));
+            assertEquals("/api/threads/" + Uri.encode(next) + "/inputs", f.lastInputPath.get());
+            assertEquals(1, f.inputAttempts.get());
+        }
+    }
+
     @Test public void manualRetryAllowsTurnSettlementButRejectsNewInputOrUnavailableTargets() throws Exception {
         for (String change : new String[] { "settled", "input", "unavailable" }) try (Fixture f = new Fixture(false, false)) {
             f.readyClientVoice("input");
@@ -4676,7 +4799,7 @@ public class NativeVoiceRuntimeTest {
             JSONObject next = Fixture.inputContext(f.target);
             NativeVoiceJson.put(next, "activityToken", "settled");
             if (change.equals("input")) NativeVoiceJson.put(next, "userInputRevision", 1);
-            if (change.equals("unavailable")) NativeVoiceJson.put(next, "manualListenEligible", false);
+            if (change.equals("unavailable")) NativeVoiceJson.put(next, "manualListenStatus", "unavailable");
             AtomicInteger reads = new AtomicInteger();
             NativeVoiceAudio.setTestSource(() -> captureFrame(reads.getAndIncrement() == 0 ? 1000 : 0));
             f.holdReadyValidation = true;
@@ -4999,7 +5122,7 @@ public class NativeVoiceRuntimeTest {
                 f.runtime.failed(request, "audio_focus_lost"); f.flush();
                 assertTrue("Held focus loss must cancel pending validation", f.runtime.snapshot().isNull("active"));
                 JSONObject context = NativeVoiceJson.object("threadId", f.target, "threadTitle", "Current server title", "progressMuted", false, "progressParkRevision", 0, "activityToken", "automatic-retry-epoch", "userInputRevision", 0,
-                    "authority", "current", "runState", "idle", "automaticListenEligible", true, "manualListenEligible", true,
+                    "authority", "current", "runState", "idle", "automaticListenEligible", true, "manualListenStatus", "ready",
                     "steer", NativeVoiceJson.object("availability", "unavailable"));
                 NativeVoiceProtocol.inputContext(context);
                 validation.done(200, context, null); f.flush();
@@ -5122,7 +5245,7 @@ public class NativeVoiceRuntimeTest {
                     NativeVoiceHttp.Result context = f.contexts.poll(10, TimeUnit.SECONDS); assertNotNull(context);
                     f.settings(NativeVoiceJson.object("ttsModel", "replacement-tts"));
                     context.done(200, NativeVoiceJson.object("threadId", f.target, "threadTitle", "Current server title", "progressMuted", false, "progressParkRevision", 0, "activityToken", "epoch", "userInputRevision", 0,
-                        "authority", "current", "runState", "running", "automaticListenEligible", false, "manualListenEligible", true,
+                        "authority", "current", "runState", "running", "automaticListenEligible", false, "manualListenStatus", "ready",
                         "steer", NativeVoiceJson.object("availability", "available", "target",
                             NativeVoiceJson.object("kind", "turn", "turnId", "current-turn"))), null);
                     f.flush();
@@ -5437,6 +5560,7 @@ public class NativeVoiceRuntimeTest {
 
     @Test public void sendDuringAutomaticSpeechCompletionIsIdempotentBeforeAndAfterTheOwnerHandlesIt() throws Exception {
         for (boolean beforeOwner : new boolean[] { true, false }) try (Fixture f = new Fixture(false, false)) {
+            NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
             String capture = f.recognizing(false);
             Object active = field(f.runtime, "active");
             f.onOwner(() -> {
@@ -5450,16 +5574,46 @@ public class NativeVoiceRuntimeTest {
                 f.runtime.captured(capture, captureFrame(1000));
                 f.runtime.captured(capture, captureFrame(0));
                 assertTrue((boolean) field(active, "endpointReached"));
-                if (beforeOwner) f.invoke("sendRecording", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id, "continuous", true));
+                if (beforeOwner) {
+                    f.invoke("setContinuousDictation", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id, "enabled", true));
+                    f.invoke("sendRecording", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id));
+                }
             });
             f.flush();
             assertEquals(NativeVoiceRecording.FinishReason.AUTOMATIC, field(active, "finishReason"));
-            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id, "continuous", true)));
-            assertFalse((boolean) field(active, "continuous"));
+            assertEquals(beforeOwner, (boolean) field(active, "continuous"));
+            assertNull(f.command("setContinuousDictation", NativeVoiceJson.object("recordingId", id, "enabled", true)));
+            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
+            assertTrue((boolean) field(active, "continuous"));
             assertFalse(f.runtime.snapshot().getJSONObject("actions").getBoolean("canSend"));
             f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic); f.synthetic.complete("Automatically completed reply"); f.flush();
-            assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS)); assertEquals(1, f.inputAttempts.get());
+            NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(post);
+            assertEquals(1, f.inputAttempts.get());
+            JSONObject receipt = f.receipt("queued");
+            NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+            post.done(200, receipt, null); f.flush();
+            f.takeClientTarget(f.target);
+            assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
             assertEquals(0, f.runtime.snapshot().getJSONArray("errors").length());
+        }
+    }
+
+    @Test public void lateHoldCannotRestartAContinuousSessionAfterDisconnection() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            String capture = f.recognizing(false);
+            Object active = field(f.runtime, "active");
+            String id = (String) field(active, "recordingId");
+            f.onOwner(() -> {
+                set(f.runtime, "phase", "listening"); set(f.runtime, "captureOwner", active);
+                set(active, "capturePolicy", new NativeVoiceCapturePolicy(100, 1000, 100, NativeVoiceEnvironment.Preset.QUIET));
+                f.runtime.captured(capture, captureFrame(1000));
+                f.runtime.captured(capture, captureFrame(0));
+            });
+            f.flush();
+            assertEquals(NativeVoiceRecording.FinishReason.AUTOMATIC, field(active, "finishReason"));
+            f.onOwner(f.runtime::clientDisconnected);
+            assertNull(f.command("setContinuousDictation", NativeVoiceJson.object("recordingId", id, "enabled", true)));
+            assertFalse((boolean) field(active, "continuous"));
         }
     }
 
@@ -7186,12 +7340,12 @@ public class NativeVoiceRuntimeTest {
                 NativeVoiceHttp.Result validation = f.takeClientTarget(spokenThread);
                 JSONObject current = Fixture.inputContext(spokenThread);
                 if (refusal.equals("deleted")) validation.done(404, null, null);
-                else if (refusal.equals("unavailable")) { NativeVoiceJson.put(current, "manualListenEligible", false); validation.done(200, current, null); }
+                else if (refusal.equals("unavailable")) { NativeVoiceJson.put(current, "manualListenStatus", "unavailable"); validation.done(200, current, null); }
                 else {
                     validation.done(200, current, null); f.flush();
                     Cue start = f.cue(NativeVoiceCue.Kind.START); f.runtime.drained(start.id); f.flush();
                     if (refusal.equals("changed_during_cue")) NativeVoiceJson.put(current, "activityToken", "new-epoch");
-                    else NativeVoiceJson.put(current, "manualListenEligible", false);
+                    else NativeVoiceJson.put(current, "manualListenStatus", "unavailable");
                     f.takeClientTarget(spokenThread).done(200, current, null);
                 }
                 f.flush(); SpeechJob next = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(refusal, next);
@@ -7450,7 +7604,7 @@ public class NativeVoiceRuntimeTest {
                     if (failure.equals("changed_authority") || failure.equals("unwritable")) {
                         f.runtime.drained(announcement.id); f.flush();
                         if (failure.equals("changed_authority")) NativeVoiceJson.put(current, "activityToken", "newer-epoch");
-                        else NativeVoiceJson.put(current, "manualListenEligible", false);
+                        else NativeVoiceJson.put(current, "manualListenStatus", "unavailable");
                         f.takeClientTarget(f.target).done(200, current, null);
                     } else if (failure.equals("empty_audio")) f.runtime.failed(announcement.id, "empty_pcm_stream");
                     else announcement.listener.failed(announcement.id, new NativeSpeechTransport.Failure(NativeSpeechTransport.Kind.PROTOCOL, failure, 0));
@@ -7674,12 +7828,12 @@ public class NativeVoiceRuntimeTest {
                 JSONObject current = Fixture.inputContext(f.target);
                 if (refusal.equals("deleted")) validation.done(404, null, null);
                 else if (refusal.equals("unavailable")) {
-                    NativeVoiceJson.put(current, "manualListenEligible", false); validation.done(200, current, null);
+                    NativeVoiceJson.put(current, "manualListenStatus", "unavailable"); validation.done(200, current, null);
                 } else {
                     validation.done(200, current, null); f.flush();
                     Cue start = f.cue(NativeVoiceCue.Kind.START); f.runtime.drained(start.id); f.flush();
                     if (refusal.equals("changed_during_cue")) NativeVoiceJson.put(current, "activityToken", "newer-epoch");
-                    else NativeVoiceJson.put(current, "manualListenEligible", false);
+                    else NativeVoiceJson.put(current, "manualListenStatus", "unavailable");
                     f.takeClientTarget(f.target).done(200, current, null);
                 }
                 f.flush();
@@ -8086,7 +8240,7 @@ public class NativeVoiceRuntimeTest {
             assertEquals("replay", f.runtime.snapshot().getJSONObject("active").getString("eventKind"));
             f.runtime.drained(job.id); f.flush();
             NativeVoiceHttp.Result replayValidation = f.takeClientTarget(f.target);
-            JSONObject unavailable = Fixture.inputContext(f.target); NativeVoiceJson.put(unavailable, "manualListenEligible", false);
+            JSONObject unavailable = Fixture.inputContext(f.target); NativeVoiceJson.put(unavailable, "manualListenStatus", "unavailable");
             replayValidation.done(200, unavailable, null); f.flush();
             assertTrue(f.runtime.snapshot().isNull("active"));
             assertTrue("The replay checks fresh manual availability independently", f.contexts.isEmpty()); assertTrue(f.speech.transcriptions.isEmpty());
@@ -8454,7 +8608,7 @@ public class NativeVoiceRuntimeTest {
         }
         static JSONObject inputContext(String target) {
             return NativeVoiceJson.object("threadId", target, "threadTitle", "Current server title", "progressMuted", false, "progressParkRevision", 0, "activityToken", "client-switch-epoch", "userInputRevision", 0, "authority", "current",
-                "runState", "idle", "automaticListenEligible", false, "manualListenEligible", true, "steer", NativeVoiceJson.object("availability", "unavailable"));
+                "runState", "idle", "automaticListenEligible", false, "manualListenStatus", "ready", "steer", NativeVoiceJson.object("availability", "unavailable"));
         }
         JSONObject automaticContext() throws Exception {
             NativeVoiceQueue.Item notice = (NativeVoiceQueue.Item) field(field(runtime, "active"), "notification");

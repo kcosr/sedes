@@ -8,7 +8,7 @@ public class NativeVoiceRuntimePolicyTest {
     @Test public void replayRepliesUseFreshManualAvailabilityRatherThanHistoricalTurnOrAutomaticAuthority() {
         org.json.JSONObject current = NativeVoiceJson.object("threadId", "13b02f0b-3060-4d6f-a3e0-60b5fa757011",
             "threadTitle", "Current server title", "progressMuted", false, "progressParkRevision", 0, "activityToken", "current-epoch", "userInputRevision", 0, "authority", "unavailable", "runState", null,
-            "automaticListenEligible", false, "manualListenEligible", true,
+            "automaticListenEligible", false, "manualListenStatus", "ready",
             "steer", NativeVoiceJson.object("availability", "unavailable"));
         NativeVoiceProtocol.inputContext(current);
         assertTrue("A dormant but writable thread can receive a fresh reply", NativeVoiceRuntime.manualTargetCurrent(current, null));
@@ -17,19 +17,23 @@ public class NativeVoiceRuntimePolicyTest {
         NativeVoiceJson.put(current, "sourceTurnId", "newer-than-replayed-turn");
         assertTrue("Current manual readiness can allow queued input on a running thread", NativeVoiceRuntime.manualTargetCurrent(current, null));
         assertFalse("New activity during the start cue prevents capture", NativeVoiceRuntime.manualTargetCurrent(current, "older-epoch"));
-        NativeVoiceJson.put(current, "manualListenEligible", false);
+        NativeVoiceJson.put(current, "manualListenStatus", "initializing");
+        NativeVoiceProtocol.inputContext(current);
+        assertFalse(NativeVoiceRuntime.manualTargetCurrent(current, null));
+        assertFalse(NativeVoiceRuntime.continuousTargetCurrent(current, 0));
+        NativeVoiceJson.put(current, "manualListenStatus", "unavailable");
         NativeVoiceJson.put(current, "automaticListenEligible", true);
         assertFalse("Replay requires manual readiness, regardless of notification eligibility", NativeVoiceRuntime.manualTargetCurrent(current, null));
         assertFalse(NativeVoiceRuntime.manualTargetCurrent(current, "current-epoch"));
     }
     @Test public void continuousDictationAllowsTurnProgressButRejectsNewInputOrLostEligibility() {
-        org.json.JSONObject current = NativeVoiceJson.object("manualListenEligible", true, "activityToken", "idle", "userInputRevision", 7);
+        org.json.JSONObject current = NativeVoiceJson.object("manualListenStatus", "ready", "activityToken", "idle", "userInputRevision", 7);
         assertTrue(NativeVoiceRuntime.continuousTargetCurrent(current, -1));
         NativeVoiceJson.put(current, "activityToken", "running");
         assertTrue(NativeVoiceRuntime.continuousTargetCurrent(current, 7));
         NativeVoiceJson.put(current, "userInputRevision", 8);
         assertFalse(NativeVoiceRuntime.continuousTargetCurrent(current, 7));
-        NativeVoiceJson.put(current, "manualListenEligible", false);
+        NativeVoiceJson.put(current, "manualListenStatus", "unavailable");
         assertFalse(NativeVoiceRuntime.continuousTargetCurrent(current, 8));
     }
     @Test public void captureSettingsCompareMicrophoneIdentityByValue() throws Exception {

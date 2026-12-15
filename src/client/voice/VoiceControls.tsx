@@ -296,7 +296,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       </button> : null;
     if (showingRecovery) return review;
     const progress = large ? sendProgress : undefined;
-    const finishExitHold = active?.continuous && !state.pending && (phase === "recognizing" || phase === "submitting");
+    const finishHold = !!capture && !state.pending && (phase === "recognizing" || phase === "submitting");
     return <>
       {inputActions ? <button ref={large ? undefined : keepButton} type="button" className={large ? "voice-large-action" : "voice-card-button voice-card-keep"} aria-label="Keep listening" title={keepBlocked ?? "Keep listening"}
         aria-pressed={capture?.keepListening ?? false} aria-disabled={state.pending || !recordingTools || !native.actions.canSetKeepListening || undefined}
@@ -344,12 +344,13 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         }}>{cancels ? <X strokeWidth={1.8} aria-hidden="true" /> : <span className="voice-card-stop" aria-hidden="true" />}{large && (cancels ? "Cancel" : "Stop")}</button> : null}
       {inputActions ? <VoicePressButton key="send" pressId={`send-${native.connectionGeneration}-${capture?.id}`} className={buttonClass}
         label={progress ?? "Send voice recording"} title={progress ?? "Send"}
-        holdLabel={active?.continuous ? "Hold to send and end continuous dictation" : "Hold to send and start continuous dictation"}
-        finishHold={finishExitHold}
+        holdLabel={active?.continuous ? "Hold to turn off continuous dictation" : "Hold to turn on continuous dictation"}
+        finishHold={finishHold}
         disabled={state.pending || !recordingTools || !native.actions.canSend} onPress={held => {
-          if (!capture || (!(held && finishExitHold) && (!recordingTools || !native.actions.canSend))) return;
+          if (!capture || (!(held && finishHold) && (!recordingTools || !native.actions.canSend))) return;
           const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id };
-          act(() => store.plugin.sendRecording(held ? { ...command, continuous: !active?.continuous } : command));
+          act(() => held ? store.plugin.setContinuousDictation({ ...command, enabled: !active?.continuous })
+            : store.plugin.sendRecording(command));
         }}>{recordingTools ? <ArrowUp strokeWidth={1.8} aria-hidden="true" /> : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}{large && (progress ?? "Send")}</VoicePressButton>
         : review ? review
         : needsStorageRetry ? <button type="button" className="voice-card-button" aria-label="Retry voice connection" title="Retry voice connection"
@@ -387,6 +388,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
+        data-continuous-recording={recording && active?.continuous || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}

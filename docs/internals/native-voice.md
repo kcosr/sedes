@@ -249,8 +249,8 @@ and deferred-admission behavior while client controls reconnect.
 During speech, Record cancels the current playback and reserves a new manual
 recording for the spoken source thread before queued work can drain. It clears
 deferred client switch actions and consumes the pending in-app choice, while
-the spoken thread remains the exact destination. It validates current
-`manualListenEligible`, then rechecks that eligibility and the fresh activity
+the spoken thread remains the exact destination. It requires
+`manualListenStatus` to be `ready`, then rechecks that status and the fresh activity
 token after the cue. An unavailable target ends this start without fallback.
 This explicit request is independent of Auto-listen and notification policy;
 it preserves queued speech. Next ends current speech and its optional follow-up,
@@ -779,7 +779,7 @@ The replay is a local queue item with no server envelope. Its event, shown as
 notification deduplication. Its playback is user-requested and independent of
 notification policy. At speech completion, current `autoListen` can authorize
 one new recording on the replay's thread in either Input or Speak mode.
-The runtime validates fresh `manualListenEligible` through `input-context`,
+The runtime requires `manualListenStatus` to be `ready` in a fresh `input-context`,
 captures that response's activity token, and rechecks both after the start cue.
 It never compares the historical replay turn with the current source turn or
 uses a notification's historical activity token. Dormant and running threads
@@ -853,8 +853,17 @@ queued it. The bridge still treats a duplicate as success.
 ## Activity authority and live progress
 
 `GET /api/threads/:threadId/input-context` returns current non-attaching runtime
-authority, activity token, user-input revision, run state, automatic- and manual-listen eligibility, and any
-available normalized steering target. Reading it never attaches a backend.
+authority, activity token, user-input revision, run state, automatic listening
+eligibility, manual listening status and any available normalized steering
+target. Reading it never attaches a backend.
+
+In client protocol 212, `manualListenStatus` is `ready` for a writable thread
+that can accept a new attempt, including a dormant thread. It is `initializing`
+during execution startup or an authoritative turn transition when cached
+policy and durable state permit input. A runtime transition during the cached
+policy read can also return `initializing` to require a fresh check.
+Other targets return `unavailable`. Only continuous navigation waits for a cold
+destination. A manual start or replay still requires immediate readiness.
 
 Activity tokens are independent of inventory revisions. Admission and lifecycle
 changes advance a durable activity revision. The conversation owner's
@@ -905,13 +914,18 @@ transcript response-phase classification alone does not authorize them.
 
 ## Continuous dictation
 
-Native voice bridge v26 adds an optional `continuous` boolean to
-`startManualListen` and `sendRecording`. Omission on Send preserves the current
-choice, including silence endpoints and Android background controls. Only the
-winning finish request can opt in. An exit hold can still opt out while that
-same recording finishes recognition or submission. The active snapshot carries
-`continuous: true` throughout the session. This intent lives on the device in
-the active interaction and never enters saved settings or admission recovery.
+Native voice bridge v27 accepts the optional `continuous` flag on
+`startManualListen` and a separate `setContinuousDictation` command with the
+current recording ID and desired boolean `enabled`. Holding Send toggles the
+mode without ending the recording, changing Keep listening or submitting.
+Before speech, a toggle restarts the speech-start interval. After speech, the
+normal silence deadline still applies. A tap, silence endpoint or Android
+background Send uses the current mode. If silence ends capture during a hold,
+the hold can still toggle the next mic start while the same recording finishes
+recognition or submission. A new recording ID, disconnect or uncertain
+admission closes that window. The active snapshot carries `continuous: true`
+throughout the session. This intent lives on the device in the active
+interaction and never enters saved settings or admission recovery.
 
 A current, matching direct receipt in `queued`, `submitting` or `accepted`, or a
 confirmed composer admission, can reserve the next manual interaction before
@@ -923,13 +937,23 @@ without changing the user input revision. A changed input revision during
 validation prevents capture. The loop preserves thread admission and delivery policy.
 
 A foreground change to another thread moves a continuous recording only before
-speech detection. A silent switch restarts the initial timeout. The native
-runtime serializes the change with the endpoint and checks input readiness
-before delivery. Once speech starts, the recording keeps its destination through
-recognition and admission. The most recently selected thread becomes the next
-destination on success. Explicit retargeting can still move the entire recording.
+speech detection. An open microphone keeps capturing during the switch. The
+pre-speech timeout restarts when the target is ready if speech has yet to begin.
+Speech detection and silence endpoints still apply during validation. The
+runtime holds delivery until the destination is confirmed. Once speech starts,
+the recording keeps its destination through recognition and admission.
+The most recently selected thread becomes the next destination on success. Explicit retargeting can still move the entire recording.
 The title, route highlight and Target shortcut use the native recording target.
 Hiding the app or refreshing the same thread leaves the destination intact.
+
+A switch during capture or for the next recording has one ten-second readiness
+window. Both clients retry `manualListenStatus: "initializing"` after 250 ms,
+then every 500 ms while the user input revision is unchanged. The deadline
+includes outstanding context requests and subsequent startup checks. Only
+`ready` permits capture to start or a pending delivery to proceed. A refusal,
+request error, changed input revision or expired deadline ends the attempt.
+Stop and a newer destination invalidate outstanding checks. This window is
+independent of same-thread rearming and the optional wait for spoken progress.
 
 The device preference `waitForFirstUpdate` defaults to false. A recording can
 span other input on the same thread, so the client refreshes the input revision
@@ -1291,8 +1315,9 @@ text. Record/Send remains at the
 right edge. Active preparation keeps its action slots and shows progress in the
 primary slot. On Android, **Speaking** takes its thread from the current
 item’s `active.threadId` and **Listening** uses `active.recognitionThreadId`.
-The card edge, tile and phase label are blue when that thread’s Chat is visible
-with the sidebar closed and red otherwise. Each native state update supplies
+When that thread’s Chat is visible with the sidebar closed, the card edge,
+tile and phase label are purple for continuous recording and blue for ordinary
+recording and playback. They are red elsewhere. Each native state update supplies
 the current item, including when the queue advances or Auto-listen begins.
 On Electron the outline is blue during playback and red during recording on
 every view.

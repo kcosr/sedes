@@ -52,7 +52,7 @@ interface ActiveInteraction {
   recordingSettings?: NativeVoiceSettings;
   followupBodyDrained?: boolean;
   held: boolean;
-  finishing: boolean;
+  finishing: false | "automatic" | "send" | "no_speech";
   retargeting: false | "manual" | AbortController;
   finalized: boolean;
   captureStarted: boolean;
@@ -97,6 +97,7 @@ interface DeferredControl {
 }
 const playbackPhases = new Set<NativeVoiceState["phase"]>(["synthesizing", "speaking", "waiting_for_reply_text"]);
 const firstUpdateTimeoutMs = 8_000;
+const navigationTimeoutMs = 10_000;
 const admittedModeSchema = directInputReceiptSchema.shape.admittedMode.nullable();
 const bindingSchema = z.strictObject({ profileId: z.string().min(1).max(160), serverOrigin: z.string(), identity: z.string().regex(/^[a-f0-9]{64}$/u), reconnect: z.boolean().optional() });
 const replayFields = { expectedConnectionGeneration: z.number().int().nonnegative(), threadId: z.uuid(), turnId: z.string().min(1).max(160),
@@ -635,17 +636,18 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     active.retargeting = change;
     active.target = threadId; active.title = threadTitle;
     active.nextDestination = undefined;
-    active.recording.policy.restartSpeechWait();
-    void this.#listenContext(threadId, AbortSignal.any([active.abort.signal, change.signal]), true).then(context => {
+    const signal = AbortSignal.any([active.abort.signal, change.signal]);
+    const navigation = this.#watchNavigation(active, signal);
+    void this.#listenContext(threadId, signal, { navigation }).then(context => {
       if (!this.#current(active) || active.retargeting !== change || active.finishing) return;
       if (!context) { this.#finish(active); return; }
-      if (!context.manualListenEligible) throw new Error("The selected thread cannot accept voice input.");
+      if (context.manualListenStatus !== "ready") throw new Error("The selected thread cannot accept voice input.");
       this.#confirmTarget(active, context);
       this.#finishRetarget(active);
     }).catch(error => {
       // A failed destination must never fall back to the previous thread.
       if (active.retargeting === change) this.#fail(active, error);
-    });
+    }).finally(navigation.finish);
   }
   #retain(threadId: string | null, threadTitle: string | null): void {
     this.#retainedRevision++;
@@ -752,25 +754,42 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         (notice.payload.event !== "turn.summary_published" || summarySourceCurrent(notice, context));
     }
     // A freshly admitted turn can start or finish while the mic opens. New input still supersedes the check.
-    return context.manualListenEligible && (!previous || (active.continuous
+    return context.manualListenStatus === "ready" && (!previous || (active.continuous
       ? context.userInputRevision === previous.userInputRevision : context.activityToken === previous.activityToken));
   }
-  async #listenContext(threadId: string, signal: AbortSignal, allowAttachment: boolean, expectedRevision?: number): Promise<ThreadInputContext | undefined> {
-    // A newly opened or just-submitted thread can take a moment to attach. Never retry a failed request or changed input.
+  // One deadline spans navigation, including a stalled request, the cue and recording startup.
+  #watchNavigation(active: ActiveInteraction, signal: AbortSignal) {
+    const deadline = performance.now() + navigationTimeoutMs;
+    const error = new Error("The selected thread took too long to become ready for voice input.");
+    const timer = setTimeout(() => this.#fail(active, error), navigationTimeoutMs);
+    const finish = () => { clearTimeout(timer); signal.removeEventListener("abort", finish); };
+    signal.addEventListener("abort", finish, { once: true });
+    return { finish, check: () => { if (performance.now() >= deadline) throw error; } };
+  }
+  async #listenContext(threadId: string, signal: AbortSignal,
+    options: { navigation?: { check(): void }; rearm?: boolean; expectedRevision?: number }): Promise<ThreadInputContext | undefined> {
+    const { navigation } = options;
+    let revision = options.expectedRevision;
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
+      navigation?.check();
       const context = await this.#context(threadId, signal);
       signal.throwIfAborted();
-      expectedRevision ??= context.userInputRevision;
-      if (context.userInputRevision !== expectedRevision) return;
-      if (!allowAttachment || context.manualListenEligible || attempt === 6) return context;
-      await new Promise(resolve => setTimeout(resolve, 250));
+      navigation?.check();
+      revision ??= context.userInputRevision;
+      if (context.userInputRevision !== revision) return;
+      if (navigation) {
+        if (context.manualListenStatus !== "initializing") return context;
+      } else if (!options.rearm || context.manualListenStatus === "ready" || attempt === 6) return context;
+      // Same-thread rearm keeps its short grace period for a newly submitted turn.
+      await new Promise(resolve => setTimeout(resolve, navigation && attempt > 0 ? 500 : 250));
     }
   }
-  async #listen(active: ActiveInteraction, allowAttachment = false, expectedRevision?: number): Promise<void> {
+  async #listen(active: ActiveInteraction, mode: "once" | "rearm" | "navigation" = "once", expectedRevision?: number): Promise<void> {
     if (!active.target) throw new Error("This reply has no recording destination.");
     this.#state.phase = "validating"; this.#publish();
-    const initial = await this.#listenContext(active.target, active.abort.signal, allowAttachment, expectedRevision);
+    const navigation = mode === "navigation" ? this.#watchNavigation(active, active.abort.signal) : undefined;
+    const initial = await this.#listenContext(active.target, active.abort.signal, { navigation, rearm: mode === "rearm", expectedRevision });
     this.#assertCurrent(active);
     if (!initial) { this.#finish(active); return; }
     if (!this.#captureAllowed(active, initial)) { if (active.automatic || active.item?.replay) this.#finish(active); else throw new Error("The selected thread cannot accept voice input."); return; }
@@ -780,15 +799,19 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#retain(active.target, active.title);
     this.#state.phase = "arming"; this.#publish();
     if (active.recordingSettings.recognitionCues) { await this.#audio.playCue("start", active.recordingSettings.cueGain / 100, active.abort.signal); this.#assertCurrent(active); }
-    const afterCue = await this.#context(active.target, active.abort.signal); this.#assertCurrent(active);
-    if (!this.#captureAllowed(active, afterCue, initial)) { this.#finish(active); return; }
+    const recheck = () => navigation
+      ? this.#listenContext(initial.threadId, active.abort.signal, { navigation, expectedRevision: initial.userInputRevision })
+      : this.#context(initial.threadId, active.abort.signal);
+    const afterCue = await recheck(); this.#assertCurrent(active);
+    if (!afterCue || !this.#captureAllowed(active, afterCue, initial)) { this.#finish(active); return; }
     const recording = new MemoryVoiceRecording({ speech: this.#speech, settings: active.recordingSettings,
       uuid: this.#uuid, now: this.#now, failed: error => this.#fail(active, error) });
     active.recording = recording;
     await recording.start(); this.#assertCurrent(active);
     await this.#captureStopped; this.#assertCurrent(active);
-    const ready = await this.#context(active.target, active.abort.signal); this.#assertCurrent(active);
-    if (!this.#captureAllowed(active, ready, initial)) { this.#finish(active); return; }
+    const ready = await recheck(); this.#assertCurrent(active);
+    if (!ready || !this.#captureAllowed(active, ready, initial)) { this.#finish(active); return; }
+    navigation?.finish();
     active.inputContext = ready;
     const device = active.recordingSettings.inputDevice;
     if (device && !("platform" in device)) throw new Error("Choose a desktop microphone.");
@@ -797,9 +820,9 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         if (!this.#current(active)) return;
         try {
           const endpoint = recording.accept(pcm);
-          if (active.finishing) return;
+          if (active.finishing || active.pendingFinish !== undefined) return;
           if (endpoint === "no_speech") {
-            void this.#finishNoSpeech(active);
+            if (!(active.retargeting instanceof AbortController)) void this.#finishNoSpeech(active);
           } else if (endpoint !== "continue") void this.#finishRecording(active, false);
         } catch (error) { this.#fail(active, error); }
       },
@@ -813,7 +836,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async #finishNoSpeech(active: ActiveInteraction): Promise<void> {
     if (!this.#current(active) || active.finishing) return;
-    active.finishing = true; clearTimeout(active.limitTimer); active.recording?.cancel();
+    active.finishing = "no_speech"; clearTimeout(active.limitTimer); active.recording?.cancel();
     this.#state.phase = "recognizing"; this.#publish();
     try {
       this.#captureStopped = this.#audio.stopCapture();
@@ -846,11 +869,15 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         active.pendingFinish !== undefined) throw new Error("This recording cannot change thread now.");
     const target = z.uuid().parse(input.threadId);
     const replacing = active.retargeting;
-    if (replacing) replacing.abort();
+    if (replacing) {
+      replacing.abort();
+      // Silence accumulated while the previous destination loaded belongs to that wait.
+      active.recording.policy.restartSpeechWait();
+    }
     active.retargeting = "manual"; this.#publish();
     try {
       const context = await this.#context(target, active.abort.signal); this.#assertCurrent(active);
-      if (!context.manualListenEligible || active.finishing) throw new Error("The selected thread cannot accept this recording.");
+      if (context.manualListenStatus !== "ready" || active.finishing) throw new Error("The selected thread cannot accept this recording.");
       this.#confirmTarget(active, context);
     } catch (error) {
       // A superseded navigation left no validated destination to return to.
@@ -868,39 +895,57 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#retain(active.target, active.title); this.#clearControls();
   }
   #finishRetarget(active: ActiveInteraction): void {
+    if (active.retargeting instanceof AbortController) active.recording?.policy.restartSpeechWait();
     active.retargeting = false;
     this.#publish();
     if (active.pendingFinish !== undefined) void this.#finishRecording(active, active.pendingFinish);
   }
+  async setContinuousDictation(input: Parameters<NativeVoicePlugin["setContinuousDictation"]>[0]): Promise<NativeVoiceState> {
+    const active = this.#assertRecording(input);
+    const enabled = z.boolean().parse(input.enabled);
+    if (active.finishing || active.pendingFinish !== undefined) {
+      // A hold begun before a speech endpoint can still change the next mic start.
+      if (enabled && active.finishing !== "automatic" && active.pendingFinish !== false) return this.#snapshot();
+    } else {
+      if (!active.recording || this.#state.phase !== "listening" || active.retargeting)
+        throw new Error("This recording cannot change continuous dictation now.");
+      if (enabled === !!active.continuous) return this.#snapshot();
+      active.recording.policy.restartSpeechWait();
+    }
+    active.automatic = false;
+    active.continuous = enabled;
+    if (!enabled) active.nextDestination = undefined;
+    return this.#publish();
+  }
   async sendRecording(input: Parameters<NativeVoicePlugin["sendRecording"]>[0]): Promise<NativeVoiceState> {
     const active = this.#assertRecording(input);
-    if (active.finishing) {
-      // A long press may finish after silence won. Only withdrawing consent is still meaningful.
-      if (input.continuous === false && active.continuous) {
-        active.continuous = false;
-        return this.#publish();
-      }
-      return this.#snapshot();
-    }
+    if (active.finishing) return this.#snapshot();
     if (!active.recording || this.#state.phase !== "listening" || active.retargeting) throw new Error("The recording is not ready to send.");
-    if (input.continuous !== undefined) {
-      active.continuous = z.boolean().parse(input.continuous);
-      active.automatic = false;
-    }
     void this.#finishRecording(active, true);
     return this.#snapshot();
   }
   async #finishRecording(active: ActiveInteraction, explicitSend: boolean): Promise<void> {
     if (!this.#current(active) || active.finishing || !active.recording) return;
-    if (active.retargeting) { active.pendingFinish = active.pendingFinish || explicitSend; return; }
-    active.finishing = true; clearTimeout(active.limitTimer);
+    if (active.retargeting) {
+      active.pendingFinish = active.pendingFinish || explicitSend;
+      if (active.retargeting !== "manual" && !active.captureEnding) {
+        // The utterance ended. Stop collecting audio even if its destination is still starting.
+        clearTimeout(active.limitTimer);
+        this.#state.phase = "recognizing"; this.#publish();
+        active.captureEnding = this.#audio.stopCapture();
+        this.#captureStopped = active.captureEnding.catch(error => this.#fail(active, error));
+      }
+      return;
+    }
+    active.finishing = explicitSend ? "send" : "automatic"; clearTimeout(active.limitTimer);
     const foreground = this.#snapshot().foreground;
     const mode = active.recordingSettings!.followComposerMode && foreground.threadId === active.target ? this.#composerMode : "queue";
     if (foreground.visible && foreground.composerAvailable && foreground.threadId === active.target) active.composer = { threadId: active.target!, mode };
     this.#state.phase = "recognizing"; this.#publish();
     try {
       // Normal stop flushes the worklet's accepted tail before the segmenter is finalized.
-      active.captureEnding = this.#audio.stopCapture(); this.#captureStopped = active.captureEnding.catch(() => undefined);
+      active.captureEnding ??= this.#audio.stopCapture();
+      this.#captureStopped = active.captureEnding.catch(() => undefined);
       await active.captureEnding; this.#assertCurrent(active); active.captureEnding = undefined;
       const text = await active.recording.finish(); this.#assertCurrent(active);
       active.finalized = true;
@@ -1057,7 +1102,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const next = this.#activate(destination.threadId, destination.threadTitle);
     next.continuous = true;
     const expectedRevision = active.nextDestination ? undefined : active.firstUpdate?.revision;
-    void this.#listen(next, true, expectedRevision).catch(error => this.#fail(next, error));
+    void this.#listen(next, active.nextDestination ? "navigation" : "rearm", expectedRevision).catch(error => this.#fail(next, error));
   }
 
   #audible(active: ActiveInteraction): void {

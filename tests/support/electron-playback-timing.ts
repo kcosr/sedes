@@ -81,7 +81,7 @@ export async function runDesktopTiming(endpoint: string, mode: "responsive" | "o
           return Response.json({ threadId, threadTitle: "Timing", authority: "current", userInputRevision: 1,
             progressMuted: false, progressParkRevision: 0,
             activityToken: "live", sourceTurnId: "turn", runState: null, automaticListenEligible: false,
-            manualListenEligible: true, steer: { availability: "unavailable" } });
+            manualListenStatus: "ready", steer: { availability: "unavailable" } });
         },
       };
     },

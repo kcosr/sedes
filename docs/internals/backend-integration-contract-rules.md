@@ -2848,9 +2848,10 @@ application projection, without provider attachment or title lookup. This
 required field advances the browser/client protocol to 148; missing titles are
 not a compatible input-context shape.
 
-The required normalized `manualListenEligible` field is local permission to
-capture **new input**, distinct from automatic notification follow-up readiness.
-It does not promise provider acceptance. Recompose cached presentation and
+Client protocol 212 replaces the manual eligibility flag with the required
+normalized `manualListenStatus`. Only `ready` grants local permission to
+capture **new input**. Automatic notification follow-up readiness remains
+independent. Neither status promises provider acceptance. Recompose cached presentation and
 current durable thread, workspace, project, environment, and target policy
 without provider attachment, health calls, or catalog refresh. An enabled,
 registered target with writable presentation and valid required settings may
@@ -2858,8 +2859,14 @@ permit capture for an unbound or dormant thread; `authority` still truthfully
 reports `unbound` or `unavailable`. A retained runtime must support Submit and
 be settled or able to admit Queue while running/waiting. An absent current
 observation is not evidence of dormancy: only the scoped manager's explicit
-`isInputRuntimeDormant` check permits unattached input. Maintenance, retirement,
-startup, eviction, and retained cleanup failures remain unavailable. Publish
+`isInputRuntimeDormant` check permits unattached input. Report `initializing`
+for observable execution startup on the same scoped thread with otherwise
+writable policy. This also covers an authoritative Submit-capable owner
+starting or stopping a turn or awaiting settlement. When only the runtime
+changes during the cached policy read, require a fresh check if both states
+permit input or initialization. A change to durable policy or the user input
+revision during the read blocks the attempt. Maintenance, retirement, history-only
+access, eviction and retained cleanup failures remain `unavailable`. Publish
 maintenance entry and exit, including retained rejection, even without an
 actor entry so an entire maintenance interval cannot preserve an earlier
 dormant activity token. Share the ordinary
@@ -2879,8 +2886,8 @@ input permission. Historical replay must request this fresh manual context,
 then recheck its fresh activity token and eligibility after the start cue;
 the replay's original turn or activity token grants no new-input authority.
 Notification-driven listening keeps its existing automatic readiness and
-original activity-target checks. Missing eligibility is not a compatible
-input-context shape.
+original activity-target checks. Both clients require an explicit status in
+every input context.
 
 Application thread summaries project this observation as optional
 `backgroundWork` category counts, without descriptions or provider identities.
