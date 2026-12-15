@@ -412,7 +412,7 @@ function deliverPreparedSteer(
   operationId = "delivery-1",
 ): Promise<NormalizedDraft> {
   store.stageComposerTransfer(operationId, "steer", draft);
-  return store.deliver("steer", draft, operationId);
+  return store.deliver("steer", draft, operationId).then(receipt => receipt.draft);
 }
 
 function emitMaterializedSteer(
@@ -1314,7 +1314,7 @@ describe("ThreadClientStore normalized operations", () => {
 
     await expect(
       store.deliver("steer", draft, "capability-steer"),
-    ).resolves.toEqual(cleared);
+    ).resolves.toEqual({ draft: cleared, resolvedDeliveryMode: "submit" });
     expect(operateThread).toHaveBeenCalledWith("thread-1", {
       kind: "deliver",
       mode: "steer",
@@ -1367,7 +1367,7 @@ describe("ThreadClientStore normalized operations", () => {
 
     await expect(
       store.deliver("submit", draft, "prepared-submit"),
-    ).resolves.toMatchObject({ revision: 5 });
+    ).resolves.toMatchObject({ draft: { revision: 5 }, resolvedDeliveryMode: "submit" });
     expect(operateThread).toHaveBeenCalledWith(
       "thread-1",
       expect.objectContaining({ mutationId: "prepared-submit" }),
@@ -1536,7 +1536,7 @@ describe("ThreadClientStore normalized operations", () => {
 
     await expect(
       store.deliver("queue", draft, "explicit-queue-operation"),
-    ).resolves.toMatchObject({ revision: 5 });
+    ).resolves.toMatchObject({ draft: { revision: 5 }, resolvedDeliveryMode: "submit" });
     expect(store.getSnapshot().pendingComposerTransfers[0]).toMatchObject({
       mode: "queue",
       resolvedDeliveryMode: "submit",
@@ -1588,7 +1588,7 @@ describe("ThreadClientStore normalized operations", () => {
       const draft = composerDraft("Resolve this");
       store.stageComposerTransfer("resolved-operation", requested, draft);
 
-      await store.deliver(requested, draft, "resolved-operation");
+      await expect(store.deliver(requested, draft, "resolved-operation")).resolves.toMatchObject({ resolvedDeliveryMode: resolved });
 
       expect(store.getSnapshot().pendingComposerTransfers[0]).toMatchObject({
         mode: requested,
@@ -3068,7 +3068,7 @@ describe("ThreadClientStore normalized operations", () => {
       ]),
     );
     release();
-    await expect(delivery).resolves.toEqual(cleared);
+    await expect(delivery).resolves.toEqual({ draft: cleared, resolvedDeliveryMode: "steer" });
     expect(store.getSnapshot().pendingComposerTransfers).toEqual([]);
   });
 

@@ -260,6 +260,58 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
     } finally { await h.close(); }
   });
 
+  it("reports scoped execution startup as initializing until the cold thread is ready", async () => {
+    const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    let acquisition: ReturnType<typeof h.runtimes.acquire> | undefined;
+    try {
+      const id = (await draft(h)).applicationThreadId;
+      await h.mutations.admitInput(h.scope, id, request());
+      await settled(h, id);
+      await h.runtimes.runWithRuntimeRetired(h.scope, id, async () => {});
+      const attach = h.driver.attach.bind(h.driver);
+      const attaching = vi.spyOn(h.driver, "attach").mockImplementationOnce(async input => {
+        await gate;
+        return attach(input);
+      });
+      acquisition = h.runtimes.acquire(h.scope, id);
+      await vi.waitFor(() => expect(attaching).toHaveBeenCalledOnce());
+      expect(h.actors.isInputRuntimeInitializing(h.scope, id)).toBe(true);
+      for (const scope of [{ ...h.scope, tenantId: randomUUID() }, { ...h.scope, principalId: randomUUID() }]) {
+        expect(h.actors.isInputRuntimeInitializing(scope, id)).toBe(false);
+        await expect(h.mutations.inputContext(scope, id)).rejects.toMatchObject({ code: "not_found" });
+      }
+      const presentation = h.mutations.input.presentation;
+      const policy = await presentation.readCached(h.scope, id);
+      const cached = vi.spyOn(presentation, "readCached");
+      for (const denied of [{ ...policy, inputTargetAvailable: false }, { ...policy, interactionMode: "read_only" as const }]) {
+        cached.mockResolvedValueOnce(denied);
+        expect((await h.mutations.inputContext(h.scope, id)).manualListenStatus).toBe("unavailable");
+      }
+      const starting = await h.mutations.inputContext(h.scope, id);
+      expect(starting).toMatchObject({ authority: "unavailable", automaticListenEligible: false, manualListenStatus: "initializing",
+        steer: { availability: "unavailable" } });
+      // A readiness read spanning startup must not confer stale permission.
+      let release!: () => void;
+      cached.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(policy); }));
+      const crossing = h.mutations.inputContext(h.scope, id);
+      await vi.waitFor(() => expect(release).toBeDefined());
+      resume();
+      await acquisition;
+      release();
+      expect((await crossing).manualListenStatus).toBe("initializing");
+      expect(h.actors.isInputRuntimeInitializing(h.scope, id)).toBe(false);
+      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ manualListenStatus: "ready",
+        userInputRevision: starting.userInputRevision, authority: "current" });
+      expect(attaching).toHaveBeenCalledOnce();
+    } finally {
+      resume();
+      (await acquisition)?.release();
+      await h.close();
+    }
+  });
+
   it("keeps readiness reads non-attaching and applies cached settings and current durable policy", async () => {
     const h = await createInMemoryThreadRuntimeHarness({ retentionMilliseconds: 60_000 });
     try {
@@ -267,7 +319,7 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       const id = created.applicationThreadId;
       const acquire = vi.spyOn(h.actors, "acquire");
       const catalog = vi.spyOn(h.driver, "catalog");
-      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ authority: "unbound", automaticListenEligible: false, manualListenEligible: true });
+      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ authority: "unbound", automaticListenEligible: false, manualListenStatus: "ready" });
       expect(acquire).not.toHaveBeenCalled();
       expect(catalog).not.toHaveBeenCalled();
       await h.mutations.admitInput(h.scope, id, request());
@@ -276,13 +328,13 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       const current = await presentation.readCached(h.scope, id);
       const cached = vi.spyOn(presentation, "readCached");
       cached.mockResolvedValueOnce({ ...current, interactionMode: "read_only" });
-      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ authority: "current", automaticListenEligible: false, manualListenEligible: false });
+      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ authority: "current", automaticListenEligible: false, manualListenStatus: "unavailable" });
       cached.mockResolvedValueOnce({ ...current, settingDescriptors: [{
         id: "model", label: { text: "Model" }, requiredForFirstSubmission: true,
         available: true, options: [],
       }] });
-      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ authority: "current", automaticListenEligible: false, manualListenEligible: false });
-      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ automaticListenEligible: true, manualListenEligible: true });
+      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ authority: "current", automaticListenEligible: false, manualListenStatus: "unavailable" });
+      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ automaticListenEligible: true, manualListenStatus: "ready" });
 
       let release!: (value: typeof current) => void;
       cached.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
@@ -293,9 +345,9 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
         change: { action: "snooze", snoozedUntil: Date.now() + 60_000 }, now: Date.now(),
       });
       release(current);
-      expect(await pending).toMatchObject({ automaticListenEligible: false, manualListenEligible: false });
+      expect(await pending).toMatchObject({ automaticListenEligible: false, manualListenStatus: "unavailable" });
       acquire.mockClear(); catalog.mockClear();
-      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ automaticListenEligible: false, manualListenEligible: false });
+      expect(await h.mutations.inputContext(h.scope, id)).toMatchObject({ automaticListenEligible: false, manualListenStatus: "unavailable" });
       expect(acquire).not.toHaveBeenCalled();
       expect(catalog).not.toHaveBeenCalled();
     } finally { vi.restoreAllMocks(); await h.close(); }
@@ -355,7 +407,7 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       await h.mutations.admitInput(h.scope, id, initial);
       await vi.waitFor(async () => expect((await h.mutations.inputContext(h.scope, id)).steer.availability).toBe("available"), { timeout: 15_000 });
       const active = await h.mutations.inputContext(h.scope, id);
-      expect(active).toMatchObject({ automaticListenEligible: false, manualListenEligible: true });
+      expect(active).toMatchObject({ automaticListenEligible: false, manualListenStatus: "ready" });
       if (active.steer.availability !== "available") throw new Error("missing_test_steer");
       const emit = vi.fn();
       const notifications = new NotificationLifecycleObserver(h.inventoryRepository, emit);
@@ -413,7 +465,7 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       await settled(h, id);
       let observation: ConversationInputRuntimeObservation | undefined = { ...h.actors.observeInputRuntime(h.scope, id)!, runState: "running", settled: false, sourceTurnStatus: "in_progress" };
       activity = new ThreadActivityService({ database: h.database, actors: { observeInputRuntime: () => observation,
-        isInputRuntimeDormant: () => observation === undefined, subscribeInputActivity: () => () => undefined }, presentation: h.mutations.input.presentation });
+        isInputRuntimeInitializing: () => false, isInputRuntimeDormant: () => observation === undefined, subscribeInputActivity: () => () => undefined }, presentation: h.mutations.input.presentation });
       const running = await activity.capture(h.scope, id);
       observation = { ...observation, sourceTurnStatus: "completed" };
       const terminal = await activity.capture(h.scope, id);
@@ -445,7 +497,7 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       observation = undefined;
       expect(await activity.capture(h.scope, id)).toMatchObject({ authority: "unavailable", automaticListenEligible: false });
       const reboot = new ThreadActivityService({ database: h.database, actors: { observeInputRuntime: () => observation,
-        isInputRuntimeDormant: () => observation === undefined, subscribeInputActivity: () => () => undefined }, presentation: h.mutations.input.presentation });
+        isInputRuntimeInitializing: () => false, isInputRuntimeDormant: () => observation === undefined, subscribeInputActivity: () => () => undefined }, presentation: h.mutations.input.presentation });
       expect((await reboot.capture(h.scope, id)).activityToken).not.toBe((await activity.capture(h.scope, id)).activityToken);
       reboot.close();
     } finally { activity?.close(); await h.close(); }

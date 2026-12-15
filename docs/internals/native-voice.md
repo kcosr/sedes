@@ -134,7 +134,15 @@ notices follow the call's regular error handling.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
-Android settings v12 and Electron preferences v4 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Input still suppresses automatic speech and preserves eligible completion auto-listen. Queued items rebuild from their original envelope after a setting change.
+Android settings v13 and Electron preferences v5 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Queued items rebuild from their original envelope after a setting change.
+
+In Input mode, a silent completion can request Auto-listen only for the visible
+foreground thread on that device. Android requires a resumed activity and
+Electron requires a visible, focused window. Both runtimes check the notification target
+against the displayed thread independently of the default target and composer
+availability. Leaving the thread retires queued requests and cancels preparation
+before capture starts. Active recordings, continuous rearming, and explicit
+replays keep their own lifecycles.
 
 Native voice bridge v20 removes the device-local recipient reply exception. Server-owned playback overrides are scoped to the principal and thread. The server includes the resolved `playbackOverride` in the automatic voice envelope and publishes `thread_playback_changed` after edits. A full-reply override supplies final and unclassified completion text independently of the script’s selected response phases. Device audio mode, origin and thread filters, pause, quiet recipient policy and source freshness still apply. Threads with overrides use completed notification bodies for reply playback. Published summaries use their source thread and input revision. A manual result updates the view quietly.
 
@@ -194,8 +202,8 @@ destination.
 The WebView follows a new route immediately while native still reports a different
 visible foreground thread; same-route and hidden foreground snapshots preserve
 voice continuity. Explicit pending choices and pinning still take
-priority. Navigation never retargets an active interaction or replaces its retained
-destination. When retention matches the visible thread, the card treats it as the
+priority for the initial destination. Only continuous dictation follows
+foreground thread changes during an active recording. When retention matches the visible thread, the card treats it as the
 ordinary visible destination and hides the redundant target shortcut. An
 unavailable visible destination opens the chooser; a distinct retained
 destination never falls back to the visible or saved default. The extra
@@ -241,8 +249,8 @@ and deferred-admission behavior while client controls reconnect.
 During speech, Record cancels the current playback and reserves a new manual
 recording for the spoken source thread before queued work can drain. It clears
 deferred client switch actions and consumes the pending in-app choice, while
-the spoken thread remains the exact destination. It validates current
-`manualListenEligible`, then rechecks that eligibility and the fresh activity
+the spoken thread remains the exact destination. It requires
+`manualListenStatus` to be `ready`, then rechecks that status and the fresh activity
 token after the cue. An unavailable target ends this start without fallback.
 This explicit request is independent of Auto-listen and notification policy;
 it preserves queued speech. Next ends current speech and its optional follow-up,
@@ -472,7 +480,8 @@ Agent `replay_turn` commands bypass that queue; see
 [Turn reply replay](#turn-reply-replay).
 
 The device preferences envelope has format version 1 and carries the strict
-settings `RECORD_VERSION` 8. Older preference records reset to defaults, including
+settings `RECORD_VERSION` 13. Versions 9 through 12 upgrade with the wait for
+the first update disabled. Earlier records reset to defaults, including
 scoped default-thread selections. Separately stored device speech credentials
 and version-2 dictation manifests remain readable. Restore the speech endpoint
 and model settings before retrying saved audio when the provider requires them.
@@ -770,7 +779,7 @@ The replay is a local queue item with no server envelope. Its event, shown as
 notification deduplication. Its playback is user-requested and independent of
 notification policy. At speech completion, current `autoListen` can authorize
 one new recording on the replay's thread in either Input or Speak mode.
-The runtime validates fresh `manualListenEligible` through `input-context`,
+The runtime requires `manualListenStatus` to be `ready` in a fresh `input-context`,
 captures that response's activity token, and rechecks both after the start cue.
 It never compares the historical replay turn with the current source turn or
 uses a notification's historical activity token. Dormant and running threads
@@ -844,8 +853,17 @@ queued it. The bridge still treats a duplicate as success.
 ## Activity authority and live progress
 
 `GET /api/threads/:threadId/input-context` returns current non-attaching runtime
-authority, activity token, user-input revision, run state, automatic- and manual-listen eligibility, and any
-available normalized steering target. Reading it never attaches a backend.
+authority, activity token, user-input revision, run state, automatic listening
+eligibility, manual listening status and any available normalized steering
+target. Reading it never attaches a backend.
+
+In client protocol 212, `manualListenStatus` is `ready` for a writable thread
+that can accept a new attempt, including a dormant thread. It is `initializing`
+during execution startup or an authoritative turn transition when cached
+policy and durable state permit input. A runtime transition during the cached
+policy read can also return `initializing` to require a fresh check.
+Other targets return `unavailable`. Only continuous navigation waits for a cold
+destination. A manual start or replay still requires immediate readiness.
 
 Activity tokens are independent of inventory revisions. Admission and lifecycle
 changes advance a durable activity revision. The conversation owner's
@@ -894,6 +912,71 @@ and terminal backfill do not carry this provenance. Native Pi, Grok, and
 Antigravity currently emit no live-progress provenance for these notifications;
 transcript response-phase classification alone does not authorize them.
 
+## Continuous dictation
+
+Native voice bridge v27 accepts the optional `continuous` flag on
+`startManualListen` and a separate `setContinuousDictation` command with the
+current recording ID and desired boolean `enabled`. Holding Send toggles the
+mode without ending the recording, changing Keep listening or submitting.
+Before speech, a toggle restarts the speech-start interval. After speech, the
+normal silence deadline still applies. A tap, silence endpoint or Android
+background Send uses the current mode. If silence ends capture during a hold,
+the hold can still toggle the next mic start while the same recording finishes
+recognition or submission. A new recording ID, disconnect or uncertain
+admission closes that window. The active snapshot carries `continuous: true`
+throughout the session. This intent lives on the device in the active
+interaction and never enters saved settings or admission recovery.
+
+A current, matching direct receipt in `queued`, `submitting` or `accepted`, or a
+confirmed composer admission, can reserve the next manual interaction before
+the local queue drains. Each iteration has a new recording ID and uses the
+confirmed destination, current settings and normal target checks. While an
+admitted first turn starts, both clients allow up to six additional initial
+eligibility checks at 250 ms intervals. The turn can change activity token
+without changing the user input revision. A changed input revision during
+validation prevents capture. The loop preserves thread admission and delivery policy.
+
+A foreground change to another thread moves a continuous recording only before
+speech detection. An open microphone keeps capturing during the switch. The
+pre-speech timeout restarts when the target is ready if speech has yet to begin.
+Speech detection and silence endpoints still apply during validation. The
+runtime holds delivery until the destination is confirmed. Once speech starts,
+the recording keeps its destination through recognition and admission.
+The most recently selected thread becomes the next destination on success. Explicit retargeting can still move the entire recording.
+The title, route highlight and Target shortcut use the native recording target.
+Hiding the app or refreshing the same thread leaves the destination intact.
+
+A switch during capture or for the next recording has one ten-second readiness
+window. Both clients retry `manualListenStatus: "initializing"` after 250 ms,
+then every 500 ms while the user input revision is unchanged. The deadline
+includes outstanding context requests and subsequent startup checks. Only
+`ready` permits capture to start or a pending delivery to proceed. A refusal,
+request error, changed input revision or expired deadline ends the attempt.
+Stop and a newer destination invalidate outstanding checks. This window is
+independent of same-thread rearming and the optional wait for spoken progress.
+
+The device preference `waitForFirstUpdate` defaults to false. A recording can
+span other input on the same thread, so the client refreshes the input revision
+just before submission. If the optional lookup fails or takes over two seconds,
+delivery proceeds without the wait. A lookup required for direct Steer keeps
+its normal admission checks. With spoken
+progress and message playback enabled, a confirmed Submit can reserve the slot
+in `waiting_for_update` for up to eight seconds before audio starts. A Queue or
+Steer receipt takes the immediate path. The runtime can select the first matching
+`turn.progress` or `turn.completed` item from the local queue, including an
+early opening or an item received before the admission receipt. The match uses
+the connection, thread, input revision, turn identity and available client origin.
+The normal playback path drains that update before reopening the microphone.
+It consumes the completion's possible follow-up once. Other items retain their
+relative order. Timeout or navigation before playback returns unheard speech to
+the queue. An explicit **Listen now** skips that update and **Stop** ends the
+session without clearing other replies. No preference can start a session by itself.
+
+The snapshot keeps `queue.count` for all pending interactions. The voice bar
+uses `queue.audibleCount` during playback and listening. An early opening and
+its sealed notification occupy one position. Silent follow-up listens contribute
+only to the total count.
+
 ## Foreground composer handoff
 
 Before native direct-input admission, a completed nonblank recording can transfer
@@ -935,14 +1018,17 @@ superseded turn's navigation be discarded with its stale reply. Accepting
 ownership immediately retires the native recording. When `submissionPending`
 is true, the hold remains
 until `settleComposerSubmission` reports that the captured save/send attempt has
-settled; this command does not assert successful admission. The client observes
+settled. Its required `admittedMode` carries the receipt's resolved delivery mode
+or null for a failed attempt or draft-only repair. The client observes
 the attempt independently of the mounted composer and sends settlement after
 ownership completion, including when a completion acknowledgment was lost.
 Settlement also retires the original claimed recording if the ownership command
 itself never arrived; it is sent only after the composer has adopted the text.
 Draft-only acceptance and refusal release the hold immediately.
 
-Normal settlement releases playback through its existing input-revision check.
+Continuous dictation keeps the active slot cancellable through settlement.
+A live, accepted handoff with confirmed admission can reserve a new recording.
+Otherwise settlement releases playback through its existing input-revision check.
 Server admission is sufficient; provider execution and transcript materialization
 are not prerequisites. Save/send failures leave recovery with the composer and
 never restore a native sender for adopted text. Navigation, backgrounding,
@@ -1204,9 +1290,10 @@ suspend; no toggle resets it. Expiration drains recognition into a retained read
 draft without admission. Recording settings edits apply to future recordings.
 
 The voice toolbar is one 60 px row at every width, with a two-line text block
-beside 40 px action buttons. Playback uses Next, Stop, Record from left to right.
-Next hides during synthesis and playback when the queue count is zero and
-Auto-listen is off. Queue and settings updates restore it without moving Stop
+beside 40 px action buttons. Continuous dictation keeps Stop and Listen now
+visible during the wait and the first spoken update. Ordinary playback uses
+Next, Stop, Record from left to right. Next hides during synthesis and playback when
+the queue count is zero and Auto-listen is off. Queue and settings updates restore it without moving Stop
 or Record.
 Recording uses Keep listening, Cancel, Send. During Listening on a different
 available viewed thread, a Target this thread button with the Locate icon
@@ -1228,8 +1315,9 @@ text. Record/Send remains at the
 right edge. Active preparation keeps its action slots and shows progress in the
 primary slot. On Android, **Speaking** takes its thread from the current
 item’s `active.threadId` and **Listening** uses `active.recognitionThreadId`.
-The card edge, tile and phase label are blue when that thread’s Chat is visible
-with the sidebar closed and red otherwise. Each native state update supplies
+When that thread’s Chat is visible with the sidebar closed, the card edge,
+tile and phase label are purple for continuous recording and blue for ordinary
+recording and playback. They are red elsewhere. Each native state update supplies
 the current item, including when the queue advances or Auto-listen begins.
 On Electron the outline is blue during playback and red during recording on
 every view.
@@ -1250,8 +1338,8 @@ The idle target shortcut releases retention when the card displays a different
 retained thread from the one being viewed, or when no thread is visible. An
 explicit choice or a matching visible thread hides the redundant target
 shortcut. Idle navigation changes the next target; same-route foreground
-updates preserve it, and browsing never retargets
-active work. Keep listening changes automatic stopping;
+updates preserve it. During continuous dictation the runtime also tracks
+the destination for the next message. Keep listening changes automatic stopping;
 Send can explicitly finish either ordinary or held capture through the same
 recording identity, endpoint fences, recognition drain, and admission path.
 Saved-dictation stages retain three positions for Retry/Resume, Discard, and
@@ -1379,7 +1467,7 @@ provider turn detection/noise reduction. Capture starts only after the matching
 renews at a safe boundary before its monotonic lifetime expires.
 
 Android upload quality is a separate encrypted device record, version 1, leaving
-the settings-version-9 record and binding-specific thread selections intact.
+the voice settings and binding-specific thread selections intact.
 `setSpeechAudioQuality` uses the connection generation and expected upload
 preference revision. Changes are blocked while recording. The selection freezes
 for active capture and automatic reconnects; an explicit saved-recording Retry

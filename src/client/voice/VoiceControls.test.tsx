@@ -11,7 +11,8 @@ import { disconnectedVoiceSnapshot, fakeVoicePlugin, recordingRecovery, VOICE_CO
 
 const voice = vi.hoisted(() => ({ android: true, fake: undefined as unknown as ReturnType<typeof fakeVoicePlugin> }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => voice.android, isElectronClient: () => !voice.android }));
-vi.mock("@capacitor/app", () => ({ App: { addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })) } }));
+const app = vi.hoisted(() => ({ addListener: vi.fn(async (_event: string, _listener: () => void) => ({ remove: vi.fn(async () => undefined) })) }));
+vi.mock("@capacitor/app", () => ({ App: app }));
 vi.mock("./native-voice-plugin.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./native-voice-plugin.js")>(),
   hasNativeVoice: () => true,
@@ -69,7 +70,7 @@ function clickAtTime(element: HTMLElement, at: number, detail = 1, x = 20) {
   fireEvent(element, event);
 }
 beforeEach(() => {
-  voice.android = true;
+  voice.android = true; app.addListener.mockClear();
   voice.fake = fakeVoicePlugin(); navigate("/", { replace: true });
   // Another tab clearing storage resets the preference to its default.
   localStorage.clear(); window.dispatchEvent(new StorageEvent("storage", { key: null }));
@@ -77,6 +78,171 @@ beforeEach(() => {
 afterEach(() => { cleanup(); });
 
 describe("voice controls card", () => {
+  it("keeps a Record hold scoped to the thread chosen in the target picker", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    voice.fake.plugin.startManualListen.mockResolvedValue(ready());
+    renderControls();
+    const record = within(await findCard()).getByRole("button", { name: "Start voice recording" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(record, { key: "Enter" });
+      act(() => vi.advanceTimersByTime(550));
+      fireEvent.keyUp(record, { key: "Enter" });
+    } finally { vi.useRealTimers(); }
+    const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
+    fireEvent.click(within(picker).getByRole("button", { name: "Release review" }));
+    await waitFor(() => expect(voice.fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, threadId: "named", threadTitle: "Release review", continuous: true }));
+  });
+
+  it("holds Send to toggle continuous dictation on and off without submitting the recording", async () => {
+    const capture = listening({ recognitionThreadId: "named" });
+    capture.actions.canSend = true;
+    voice.fake.plugin.setConnection.mockResolvedValue(capture);
+    voice.fake.plugin.setContinuousDictation.mockResolvedValueOnce({ ...capture, stateRevision: 2,
+      active: { ...capture.active!, continuous: true } }).mockResolvedValueOnce({ ...capture, stateRevision: 3 });
+    renderControls();
+    const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
+    vi.useFakeTimers();
+    try {
+      for (const enabled of [true, false]) {
+        fireEvent.keyDown(send, { key: "Enter" });
+        await act(async () => { await vi.advanceTimersByTimeAsync(550); });
+        fireEvent.keyUp(send, { key: "Enter" });
+        expect(voice.fake.plugin.setContinuousDictation).toHaveBeenLastCalledWith({
+          expectedConnectionGeneration: 1, recordingId: "recording", enabled });
+        expect(send).toHaveAttribute("aria-description", enabled ? "Hold to turn off continuous dictation" : "Hold to turn on continuous dictation");
+      }
+      expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
+      expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([true, false])("finishes a hold on the same recording when silence disables Send with continuous=%s", async continuous => {
+    const capture = listening({ recognitionThreadId: "named", ...(continuous && { continuous: true as const }) });
+    capture.actions.canSend = true;
+    voice.fake.plugin.setConnection.mockResolvedValue(capture);
+    voice.fake.plugin.setContinuousDictation.mockResolvedValue(ready());
+    renderControls();
+    const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(send, { key: " " });
+      act(() => vi.advanceTimersByTime(400));
+      act(() => voice.fake.emit("stateChanged", { ...capture, stateRevision: 2, phase: "recognizing",
+        actions: voiceActions({ canStop: true }) }));
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      fireEvent.keyUp(send, { key: " " });
+      expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledExactlyOnceWith({
+        expectedConnectionGeneration: 1, recordingId: "recording", enabled: !continuous });
+      expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels a keyboard hold if silence advances to another recording before release", async () => {
+    const capture = listening({ recognitionThreadId: "named", recognitionThreadTitle: "Release review", continuous: true });
+    capture.actions.canSend = true;
+    voice.fake.plugin.setConnection.mockResolvedValue(capture);
+    voice.fake.plugin.setContinuousDictation.mockResolvedValue(ready());
+    renderControls();
+    const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(send, { key: " " });
+      act(() => vi.advanceTimersByTime(500));
+      act(() => voice.fake.emit("stateChanged", { ...capture, stateRevision: 2, active: { ...capture.active!,
+        recording: { ...capture.active!.recording!, id: "another" } } }));
+      act(() => vi.advanceTimersByTime(100));
+      fireEvent.keyUp(send, { key: " " });
+      expect(voice.fake.plugin.setContinuousDictation).not.toHaveBeenCalled();
+      fireEvent.keyDown(send, { key: "Enter" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(550); });
+      fireEvent.keyUp(send, { key: "Enter" });
+      expect(voice.fake.plugin.setContinuousDictation).toHaveBeenCalledExactlyOnceWith({
+        expectedConnectionGeneration: 1, recordingId: "another", enabled: false });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([true, false])("counts only queued audio while listening (continuous=%s)", async continuous => {
+    const initial = listening({ recognitionThreadId: "named", ...(continuous && { continuous: true as const }) });
+    const silent = { ...initial, settings: voiceSettings({ audioMode: "input" }), queue: { ...initial.queue, count: 2 } };
+    voice.fake.plugin.setConnection.mockResolvedValue(silent);
+    renderControls();
+    const status = within(await findCard()).getByRole("status");
+    expect(status).toHaveTextContent("Listening");
+    expect(status).not.toHaveTextContent("queued");
+    // An explicit replay is audible even in Input. The two pending Auto-listens stay silent.
+    act(() => voice.fake.emit("stateChanged", { ...silent, stateRevision: 2,
+      queue: { ...silent.queue, count: 3, audibleCount: 1 } }));
+    expect(status).toHaveTextContent("Listening · 1 queued");
+    expect(lines()[1]).toContain("Listening · 1 queued");
+  });
+
+  it.each([true, false])("updates the bar when continuous dictation follows navigation (Android=%s)", async android => {
+    voice.android = android;
+    navigate(threadPath("untitled"), { replace: true });
+    const initial = listening({ recognitionThreadId: "untitled", recognitionThreadTitle: "First", continuous: true });
+    voice.fake.plugin.setConnection.mockResolvedValue(initial);
+    renderControls();
+    await findCard();
+    act(() => navigate(threadPath("named")));
+    await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: "named", visible: true })));
+    expect(lines()[0]).toBe("First");
+    expect(buttons()).toContain("Target this thread: Release review");
+    // Only a confirmed native switch may move the bar. A recording with speech stays on First.
+    act(() => voice.fake.emit("stateChanged", { ...initial, stateRevision: 2, active: { ...initial.active!,
+      recognitionThreadId: "named", recognitionThreadTitle: "Release review" } }));
+    expect(lines()).toEqual(["Release review", "Listening · Continuous"]);
+    expect(buttons()).not.toContain("Target this thread: Release review");
+    expect(voice.fake.plugin.retargetActiveRecognition).not.toHaveBeenCalled();
+    if (android) expect(card()).toHaveAttribute("data-voice-thread-matches-route");
+  });
+
+  it("can skip the wait for the first update without starting a second interaction", async () => {
+    const waiting = ready({ phase: "waiting_for_update", active: item({ continuous: true, recognitionThreadId: "named" }),
+      actions: voiceActions({ canSkip: true, canStop: true }) });
+    voice.fake.plugin.setConnection.mockResolvedValue(waiting);
+    voice.fake.plugin.skipCurrentPlayback.mockResolvedValue({ ...listening({ recognitionThreadId: "named", continuous: true }), stateRevision: 2 });
+    renderControls();
+    const now = await screen.findByRole("button", { name: "Listen now" });
+    expect(lines()).toEqual(["Release review", "Waiting for update… · Continuous"]);
+    expect(screen.getByRole("button", { name: "Stop voice interaction" })).toBeEnabled();
+    fireEvent.click(now);
+    await waitFor(() => expect(lines()).toEqual(["Release review", "Listening · Continuous"]));
+    expect(voice.fake.plugin.skipCurrentPlayback).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "item" });
+    expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
+  });
+
+  it.each(["Listen now", "Stop voice interaction"])("keeps %s available throughout the first spoken update", async name => {
+    const waiting = ready({ phase: "waiting_for_update", active: item({ continuous: true, recognitionThreadId: "named" }),
+      actions: voiceActions({ canSkip: true, canStop: true }), queue: { ...ready().queue, count: 1, audibleCount: 1 } });
+    voice.fake.plugin.setConnection.mockResolvedValue(waiting);
+    const command = name === "Listen now" ? voice.fake.plugin.skipCurrentPlayback : voice.fake.plugin.stopCurrentInteraction;
+    const resumed = listening({ continuous: true, recognitionThreadId: "untitled" });
+    command.mockResolvedValue({ ...(name === "Listen now" ? resumed : ready()), stateRevision: 5 });
+    renderControls();
+    fireEvent.click(within(await findCard()).getByRole("switch", { name: "Large voice controls" }));
+    const panel = within(screen.getByRole("group", { name: "Large voice controls" }));
+    const control = panel.getByRole("button", { name });
+    act(() => navigate(threadPath("untitled")));
+    const update = speaking({ id: "update", threadId: "named", continuous: true, eventKind: "turn.progress" }, { queue: waiting.queue });
+    let stateRevision = 1;
+    for (const phase of ["synthesizing", "waiting_for_reply_text", "speaking"] as const) {
+      act(() => voice.fake.emit("stateChanged", { ...update, phase, stateRevision: ++stateRevision }));
+      expect(panel.getByRole("button", { name })).toBe(control);
+      expect(panel.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Stop voice interaction", "Listen now"]);
+      expect(buttons()).toEqual(["Open voice controls", "Open thread: Release review", "Stop voice interaction", "Listen now"]);
+    }
+    fireEvent.click(control);
+    await panel.findByRole("button", { name: name === "Listen now" ? "Cancel voice recording" : "Start voice recording" });
+    expect(command).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "update" });
+    expect(voice.fake.plugin.stopPlayback).not.toHaveBeenCalled();
+    expect(voice.fake.plugin.recordDuringPlayback).not.toHaveBeenCalled();
+  });
+
   it("shares the recording target and native command gates with the large Android controls", async () => {
     navigate(threadPath("named"), { replace: true });
     const idle = ready({ settings: voiceSettings({ audioMode: "input", keepListeningByDefault: true }) });
@@ -537,7 +703,7 @@ describe("voice controls card", () => {
     renderControls();
     const label = keepListeningByDefault ? "Start recording with Keep listening" : "Start voice recording";
     const start = await screen.findByRole("button", { name: label });
-    expect(start).toHaveAttribute("title", label);
+    expect(start).toHaveAttribute("title", label + " · Hold to start continuous dictation");
     expect(start).not.toHaveAttribute("aria-pressed");
     expect(start.querySelector(keepListeningByDefault ? ".lucide-infinity" : ".lucide-mic")).not.toBeNull();
     fireEvent.click(start);
@@ -819,7 +985,7 @@ describe("voice controls card", () => {
         retainedVoiceTarget: variant.name === "viewed" ? { threadId: "named", threadTitle: "Release review", revision: 9 } : null,
         actions: voiceActions({ canStart: true, canReleaseRetainedTarget: variant.name === "viewed" }) });
       voice.fake.plugin.setConnection.mockResolvedValue(speaking({ threadId: "long", threadTitle: longTitle }, { settings, nextRecordingTarget, foreground,
-        retainedVoiceTarget: { threadId: "long", threadTitle: longTitle, revision: 7 }, queue: { count, bytes: count * 40, droppedCount: 0, droppedReasons: {} } }));
+        retainedVoiceTarget: { threadId: "long", threadTitle: longTitle, revision: 7 }, queue: { count, audibleCount: count, bytes: count * 40, droppedCount: 0, droppedReasons: {} } }));
       voice.fake.plugin.stopPlayback.mockResolvedValue(stopped);
       navigate(variant.route ? threadPath(variant.route) : "/", { replace: true });
       renderControls();
@@ -1191,7 +1357,7 @@ describe("voice controls card", () => {
     expect(voice.fake.plugin.startManualListen.mock.lastCall).toEqual([{ expectedConnectionGeneration: 1, threadId: "untitled", threadTitle: undefined }]);
   });
   it("shows speech from the visible thread with the queue, and Next and Stop reach native", async () => {
-    voice.fake.plugin.setConnection.mockResolvedValue(speaking({ threadId: "named", eventKind: "turn.completed" }, { queue: { count: 2, bytes: 0, droppedCount: 0, droppedReasons: {} } }));
+    voice.fake.plugin.setConnection.mockResolvedValue(speaking({ threadId: "named", eventKind: "turn.completed" }, { queue: { count: 2, audibleCount: 2, bytes: 0, droppedCount: 0, droppedReasons: {} } }));
     let advance!: (state: NativeVoiceState) => void;
     voice.fake.plugin.skipCurrentPlayback.mockImplementationOnce(() => new Promise(resolve => { advance = resolve; }));
     voice.fake.plugin.stopPlayback.mockResolvedValue(ready({ stateRevision: 3 }));
@@ -1228,7 +1394,7 @@ describe("voice controls card", () => {
     expect(stop).toBeEnabled();
     expect(record).toBeEnabled();
 
-    act(() => voice.fake.emit("stateChanged", { ...initial, stateRevision: 2, queue: { ...initial.queue, count: 1 } }));
+    act(() => voice.fake.emit("stateChanged", { ...initial, stateRevision: 2, queue: { ...initial.queue, count: 1, audibleCount: 1 } }));
     expect(next()).toBeEnabled();
     act(() => voice.fake.emit("stateChanged", { ...initial, stateRevision: 3 }));
     expect(next()).toBeNull();
@@ -1274,7 +1440,7 @@ describe("voice controls card", () => {
   ] as const)("records an explicit reply during $phase, automatic=$automatic, Auto-listen=$autoListen", async ({ phase, automatic, autoListen }) => {
     const native = speaking({ threadId: "named", threadTitle: "Release review", automatic, eventKind: automatic ? "turn.completed" : "replay" }, {
       phase, settings: voiceSettings({ audioMode: "speak", autoListen, pinDefaultVoiceThread: true, voiceThreadId: "untitled", voiceThreadTitle: null }),
-      queue: { count: 2, bytes: 80, droppedCount: 0, droppedReasons: {} },
+      queue: { count: 2, audibleCount: 2, bytes: 80, droppedCount: 0, droppedReasons: {} },
     });
     voice.fake.plugin.setConnection.mockResolvedValue(native);
     voice.fake.plugin.recordDuringPlayback.mockResolvedValue({ ...listening({ id: "reply", threadId: "named", recognitionThreadId: "named", recognitionThreadTitle: "Release review" }),
@@ -1286,7 +1452,7 @@ describe("voice controls card", () => {
     expect(record).toHaveAttribute("title", "Record reply");
     fireEvent.click(record);
     await waitFor(() => expect(voice.fake.plugin.recordDuringPlayback).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, interactionId: "item" }));
-    await waitFor(() => expect(lines()).toEqual(["Release review", "Listening"]));
+    await waitFor(() => expect(lines()).toEqual(["Release review", "Listening · 2 queued"]));
     expect(window.location.pathname).toBe(threadPath("long"));
     expect(screen.queryByRole("button", { name: "Record reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Next voice interaction" })).toBeNull();
@@ -1508,7 +1674,7 @@ describe("voice controls card", () => {
   });
   it("keeps the notice kind before a thread-less speech queue on narrow cards", async () => {
     voice.fake.plugin.setConnection.mockResolvedValue(speaking({ eventKind: "automation.started" },
-      { queue: { count: 2, bytes: 0, droppedCount: 0, droppedReasons: {} } }));
+      { queue: { count: 2, audibleCount: 2, bytes: 0, droppedCount: 0, droppedReasons: {} } }));
     renderControls();
     await screen.findByRole("group", { name: "Voice controls" });
     expect(lines()).toEqual(["Speaking", "Automation · 2 queued"]);
@@ -1748,7 +1914,7 @@ describe("listening target shortcut", () => {
   ])("retargets the whole current recording to $target with $queueCount queued replies", async ({ target, title, queueCount, keepListening }) => {
     const initial = { ...listening({ recognitionThreadId: "other", recognitionThreadTitle: "Other thread", automatic: true,
       recording: { id: "same-recording", keepListening, reconnecting: true } }),
-      queue: { count: queueCount, bytes: 256, droppedCount: 0, droppedReasons: {} } };
+      queue: { count: queueCount, audibleCount: queueCount, bytes: 256, droppedCount: 0, droppedReasons: {} } };
     const confirmed = { ...initial, stateRevision: 2, active: { ...initial.active!, automatic: false,
       recognitionThreadId: target, recognitionThreadTitle: title === "Untitled thread" ? null : title } };
     voice.fake.plugin.setConnection.mockResolvedValue(initial);
@@ -2420,6 +2586,20 @@ describe("voice controls card lifecycle", () => {
     await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(6));
     expect(voice.fake.plugin.setForegroundContext).toHaveBeenLastCalledWith({ expectedConnectionGeneration: 2, visible: true,
       threadId: "long", threadTitle: "L".repeat(512), composerMode: "steer", composerAvailable: false });
+  });
+  it("restores the visible thread on Android resume without a WebView visibility change", async () => {
+    const native = ready({ settings: voiceSettings({ audioMode: "input", autoListen: true }) });
+    voice.fake.plugin.setConnection.mockResolvedValue(native);
+    navigate(threadPath("named"), { replace: true });
+    renderControls();
+    await waitFor(() => expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(1));
+    const resume = app.addListener.mock.calls.findLast(([name]) => name === "resume")![1];
+    act(() => voice.fake.emit("stateChanged", { ...native, stateRevision: native.stateRevision + 1,
+      foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false } }));
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(1);
+    act(() => resume());
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenCalledTimes(2);
+    expect(voice.fake.plugin.setForegroundContext).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true, threadId: "named" }));
   });
   it("resends foreground after a successful mode write even when native readiness stays unchanged", async () => {
     const native = ready({ foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false } });

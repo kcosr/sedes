@@ -5,19 +5,21 @@ const { ElectronSpeech } = await import("../../packages/electron-speech/electron
 
 class FakeWindow extends EventEmitter {
   constructor(url = "capacitor-electron://localhost/") {
-    super(); this.visible = true; this.minimized = false; this.destroyed = false;
+    super(); this.visible = true; this.focused = true; this.minimized = false; this.destroyed = false;
     this.webContents = new EventEmitter();
     this.webContents.getURL = () => url;
     this.webContents.setBackgroundThrottling = vi.fn();
   }
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
+  isFocused() { return this.focused; }
   isMinimized() { return this.minimized; }
 }
-function fixture() {
+function fixture(idleState = "active") {
   const window = new FakeWindow();
   const windows = [window];
   const application = new EventEmitter(), monitor = new EventEmitter();
+  monitor.getSystemIdleState = () => idleState;
   const notifyListeners = vi.fn();
   const transport = { provider: "server", endpoint: "https://speech.example/v1", cancelAll: vi.fn(),
     configure: vi.fn(async ({ provider, endpoint }) => {
@@ -76,6 +78,24 @@ describe("Electron speech plugin lifecycle", () => {
     expect(await opening).toEqual({ credentialConfigured: true });
   });
 
+  it("recovers from a locked startup on desktops without lock events", () => {
+    const f = fixture("locked");
+    expect(f.plugin.getWindowState().focused).toBe(false);
+    f.monitor.getSystemIdleState = () => "active";
+    f.window.emit("focus");
+    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: true, focused: true });
+  });
+
+  it("blocks silent recording while locked even if the desktop keeps the main window focused", () => {
+    const f = fixture("locked");
+    expect(f.plugin.getWindowState()).toEqual({ visible: true, focused: false });
+    f.monitor.emit("unlock-screen");
+    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: true, focused: true });
+    f.monitor.emit("lock-screen");
+    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: true, focused: false });
+    expect(f.transport.cancelAll).not.toHaveBeenCalled();
+  });
+
   it("publishes native visibility and temporarily disables throttling only for the main app window", () => {
     const f = fixture();
     const credential = new FakeWindow("file:///credential-dialog.html");
@@ -84,10 +104,14 @@ describe("Electron speech plugin lifecycle", () => {
     expect(f.window.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(false);
     expect(credential.webContents.setBackgroundThrottling).not.toHaveBeenCalled();
     f.window.minimized = true; f.window.emit("minimize");
-    expect(f.plugin.getWindowState()).toEqual({ visible: false });
-    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: false });
+    expect(f.plugin.getWindowState()).toEqual({ visible: false, focused: false });
+    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: false, focused: false });
     f.window.minimized = false; f.window.emit("restore");
-    expect(f.plugin.getWindowState()).toEqual({ visible: true });
+    expect(f.plugin.getWindowState()).toEqual({ visible: true, focused: true });
+    f.window.focused = false; f.window.emit("blur");
+    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: true, focused: false });
+    f.window.focused = true; f.window.emit("focus");
+    expect(f.notifyListeners).toHaveBeenLastCalledWith("windowState", { visible: true, focused: true });
     credential.emit("closed");
     expect(f.transport.cancelAll).not.toHaveBeenCalled();
     f.plugin.setAudioActive({ active: false });

@@ -16,6 +16,7 @@ public class NativeVoicePreferencesTest {
             JSONObject old = prefs.update(A, prefs.settings(A).patch(0, NativeVoiceJson.object("ttsSpeed", 1.5, "voiceThreadId", "thread-a"))).record();
             NativeVoiceJson.put(old, "settingsVersion", 9);
             JSONObject settings = old.optJSONObject("preferences");
+            settings.remove("waitForFirstUpdate");
             settings.remove("announceEvents"); settings.remove("readAloud"); NativeVoiceJson.put(settings, "speechContent", legacy);
             NativeVoicePreferences upgraded = NativeVoicePreferences.upgradeRecord(old);
             NativeVoiceSettings restored = NativeVoicePreferences.fromRecord(upgraded.record()).settings(A);
@@ -28,17 +29,19 @@ public class NativeVoicePreferencesTest {
             assertThrows(IllegalArgumentException.class, () -> NativeVoicePreferences.upgradeRecord(old));
         }
     }
-    @Test public void versionsTenAndElevenKeepDeviceDefaultsAndThreadSelection() {
+    @Test public void versionsTenThroughTwelveKeepDeviceDefaultsAndThreadSelection() {
         NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
         NativeVoiceSettings selected = prefs.settings(A).patch(0,
             NativeVoiceJson.object("readAloud", "summaries", "announceEvents", false, "voiceThreadId", "kept", "ttsSpeed", 1.5));
-        for (int version : new int[]{10, 11}) {
+        for (int version : new int[]{10, 11, 12}) {
             JSONObject record = prefs.update(A, selected).record();
             NativeVoiceJson.put(record, "settingsVersion", version);
             JSONObject preferences = record.optJSONObject("preferences");
+            preferences.remove("waitForFirstUpdate");
             if (version == 11) NativeVoiceJson.put(preferences, "readRecipientDirectReplies", true);
             NativeVoicePreferences upgraded = NativeVoicePreferences.upgradeRecord(record);
             NativeVoiceSettings current = NativeVoicePreferences.fromRecord(upgraded.record()).settings(A);
+            assertFalse(current.flag("waitForFirstUpdate"));
             assertEquals(1, current.revision); assertEquals("summaries", current.text("readAloud")); assertFalse(current.flag("announceEvents"));
             assertEquals("kept", current.text("voiceThreadId")); assertEquals(1.5, current.decimal("ttsSpeed"), 0.0);
             assertFalse(current.value.has("readRecipientDirectReplies")); assertNull(upgraded.settings(B).text("voiceThreadId"));

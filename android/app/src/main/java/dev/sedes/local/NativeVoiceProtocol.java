@@ -28,7 +28,7 @@ final class NativeVoiceProtocol {
         return -1;
     }
     static void inputContext(JSONObject value) {
-        NativeVoiceJson.keys(value, "threadId", "threadTitle", "activityToken", "userInputRevision", "progressMuted", "progressParkRevision", "authority", "runState", "sourceTurnId", "automaticListenEligible", "manualListenEligible", "steer");
+        NativeVoiceJson.keys(value, "threadId", "threadTitle", "activityToken", "userInputRevision", "progressMuted", "progressParkRevision", "authority", "runState", "sourceTurnId", "automaticListenEligible", "manualListenStatus", "steer");
         uuid(value, "threadId"); text(value, "threadTitle", 4096); NativeVoiceJson.string(value, "activityToken", 160);
         NativeVoiceJson.integer(value, "userInputRevision", 0, 9007199254740991L);
         NativeVoiceJson.bool(value, "progressMuted");
@@ -38,7 +38,7 @@ final class NativeVoiceProtocol {
         if (!value.isNull("runState")) choice(value, "runState", "idle", "starting", "running", "waiting_for_approval", "waiting_for_input", "stopping", "failed", "disconnected", "reconciling");
         if (value.has("sourceTurnId")) NativeVoiceJson.string(value, "sourceTurnId", 160);
         NativeVoiceJson.bool(value, "automaticListenEligible");
-        NativeVoiceJson.bool(value, "manualListenEligible");
+        choice(value, "manualListenStatus", "ready", "initializing", "unavailable");
         JSONObject steer = NativeVoiceJson.requiredObject(value, "steer");
         String availability = choice(steer, "availability", "available", "unsupported", "unavailable");
         NativeVoiceJson.keys(steer, availability.equals("available") ? new String[] { "availability", "target" } : new String[] { "availability" });

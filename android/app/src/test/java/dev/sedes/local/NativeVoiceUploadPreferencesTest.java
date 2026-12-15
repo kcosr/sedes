@@ -17,7 +17,7 @@ public class NativeVoiceUploadPreferencesTest {
             assertEquals(quality, restored.audioQuality); assertEquals(1, restored.revision);
         }
         assertEquals(before, preferences.record().toString());
-        assertEquals(12, NativeVoiceSettings.RECORD_VERSION);
+        assertEquals(13, NativeVoiceSettings.RECORD_VERSION);
         assertFalse(NativeVoiceSettings.defaults().value.has("audioQuality"));
     }
 

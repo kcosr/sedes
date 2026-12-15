@@ -14,7 +14,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **211**, native voice bridge **25** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **212**, native voice bridge **27** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -140,6 +140,16 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
+  on Android and Electron. Hold **Send** to turn it on or off without sending.
+  On Android, purple marks continuous recording in the visible chat.
+  The microphone follows thread switches between messages
+  and waits up to ten seconds for a newly opened thread to become ready.
+  Choose whether to hear the first spoken update before listening again, and toggle
+  recognition cues in the Voice sheet. The queue count shows only pending audio.
+  In Input mode, only the thread on screen can trigger Auto-listen when it finishes.
+  ([#247](https://github.com/kcosr/sedes/pull/247))
 
 - Android can record the last 20 launches and resumes to help diagnose slow
   returns. Enable [Startup and resume diagnostics](docs/user/settings.md#diagnostics)

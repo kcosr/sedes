@@ -35,6 +35,7 @@ type DurableObservation = {
   manualRecovery: number;
 };
 type Captured = {
+  readonly durable: string;
   readonly context: ThreadInputContext;
   readonly observation?: ConversationInputRuntimeObservation;
   /** A bound owner is replacing its retained snapshot; authority is neither current nor lost. */
@@ -83,7 +84,7 @@ export class ThreadActivityService {
 
   constructor(readonly input: {
     readonly database: Database.Database;
-    readonly actors: Pick<ConversationActorManager, "observeInputRuntime" | "isInputRuntimeDormant" | "subscribeInputActivity">;
+    readonly actors: Pick<ConversationActorManager, "observeInputRuntime" | "isInputRuntimeDormant" | "isInputRuntimeInitializing" | "subscribeInputActivity">;
     readonly presentation: Pick<ThreadApplicationPresentationReader, "readCached">;
     readonly now?: () => number;
   }) {
@@ -113,20 +114,26 @@ export class ThreadActivityService {
     const deadline = this.#now() + SETTLEMENT_TIMEOUT_MILLISECONDS;
     let observed = this.#capture(scope, threadId);
     if (observed.pending) observed = await this.#afterReplacement(observed, scope, threadId, deadline);
-    const before = observed.context;
-    if (this.#closed || before.authority !== "current" && !before.manualListenEligible) return before;
+    const { context: before, durable } = observed;
+    if (this.#closed || before.authority !== "current" && before.manualListenStatus === "unavailable") return before;
     const presentation = await this.input.presentation.readCached(scope, threadId);
     observed = this.#capture(scope, threadId);
     if (observed.pending) observed = await this.#afterReplacement(observed, scope, threadId, deadline);
     const current = observed.context;
-    if (before.activityToken !== current.activityToken) {
-      return { ...current, automaticListenEligible: false, manualListenEligible: false, steer: { availability: "unavailable" } };
-    }
     const interactive = presentation.interactionMode === "interactive";
+    const settingsReady = interactive && initialThreadSettingsReady(presentation);
+    const writable = settingsReady && presentation.inputTargetAvailable;
+    if (before.activityToken !== current.activityToken) {
+      // A runtime can attach or change turns during the policy read. Ask for a fresh
+      // check only when durable policy and user input stayed put across the transition.
+      const retryable = writable && durable === observed.durable && before.userInputRevision === current.userInputRevision &&
+        before.manualListenStatus !== "unavailable" && current.manualListenStatus !== "unavailable";
+      return { ...current, automaticListenEligible: false, manualListenStatus: retryable ? "initializing" : "unavailable",
+        steer: { availability: "unavailable" } };
+    }
     return { ...current,
-      automaticListenEligible: current.automaticListenEligible && interactive && initialThreadSettingsReady(presentation),
-      manualListenEligible: current.manualListenEligible && presentation.inputTargetAvailable &&
-        interactive && initialThreadSettingsReady(presentation),
+      automaticListenEligible: current.automaticListenEligible && settingsReady,
+      manualListenStatus: writable ? current.manualListenStatus : "unavailable",
       steer: interactive ? current.steer : { availability: "unsupported" },
     };
   }
@@ -222,8 +229,18 @@ export class ThreadActivityService {
       submitSupported: observation ? observation.backendCapabilities.deliveryModes.includes("submit") : true,
       queuedInputCount: stored.pending,
     });
+    const canAttempt = !this.#closed && stored.pending < MAXIMUM_ACTIVE_QUEUED_INPUTS &&
+      (inputDelivery.submit || inputDelivery.queue);
+    // A known Submit-capable owner can be settling or starting a turn. It has the
+    // same bounded wait as an attaching owner, but neither can grant permission yet.
+    let manualListenStatus: ThreadInputContext["manualListenStatus"] = "unavailable";
+    if (canAttempt) {
+      if (dormant) manualListenStatus = "ready";
+      else if (observation?.authoritative) manualListenStatus = directInputRuntimeReady(observation) ? "ready" : "initializing";
+      else if (!observation && this.input.actors.isInputRuntimeInitializing(scope, threadId)) manualListenStatus = "initializing";
+    }
     return {
-      observation,
+      observation, durable,
       pending: stored.backingState === "bound" && observation?.reestablishing === true,
       context: {
         threadId, threadTitle: boundDisplayText(stored.threadTitle).text, activityToken: token, authority,
@@ -235,9 +252,7 @@ export class ThreadActivityService {
         automaticListenEligible: !this.#closed && targetAvailable && authority === "current" &&
           observation!.settled && observation!.backendCapabilities.deliveryModes.includes("submit") && observation!.blockingInteractionIds.length === 0 &&
           stored.pending === 0 && !operationBlocksSteer,
-        manualListenEligible: !this.#closed && stored.pending < MAXIMUM_ACTIVE_QUEUED_INPUTS &&
-          (inputDelivery.submit || inputDelivery.queue) &&
-          (dormant || observation?.authoritative === true && directInputRuntimeReady(observation)),
+        manualListenStatus,
         steer: authority !== "current" ? { availability: "unavailable" }
           : steerTarget ? { availability: "available", target: steerTarget }
           : steerSupported ? { availability: "unavailable" } : { availability: "unsupported" },

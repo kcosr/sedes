@@ -64,6 +64,25 @@ afterEach(() => {
 });
 
 describe("voice quick sheet", () => {
+  it("offers the continuous dictation wait in Speak independently of Auto-listen", async () => {
+    const { fake, sheet, store } = await renderSheet(ready({ autoListen: false }));
+    const toggle = within(sheet).getByRole("switch", { name: "Wait for first update" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(patches(fake)).toEqual([{ waitForFirstUpdate: true }]);
+    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
+    store.dispose();
+  });
+
+  it("changes the existing recognition cue preference from the quick sheet", async () => {
+    const { fake, sheet } = await renderSheet(ready({ recognitionCues: true }));
+    const cues = within(sheet).getByRole("switch", { name: "Recognition cues" });
+    fireEvent.click(cues);
+    await waitFor(() => expect(cues).not.toBeChecked());
+    expect(fake.plugin.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ patch: { recognitionCues: false } }));
+  });
+
   it("names the mode control and every quick setting with their current values", async () => {
     const { store, sheet } = await renderSheet(ready({ voiceThreadId: "standup", voiceThreadTitle: "Daily standup notes", followComposerMode: true }));
     expect(within(sheet).getByRole("status")).toHaveTextContent("Ready");
@@ -127,7 +146,7 @@ describe("voice quick sheet", () => {
   it("reports readiness while a mode is on but voice is not ready", async () => {
     const { store, sheet } = await renderSheet(voiceSnapshot({ phase: "starting", readiness: "starting", settings: voiceSettings({ audioMode: "input", speechEndpoint }) }));
     expect(within(sheet).getByRole("status")).toHaveTextContent("Voice is starting…");
-    expect(sheet).toHaveTextContent("Input keeps speech silent. Auto-listen can still reopen the mic.");
+    expect(sheet).toHaveTextContent("Input keeps replies silent. Auto-listen applies only to the thread on screen.");
     store.dispose();
   });
   it("remembers Read aloud across Input and Off while keeping auto-listen separate", async () => {

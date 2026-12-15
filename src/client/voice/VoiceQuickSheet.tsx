@@ -1,6 +1,6 @@
 import "./voice-sheet.css";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
+import { Bell, ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Repeat2, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { isAndroidClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
@@ -25,7 +25,7 @@ import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
 
 const modes = [
   ["off", "Off", MicOff, "pauses voice. Choose an audio mode to use voice."],
-  ["input", "Input", Mic, "keeps speech silent. Auto-listen can still reopen the mic."],
+  ["input", "Input", Mic, "keeps replies silent. Auto-listen applies only to the thread on screen."],
   ["speak", "Speak", Volume2, "reads selected notifications aloud."],
   ["realtime", "Realtime", Phone, "uses the Voice bar’s waveform for a GPT call and the handset for your default thread."],
 ] as const;
@@ -129,8 +129,13 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
         </div>}
         <div className="-mx-3 -mt-2 flex flex-col">
           {!realtime && <>
+          <SwitchRow icon={<Bell aria-hidden="true" />} label="Recognition cues" description="Recording and result tones"
+            checked={settings.recognitionCues} locked={locked} onCheckedChange={recognitionCues => update({ recognitionCues })} />
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
+          {settings.audioMode === "speak" && settings.readAloud === "messages" && <SwitchRow icon={<Repeat2 aria-hidden="true" />} label="Wait for first update"
+            description="Pause continuous dictation for spoken turn progress"
+            checked={settings.waitForFirstUpdate} locked={locked} onCheckedChange={waitForFirstUpdate => update({ waitForFirstUpdate })} />}
           <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"
             checked={settings.keepListeningByDefault} locked={locked} onCheckedChange={keepListeningByDefault => update({ keepListeningByDefault })} />
           {isAndroidClient() && <SwitchRow icon={<Headphones aria-hidden="true" />} label="Announce recording thread" description="On headset or notification starts"

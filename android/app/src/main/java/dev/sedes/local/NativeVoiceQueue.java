@@ -146,6 +146,12 @@ final class NativeVoiceQueue {
             result.early = early;
             return result;
         }
+        String turnId() {
+            if (opening()) return early.turn;
+            if (envelope == null) return null;
+            JSONObject turn = envelope.optJSONObject("payload").optJSONObject("turn");
+            return turn == null ? null : turn.optString("id", null);
+        }
         boolean isReplay() { return request != null; }
         boolean summary() { return event.equals("turn.summary_published"); }
         boolean summaryFor(String sourceThread, String sourceTurn) {
@@ -381,16 +387,42 @@ final class NativeVoiceQueue {
             if (next.opening() || !next.speech.isEmpty() || next.followUp) enqueue(next); else drop(next, "settings_changed");
         }
     }
+    /** Leave all other pending items in order, including unrelated replays and silent listens. */
+    Item takeFirstUpdate(NativeVoiceFirstUpdate update) {
+        update.predecessors.clear();
+        for (Iterator<Item> iterator = pending.iterator(); iterator.hasNext();) {
+            Item item = iterator.next();
+            if (!update.matches(item)) { update.predecessors.add(item.id); continue; }
+            iterator.remove();
+            bytes -= item.bytes;
+            return item;
+        }
+        return null;
+    }
+    boolean returnFirstUpdate(Item item, NativeVoiceFirstUpdate update) {
+        item.followUp = false; item.followUpCancelled = true;
+        // Reuse normal capacity checks. This notice already owns its dedupe entry.
+        if (!enqueue(item)) return false;
+        pending.removeLast();
+        ArrayList<Item> order = new ArrayList<>(pending);
+        int position = 0;
+        while (position < order.size() && update.predecessors.contains(order.get(position).id)) position++;
+        order.add(position, item);
+        pending.clear(); pending.addAll(order);
+        return true;
+    }
     Item take() { Item value = pending.pollFirst(); if (value != null) bytes -= value.bytes; return value; }
     void clear(String reason) { while (!pending.isEmpty()) drop(take(), reason); }
     /** An explicit Stop removes pending playback without reporting loss or forgetting notification dedupe. */
     void clearPending() { while (!pending.isEmpty()) trace(NativeVoiceDiagnostics.Event.DROPPED, take(), "stopped"); }
     /** Notification loss and policy changes clear automatic notices; user-requested replays stay queued. */
-    void clearAutomatic(String reason) {
+    void clearAutomatic(String reason) { discardAutomaticExcept(null, reason); }
+    void discardAutomaticExcept(String targetId, String reason) {
         Iterator<Item> iterator = pending.iterator();
         while (iterator.hasNext()) {
             Item item = iterator.next();
-            if (item.automatic) { bytes -= item.bytes; iterator.remove(); drop(item, reason); }
+            if (!item.automatic || targetId != null && targetId.equals(item.targetId())) continue;
+            bytes -= item.bytes; iterator.remove(); drop(item, reason);
         }
     }
     void discardPlayback(String changedThread) {
@@ -440,7 +472,9 @@ final class NativeVoiceQueue {
     JSONObject state() {
         JSONObject reasons = new JSONObject(); int count = 0;
         for (Map.Entry<String, Integer> entry : dropped.entrySet()) { NativeVoiceJson.put(reasons, entry.getKey(), entry.getValue()); count += entry.getValue(); }
-        return NativeVoiceJson.object("count", size(), "bytes", bytes, "droppedCount", count, "droppedReasons", reasons);
+        int audible = 0;
+        for (Item item : pending) if (item.opening() || !item.speech.isEmpty()) audible++;
+        return NativeVoiceJson.object("count", size(), "audibleCount", audible, "bytes", bytes, "droppedCount", count, "droppedReasons", reasons);
     }
     static String speech(JSONObject payload, boolean announce, String content, boolean cleanup) {
         ArrayList<String> parts = new ArrayList<>();

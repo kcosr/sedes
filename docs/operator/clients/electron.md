@@ -454,7 +454,15 @@ still requires validation on the target application; the automated TLS tests
 control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
-Keep listening controls. A completed turn's speaker action replays that reply.
+Keep listening controls. Hold **Record** to start [continuous dictation](voice.md#continuous-dictation).
+During a recording, hold **Send** to turn it on or off without sending.
+Switching threads before speech starts changes the current destination. Once
+speech begins, the switch applies to the next recording. Wait for **Listening**
+before speaking again. Tap **Send** to finish the current message.
+The Voice sheet includes **Recognition cues**. With **Speak** and **Read aloud →
+Messages**, enable **Wait for first update** to hear the first spoken reply to
+a new turn before listening again. This requires spoken turn progress.
+A completed turn's speaker action replays that reply.
 The target picker shows backend, project, environment, and thread status. It
 lists the saved default first, the viewed thread next if distinct, and the
 remaining available threads by most recent activity.
@@ -464,8 +472,10 @@ pauses and recognition segments in memory. Its maximum duration finishes the
 recording and sends it through the normal completion path. Send finishes earlier;
 Cancel discards unsent speech.
 
-Spoken notifications and explicit reply playback share a bounded queue. **Next**
-skips the current item; **Stop** clears waiting playback. Recorded input follows
+Spoken notifications and explicit reply playback share a bounded queue. During
+ordinary playback **Next** skips the current item and **Stop** clears waiting
+playback. During a continuous session's first update, **Listen now** returns
+to the microphone and **Stop** ends the session, preserving other replies. Recorded input follows
 the normal thread Queue/Steer rules, including the selected composer mode when
 configured. Eligible deferred thread switches and listening actions wait for
 the source turn and its queued reply playback to finish.
@@ -475,8 +485,12 @@ qualified final answer as it streams. Its sentences share the reply's queue
 position and controls. The desktop may prepare one more request while the
 current audio drains. See [voice settings and phrasing](voice.md#early-reply-playback).
 
-Voice runs only while the application is open, including while minimized.
+Voice runs while the application is open, including while minimized.
 This includes [Realtime GPT-Live calls](voice.md#gpt-live-calls-on-android-and-electron).
+In **Input**, a completion can trigger Auto-listen only while its thread is
+visible in the focused Sedes window. Switching to another app drops the pending
+request. A screen lock does the same on systems that report it to Electron.
+A recording already in progress keeps its destination.
 For a managed Local server, set `SEDES_OPENAI_LIVE_API_KEY_FILE` in the
 environment used to launch Electron. The app passes the key file path to Local.
 Closing or quitting the application stops voice. Computer sleep stops the

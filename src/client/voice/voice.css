@@ -57,12 +57,19 @@
   border-color: var(--voice-active-border);
 }
 
-/* Android uses blue when the active audio belongs to the Chat on stage.
-   Other panels park Chat outside the stage and TUI hides the chat surface. */
+/* On Android the visible Chat uses purple while recording continuously
+   and blue for other active audio. Other panels park Chat off stage. */
 .application-view:not([data-drawer-open]):has(> .application-workspace[data-active="true"] .workspace-panel-chat .chat-thread-panel:not([hidden])) + .voice-dock .voice-card[data-voice-thread-matches-route] {
   --voice-active-color: var(--info);
   --voice-active-soft: var(--info-soft);
   --voice-active-border: var(--info-border);
+
+  &[data-continuous-recording] {
+    --voice-active-color: var(--purple);
+    --voice-active-soft: var(--purple-soft);
+    --voice-active-border: var(--purple-border);
+    --voice-active-label: var(--purple-text);
+  }
 }
 
 .voice-card[data-tone="info"] {
@@ -487,12 +494,30 @@
   font-weight: var(--weight-medium);
 }
 
+/* A three-button phone row can leave just over 100px for both labels.
+   Keep the full phase when the extra Target action leaves room for only one. */
+@container voice-card-text (100px <= width < 138px) {
+  .voice-card-sub:has(.voice-card-queued) :is(.voice-card-phase, .voice-card-queued) {
+    font-size: var(--text-label);
+    letter-spacing: -0.04em;
+  }
+
+  .voice-card-queued .voice-card-dot {
+    margin-inline: 1px;
+  }
+}
+
+@container voice-card-text (width < 100px) {
+  .voice-card-queued {
+    display: none;
+  }
+}
+
 .voice-card-phase[data-tone="info"] { color: var(--info); }
-.voice-card-phase[data-tone="active"] { color: var(--voice-active-color); }
+.voice-card-phase[data-tone="active"] { color: var(--voice-active-label, var(--voice-active-color)); }
 .voice-card-phase[data-tone="warning"] { color: var(--warning); }
 
-/* Line 1 names the card's thread. The only leading glyph is a transient
-   reconnecting indicator when the wider status hint cannot fit. */
+/* Keep session and reconnecting icons visible beside truncated thread names. */
 .voice-card-title[data-thread] {
   display: flex;
   align-items: center;
@@ -699,4 +724,31 @@
     inset-inline-start: calc(100% - var(--control-touch) + var(--space-1));
     inset-inline-end: calc(-1 * var(--space-1));
   }
+}
+
+.voice-press {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.voice-press[data-holding]::after {
+  content: "";
+  position: absolute;
+  inset: auto 18% 12%;
+  height: 3px;
+  border-radius: var(--radius-check);
+  background: currentColor;
+  transform-origin: left;
+  animation: voice-hold var(--voice-hold-time, 0ms) linear;
+}
+
+@keyframes voice-hold {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-press[data-holding]::after { animation: none; }
 }

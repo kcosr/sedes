@@ -54,6 +54,19 @@ afterEach(() => {
 });
 
 describe("voice settings page", () => {
+  it("saves the continuous dictation wait independently of recording defaults", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak" }) });
+    const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
+      stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, waitForFirstUpdate: true } }));
+    const toggle = screen.getByRole("switch", { name: "Wait for first update" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      expectedRevision: 0, patch: { waitForFirstUpdate: true } });
+    store.dispose();
+  });
+
   it("shows the same Read aloud selector only in Speak mode", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", announceEvents: false, readAloud: "messages" }) });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,

@@ -1,6 +1,7 @@
+import { App as CapacitorApp } from "@capacitor/app";
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { Fragment, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
-import { ArrowUp, AudioLines, ChevronDown, ChevronsDown, ChevronsUp, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AudioLines, ChevronDown, ChevronsDown, ChevronsUp, Infinity as InfinityIcon, LoaderCircle, Locate, Mic, MicOff, Repeat2, RotateCcw, Settings2, SkipForward, TriangleAlert, X } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { navigate, parseRoute, settingsPath, useRoute } from "../app/router.js";
 import { openThreadRoute, requestThreadChatPanel } from "../workspace-panels/thread-panel-navigation.js";
@@ -20,12 +21,13 @@ import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecover
 import { voiceRecordingTarget } from "./voice-recording-target.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { RealtimeVoiceActions, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { VoicePressButton } from "./VoicePressButton.js";
 import "./voice.css";
 
 /** Card text: parts joined by dots, a named thread, or a muted placeholder. */
 type Tone = "info" | "active" | "warning";
-type Part = string | { phase: string; tone?: Tone } | { alert: string; tone?: Tone } | { optional: string } | { reconnecting: true };
-type Line = { parts: Part[] } | { thread: string; reconnecting?: boolean } | { empty: string } | { saved: { label: string; thread: string } };
+type Part = string | { phase: string; tone?: Tone } | { alert: string; tone?: Tone } | { optional: string } | { queued: string } | { reconnecting: true };
+type Line = { parts: Part[] } | { thread: string; reconnecting?: boolean; continuous?: boolean } | { empty: string } | { saved: { label: string; thread: string } };
 
 export const VOICE_TARGET_PICKER_ID = "voice-recording-target-picker";
 
@@ -52,6 +54,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const pickerAnchor = useRef<HTMLDivElement>(null);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
   const pickerRecording = useRef<NativeRecordingCommandContext | null>(null);
+  const pickerContinuous = useRef(false);
   const pickerGeneration = useRef<number | null>(null);
   const lastActionPress = useRef<{ kind: "next" | "target" | "stop" | "retarget"; bounds: DOMRect; at: number } | null>(null);
   const shortcutButton = useRef<HTMLButtonElement | null>(null);
@@ -112,8 +115,14 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     };
     publish();
     document.addEventListener("visibilitychange", publish);
-    return () => { alive = false; document.removeEventListener("visibilitychange", publish); };
-  }, [store, threadId, threadTitle, composerMode, composerAvailable, state.native?.connectionGeneration, state.native?.settingsRevision, state.native?.readiness]);
+    // Android can pause and clear its target while the WebView stays visible.
+    const resume = android ? CapacitorApp.addListener("resume", publish) : undefined;
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", publish);
+      void resume?.then(handle => handle.remove()).catch(() => undefined);
+    };
+  }, [android, store, threadId, threadTitle, composerMode, composerAvailable, state.native?.connectionGeneration, state.native?.settingsRevision, state.native?.readiness]);
   const native = state.native;
   // A lost connection closes the sheet, picker and discard confirmation, so none reopens by itself when voice reconnects.
   if (!native && (sheet || picker || discarding)) { setSheet(false); setPicker(null); setDiscarding(null); }
@@ -127,13 +136,13 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   // Display and Start share native continuity; navigation releases it through foreground context.
   const startTarget = realtime ? null : voiceRecordingTarget(threads, native, threadId);
   const openVoiceSettings = () => navigate(settingsPath("voice"), { onCommit: closeDrawer });
-  const start = () => {
+  const start = (continuous: boolean) => {
     if (!isSpeechMode(settings.audioMode)) return;
     // Native decides when explicit recording can start; it does not need the notification stream that `ready` includes.
     if (!native.actions.canStart) { openVoiceSettings(); return; }
-    if (!startTarget) { pickerGeneration.current = native.connectionGeneration; setPicker("start"); return; }
+    if (!startTarget) { pickerContinuous.current = continuous; pickerGeneration.current = native.connectionGeneration; setPicker("start"); return; }
     act(() => store.plugin.startManualListen({ expectedConnectionGeneration: native.connectionGeneration,
-      threadId: startTarget.threadId, threadTitle: nativeThreadTitle(startTarget.threadTitle ?? "") ?? undefined }));
+      ...(continuous && { continuous }), threadId: startTarget.threadId, threadTitle: nativeThreadTitle(startTarget.threadTitle ?? "") ?? undefined }));
   };
   const off = settings.audioMode === "off";
   const filterWarning = voiceThreadFilterWarning(settings);
@@ -144,6 +153,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const failed = phase === "error" || missingRecovery;
   const playing = phase === "speaking";
   const speaking = phase === "synthesizing" || playing || phase === "waiting_for_reply_text";
+  const firstUpdate = phase === "waiting_for_update" || (speaking && active?.continuous === true);
   const recording = phase === "listening";
   const phaseTone = realtime ? busy ? "info" : undefined : recording || (android && playing) ? "active" : playing ? "info" : undefined;
   const activeVoiceThreadId = realtime ? busy ? realtime.threadId : undefined : recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
@@ -167,7 +177,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const idleTargetsViewedThread = !off && documentVisible && phase === "idle" && active === null && !showingRecovery &&
     native.actions.canStart && viewedThreadAvailable && startTarget?.threadId !== threadId && !idleNavigation;
   const idleTargetAction = idleNavigation || idleTargetsViewedThread;
-  const showNext = idleTargetAction || (active !== null && (!speaking || native.queue.count > 0 || settings.autoListen));
+  const showNext = idleTargetAction || (active !== null && !firstUpdate && (!speaking || native.queue.count > 0 || settings.autoListen));
   const [targetId, targetTitle] = showingInput ? [active?.recognitionThreadId, active?.recognitionThreadTitle]
     : [active?.threadId ?? active?.recognitionThreadId, active?.threadTitle ?? active?.recognitionThreadTitle];
   const activeTitle = targetTitle ?? (targetId ? threads.find(thread => thread.id === targetId)?.title.text.trim() || "Untitled thread" : undefined);
@@ -221,13 +231,14 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" /><span className="voice-card-rec" aria-hidden="true" /></>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
       tone = phaseTone;
-      const queued = speaking && native.queue.count > 0 ? `${native.queue.count} queued` : undefined;
+      const queued = (speaking || recording) && native.queue.audibleCount > 0 ? `${native.queue.audibleCount} queued` : undefined;
       // A failed action takes the phase word's place. Beside a thread's phase and queue count, the kind gives way first on a narrow card.
       // Thread-less speech puts the phase on its own line, so its kind stays visible with the queue on line 2.
-      status = actionMessage && !recording ? [phaseWord] : [phaseWord, ...kind ? [queued && cardTitle !== undefined ? { optional: kind } : kind] : [], ...queued ? [queued] : []];
+      status = actionMessage && !recording ? [phaseWord] : [phaseWord, ...kind ? [queued && cardTitle !== undefined ? { optional: kind } : kind] : [], ...queued ? [{ queued }] : []];
+      if (active?.continuous) status.push({ optional: "Continuous" });
       if (recording && capture?.reconnecting) status.push({ reconnecting: true });
     }
-    if (cardTitle != null) { line1 = { thread: cardTitle, reconnecting: recording && capture?.reconnecting }; line2 = { parts: status }; }
+    if (cardTitle != null) { line1 = { thread: cardTitle, reconnecting: recording && capture?.reconnecting, continuous: active?.continuous }; line2 = { parts: status }; }
     else if (!busy || retargets) { line1 = { empty: "Choose a thread" }; line2 = { parts: status }; }
     // Speech without a thread (an automation notice) leads with its phase.
     else { line1 = { parts: status.slice(0, 1) }; line2 = { parts: status.slice(1) }; }
@@ -285,6 +296,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       </button> : null;
     if (showingRecovery) return review;
     const progress = large ? sendProgress : undefined;
+    const finishHold = !!capture && !state.pending && (phase === "recognizing" || phase === "submitting");
     return <>
       {inputActions ? <button ref={large ? undefined : keepButton} type="button" className={large ? "voice-large-action" : "voice-card-button voice-card-keep"} aria-label="Keep listening" title={keepBlocked ?? "Keep listening"}
         aria-pressed={capture?.keepListening ?? false} aria-disabled={state.pending || !recordingTools || !native.actions.canSetKeepListening || undefined}
@@ -328,30 +340,42 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
           if (!active || !native.actions.canStop) return;
           lastActionPress.current = { kind: "stop", bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
           const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
-          void (speaking ? store.stopPlayback(command) : store.stopInteraction(command)).catch(() => undefined);
+          void (speaking && !firstUpdate ? store.stopPlayback(command) : store.stopInteraction(command)).catch(() => undefined);
         }}>{cancels ? <X strokeWidth={1.8} aria-hidden="true" /> : <span className="voice-card-stop" aria-hidden="true" />}{large && (cancels ? "Cancel" : "Stop")}</button> : null}
-      {inputActions ? <button key="send" type="button" className={buttonClass}
-        aria-label={progress ?? "Send voice recording"} title={progress ?? "Send"}
-        disabled={state.pending || !recordingTools || !native.actions.canSend} onClick={() => {
-          if (!recordingTools || !native.actions.canSend) return;
+      {inputActions ? <VoicePressButton key="send" pressId={`send-${native.connectionGeneration}-${capture?.id}`} className={buttonClass}
+        label={progress ?? "Send voice recording"} title={progress ?? "Send"}
+        holdLabel={active?.continuous ? "Hold to turn off continuous dictation" : "Hold to turn on continuous dictation"}
+        finishHold={finishHold}
+        disabled={state.pending || !recordingTools || !native.actions.canSend} onPress={held => {
+          if (!capture || (!(held && finishHold) && (!recordingTools || !native.actions.canSend))) return;
           const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id };
-          act(() => store.plugin.sendRecording(command));
-        }}>{recordingTools ? <ArrowUp strokeWidth={1.8} aria-hidden="true" /> : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}{large && (progress ?? "Send")}</button>
+          act(() => held ? store.plugin.setContinuousDictation({ ...command, enabled: !active?.continuous })
+            : store.plugin.sendRecording(command));
+        }}>{recordingTools ? <ArrowUp strokeWidth={1.8} aria-hidden="true" /> : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}{large && (progress ?? "Send")}</VoicePressButton>
         : review ? review
         : needsStorageRetry ? <button type="button" className="voice-card-button" aria-label="Retry voice connection" title="Retry voice connection"
           aria-disabled={state.pending || undefined} onClick={() => { if (!state.pending) void store.reconnect().catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
         : missingRecovery ? <button type="button" className="voice-card-button" aria-label="Open voice settings" title="Open voice settings" onClick={openVoiceSettings}><Settings2 aria-hidden="true" /></button>
         : resumable ? <button type="button" className="voice-card-button" aria-label="Resume voice" title="Resume voice" disabled={state.pending}
           onClick={() => { void resumeVoice(store).catch(() => undefined); }}><RotateCcw aria-hidden="true" /></button>
+        : firstUpdate ? <button key="listen-now" type="button" className={buttonClass} aria-label="Listen now" title="Listen now"
+          disabled={state.pending || !native.actions.canSkip || !active} onClick={event => {
+            if (!active || !native.actions.canSkip || store.getSnapshot().pending || repeatsLastAction(event)) return;
+            lastActionPress.current = { kind: "next", bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
+            const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
+            act(() => store.plugin.skipCurrentPlayback(command));
+          }}><Mic strokeWidth={1.8} aria-hidden="true" />{large && "Listen now"}</button>
         : speaking ? <button key="reply" type="button" className={buttonClass} aria-label="Record reply" title="Record reply"
           disabled={state.pending || !native.actions.canRecordDuringPlayback || !active} onClick={() => {
             if (!active || !native.actions.canRecordDuringPlayback) return;
             const command = { expectedConnectionGeneration: native.connectionGeneration, interactionId: active.id };
             act(() => store.plugin.recordDuringPlayback(command));
           }}><Mic strokeWidth={1.8} aria-hidden="true" />{large && "Record reply"}</button>
-        : <button type="button" className={buttonClass} aria-label={startLabel} disabled={off || state.pending || (busy && !failed)} onClick={start}
+        : <VoicePressButton key="start" pressId={`start-${native.connectionGeneration}-${native.idleTargetRevision}-${startTarget?.threadId}`}
+          className={buttonClass} label={startLabel} disabled={off || state.pending || (busy && !failed)} onPress={start}
+          holdLabel={native.actions.canStart ? "Hold to start continuous dictation" : undefined}
           title={off ? "Voice is off" : native.actions.canStart ? startLabel : cardReadiness(native.readiness)}>
-          {!large && settings.keepListeningByDefault ? <InfinityIcon strokeWidth={1.8} aria-hidden="true" /> : <Mic strokeWidth={1.8} aria-hidden="true" />}{large && "Record"}</button>}
+          {!large && settings.keepListeningByDefault ? <InfinityIcon strokeWidth={1.8} aria-hidden="true" /> : <Mic strokeWidth={1.8} aria-hidden="true" />}{large && "Record"}</VoicePressButton>}
     </>;
   };
   const text = <span className="voice-card-text">
@@ -364,6 +388,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
+        data-continuous-recording={recording && active?.continuous || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}
@@ -445,7 +470,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         } else if (picker === "next") {
           act(() => store.plugin.setNextRecordingTarget({ expectedConnectionGeneration, ...target }));
         } else if (picker === "start") {
-          act(() => store.plugin.startManualListen({ expectedConnectionGeneration, ...target }));
+          act(() => store.plugin.startManualListen({ expectedConnectionGeneration, ...target, ...(pickerContinuous.current && { continuous: true }) }));
         }
       }} />
     {/* Beside the card, so choosing Off in the sheet keeps it open even when Off hides the card. */}
@@ -485,13 +510,15 @@ function renderLine(line: Line, className: string): ReactNode {
   if ("saved" in line) return <span className={className} data-saved><span className="voice-card-saved-label">{line.saved.label}</span>
     <span className="voice-card-dot" aria-hidden="true">·</span><span className="voice-card-saved-thread">{line.saved.thread}</span></span>;
   if ("thread" in line) return <span className={className} data-thread title={line.reconnecting ? `${line.thread} · Reconnecting` : line.thread}>
+    {line.continuous && <Repeat2 aria-hidden="true" />}
     {line.reconnecting ? <LoaderCircle className="voice-card-title-reconnecting motion-safe:animate-spin" aria-hidden="true" /> : null}<span>{line.thread}</span></span>;
   if ("empty" in line) return <span className={className} data-empty>{line.empty}</span>;
   const explanation = line.parts.find((part): part is Extract<Part, { alert: string }> => typeof part !== "string" && "alert" in part)?.alert;
   const dot = <span className="voice-card-dot" aria-hidden="true">·</span>;
   return line.parts.length ? <span className={className} title={explanation}>{line.parts.map((part, index) =>
     <Fragment key={index}>
-      {typeof part !== "string" && "optional" in part ? <span className="voice-card-optional">{index ? dot : null}{part.optional}</span> : <>
+      {typeof part !== "string" && "queued" in part ? <span className="voice-card-queued">{index ? dot : null}{part.queued}</span>
+        : typeof part !== "string" && "optional" in part ? <span className="voice-card-optional">{index ? dot : null}{part.optional}</span> : <>
         {index ? dot : null}
         {typeof part === "string" ? part : "reconnecting" in part ? <span className="voice-card-reconnecting"><LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />Reconnecting</span> : "phase" in part || part.tone
           ? <span className="voice-card-phase" data-tone={part.tone}>{"phase" in part ? part.phase : part.alert}</span> : part.alert}</>}</Fragment>)}</span> : null;
@@ -499,7 +526,7 @@ function renderLine(line: Line, className: string): ReactNode {
 /** Plain text for the status region; the alert region already carries an alert part. */
 function lineText(line: Line, alerting: boolean): string {
   return "thread" in line ? line.thread : "empty" in line ? line.empty : "saved" in line ? `${line.saved.label} · ${line.saved.thread}`
-    : line.parts.flatMap(part => typeof part === "string" ? [part] : "reconnecting" in part ? ["Reconnecting"] : "optional" in part ? [part.optional] : "phase" in part ? [part.phase]
+    : line.parts.flatMap(part => typeof part === "string" ? [part] : "reconnecting" in part ? ["Reconnecting"] : "queued" in part ? [part.queued] : "optional" in part ? [part.optional] : "phase" in part ? [part.phase]
       : alerting ? [] : [part.alert]).join(" · ");
 }
 /** The card is not Settings → Voice, so its resume hint points at the card's own Resume. */
@@ -511,7 +538,7 @@ const eventLabels = new Map([["turn.completed", "Response"], ["turn.progress", "
   ["thread.woke", "Snooze wake"], ["automation.started", "Automation"], ["automation.failed", "Automation"], ["approval.requested", "Approval"],
   ["input.requested", "Input request"], ["question.requested", "Question"], ["turn.summary_published", "Reply"], ["replay", "Replay"]]);
 function phaseLabel(phase: string): string {
-  return ({ starting: "Starting…", synthesizing: "Preparing speech…", speaking: "Speaking", waiting_for_reply_text: "Waiting for reply text…", validating: "Checking thread…", announcing: "Announcing thread…", arming: "Preparing microphone…", listening: "Listening", recognizing: "Recognizing…", submitting: "Sending…", cancelling: "Stopping…", recovering: "Checking submission…", recordingRecovery: "Needs attention", error: "Needs attention" } as Record<string, string>)[phase] ?? phase;
+  return ({ starting: "Starting…", synthesizing: "Preparing speech…", speaking: "Speaking", waiting_for_reply_text: "Waiting for reply text…", waiting_for_update: "Waiting for update…", validating: "Checking thread…", announcing: "Announcing thread…", arming: "Preparing microphone…", listening: "Listening", recognizing: "Recognizing…", submitting: "Sending…", cancelling: "Stopping…", recovering: "Checking submission…", recordingRecovery: "Needs attention", error: "Needs attention" } as Record<string, string>)[phase] ?? phase;
 }
 function keepListeningBlockedReason(reason: NativeVoiceState["actions"]["keepListeningBlockedReason"]): string | undefined {
   if (reason === null) return undefined;

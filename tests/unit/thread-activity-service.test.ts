@@ -36,7 +36,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     let listener: ((scope: { tenantId: string; principalId: string }, id: string) => void) | undefined;
     const activity = new ThreadActivityService({
       database: h.database,
-      actors: { observeInputRuntime: () => read(), isInputRuntimeDormant: () => read() === undefined,
+      actors: { observeInputRuntime: () => read(), isInputRuntimeInitializing: () => false, isInputRuntimeDormant: () => read() === undefined,
         subscribeInputActivity: next => { listener = next; return () => { listener = undefined; }; } },
       presentation: h.mutations.input.presentation,
       ...(now ? { now } : {}),
@@ -58,11 +58,11 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     try {
       const context = await activity.capture(h.scope, threadId);
       expect(context).toMatchObject({ threadTitle: "Activity authority", authority: "unavailable", runState: null,
-        automaticListenEligible: false, manualListenEligible: true });
+        automaticListenEligible: false, manualListenStatus: "ready" });
       expect(threadInputContextSchema.parse(context)).toEqual(context);
-      const { manualListenEligible: _eligibility, ...missingManual } = context;
+      const { manualListenStatus: _eligibility, ...missingManual } = context;
       expect(threadInputContextSchema.safeParse(missingManual).success).toBe(false);
-      expect(threadInputContextSchema.safeParse({ ...context, manualListenEligible: "true" }).success).toBe(false);
+      expect(threadInputContextSchema.safeParse({ ...context, manualListenStatus: "true" }).success).toBe(false);
       expect(acquire).not.toHaveBeenCalled();
       expect(catalog).not.toHaveBeenCalled();
       for (const scope of [{ ...h.scope, tenantId: randomUUID() }, { ...h.scope, principalId: randomUUID() }]) {
@@ -70,8 +70,25 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
       }
       await expect(activity.capture(h.scope, randomUUID())).rejects.toMatchObject({ code: "not_found" });
       activity.close();
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: false });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "unavailable" });
     } finally { acquire.mockRestore(); catalog.mockRestore(); activity.close(); }
+  });
+
+  it.each(["dormant", "running"])("requests a fresh check when a %s thread becomes idle during the cached read", async state => {
+    let observation: Observation = state === "dormant" ? undefined :
+      { ...settled, runState: "running", settled: false, sourceTurnStatus: "in_progress" };
+    const { activity } = service(() => observation);
+    const presentation = h.mutations.input.presentation;
+    const policy = await presentation.readCached(h.scope, threadId);
+    const cached = vi.spyOn(presentation, "readCached").mockImplementationOnce(async () => {
+      observation = settled;
+      return policy;
+    });
+    try {
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "initializing",
+        automaticListenEligible: false, steer: { availability: "unavailable" } });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "ready", authority: "current" });
+    } finally { cached.mockRestore(); activity.close(); }
   });
 
   it("retains each thread's last park revision when progress resumes", async () => {
@@ -144,7 +161,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
       const before = await activity.capture(h.scope, id);
       expect(before).toMatchObject({ threadTitle: h.inventoryRepository.getThread(h.scope, id).thread.title,
         authority: state === "unbound" ? "unbound" : state === "current" ? "current" : "unavailable",
-        manualListenEligible: state !== "refused" });
+        manualListenStatus: state === "refused" ? "unavailable" : "ready" });
       for (const title of ["Renamed source 🐙", " \t\u2003 "]) {
         const now = Date.now();
         if (state === "unbound") {
@@ -204,20 +221,20 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
       await vi.waitFor(() => expect(current.actors.observeInputRuntime(current.scope, id)?.settled).toBe(true), { timeout: 15_000 });
       await Promise.all(current.completionFollowUps.splice(0));
       const before = await current.mutations.inputContext(current.scope, id);
-      expect(before).toMatchObject({ authority: "current", manualListenEligible: true });
+      expect(before).toMatchObject({ authority: "current", manualListenStatus: "ready" });
       const acquire = vi.spyOn(current.actors, "acquire");
       const catalog = vi.spyOn(current.driver, "catalog");
       const checkReserved = async () => {
         expect(current.actors.observeInputRuntime(current.scope, id)).toBeUndefined();
         expect(current.actors.isInputRuntimeDormant(current.scope, id)).toBe(false);
         const context = await current.mutations.inputContext(current.scope, id);
-        expect(context).toMatchObject({ authority: "unavailable", manualListenEligible: false, automaticListenEligible: false });
+        expect(context).toMatchObject({ authority: "unavailable", manualListenStatus: "unavailable", automaticListenEligible: false });
         expect(context.activityToken).not.toBe(before.activityToken);
       };
       await current.runtimes.runWithRuntimeRetired(current.scope, id, checkReserved);
       expect(current.actors.isInputRuntimeDormant(current.scope, id)).toBe(true);
       const after = await current.mutations.inputContext(current.scope, id);
-      expect(after).toMatchObject({ authority: "unavailable", manualListenEligible: true, automaticListenEligible: false });
+      expect(after).toMatchObject({ authority: "unavailable", manualListenStatus: "ready", automaticListenEligible: false });
       expect(after.activityToken).not.toBe(before.activityToken);
       expect(acquire).not.toHaveBeenCalled();
       expect(catalog).not.toHaveBeenCalled();
@@ -232,7 +249,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
         title: "Dormant maintenance", initialText: "",
       });
       const before = await current.mutations.inputContext(current.scope, id);
-      expect(before.manualListenEligible).toBe(true);
+      expect(before.manualListenStatus).toBe("ready");
       const notifications = vi.fn();
       const unsubscribe = current.actors.subscribeInputActivity(notifications);
       const maintain = (operation: () => Promise<void>) => kind === "retirement"
@@ -242,7 +259,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
           stopOwnedResources: async () => {}, detachCoordinatorRuntimes: async () => {}, retireLocalRuntime: operation });
       await maintain(async () => {
         expect(current.actors.isInputRuntimeDormant(current.scope, id)).toBe(false);
-        expect(await current.mutations.inputContext(current.scope, id)).toMatchObject({ manualListenEligible: false });
+        expect(await current.mutations.inputContext(current.scope, id)).toMatchObject({ manualListenStatus: "unavailable" });
         await expect(current.mutations.inputContext({ ...current.scope, principalId: randomUUID() }, id))
           .rejects.toMatchObject({ code: "not_found" });
       });
@@ -250,7 +267,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
       expect(notifications).toHaveBeenNthCalledWith(1, current.scope, id);
       expect(notifications).toHaveBeenNthCalledWith(2, current.scope, id);
       const after = await current.mutations.inputContext(current.scope, id);
-      expect(after.manualListenEligible).toBe(true);
+      expect(after.manualListenStatus).toBe("ready");
       expect(after.activityToken).not.toBe(before.activityToken);
       // No read inside this next maintenance cycle: publication must still fence
       // a voice cue spanning the complete dormant -> reserved -> dormant cycle.
@@ -267,7 +284,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
         workspaceId: current.workspaceRecord.id, connectionProfileId: current.connection.id,
         title: "Unproven retirement", initialText: "",
       });
-      expect((await current.mutations.inputContext(current.scope, id)).manualListenEligible).toBe(true);
+      expect((await current.mutations.inputContext(current.scope, id)).manualListenStatus).toBe("ready");
       const notifications = vi.fn();
       const unsubscribe = current.actors.subscribeInputActivity(notifications);
       const failedCleanup = async () => { throw new Error("test_cleanup_unproven"); };
@@ -282,40 +299,53 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
       expect(notifications).toHaveBeenCalledTimes(2);
       expect(current.actors.observeInputRuntime(current.scope, id)).toBeUndefined();
       expect(current.actors.isInputRuntimeDormant(current.scope, id)).toBe(false);
-      expect(await current.mutations.inputContext(current.scope, id)).toMatchObject({ manualListenEligible: false });
-      expect(await current.mutations.inputContext(current.scope, id)).toMatchObject({ manualListenEligible: false });
+      expect(await current.mutations.inputContext(current.scope, id)).toMatchObject({ manualListenStatus: "unavailable" });
+      expect(await current.mutations.inputContext(current.scope, id)).toMatchObject({ manualListenStatus: "unavailable" });
       unsubscribe();
     } finally { await current.close(); }
   });
 
-  // The five providers' normalized dispositions: Queue is shared application
-  // delivery wherever Submit is supported, and never requires native Steer.
+  // Application Queue works across compiled backends wherever Submit is supported.
   it.each([
-    { backend: "Pi", steerTarget: "turn" },
+    { backend: "Pi SDK", steerTarget: "turn" },
+    { backend: "Pi native", steerTarget: "turn" },
     { backend: "Codex", steerTarget: "turn" },
     { backend: "Claude", steerTarget: "conversation" },
     { backend: "Grok", steerTarget: null },
     { backend: "OpenCode", steerTarget: "conversation" },
+    { backend: "Antigravity", steerTarget: "conversation" },
   ] as const)("uses $backend's current Submit capability for fresh input, including running Queue", async ({ steerTarget }) => {
     let observation: ConversationInputRuntimeObservation = { ...settled, backendCapabilities: { ...settled.backendCapabilities,
       deliveryModes: steerTarget === null ? ["submit" as const] : ["submit" as const, "steer" as const], steerTarget } };
     const { activity } = service(() => observation);
     try {
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: true, manualListenEligible: true });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: true, manualListenStatus: "ready" });
       for (const runState of ["running", "waiting_for_input", "waiting_for_approval"] as const) {
         observation = { ...observation, settled: false, runState, sourceTurnStatus: "in_progress" };
-        expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: false, manualListenEligible: true });
+        expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: false, manualListenStatus: "ready" });
       }
       observation = { ...observation, backendCapabilities: { ...observation.backendCapabilities, deliveryModes: [] } };
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: false });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "unavailable" });
       observation = { ...settled, backendCapabilities: { ...observation.backendCapabilities, deliveryModes: [] } };
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: false, manualListenEligible: false });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: false, manualListenStatus: "unavailable" });
     } finally { activity.close(); }
   });
 
-  it.each(["starting", "stopping", "reconciling", "disconnected"] as const)("refuses fresh capture during a retained %s runtime", async runState => {
+  it.each(["starting", "stopping", "idle", "failed"] as const)("waits for an authoritative %s transition only with Submit support", async runState => {
+    let observation = { ...settled, runState, settled: false };
+    const { activity } = service(() => observation);
+    try {
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "initializing", automaticListenEligible: false });
+      observation = { ...observation, authoritative: false };
+      expect((await activity.capture(h.scope, threadId)).manualListenStatus).toBe("unavailable");
+      observation = { ...observation, authoritative: true, backendCapabilities: { ...settled.backendCapabilities, deliveryModes: [] } };
+      expect((await activity.capture(h.scope, threadId)).manualListenStatus).toBe("unavailable");
+    } finally { activity.close(); }
+  });
+
+  it.each(["reconciling", "disconnected"] as const)("refuses fresh capture during a retained %s runtime", async runState => {
     const { activity } = service(() => ({ ...settled, runState, settled: false }));
-    try { expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: false }); }
+    try { expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "unavailable" }); }
     finally { activity.close(); }
   });
 
@@ -332,15 +362,15 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
           requiredForFirstSubmission: true, available: true, options: [] }] },
       ]) {
         cached.mockResolvedValueOnce(policy);
-        expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: false });
+        expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "unavailable" });
       }
       let release!: (value: typeof current) => void;
       cached.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
       const pending = activity.capture(h.scope, threadId);
       h.database.prepare("UPDATE application_threads SET input_activity_revision = input_activity_revision + 1 WHERE id = ?").run(threadId);
       release(current);
-      expect(await pending).toMatchObject({ manualListenEligible: false });
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: true });
+      expect(await pending).toMatchObject({ manualListenStatus: "unavailable" });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "ready" });
     } finally { cached.mockRestore(); activity.close(); }
   });
 
@@ -365,7 +395,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
     try {
       if (_name === "project removed") h.database.prepare("UPDATE workspaces SET removed_at = 1 WHERE id = ?").run(h.workspaceRecord.id);
       h.database.prepare(sql).run(id);
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: false });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "unavailable" });
     } finally { h.database.exec("ROLLBACK TO manual_readiness; RELEASE manual_readiness"); activity.close(); }
   });
 
@@ -379,9 +409,9 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
         resolvedDeliveryMode: "queue" }, now: Date.now() });
     try {
       h.database.transaction(() => { for (let index = 0; index < 499; index++) enqueue(); })();
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: false, manualListenEligible: true });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ automaticListenEligible: false, manualListenStatus: "ready" });
       enqueue();
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: false });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: "unavailable" });
       expect(enqueue).toThrow("active-item limit");
     } finally { h.database.exec("ROLLBACK TO manual_queue_capacity; RELEASE manual_queue_capacity"); activity.close(); }
   });
@@ -412,7 +442,7 @@ describe("thread activity authority", { timeout: 30_000 }, () => {
         (tenant_id, principal_id, thread_id, mutation_id, operation_kind, request_fingerprint, result_code, result_json, replayable, created_at)
         VALUES (?, ?, ?, ?, 'conversation_steer', ?, ?, ?, 0, ?)`)
         .run(h.scope.tenantId, h.scope.principalId, threadId, mutationId, "a".repeat(64), result, JSON.stringify({ source }), Date.now());
-      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenEligible: eligible, automaticListenEligible: false });
+      expect(await activity.capture(h.scope, threadId)).toMatchObject({ manualListenStatus: eligible ? "ready" : "unavailable", automaticListenEligible: false });
       observation = { ...settled, runState: "running", settled: false,
         backendCapabilities: { ...settled.backendCapabilities, deliveryModes: ["submit", "steer"], steerTarget: "conversation" } };
       expect((await activity.capture(h.scope, threadId)).steer).toEqual(eligible && result !== "prepared"

@@ -238,6 +238,10 @@ export class ElectronVoiceQueue {
   // The runtime may shift/splice/clear items directly. Summing cached sizes keeps
   // accounting accurate without reparsing Markdown or re-encoding speech on audio callbacks.
   bytes(settings: NativeVoiceSettings): number { return this.items.reduce((sum, item) => sum + preparedVoiceItem(item, settings).bytes, 0); }
+  audibleCount(settings: NativeVoiceSettings): number {
+    return this.items.reduce((count, item) =>
+      count + (item.early && !item.notification || voiceItemText(item, settings) ? 1 : 0), 0);
+  }
   drop(reason: string): void { this.dropped[reason] = (this.dropped[reason] ?? 0) + 1; }
   remember(id: string): void {
     this.seen.add(id);
@@ -254,9 +258,9 @@ export class ElectronVoiceQueue {
     }
     return evicted;
   }
-  /** An ordinary notice has adopted its opening's position and may have more text than the opening. */
+  /** An ordinary notice has adopted its opening's position or returned from an interrupted reservation. */
   fitSealed(item: ElectronVoiceQueueItem, settings: NativeVoiceSettings): ElectronVoiceQueueItem[] {
-    const fits = () => this.bytes(settings) <= VOICE_QUEUE_BYTES;
+    const fits = () => this.items.length <= 64 && this.bytes(settings) <= VOICE_QUEUE_BYTES;
     const dropped = this.#evictProgress(item.event, fits);
     if (!fits()) {
       dropped.push(...this.items.splice(this.items.indexOf(item), 1)); this.drop("overflow");

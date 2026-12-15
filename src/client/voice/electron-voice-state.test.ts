@@ -47,28 +47,29 @@ describe("desktop voice preferences", () => {
     saved.save(binding, { ...saved.get(binding), voiceThreadId: "thread-1", ttsSpeed: 2 });
     const [key, raw] = [...entries][0]!;
     const current = JSON.parse(raw);
-    const { readAloud: _body, announceEvents: _announcements, ...settings } = current.settings;
+    const { readAloud: _body, announceEvents: _announcements, waitForFirstUpdate: _wait, ...settings } = current.settings;
     storage.setItem(key, JSON.stringify({ ...current, version: 1, settings: { ...settings, speechContent } }));
     const upgraded = new ElectronVoicePreferences(storage);
     expect(upgraded.reset).toBe(false);
     expect(upgraded.get(binding)).toMatchObject({ announceEvents, readAloud, voiceThreadId: "thread-1", ttsSpeed: 2 });
     const upgradedRecord = JSON.parse(entries.get(key)!);
-    expect(upgradedRecord).toMatchObject({ version: 4, revision: current.revision, selections: current.selections });
+    expect(upgradedRecord).toMatchObject({ version: 5, revision: current.revision, selections: current.selections });
     expect(upgradedRecord.settings).not.toHaveProperty("speechContent");
     expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(upgraded.get(binding));
   });
 
-  it.each([2, 3])("migrates v%i and preserves the device default and scoped thread", version => {
+  it.each([2, 3, 4])("migrates v%i and preserves the device default and scoped thread", version => {
     const { storage, entries } = storageFixture();
     const saved = new ElectronVoicePreferences(storage);
     saved.save(binding, { ...saved.get(binding), readAloud: "summaries", announceEvents: false, voiceThreadId: "chosen" });
     const [key, raw] = [...entries][0]!;
     const current = JSON.parse(raw);
-    const settings = version === 3 ? { ...current.settings, readRecipientDirectReplies: true } : current.settings;
+    const { waitForFirstUpdate: _wait, ...previous } = current.settings;
+    const settings = version === 3 ? { ...previous, readRecipientDirectReplies: true } : previous;
     storage.setItem(key, JSON.stringify({ ...current, version, settings }));
     const loaded = new ElectronVoicePreferences(storage);
     expect(loaded.reset).toBe(false);
-    expect(loaded.get(binding)).toMatchObject({ readAloud: "summaries", announceEvents: false, voiceThreadId: "chosen" });
+    expect(loaded.get(binding)).toMatchObject({ waitForFirstUpdate: false, readAloud: "summaries", announceEvents: false, voiceThreadId: "chosen" });
     expect(loaded.get(binding)).not.toHaveProperty("readRecipientDirectReplies");
     expect(JSON.parse(entries.get(key)!)).toEqual(current);
     expect(new ElectronVoicePreferences(storage).get(binding)).toEqual(loaded.get(binding));
@@ -77,7 +78,7 @@ describe("desktop voice preferences", () => {
   it("persists device preferences while isolating default threads by profile, server and authenticated identity", () => {
     const { storage, entries } = storageFixture();
     const preferences = new ElectronVoicePreferences(storage);
-    preferences.save(binding, { ...preferences.get(binding), audioMode: "input", voiceThreadId: "thread-a", voiceThreadTitle: "Thread A",
+    preferences.save(binding, { ...preferences.get(binding), audioMode: "input", waitForFirstUpdate: true, voiceThreadId: "thread-a", voiceThreadTitle: "Thread A",
       inputDevice: { platform: "electron", deviceId: "usb-mic", name: "USB microphone" } });
     const otherIdentity = { ...binding, identity: "b".repeat(64) };
     preferences.save(otherIdentity, { ...preferences.get(otherIdentity), voiceThreadId: "thread-b", voiceThreadTitle: "Thread B" });
@@ -88,7 +89,7 @@ describe("desktop voice preferences", () => {
       inputDevice: { platform: "electron", deviceId: "usb-mic", name: "USB microphone" } });
     expect(loaded.get(otherIdentity).voiceThreadId).toBe("thread-b");
     for (const scope of [{ ...binding, profileId: "other-profile" }, { ...binding, serverOrigin: "https://other.test" }, { ...binding, identity: "c".repeat(64) }]) {
-      expect(loaded.get(scope)).toMatchObject({ audioMode: "input", voiceThreadId: null, voiceThreadTitle: null });
+      expect(loaded.get(scope)).toMatchObject({ audioMode: "input", waitForFirstUpdate: true, voiceThreadId: null, voiceThreadTitle: null });
     }
     expect(loaded.get().voiceThreadId).toBeNull();
     const record = JSON.parse([...entries.values()][0]!);

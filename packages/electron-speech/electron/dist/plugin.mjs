@@ -30,7 +30,14 @@ class ElectronSpeechImpl {
     for (const window of this.BrowserWindow.getAllWindows()) watch(window);
     this.app.on("browser-window-created", (_event, window) => watch(window));
     this.app.on("before-quit", () => { this.transport.cancelAll(); this.invalidateDialog(); });
-    (dependencies.powerMonitor ?? powerMonitor).on("suspend", () => {
+    this.monitor = dependencies.powerMonitor ?? powerMonitor;
+    const setLocked = locked => {
+      this.screenLocked = locked;
+      this.notify("windowState", this.getWindowState());
+    };
+    this.monitor.on("lock-screen", () => setLocked(true));
+    this.monitor.on("unlock-screen", () => setLocked(false));
+    this.monitor.on("suspend", () => {
       this.transport.cancelAll();
       this.invalidateDialog();
       this.setAudioActive({ active: false });
@@ -41,7 +48,7 @@ class ElectronSpeechImpl {
     if (this.mainWindow) return;
     this.mainWindow = window;
     const publish = () => this.notify("windowState", this.getWindowState());
-    for (const event of ["show", "hide", "minimize", "restore"]) window.on(event, publish);
+    for (const event of ["show", "hide", "minimize", "restore", "focus", "blur"]) window.on(event, publish);
     const interrupted = () => {
       this.transport.cancelAll();
       this.setAudioActive({ active: false });
@@ -58,7 +65,11 @@ class ElectronSpeechImpl {
       const window = this.BrowserWindow.getAllWindows().find(isAppWindow);
       if (window) this.attachWindow(window);
     }
-    return { visible: Boolean(this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isVisible() && !this.mainWindow.isMinimized()) };
+    const visible = Boolean(this.mainWindow && !this.mainWindow.isDestroyed() && this.mainWindow.isVisible() && !this.mainWindow.isMinimized());
+    // Some desktops expose idle state without lock events. Refresh it on each
+    // window change until an explicit lock or unlock signal is available.
+    const locked = this.screenLocked ?? (this.monitor.getSystemIdleState(1) === "locked");
+    return { visible, focused: visible && !locked && this.mainWindow.isFocused() };
   }
   setAudioActive(input) {
     object(input, ["active"]);

@@ -70,9 +70,9 @@ async function submissionSettlements(page: Page, event: NativeVoiceComposerHando
     call.method === "settleComposerSubmission" && call.args.handoffId === handoffId).map(call => call.args), event.handoffId);
 }
 
-async function expectSubmissionSettled(page: Page, event: NativeVoiceComposerHandoff): Promise<void> {
+async function expectSubmissionSettled(page: Page, event: NativeVoiceComposerHandoff, admittedMode: "submit" | null = "submit"): Promise<void> {
   await expect.poll(() => submissionSettlements(page, event)).toEqual([
-    { expectedConnectionGeneration: event.connectionGeneration, handoffId: event.handoffId },
+    { expectedConnectionGeneration: event.connectionGeneration, handoffId: event.handoffId, admittedMode },
   ]);
 }
 
@@ -460,7 +460,7 @@ test("a rejected voice composer send restores the full contribution alongside la
     await composer.fill("New typing while the send is pending.");
     release();
     await expect(composer).toHaveText("Please examine this snippet.\n\nOriginal pasted context.\n\nNew typing while the send is pending.", { useInnerText: true });
-    await expectSubmissionSettled(page, event);
+    await expectSubmissionSettled(page, event, null);
     await expect(page.getByTestId("composer").getByLabel("Attachments")).toContainText("voice-recovery.txt");
     expect(await page.evaluate(() => window.__voiceFixture.state.recordingRecovery)).toBeNull();
     await expect(page.getByRole("button", { name: "Saved dictation", exact: true })).toHaveCount(0);

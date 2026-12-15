@@ -41,6 +41,7 @@ const earlyReplyOptions = [
 const toggles = [
   ["pinDefaultVoiceThread", "Pin default thread", "Use this as the initial recording target while viewing other threads."],
   ["autoListen", "Auto-listen", "Eligible notifications reopen the microphone."],
+  ["waitForFirstUpdate", "Wait for first update", "With Speak, Messages and spoken turn progress enabled, continuous dictation waits up to 8 seconds for the first update on a new turn. Listening resumes after playback."],
   ["keepListeningByDefault", "Keep listening by default", "Use Keep listening for new manual and auto-listen recordings. The ∞ control changes only the current recording."],
   ["ignoreOtherDevices", "Ignore voice started on other devices", "Automations are still included."],
   ["onlyVoiceThread", "Only play from default thread", "Limit automatic playback to the default thread above."],
@@ -143,7 +144,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     </Callout> : null}
     <SettingsSection title="Voice session" card>
       <SettingsField label="Audio mode" description={realtime ? realtime.canStart ? "Use the waveform in the Voice bar for a GPT call, or the handset for your default thread." : undefined : speechBlocked ? setupHelp
-        : "Input keeps automatic speech silent. Speak reads selected notifications aloud. Both can auto-listen."}>
+        : "Input keeps replies silent and limits Auto-listen to the thread on screen. Speak reads selected notifications aloud."}>
         <NativeSelect value={settings.audioMode} disabled={state.pending} onChange={event => {
           const audioMode = event.target.value as NativeVoiceSettings["audioMode"];
           if (!isSpeechMode(audioMode) || !speechBlocked) update({ audioMode });

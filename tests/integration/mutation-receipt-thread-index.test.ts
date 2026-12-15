@@ -59,7 +59,7 @@ describe("mutation receipt thread index", () => {
     const operations = new ConversationOperationRepository(database);
     const activity = new ThreadActivityService({
       database,
-      actors: { observeInputRuntime: () => undefined, isInputRuntimeDormant: () => true, subscribeInputActivity: () => () => undefined },
+      actors: { observeInputRuntime: () => undefined, isInputRuntimeInitializing: () => false, isInputRuntimeDormant: () => true, subscribeInputActivity: () => () => undefined },
       presentation: { readCached: async () => { throw new Error("not read"); } },
     });
     const threadId = "thread-without-receipts";

@@ -684,6 +684,10 @@ capability is needed. Before reverting to an older server, remove the
 `skipToolPermissions` field from Antigravity connection defaults, even
 when its value is false. Older servers reject that field.
 
+Client protocol 212 reports whether a voice input destination is ready, starting
+or unavailable. Upgrade the server and clients together. Existing data and
+backend sidecars need no changes.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

@@ -125,7 +125,7 @@ describe("native voice production pipeline with loopback providers", () => {
         cancel: async input => transport.cancel(input), cancelAll: async () => transport.cancelAll(),
         addAudioListener: async listener => { audioListener = listener; return { remove: async () => { audioListener = undefined; } }; },
         addInterruptedListener: noopListener, addRecognitionErrorListener: noopListener, addWindowStateListener: noopListener,
-        getWindowState: async () => ({ visible: false }), setAudioActive: async () => {},
+        getWindowState: async () => ({ visible: false, focused: false }), setAudioActive: async () => {},
       },
       audio: {
         createPlayback: async () => ({

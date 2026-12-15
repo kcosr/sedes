@@ -4,9 +4,9 @@ import type { NativeVoiceComposerHandoff, NativeVoiceInputSubmitted, NativeVoice
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 25, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 27, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
-    settings: { audioMode: "speak", autoListen: true, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
+    settings: { audioMode: "speak", autoListen: true, waitForFirstUpdate: false, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
       ttsVoice: "coral", ttsSpeed: 1, speechTextLimit: 4096, voiceThreadId: null, voiceThreadTitle: null, pinDefaultVoiceThread: false,
       onlyVoiceThread: false, followComposerMode: false, inputDevice: null, recognitionStartTimeoutMs: 30000, recognitionCompletionTimeoutMs: 60000,
@@ -16,7 +16,7 @@ export function voiceFixtureState(): NativeVoiceState {
       target: null, otherCall: null, error: null, endedForInactivity: false },
     speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: { preset: "quiet", revision: 0 }, credentialConfigured: true, catalogStatus: "idle", catalog: null, error: null }, phase: "idle", ready: true, readiness: "ready",
     foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, active: null,
-    queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
+    queue: { count: 0, audibleCount: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: { canStart: true, canStop: false, canSkip: false, canRecordDuringPlayback: false, canReleaseRetainedTarget: false, canRetarget: false, canResume: false,
       canSetKeepListening: false, canSend: false, keepListeningBlockedReason: "not_capturing" }, recordingRecovery: null, recovery: [], errors: [],
   };
@@ -80,7 +80,7 @@ export async function installElectronVoiceFixture(page: Page): Promise<void> {
           if (plugin === "ElectronConnectionRuntime" && method === "getCapabilities") return { localServer: false };
           if (plugin === "ElectronSpeech") {
             if (method === "configure") return { ...args, credentialConfigured: true };
-            if (method === "getWindowState") return { visible: true };
+            if (method === "getWindowState") return { visible: true, focused: true };
             if (method === "getCapabilities") return { transcriptionModels: [], speechModels: [] };
             if (method === "setAudioActive" || method === "cancelAll") return;
           }
@@ -238,7 +238,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
           header("App", ["exitApp"], true),
           header("NativeVoice", ["setDiagnosticsEnabled", "readDiagnostics", "clearDiagnostics", "setConnection", "getState", "disconnect", "setForegroundContext", "updateSettings", "startManualListen", "setNextRecordingTarget", "releaseRetainedVoiceTarget",
             "startRealtimeCall", "setRealtimeMuted", "endRealtimeCall",
-            "retargetActiveRecognition", "setKeepListening", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
+            "retargetActiveRecognition", "setKeepListening", "setContinuousDictation", "sendRecording", "stopCurrentInteraction", "stopPlayback", "skipCurrentPlayback", "recordDuringPlayback", "retryRecordingRecognition",
             "sendRecoveredRecording", "copyRecognizedRecordingText", "readRecognizedRecordingText", "discardRecording", "resumeInput", "discardInput", "listInputDevices",
             "refreshSpeechCatalog", "setEarlyReplyPlayback", "setSpeechAudioQuality", "setDictationEnvironment", "openSpeechCredentialDialog", "speakReply", "claimComposerHandoff", "completeComposerHandoff", "settleComposerSubmission"], true),
         ],
@@ -291,6 +291,8 @@ export async function installVoiceFixture(page: Page): Promise<void> {
           } else if (method === "settleComposerSubmission") {
             if (typeof args.handoffId !== "string" || typeof args.expectedConnectionGeneration !== "number")
               throw new Error("The composer submission identity is required.");
+            if (args.admittedMode !== null && args.admittedMode !== "submit" && args.admittedMode !== "queue" && args.admittedMode !== "steer")
+              throw new Error("The resolved admission mode or null is required.");
           } else if (method === "updateSettings") {
             const patch = args.patch as Partial<NativeVoiceState["settings"]>;
             const changedProvider = patch.speechProvider !== undefined && patch.speechProvider !== current.settings.speechProvider;
@@ -347,11 +349,13 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             if (current.actions.canReleaseRetainedTarget && !current.active && args.expectedRetainedRevision === current.retainedVoiceTarget?.revision)
               fixture.publish({ retainedVoiceTarget: null, idleTargetRevision: current.idleTargetRevision + 1,
                 actions: { ...current.actions, canReleaseRetainedTarget: false } });
-          } else if (method === "setKeepListening" || method === "sendRecording" || method === "retargetActiveRecognition") {
+          } else if (method === "setKeepListening" || method === "setContinuousDictation" || method === "sendRecording" || method === "retargetActiveRecognition") {
             if (!current.active?.recording || args.recordingId !== current.active.recording.id || args.expectedConnectionGeneration !== current.connectionGeneration)
               throw new Error("The recording changed.");
             if (method === "setKeepListening") fixture.publish({ active: { ...current.active, automatic: false,
               recording: { ...current.active.recording, keepListening: args.enabled === true } } });
+            if (method === "setContinuousDictation") fixture.publish({ active: { ...current.active, automatic: false,
+              continuous: args.enabled === true ? true : undefined } });
             if (method === "sendRecording") {
               const threadId = current.active.recognitionThreadId;
               frozenComposerRoute = { recordingId: current.active.recording.id, threadId,
@@ -381,7 +385,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             // A replay queues behind current work; idle voice starts it at once.
             if (current.active) {
               queuedReplays.add(identity);
-              fixture.publish({ queue: { ...current.queue, count: current.queue.count + 1 } });
+              fixture.publish({ queue: { ...current.queue, count: current.queue.count + 1, audibleCount: current.queue.audibleCount + 1 } });
             } else fixture.publish({ phase: "speaking", active: { id: `replay:${String(args.turnId)}`, eventKind: "replay", threadId: String(args.threadId),
               threadTitle: typeof args.threadTitle === "string" ? args.threadTitle : null, recognitionThreadId: null, recognitionThreadTitle: null,
               automatic: false, recording: null },
@@ -402,7 +406,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             // explicit choice, pin, viewed thread, or default policy.
             fixture.publish({ phase: "idle", active: null, retainedVoiceTarget: null,
               idleTargetRevision: current.idleTargetRevision + 1, actions: initial.actions,
-              queue: { ...current.queue, count: 0, bytes: 0 } });
+              queue: { ...current.queue, count: 0, audibleCount: 0, bytes: 0 } });
           } else if (method === "stopCurrentInteraction" || method === "skipCurrentPlayback") {
             if (args.interactionId !== current.active?.id || args.expectedConnectionGeneration !== current.connectionGeneration) throw new Error("The interaction changed.");
             fixture.publish({ phase: "idle", active: null,

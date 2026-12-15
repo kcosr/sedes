@@ -1,5 +1,6 @@
 import { canEnableVoice, lastEnabledVoiceMode, rememberEnabledVoiceMode } from "./voice-session.js";
 import type { PluginListenerHandle } from "@capacitor/core";
+import type { DirectInputReceipt } from "../../shared/protocol/thread-input.js";
 import { initialThreadDeliveryPreference } from "../../shared/protocol/conversation.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { beginResumeWork } from "../app/android-resume-timing.js";
@@ -20,8 +21,8 @@ export interface VoiceClientState {
   readonly dismissedErrors?: { readonly connectionGeneration: number; readonly errors: readonly NativeVoiceError[] };
 }
 export type VoiceSettingsPatch = Partial<NativeVoiceSettings> | ((current: NativeVoiceState) => Partial<NativeVoiceSettings> | null);
-/** Ownership is synchronous; optional submission work outlives the mounted composer. */
-export type VoiceComposerAdoption = { readonly submission?: Promise<void> } | void;
+/** The captured submission outlives the composer. Only a confirmed receipt authorizes another recording. */
+export type VoiceComposerAdoption = { readonly submission?: Promise<DirectInputReceipt["admittedMode"] | null> } | void;
 /** Only pre-adoption work is cancellable. Once speech is saved, return ownership even if this guard changed during the write. */
 export interface VoiceDetachedComposerContext {
   readonly signal: AbortSignal;
@@ -44,7 +45,7 @@ const RETRY_BASE_MS = 2_000;
 const RETRY_MAX_MS = 60_000;
 const UNCERTAIN_INPUT_CODE = "input_submission_uncertain";
 /** Entering one of these phases means a new interaction is under way, so an earlier failure no longer describes the bar. */
-const PROGRESS_PHASES = new Set<NativeVoiceState["phase"]>(["starting", "synthesizing", "speaking", "waiting_for_reply_text", "validating", "announcing", "arming", "listening", "recognizing", "submitting"]);
+const PROGRESS_PHASES = new Set<NativeVoiceState["phase"]>(["starting", "synthesizing", "speaking", "waiting_for_reply_text", "waiting_for_update", "validating", "announcing", "arming", "listening", "recognizing", "submitting"]);
 
 /** Native snapshots are authoritative, including changes made while the WebView was suspended. */
 export class NativeVoiceStore {
@@ -294,7 +295,7 @@ export class NativeVoiceStore {
     }
     let outcome: "accepted" | "declined" = "declined";
     let message: string | undefined;
-    let submission: Promise<{ failed: false } | { failed: true; error: unknown }> | undefined;
+    let submission: Promise<{ admittedMode: DirectInputReceipt["admittedMode"] | null; error?: unknown }> | undefined;
     try {
       this.#assertHandoffCurrent(event, claimed.active?.id);
       // Layout registration is the current view's authority. Native foreground
@@ -306,7 +307,7 @@ export class NativeVoiceStore {
       const adopted = accept ? accept(event) : await this.#adoptDetached(event, claimed.active?.id);
       // Observe rejection immediately, including while native ownership acknowledgement
       // is pending. Delivery failure cannot return already adopted speech to recovery.
-      submission = adopted?.submission?.then(() => ({ failed: false as const }), error => ({ failed: true as const, error }));
+      submission = adopted?.submission?.then(admittedMode => ({ admittedMode }), error => ({ admittedMode: null, error }));
       outcome = "accepted";
       recordVoiceSendDiagnostic("handoff_adopted", { ...diagnostic, submissionPending: submission !== undefined });
     } catch (error) {
@@ -325,13 +326,13 @@ export class NativeVoiceStore {
     if (submission || ownershipUnconfirmed) {
       const result = await submission;
       if (result) recordVoiceSendDiagnostic("submission_settled", diagnostic);
-      if (result?.failed) recordVoiceSendDiagnostic("submission_failed", diagnostic);
-      if (result?.failed && this.#matchesHandoff(event)) this.#error(result.error);
+      if (result && !result.admittedMode) recordVoiceSendDiagnostic("submission_failed", diagnostic);
+      if (result && "error" in result && this.#matchesHandoff(event)) this.#error(result.error);
       // Settle the original reservation even after navigation, disposal, or a lost
       // ownership acknowledgement, including draft-only adoption. Never bind this
       // completion to a newer connection.
       try {
-        this.#acceptHandoffCompletion(event, await this.plugin.settleComposerSubmission(context));
+        this.#acceptHandoffCompletion(event, await this.plugin.settleComposerSubmission({ ...context, admittedMode: result?.admittedMode ?? null }));
       } catch (error) {
         if (this.#matchesHandoff(event)) this.#error(error);
       }

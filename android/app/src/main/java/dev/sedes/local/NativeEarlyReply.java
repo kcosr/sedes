@@ -90,6 +90,8 @@ final class NativeEarlyReply {
     String reservation;
     long lastSpan, urgentSince = -1;
     boolean detached, skipped;
+    // Its terminal may arrive after the opening yielded and continuous dictation already resumed.
+    boolean continuousFollowUp;
     private String endReason;
     private final ArrayList<Segment> frames = new ArrayList<>();
     private StringBuilder source = new StringBuilder();

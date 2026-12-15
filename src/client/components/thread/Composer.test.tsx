@@ -108,6 +108,20 @@ function getSkillTrigger() {
   return screen.getByRole("button", { name: "Choose skill" });
 }
 
+function holdNextDelivery(store: FakeComposerStore, updatedAt?: string) {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  store.deliver.mockImplementationOnce(async (mode, draft) => {
+    await gate;
+    return {
+      resolvedDeliveryMode: mode,
+      draft: { text: "", contextExcerpts: [], taskReferences: [], attachments: [],
+        revision: draft.revision + 1, ...(updatedAt && { updatedAt }) },
+    };
+  });
+  return release;
+}
+
 class FakeComposerStore {
   readonly threadId = "thread-1";
   state: ThreadClientState;
@@ -116,14 +130,17 @@ class FakeComposerStore {
       mode: "submit" | "steer" | "queue",
       draft: NormalizedDraft,
       operationId: string,
-    ): Promise<NormalizedDraft> => ({
+    ): ReturnType<ThreadClientStore["deliver"]> => ({
       ...(mode === "steer" ? this.markSteering(operationId) : {}),
-      text: "",
-      contextExcerpts: [],
-      attachments: [],
-      taskReferences: [],
-      revision: draft.revision + 1,
-      updatedAt: "2026-07-30T15:01:00.000Z",
+      resolvedDeliveryMode: mode,
+      draft: {
+        text: "",
+        contextExcerpts: [],
+        attachments: [],
+        taskReferences: [],
+        revision: draft.revision + 1,
+        updatedAt: "2026-07-30T15:01:00.000Z",
+      },
     }),
   );
   readonly listSkills = vi.fn(async () => ({
@@ -1650,10 +1667,9 @@ describe("task references", () => {
       revision: draft.revision + 1,
       updatedAt: "2026-08-03T10:00:00.000Z",
     }));
-    store.deliver.mockImplementationOnce(async (_mode, draft) => ({
-      ...draft,
-      revision: draft.revision + 1,
-      updatedAt: "2026-08-03T10:01:00.000Z",
+    store.deliver.mockImplementationOnce(async (mode, draft) => ({
+      resolvedDeliveryMode: mode,
+      draft: { ...draft, revision: draft.revision + 1, updatedAt: "2026-08-03T10:01:00.000Z" },
     }));
     const view = renderTaskComposer(store, [task]);
     fireEvent.click(
@@ -2734,20 +2750,7 @@ describe("Composer delivery guards", () => {
 
   it("keeps context staged while an earlier delivery is in flight", async () => {
     const store = new FakeComposerStore(snapshot(), "first message");
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementation(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store);
     const view = renderComposerWithContext(store);
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -3460,7 +3463,7 @@ describe("Composer delivery guards", () => {
       active.capabilities.deliveryModes = [{ id: "steer", steerTarget: "conversation", label: { text: "Steer" }, available: true }];
       const store = new FakeComposerStore(active, "abandoned contribution");
       let rejectDelivery!: () => void;
-      store.deliver.mockImplementationOnce((_mode, draft, operationId) => new Promise<NormalizedDraft>((_resolve, reject) => {
+      store.deliver.mockImplementationOnce((_mode, draft, operationId) => new Promise<never>((_resolve, reject) => {
         rejectDelivery = () => {
           store.updateTransfer(operationId, { requestState: "request_failed", steerPhase: "unconfirmed" });
           reject(race === "queue-owned network failure" ? new TypeError("lost response") :
@@ -3497,7 +3500,7 @@ describe("Composer delivery guards", () => {
     const store = new FakeComposerStore(active, "Retained by Pi");
     store.deliver.mockImplementationOnce(async (_mode, draft, operationId) => {
       store.updateTransfer(operationId, { steerPhase: "steering" });
-      return draft;
+      return { draft, resolvedDeliveryMode: "steer" };
     });
     const first = render(
       <Composer store={store as unknown as ThreadClientStore} />,
@@ -3533,20 +3536,7 @@ describe("Composer delivery guards", () => {
   it("removes sent context but keeps a newly staged excerpt in flight", async () => {
     const store = new FakeComposerStore(snapshot(), "send this");
     seedContextExcerpt(store, consumedContextExcerpt);
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementation(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store);
     const view = renderComposerWithContext(store);
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -3572,7 +3562,7 @@ describe("Composer delivery guards", () => {
     let releaseRecovery!: () => void;
     store.deliver.mockImplementation(
       () =>
-        new Promise<NormalizedDraft>((_resolve, reject) => {
+        new Promise<never>((_resolve, reject) => {
           releaseRecovery = () =>
             reject(
               new DeliveryRecoveryRequiredError(false, {
@@ -4962,21 +4952,7 @@ describe("Composer delivery guards", () => {
 
   it("preserves text typed while a delivery is in flight", async () => {
     const store = new FakeComposerStore(snapshot(), "first message");
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementation(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-              updatedAt: "2026-07-30T15:01:00.000Z",
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store, "2026-07-30T15:01:00.000Z");
     const view = render(
       <Composer store={store as unknown as ThreadClientStore} />,
     );
@@ -5014,21 +4990,7 @@ describe("Composer delivery guards", () => {
 
   it("explains an invalid next-draft merge after successful delivery without losing local edits", async () => {
     const store = new FakeComposerStore(snapshot(), "first message");
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementation(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-              updatedAt: "2026-07-30T15:01:00.000Z",
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store, "2026-07-30T15:01:00.000Z");
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -5056,7 +5018,7 @@ describe("Composer delivery guards", () => {
     let releaseRecovery!: () => void;
     store.deliver.mockImplementation(
       () =>
-        new Promise<NormalizedDraft>((_resolve, reject) => {
+        new Promise<never>((_resolve, reject) => {
           releaseRecovery = () =>
             reject(
               new DeliveryRecoveryRequiredError(false, {
@@ -5193,21 +5155,7 @@ describe("Composer delivery guards", () => {
     vi.useFakeTimers();
     try {
       const store = new FakeComposerStore(snapshot(), "");
-      let releaseDeliver!: () => void;
-      store.deliver.mockImplementation(
-        (_mode, draft) =>
-          new Promise<NormalizedDraft>((resolve) => {
-            releaseDeliver = () =>
-              resolve({
-                text: "",
-                contextExcerpts: [],
-                taskReferences: [],
-                attachments: [],
-                revision: draft.revision + 1,
-                updatedAt: "2026-07-30T15:01:00.000Z",
-              });
-          }),
-      );
+      const releaseDeliver = holdNextDelivery(store, "2026-07-30T15:01:00.000Z");
       render(<Composer store={store as unknown as ThreadClientStore} />);
 
       await type("first message");
@@ -5242,21 +5190,7 @@ describe("Composer delivery guards", () => {
 
   it("does not flag the empty-draft echo that arrives before the deliver response resolves", async () => {
     const store = new FakeComposerStore(snapshot(), "first message");
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementation(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-              updatedAt: "2026-07-30T15:01:00.000Z",
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store, "2026-07-30T15:01:00.000Z");
     const view = render(
       <Composer store={store as unknown as ThreadClientStore} />,
     );
@@ -5300,21 +5234,7 @@ describe("Composer delivery guards", () => {
         { id: mode, steerTarget: mode === "steer" ? "turn" : null, label: { text: modeLabel }, available: true },
       ];
       const store = new FakeComposerStore(active, "first message");
-      let releaseDeliver!: () => void;
-      store.deliver.mockImplementationOnce(
-        (_mode, draft) =>
-          new Promise<NormalizedDraft>((resolve) => {
-            releaseDeliver = () =>
-              resolve({
-                text: "",
-                contextExcerpts: [],
-                taskReferences: [],
-                attachments: [],
-                revision: draft.revision + 1,
-                updatedAt: "2026-08-14T12:00:00.000Z",
-              });
-          }),
-      );
+      const releaseDeliver = holdNextDelivery(store, "2026-08-14T12:00:00.000Z");
       const first = render(
         <Composer store={store as unknown as ThreadClientStore} />,
       );
@@ -5374,21 +5294,7 @@ describe("Composer delivery guards", () => {
 
   it("still flags a nonmatching remote draft during a retained optimistic send", async () => {
     const store = new FakeComposerStore(snapshot(), "first message");
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementationOnce(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-              updatedAt: "2026-08-14T12:02:00.000Z",
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store, "2026-08-14T12:02:00.000Z");
     const first = render(
       <Composer store={store as unknown as ThreadClientStore} />,
     );
@@ -5411,21 +5317,7 @@ describe("Composer delivery guards", () => {
 
   it("still clears the composer when nothing was typed during the delivery", async () => {
     const store = new FakeComposerStore(snapshot(), "first message");
-    let releaseDeliver!: () => void;
-    store.deliver.mockImplementation(
-      (_mode, draft) =>
-        new Promise<NormalizedDraft>((resolve) => {
-          releaseDeliver = () =>
-            resolve({
-              text: "",
-              contextExcerpts: [],
-              taskReferences: [],
-              attachments: [],
-              revision: draft.revision + 1,
-              updatedAt: "2026-07-30T15:01:00.000Z",
-            });
-        }),
-    );
+    const releaseDeliver = holdNextDelivery(store, "2026-07-30T15:01:00.000Z");
     render(<Composer store={store as unknown as ThreadClientStore} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -6662,7 +6554,7 @@ describe("foreground voice composer ownership", () => {
     expect(fake.plugin.settleComposerSubmission).not.toHaveBeenCalled();
     await act(async () => deliver());
     await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
-      expectedConnectionGeneration: 1, handoffId: expect.any(String),
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admittedMode: mode,
     }));
   });
 
@@ -6870,7 +6762,9 @@ describe("foreground voice composer ownership", () => {
     await act(async () => reject(new Error("Delivery rejected")));
     await waitFor(() => expect(composerText(screen.getByRole("textbox", { name: "Message Pi" }))).toBe("Explain this\n\nsnippet\n\nnew draft"));
     expect(fake.plugin.completeComposerHandoff).toHaveBeenCalledOnce();
-    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admittedMode: null,
+    }));
     expect(fake.plugin.sendRecoveredRecording).not.toHaveBeenCalled();
     expect(store.deliver).toHaveBeenCalledOnce();
   });
@@ -6884,7 +6778,9 @@ describe("foreground voice composer ownership", () => {
     await accepted(fake);
     await waitFor(() => expect(composerText(screen.getByRole("textbox", { name: "Message Pi" }))).toBe("Explain this\n\nsnippet"));
     expect(store.deliver).not.toHaveBeenCalled();
-    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admittedMode: null,
+    }));
     expect(fake.plugin.completeComposerHandoff).toHaveBeenCalledWith(expect.objectContaining({ outcome: "accepted", submissionPending: true }));
   });
 
