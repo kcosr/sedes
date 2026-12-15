@@ -40,6 +40,7 @@ import {
   DeliveryRecoveryRequiredError,
   hasSteerDraftBarrier,
   useThreadStore,
+  type ComposerDeliveryMode,
   type ThreadClientStore,
 } from "../../stores/ThreadClientStore.js";
 import { relativeTime } from "../../lib/time.js";
@@ -2392,7 +2393,7 @@ export function Composer({
     candidate?: DraftValue,
     requestedMode?: "submit" | "steer" | "queue",
     options?: { refocus?: boolean; voiceRecordingId?: string },
-  ): false | { submission?: Promise<boolean> } => {
+  ): false | { submission?: Promise<ComposerDeliveryMode | null> } => {
     if (tuiActive) {
       if (requestedMode) return false;
       writeDraftToTerminal("submit");
@@ -2463,7 +2464,7 @@ export function Composer({
     let rollbackHandled = false;
     // A handled rollback is a completed attempt, but cannot authorize another recording.
     const submission = (async () => {
-      let admitted = false;
+      let admittedMode: ComposerDeliveryMode | null = null;
       await draftQueue.current!.mutation(value, async (persisted) => {
         // Most delivery receipts clear the draft. Pre-mark that expected echo
         // so it does not look like a remote write while the request is active.
@@ -2481,9 +2482,11 @@ export function Composer({
           if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_started", {
             recordingId: options.voiceRecordingId, composerInstance: voiceComposerInstance, source: "live", mode,
             ...voiceDraftCounts(persisted), draftRevision: persisted.revision });
-          authoritative = requestedMode === undefined && mode !== "submit"
+          const receipt = requestedMode === undefined && mode !== "submit"
             ? await store.deliver(mode, persisted, operationId, deliveryPreference.revision)
             : await store.deliver(mode, persisted, operationId);
+          authoritative = receipt.draft;
+          admittedMode = receipt.resolvedDeliveryMode;
         } catch (error) {
           if (error instanceof ApiError && error.code === "conflict" && mode !== "submit" && requestedMode === undefined) {
             void store.refreshDeliveryPreference().catch(() => undefined);
@@ -2600,11 +2603,10 @@ export function Composer({
           store.acknowledgeComposerTransferRollback(operationId);
         }
         if (recoveryError) throw recoveryError;
-        admitted = true;
         if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_finished", {
           recordingId: options.voiceRecordingId, composerInstance: voiceComposerInstance, source: "live" });
       });
-      return admitted;
+      return admittedMode;
     })()
       .catch(() => {
         if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_failed", {
@@ -2619,7 +2621,7 @@ export function Composer({
           );
           rollbackRestorations.current.delete(operationId);
         }
-        return false;
+        return null;
       })
       .finally(() => {
         draftMutationRunning.current = false;

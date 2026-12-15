@@ -67,7 +67,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
   const composer = page.getByRole("textbox", { name: "Message Scripted agent", exact: true });
   const base = voiceFixtureState();
   const settings = { ...base.settings, autoListen: false, pinDefaultVoiceThread: true, voiceThreadId: defaultId, voiceThreadTitle: "Pinned thread C" };
-  const queue = { count: 2, bytes: 80, droppedCount: 0, droppedReasons: {} };
+  const queue = { count: 2, audibleCount: 2, bytes: 80, droppedCount: 0, droppedReasons: {} };
   const calls = () => page.evaluate(() => window.__voiceFixture.calls.filter(call =>
     ["recordDuringPlayback", "sendRecording", "skipCurrentPlayback", "stopCurrentInteraction", "stopPlayback", "startManualListen", "releaseRetainedVoiceTarget", "setNextRecordingTarget"].includes(call.method)));
   const expected: Awaited<ReturnType<typeof calls>> = [];
@@ -111,7 +111,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
     await toolbar.getByRole("button", { name: "Record reply", exact: true }).tap();
     expected.push({ method: "recordDuringPlayback", args: { expectedConnectionGeneration: 1, interactionId: id } });
     await expect.poll(calls).toEqual(expected);
-    await expect(toolbar.locator(".voice-card-sub")).toHaveText("Listening");
+    await expect(toolbar.locator(".voice-card-sub")).toHaveText("Listening·2 queued");
     await expect(toolbar.locator(".voice-card-title")).toHaveText("Spoken thread B");
     await expect(toolbar.getByRole("button", { name: "Next voice interaction" })).toHaveCount(0);
     for (const [index, name] of ["Keep listening", "Cancel voice recording", "Send voice recording"].entries()) {
@@ -147,7 +147,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
       const next = toolbar.getByRole("button", { name: "Next voice interaction", exact: true });
       const stopBox = (await stop.boundingBox())!, recordBox = (await record.boundingBox())!;
       for (const [count, autoListen, showNext] of [[0, false, false], [0, true, true], [0, false, false], [1, false, true]] as const) {
-        await publishVoiceState(page, { settings: { ...settings, autoListen }, queue: { ...queue, count } });
+        await publishVoiceState(page, { settings: { ...settings, autoListen }, queue: { ...queue, count, audibleCount: count } });
         await expect(next).toHaveCount(showNext ? 1 : 0);
         await expect(stop).toBeEnabled();
         await expect(record).toBeEnabled();
@@ -157,10 +157,10 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
         await expectNoPageOverflow(page);
       }
       if (width === 360 && phase === "speaking") {
-        await publishVoiceState(page, { queue: { ...queue, count: 0 } });
+        await publishVoiceState(page, { queue: { ...queue, count: 0, audibleCount: 0 } });
         await expect(next).toHaveCount(0);
         await capture(page, testInfo, "voice-final-playback-no-next-360.png");
-        await publishVoiceState(page, { queue: { ...queue, count: 1 } });
+        await publishVoiceState(page, { queue: { ...queue, count: 1, audibleCount: 1 } });
         await expect(next).toBeVisible();
         await capture(page, testInfo, "voice-next-returned-360.png");
       }
@@ -181,7 +181,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
   await expect(toolbar.locator(".voice-card-sub")).toContainText("Ready");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(await calls()).toEqual(expected);
-  expect(await page.evaluate(() => window.__voiceFixture.state.queue)).toEqual({ ...queue, count: 0, bytes: 0 });
+  expect(await page.evaluate(() => window.__voiceFixture.state.queue)).toEqual({ ...queue, count: 0, audibleCount: 0, bytes: 0 });
   expect(await page.evaluate(() => ({ retained: window.__voiceFixture.state.retainedVoiceTarget,
     next: window.__voiceFixture.state.nextRecordingTarget }))).toEqual({ retained: null,
     next: { threadId: defaultId, threadTitle: "Pinned thread C" } });
@@ -201,7 +201,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
       const stopSettings = { ...settings, pinDefaultVoiceThread: policy !== "viewed" };
       await publishVoiceState(page, { phase: "speaking", settings: stopSettings, nextRecordingTarget,
         retainedVoiceTarget: { threadId: spokenId, threadTitle: "Spoken thread B", revision: 20 + count },
-        queue: { ...queue, count }, active: { id, eventKind: "turn.completed", threadId: spokenId, threadTitle: "Spoken thread B",
+        queue: { ...queue, count, audibleCount: count }, active: { id, eventKind: "turn.completed", threadId: spokenId, threadTitle: "Spoken thread B",
           recognitionThreadId: null, recognitionThreadTitle: null, automatic: true, recording: null },
         actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true } });
       await expect(toolbar.locator(".voice-card-title")).toHaveText("Spoken thread B");
@@ -215,7 +215,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
       await expect(page.getByRole("dialog")).toHaveCount(0);
       expect(await page.evaluate(() => ({ active: window.__voiceFixture.state.active, queue: window.__voiceFixture.state.queue,
         next: window.__voiceFixture.state.nextRecordingTarget, retained: window.__voiceFixture.state.retainedVoiceTarget?.threadId ?? null,
-        settings: window.__voiceFixture.state.settings }))).toEqual({ active: null, queue: { ...queue, count: 0, bytes: 0 },
+        settings: window.__voiceFixture.state.settings }))).toEqual({ active: null, queue: { ...queue, count: 0, audibleCount: 0, bytes: 0 },
         next: nextRecordingTarget, retained: policy === "viewed" ? viewedId : null, settings: stopSettings });
       await expect(page).toHaveURL(new RegExp(`${viewedPath}$`, "u"));
       await expect(composer).toHaveText(draft);
@@ -266,7 +266,7 @@ test("playback Record, Next and Stop stay separate on touch while replying to an
   await capture(page, testInfo, "voice-stop-default-without-viewed-thread-480.png");
   await publishVoiceState(page, { phase: "speaking", settings: { ...settings, pinDefaultVoiceThread: false, voiceThreadId: null, voiceThreadTitle: null },
     retainedVoiceTarget: { threadId: spokenId, threadTitle: "Spoken thread B", revision: 30 },
-    queue: { ...queue, count: 0, bytes: 0 }, active: { id: "stop-without-default", eventKind: "replay", threadId: spokenId,
+    queue: { ...queue, count: 0, audibleCount: 0, bytes: 0 }, active: { id: "stop-without-default", eventKind: "replay", threadId: spokenId,
       threadTitle: "Spoken thread B", recognitionThreadId: null, recognitionThreadTitle: null, automatic: false, recording: null },
     actions: { ...base.actions, canStart: false, canStop: true, canSkip: true, canRecordDuringPlayback: true } });
   await toolbar.getByRole("button", { name: "Stop voice interaction", exact: true }).tap();
@@ -311,7 +311,7 @@ test("large Android controls stay docked through idle, queued playback and recor
   await capture(page, testInfo, "large-voice-idle.png");
 
   const base = voiceFixtureState();
-  await publishVoiceState(page, { phase: "speaking", queue: { ...base.queue, count: 12, bytes: 1024 },
+  await publishVoiceState(page, { phase: "speaking", queue: { ...base.queue, count: 12, audibleCount: 12, bytes: 1024 },
     active: { id: "large", eventKind: "turn.completed", threadId, threadTitle: "Review the release notes",
       recognitionThreadId: null, recognitionThreadTitle: null, automatic: true, recording: null },
     actions: { ...base.actions, canStop: true, canRecordDuringPlayback: true, canStart: false, canSkip: true } });
@@ -334,7 +334,7 @@ test("large Android controls stay docked through idle, queued playback and recor
 
   const repeat = await tapAndRepeatAfterRemoval(page, tiles.getByRole("button", { name: "Record reply" }));
   expect(repeat.target).toBe("Send voice recording");
-  await expect(bar.locator(".voice-card-sub")).toHaveText("Listening");
+  await expect(bar.locator(".voice-card-sub")).toHaveText("Listening·12 queued");
   expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "sendRecording"))).toEqual([]);
   const keep = tiles.getByRole("button", { name: "Keep listening" });
   await keep.tap();
@@ -390,7 +390,7 @@ test("large Android controls stay docked through idle, queued playback and recor
   await toggle.tap();
   await expect(toggle).not.toBeChecked();
   await expect(tiles).toBeHidden();
-  await expect(bar.locator(".voice-card-sub")).toHaveText("Listening");
+  await expect(bar.locator(".voice-card-sub")).toHaveText("Listening·12 queued");
   await expect(bar.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-pressed", "true");
 
   // A real touch hold must send exactly once, even if the action changes before the finger lifts.
@@ -407,11 +407,34 @@ test("large Android controls stay docked through idle, queued playback and recor
   const listening = await page.evaluate(() => window.__voiceFixture.state);
   const send = bar.getByRole("button", { name: "Send voice recording" });
   await hold(send, 1);
+  await publishVoiceState(page, { phase: "waiting_for_update",
+    settings: { ...listening.settings, waitForFirstUpdate: true },
+    active: { ...listening.active!, continuous: true, recording: null },
+    actions: { ...base.actions, canStart: false, canSkip: true, canStop: true } });
+  await expect(bar.getByRole("status")).toContainText("Waiting for update");
+  await expect(bar.getByRole("button", { name: "Listen now" })).toBeEnabled();
+  await toggle.tap();
+  await expect(tiles.getByRole("button", { name: "Listen now" })).toBeEnabled();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-continuous-wait.png");
+  await publishVoiceState(page, { phase: "speaking",
+    active: { ...listening.active!, id: "spoken-update", eventKind: "turn.progress", automatic: true, continuous: true, recording: null },
+    actions: { ...base.actions, canStart: false, canSkip: true, canStop: true, canRecordDuringPlayback: true } });
+  await expect(bar.getByRole("status")).toContainText("Speaking");
+  await expect(bar.getByRole("button", { name: "Listen now" })).toBeEnabled();
+  await expect(tiles.getByRole("button", { name: "Listen now" })).toBeEnabled();
+  await expect(tiles.getByRole("button", { name: "Stop voice interaction" })).toBeEnabled();
+  await expect(tiles.getByRole("button")).toHaveCount(2);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-continuous-speaking.png");
+  await toggle.tap();
   await publishVoiceState(page, { phase: "listening", actions: listening.actions, active: { ...listening.active!,
     continuous: true, recording: { id: "next-recording", keepListening: false, reconnecting: false } } });
   await expect(bar.getByRole("status")).toContainText("Continuous");
   await expect(bar.getByRole("status")).toContainText("12 queued");
-  expect(await bar.locator(".voice-card-sub").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(bar.locator(".voice-card-queued")).toBeVisible();
+  const sizes = await bar.locator(".voice-card-sub").evaluate(el => ({ content: el.scrollWidth, available: el.clientWidth }));
+  expect(sizes.content).toBeLessThanOrEqual(sizes.available);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-continuous-narrow.png");
   await hold(send, 2);

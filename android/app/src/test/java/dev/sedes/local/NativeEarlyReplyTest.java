@@ -56,6 +56,20 @@ public class NativeEarlyReplyTest {
             return part.text;
         }
     }
+    @Test public void pendingEarlyAndSealedReplyCountAsOneAudibleUpdate() {
+        NativeVoiceQueue queue = new NativeVoiceQueue();
+        NativeVoiceFirstUpdate wait = new NativeVoiceFirstUpdate(THREAD, "Project", 1, "old", "local");
+        NativeEarlyReply reply = new NativeEarlyReply(span(0, 0, "Hello.", true), 0);
+        NativeVoiceQueue.Item opening = new NativeVoiceQueue.Item(reply);
+        assertTrue(wait.matches(opening)); assertTrue(queue.addOpening(opening));
+        assertEquals(1, queue.state().optInt("audibleCount"));
+        NativeVoiceQueue.Item finalReply = terminal("Hello.", null, settings("messages"));
+        finalReply.early = reply; reply.detach();
+        assertTrue(queue.sealPending(finalReply));
+        assertEquals(1, queue.state().optInt("count")); assertEquals(1, queue.state().optInt("audibleCount"));
+        assertSame(finalReply, queue.takeFirstUpdate(wait));
+        assertEquals(0, queue.state().optInt("audibleCount")); assertEquals(0, queue.bytes());
+    }
     @Test public void responsiveAndBalancedTakeEveryAvailableSentenceOnceTheMinimumIsMet() {
         for (String mode : new String[]{"responsive", "balanced"}) {
             String first = sentence(mode.equals("responsive") ? 5 : 14);

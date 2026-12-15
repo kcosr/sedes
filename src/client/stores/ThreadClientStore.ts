@@ -1122,7 +1122,7 @@ export class ThreadClientStore {
     draft: NormalizedDraft,
     operationId: string,
     expectedDeliveryPreferenceRevision?: number,
-  ): Promise<NormalizedDraft> {
+  ): Promise<{ draft: NormalizedDraft; resolvedDeliveryMode: ComposerDeliveryMode }> {
     const delivery = this.#mutate(async () => {
       const prepared = this.#composerTransfer(operationId);
       if (!prepared) {
@@ -1217,7 +1217,7 @@ export class ThreadClientStore {
         });
         this.#retireTerminalMaterializedTransfer(operationId);
         this.#setPendingDeliveryBridge(result.threadRevision);
-        return result.draft;
+        return { draft: result.draft, resolvedDeliveryMode: result.resolvedDeliveryMode };
       }
       if (result.status === "delivery_pending_materialization") {
         const authoritative = normalizedDraftSchema.safeParse(result.draft);
@@ -1245,9 +1245,12 @@ export class ThreadClientStore {
         this.#retireTerminalMaterializedTransfer(operationId);
         const current = this.#state.snapshot;
         this.#setPendingDeliveryBridge(result.threadRevision);
-        return current && current.draft.revision > authoritative.data.revision
-          ? current.draft
-          : authoritative.data;
+        return {
+          draft: current && current.draft.revision > authoritative.data.revision
+            ? current.draft
+            : authoritative.data,
+          resolvedDeliveryMode: result.resolvedDeliveryMode,
+        };
       }
       if (result.status === "recovery_required") {
         const authoritative = normalizedDraftSchema.safeParse(result.draft);

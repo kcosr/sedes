@@ -64,6 +64,17 @@ afterEach(() => {
 });
 
 describe("voice quick sheet", () => {
+  it("offers the continuous dictation wait in Speak independently of Auto-listen", async () => {
+    const { fake, sheet, store } = await renderSheet(ready({ autoListen: false }));
+    const toggle = within(sheet).getByRole("switch", { name: "Wait for first update" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(patches(fake)).toEqual([{ waitForFirstUpdate: true }]);
+    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
+    store.dispose();
+  });
+
   it("changes the existing recognition cue preference from the quick sheet", async () => {
     const { fake, sheet } = await renderSheet(ready({ recognitionCues: true }));
     const cues = within(sheet).getByRole("switch", { name: "Recognition cues" });

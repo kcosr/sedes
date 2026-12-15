@@ -372,12 +372,12 @@ test("Android voice color follows the notice being spoken and then the recording
   await expect(title).toHaveText(viewedTitle);
   await expectVoiceColor(card, "Speaking", "info");
   await capture(page, testInfo, "android-voice-playback-in-visible-chat.png");
-  await publishVoiceState(page, { queue: { ...base.queue, count: 2, bytes: 160 } });
+  await publishVoiceState(page, { queue: { ...base.queue, count: 2, audibleCount: 2, bytes: 160 } });
   await expect(card.locator(".voice-card-sub")).toContainText("2 queued");
   await expectVoiceColor(card, "Speaking", "info");
 
   await publishVoiceState(page, { active: { ...viewedNotice, id: "second-notice", threadId: otherId, threadTitle: otherTitle },
-    queue: { ...base.queue, count: 1, bytes: 80 } });
+    queue: { ...base.queue, count: 1, audibleCount: 1, bytes: 80 } });
   await expect(title).toHaveText(otherTitle);
   await expectVoiceColor(card, "Speaking", "destructive");
   await capture(page, testInfo, "android-voice-playback-from-another-chat.png");

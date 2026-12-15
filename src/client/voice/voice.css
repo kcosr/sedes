@@ -451,19 +451,7 @@
   flex: 0 1 auto;
 }
 
-.voice-card-waiting svg {
-  display: none;
-}
-
 @container voice-card-text (max-width: 239px) {
-  .voice-card-waiting svg {
-    display: inline-block;
-    width: 1em;
-    height: 1em;
-    margin-inline-end: 2px;
-    vertical-align: -0.1em;
-  }
-
   .voice-card-optional {
     display: none;
   }
@@ -497,6 +485,25 @@
 
 .voice-card-phase {
   font-weight: var(--weight-medium);
+}
+
+/* A three-button phone row can leave just over 100px for both labels.
+   Keep the full phase when the extra Target action leaves room for only one. */
+@container voice-card-text (100px <= width < 138px) {
+  .voice-card-sub:has(.voice-card-queued) :is(.voice-card-phase, .voice-card-queued) {
+    font-size: var(--text-label);
+    letter-spacing: -0.04em;
+  }
+
+  .voice-card-queued .voice-card-dot {
+    margin-inline: 1px;
+  }
+}
+
+@container voice-card-text (width < 100px) {
+  .voice-card-queued {
+    display: none;
+  }
 }
 
 .voice-card-phase[data-tone="info"] { color: var(--info); }

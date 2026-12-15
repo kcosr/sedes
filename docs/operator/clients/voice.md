@@ -272,7 +272,7 @@ for that destination. Removing a Sedes server profile preserves device voice
 preferences and speech credentials. Remove a speech credential explicitly in
 the native credential dialog.
 
-Android preference versions 9 through 11 upgrade to version 12 and preserve
+Android preference versions 9 through 12 upgrade to version 13 and preserve
 device playback defaults. To replace an enabled recipient direct-reply switch,
 set a **Full replies** override on the recipient thread. Installations upgrading
 from before version 9 must reconfigure voice and their default thread. Separately
@@ -349,8 +349,8 @@ and lists moves the remaining text to playback when the message finishes. The
 queue gives each progress update and the final answer a separate position. **Next** skips
 the whole current message, including any sentences still arriving. Skipping a
 progress update leaves later progress updates and the final answer eligible.
-**Stop** also clears queued playback. **Record** replaces playback with a recording for the spoken
-thread. Each action discards buffered audio and later text for that reply,
+During ordinary playback, **Stop** also clears queued playback and **Record**
+replaces playback with a recording for the spoken thread. Each action discards buffered audio and later text for that reply,
 including its completion and automatic listening. This decision survives a
 voice-stream reconnect within the same signed-in session and running app.
 Between sentences, the microphone stays closed. If a reply yields its
@@ -559,7 +559,8 @@ finishing starts. The voice destination picker puts the saved default first,
 then the viewed thread if distinct, followed by other available threads in
 descending order of last activity. Its checkmark identifies the recording
 destination. When choosing a default in Settings, the saved thread comes first
-as **Current default thread**. Ordinary navigation does not change an active target. **Only play
+as **Current default thread**. Recordings keep their target when you switch threads
+except during [continuous dictation](#continuous-dictation). **Only play
 from default thread** filters automatic playback and listening. This
 preference follows the device, but each connection needs its own default thread.
 Until one is selected, the idle card says **Default thread needed** and
@@ -606,9 +607,10 @@ ended service session clears it.
 
 By default, recognized input queues behind a running turn. **Follow composer's
 selected mode** instead captures the client-wide Queue/Steer preference when
-capture ends. Steer names the exact current normalized target; if it
-is no longer available, or other queued input must deliver first, the input
-queues. Backend support remains explicit: Codex and Pi use a turn target,
+capture ends. In continuous dictation, if you have moved to another thread,
+the original thread uses Queue. Steer applies to the current target. If that
+target is no longer available or other queued input must deliver first, the
+input queues. Backend support remains explicit: Codex and Pi use a turn target,
 Claude and OpenCode a conversation target, and Grok has no steering. Spoken
 input uses the normal composer when capture ends with the Android Activity and
 app document foreground on the destination's current live Chat. The composer
@@ -684,11 +686,12 @@ A state tile and two lines show the card's thread and its state. The first
 line always names the thread: the one being spoken, the recording target, or,
 when idle, the thread a recording would use. An explicit pending selection comes
 first, then the pinned default, retained voice thread, visible thread, or default.
-With neither, the card asks you to choose a thread. The second line is the state: **Ready** with the mode and
-Auto-listen, or the readiness text while voice is not ready; **Speaking** with
-the notice kind and queued count, where a narrow card drops the kind first;
-**Listening**; or the recognizing or sending phase. The card shows the latest
-voice error until
+With neither, the card asks you to choose a thread. The second line shows the
+current state, such as **Ready**, **Speaking**, **Listening** or **Sending**.
+During speech and listening, **2 queued** means two more items are waiting to
+play aloud on this device. A manual replay counts even in Input mode. Silent
+Auto-listen requests do not count. When space is tight the notice kind gives
+way to the count. On the narrowest screens the recording status takes priority. The card shows the latest voice error until
 your next voice action, a reconnect, voice becoming ready, or the next
 interaction starting. When the voice session needs to resume, for example
 after Android refuses to start it, the card reads **Voice needs to resume** and
@@ -706,8 +709,9 @@ the chevron chooses the next recording target without changing the saved default
 it does not navigate or start recording. A finishing recording keeps its destination fixed.
 On mobile, the picker does not focus its search field automatically.
 The compact bar keeps its title and status beside 40 px action buttons on all
-screen widths. Playback shows **Next**, **Stop**, **Record**, hiding Next when
-the queue is empty and Auto-listen is off; recording shows
+screen widths. Ordinary playback shows **Next**, **Stop**, **Record**, hiding Next
+when the queue is empty and Auto-listen is off. During the first update in
+continuous dictation, the controls stay on **Stop** and **Listen now**. Recording shows
 **Keep listening**, **Cancel**, **Send**, with **Target this thread** immediately
 left of Keep listening when available. Idle shows **Target this thread** beside
 the infinity or microphone Start button when its destination differs from the
@@ -741,7 +745,10 @@ focused button.
 
 | While continuous dictation is on | Result |
 | --- | --- |
-| Tap **Send** or pause until silence ends the recording | Send one message and listen again on the same thread. |
+| Tap **Send** or pause until silence ends the recording | Send one message and listen again. |
+| Switch threads before speaking | The bar shows the new thread, **Target this thread** disappears and the wait for speech starts over. |
+| Switch threads after speech begins, including while sending | Finish the message on its original thread and listen next on the selected thread. |
+| Tap **Target this thread** or use the picker while listening | Move the entire unsent message to the chosen thread, including speech already recorded. |
 | Hold **Send** | Send this last message and end continuous dictation. |
 | Tap **Cancel** | Discard the current unsent recording and end the session. |
 | Say “stop listening” and pause | End without sending when stop commands and silence detection are enabled. |
@@ -753,12 +760,31 @@ a speech-wait timeout or switching voice off ends the session. An empty
 transcript never sends a message. Android's ordinary single retry for detected
 speech with a blank transcript still applies.
 
-The playback queue on this device waits between messages. It resumes in order
-when the session ends, subject to the usual eligibility and freshness checks.
-**Auto-listen** still controls eligible replies after playback. Each message
-uses the usual Queue or Steer rules. Changing the recording destination explicitly
-also changes where the next recording starts. Viewing another thread leaves
-the destination alone.
+**Pin default thread** chooses the initial destination. Once you start
+continuous dictation, opening another thread changes where your next message
+goes. The thread shown in the voice bar is the destination of the current
+recording. Locking the screen keeps that destination. Ordinary recordings and
+notification-triggered Auto-listen keep their original targets.
+
+By default the mic reopens as soon as the send succeeds. To hear an initial
+reply first, choose **Speak** and **Read aloud → Messages**, set **Turn progress**
+to **Speak** in Notifications, then turn on **Wait for first update** in the
+Voice sheet or **Settings → Voice**. This preference applies to this device.
+
+When a message starts a new turn, the bar shows **Waiting for update**.
+The mic reopens after the first spoken progress update finishes, or after
+the final response if it comes first. If playback hasn't started after eight
+seconds, listening resumes. **Listen now** skips the wait or the current
+update. **Stop** ends continuous dictation and leaves other replies queued.
+Switching threads before playback starts listening on the new thread. An
+unheard update stays in the queue if you switch threads or the wait expires.
+If the update is already playing, let it finish or tap **Listen now** to
+start recording on the new thread. Input mode, Queue and Steer sends skip
+the wait.
+
+Other queued playback waits until the session ends, then resumes in order
+subject to the usual eligibility and freshness checks. **Auto-listen** still
+controls eligible replies after playback. The usual Queue and Steer rules apply.
 
 On Android the active voice service can keep going with the screen locked.
 Use the notification to send or cancel. The session is temporary and cannot
@@ -787,8 +813,9 @@ is literal, including “stop”; it does not open a review step. It uses the sa
 foreground composer handoff as automatic completion, or native submission when
 that composer is not eligible. Blank speech, recognized automatic stop commands,
 and cancelled recordings leave the composer untouched.
-Ordinary navigation never retargets an active recording; its chevron picker and
-**Target this thread** do, until finishing.
+The chevron picker and **Target this thread** can move the entire recording
+until finishing. During continuous dictation, navigation alone can move the
+current recording only before speech starts.
 
 **Long dictation timeout** defaults to 60 minutes and accepts 1–1,440 whole minutes.
 The value is frozen for each recording. Its clock starts the first time Keep

@@ -455,9 +455,12 @@ control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
 Keep listening controls. Hold Record or Send for [continuous dictation](voice.md#continuous-dictation).
-After each successful send the mic reopens on that thread before queued playback.
-Wait for **Listening**. Hold Send again to send the final message and exit.
-The Voice sheet includes a **Recognition cues** switch.
+Switching threads before speech starts changes the current destination. Once
+speech begins, the switch applies to the next recording. Wait for **Listening**
+before speaking again. Hold Send again to send the final message and exit.
+The Voice sheet includes **Recognition cues**. With **Speak** and **Read aloud →
+Messages**, enable **Wait for first update** to hear the first spoken reply to
+a new turn before listening again. This requires spoken turn progress.
 A completed turn's speaker action replays that reply.
 The target picker shows backend, project, environment, and thread status. It
 lists the saved default first, the viewed thread next if distinct, and the
@@ -468,8 +471,10 @@ pauses and recognition segments in memory. Its maximum duration finishes the
 recording and sends it through the normal completion path. Send finishes earlier;
 Cancel discards unsent speech.
 
-Spoken notifications and explicit reply playback share a bounded queue. **Next**
-skips the current item; **Stop** clears waiting playback. Recorded input follows
+Spoken notifications and explicit reply playback share a bounded queue. During
+ordinary playback **Next** skips the current item and **Stop** clears waiting
+playback. During a continuous session's first update, **Listen now** returns
+to the microphone and **Stop** ends the session, preserving other replies. Recorded input follows
 the normal thread Queue/Steer rules, including the selected composer mode when
 configured. Eligible deferred thread switches and listening actions wait for
 the source turn and its queued reply playback to finish.

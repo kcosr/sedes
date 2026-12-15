@@ -10,24 +10,27 @@ const EARLY_KEY = "sedes.electron.voice.early-reply.v1";
 const earlyPreferenceSchema = z.strictObject({ version: z.literal(1), mode: nativeEarlyReplyPlaybackModeSchema,
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
 const selectionSchema = z.strictObject({ scope: z.string(), threadId: z.string().nullable(), threadTitle: z.string().nullable() });
-const preferencesSchema = z.strictObject({ version: z.literal(4), revision: z.number().int().nonnegative(),
+const preferencesSchema = z.strictObject({ version: z.literal(5), revision: z.number().int().nonnegative(),
   settings: nativeVoiceSettingsSchema, selections: z.array(selectionSchema).max(256) });
 
-const v3PreferencesSchema = preferencesSchema.extend({
-  version: z.literal(3), settings: nativeVoiceSettingsSchema.extend({ readRecipientDirectReplies: z.boolean() }),
+const v4PreferencesSchema = preferencesSchema.extend({
+  version: z.literal(4), settings: nativeVoiceSettingsSchema.omit({ waitForFirstUpdate: true }),
 });
-const v2PreferencesSchema = preferencesSchema.extend({ version: z.literal(2) });
+const v3PreferencesSchema = v4PreferencesSchema.extend({
+  version: z.literal(3), settings: v4PreferencesSchema.shape.settings.extend({ readRecipientDirectReplies: z.boolean() }),
+});
+const v2PreferencesSchema = v4PreferencesSchema.extend({ version: z.literal(2) });
 const v1PreferencesSchema = v2PreferencesSchema.extend({
   version: z.literal(1),
   settings: v2PreferencesSchema.shape.settings.omit({ announceEvents: true, readAloud: true })
     .extend({ speechContent: z.enum(["announcements", "messages", "both"]) }),
 });
 
-const storedPreferencesSchema = z.discriminatedUnion("version", [v1PreferencesSchema, v2PreferencesSchema, v3PreferencesSchema, preferencesSchema]);
+const storedPreferencesSchema = z.discriminatedUnion("version", [v1PreferencesSchema, v2PreferencesSchema, v3PreferencesSchema, v4PreferencesSchema, preferencesSchema]);
 
 export function electronVoiceDefaults(): NativeVoiceSettings {
   return {
-    audioMode: "off", announceEvents: true, readAloud: "messages", autoListen: true, keepListeningByDefault: false,
+    audioMode: "off", announceEvents: true, readAloud: "messages", autoListen: true, waitForFirstUpdate: false, keepListeningByDefault: false,
     announceRecordingThread: false, ignoreOtherDevices: true, cleanSpeechText: true,
     speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts", ttsVoice: "coral",
     ttsSpeed: 1, speechTextLimit: 4096, voiceThreadId: null, voiceThreadTitle: null,
@@ -72,7 +75,7 @@ export function desktopVoiceSettings(value: unknown): NativeVoiceSettings {
 
 /** Only preferences are persisted. Audio, transcripts, pending sends and connection tokens never enter this record. */
 export class ElectronVoicePreferences {
-  #record: z.infer<typeof preferencesSchema> = { version: 4, revision: 0, settings: electronVoiceDefaults(), selections: [] };
+  #record: z.infer<typeof preferencesSchema> = { version: 5, revision: 0, settings: electronVoiceDefaults(), selections: [] };
   #early: z.infer<typeof earlyPreferenceSchema> = { version: 1, mode: "off", revision: 0 };
   readonly reset: boolean;
   constructor(readonly storage?: VoicePreferenceStorage) {
@@ -84,14 +87,14 @@ export class ElectronVoicePreferences {
         let settings: NativeVoiceSettings;
         if (stored.version === 1) {
           const { speechContent, ...preserved } = stored.settings;
-          settings = { ...preserved, announceEvents: speechContent !== "messages",
+          settings = { ...preserved, waitForFirstUpdate: false, announceEvents: speechContent !== "messages",
             readAloud: speechContent === "announcements" ? "none" : "messages" };
         } else if (stored.version === 3) {
           const { readRecipientDirectReplies: _retired, ...preserved } = stored.settings;
-          settings = preserved;
-        } else settings = stored.settings;
-        this.#record = { ...stored, version: 4, settings: desktopVoiceSettings(settings) };
-        if (stored.version !== 4) {
+          settings = { ...preserved, waitForFirstUpdate: false };
+        } else settings = stored.version === 5 ? stored.settings : { ...stored.settings, waitForFirstUpdate: false };
+        this.#record = { ...stored, version: 5, settings: desktopVoiceSettings(settings) };
+        if (stored.version !== 5) {
           try { storage?.setItem(SETTINGS_KEY, JSON.stringify(this.#record)); }
           catch { /* Keep the mapped preferences in memory. A later save or startup retries persistence. */ }
         }
@@ -123,7 +126,7 @@ export class ElectronVoicePreferences {
     const selections = this.#record.selections.filter(item => item.scope !== scope);
     selections.push({ scope, threadId: validated.voiceThreadId, threadTitle: validated.voiceThreadTitle });
     if (selections.length > 256) throw new Error("Too many saved voice connections.");
-    const record = { version: 4 as const, revision: this.#record.revision + 1,
+    const record = { version: 5 as const, revision: this.#record.revision + 1,
       settings: { ...validated, voiceThreadId: null, voiceThreadTitle: null }, selections };
     this.storage?.setItem(SETTINGS_KEY, JSON.stringify(record));
     this.#record = record;
@@ -139,7 +142,7 @@ export function emptyElectronVoiceState(settings = electronVoiceDefaults(), earl
     phase: "off", ready: false, readiness: "disconnected",
     foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false },
     nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, active: null,
-    queue: { count: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
+    queue: { count: 0, audibleCount: 0, bytes: 0, droppedCount: 0, droppedReasons: {} },
     actions: { canStart: false, canStop: false, canSkip: false, canRecordDuringPlayback: false,
       canReleaseRetainedTarget: false, canRetarget: false, canResume: false, canSetKeepListening: false, canSend: false,
       keepListeningBlockedReason: "not_capturing" },

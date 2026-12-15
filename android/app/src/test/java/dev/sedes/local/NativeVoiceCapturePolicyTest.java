@@ -40,6 +40,29 @@ public class NativeVoiceCapturePolicyTest {
         assertEquals(NativeVoiceCapturePolicy.End.NO_SPEECH, policy.accept(frame(1000)));
         assertEquals("A terminal recording never consumes later capture", 24000, policy.samples());
     }
+    @Test public void continuousNavigationResetsOnlyThePreSpeechDeadline() {
+        NativeVoiceCapturePolicy policy = policy(300, 5000, 200);
+        policy.accept(frame(0)); policy.accept(frame(0));
+        assertTrue(policy.restartBeforeSpeech());
+        assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
+        assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
+        assertEquals(NativeVoiceCapturePolicy.End.NO_SPEECH, policy.accept(frame(0)));
+        assertEquals(12000, policy.samples()); assertFalse(policy.restartBeforeSpeech());
+
+        policy = policy(300, 5000, 200);
+        byte[] half = Arrays.copyOf(frame(1000), NativeVoiceCapturePolicy.FRAME_SAMPLES);
+        policy.accept(half);
+        assertTrue(policy.restartBeforeSpeech());
+        policy.accept(half);
+        assertFalse("Navigation preserves a partly observed onset", policy.restartBeforeSpeech());
+        assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
+        assertFalse(policy.restartBeforeSpeech());
+        assertEquals(NativeVoiceCapturePolicy.End.SILENCE, policy.accept(frame(0)));
+
+        policy = policy(300, 5000, 200);
+        policy.setHeld(true); assertTrue(policy.restartBeforeSpeech());
+        policy.accept(frame(1000)); assertFalse(policy.restartBeforeSpeech());
+    }
     @Test public void onsetThresholdDistinguishesQuietInputAndSignedSpeech() {
         for (int amplitude : new int[] { 393, -393 }) {
             NativeVoiceCapturePolicy policy = policy(100, 5000, 100);

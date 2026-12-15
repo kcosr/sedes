@@ -23,6 +23,9 @@ export class ElectronCapturePolicy {
   #held: boolean;
   sawSpeech = false;
   constructor(readonly settings: NativeVoiceSettings) { this.#held = settings.keepListeningByDefault; }
+  restartSpeechWait(): void {
+    if (!this.sawSpeech) this.#intervalStart = this.#samples;
+  }
   setHeld(held: boolean): void {
     if (this.#held && !held) {
       this.#intervalStart = this.#samples;
@@ -161,6 +164,7 @@ export class MemoryVoiceRecording {
   }
   get requestId(): string | undefined { return this.#requestId; }
   get failed(): boolean { return this.#failure !== undefined; }
+  get hasSpeech(): boolean { return this.policy.sawSpeech || this.#text.length > 0; }
   async start(): Promise<void> {
     await this.#open();
     if (this.#ended) throw new Error("Recording cancelled.");

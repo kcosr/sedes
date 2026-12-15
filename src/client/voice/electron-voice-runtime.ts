@@ -45,13 +45,15 @@ interface ActiveInteraction {
   title: string | null;
   automatic: boolean;
   continuous?: boolean;
+  nextDestination?: { threadId: string; threadTitle: string | null };
+  firstUpdate?: { revision: number; previousTurnId?: string; started: boolean; predecessors?: Set<string> };
   recordingId?: string;
   recording?: MemoryVoiceRecording;
   recordingSettings?: NativeVoiceSettings;
   followupBodyDrained?: boolean;
   held: boolean;
   finishing: boolean;
-  retargeting: boolean;
+  retargeting: false | "manual" | AbortController;
   finalized: boolean;
   captureStarted: boolean;
   captureEnding?: Promise<void>;
@@ -94,6 +96,8 @@ interface DeferredControl {
   timer: ReturnType<typeof setTimeout>;
 }
 const playbackPhases = new Set<NativeVoiceState["phase"]>(["synthesizing", "speaking", "waiting_for_reply_text"]);
+const firstUpdateTimeoutMs = 8_000;
+const admittedModeSchema = directInputReceiptSchema.shape.admittedMode.nullable();
 const bindingSchema = z.strictObject({ profileId: z.string().min(1).max(160), serverOrigin: z.string(), identity: z.string().regex(/^[a-f0-9]{64}$/u), reconnect: z.boolean().optional() });
 const replayFields = { expectedConnectionGeneration: z.number().int().nonnegative(), threadId: z.uuid(), turnId: z.string().min(1).max(160),
   threadTitle: z.string().max(512).nullable().optional() };
@@ -128,6 +132,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   readonly #drained = new Set<string>();
   // A later summary can speak, but cannot reopen a source interaction that already listened or was ended.
   readonly #closedSummaryFollowups = new Set<string>();
+  // A deferred final or its late seal may speak, but continuous dictation already owns its follow-up.
+  readonly #continuedReplies = new WeakSet<ElectronEarlyReply | VoiceNotification>();
   #state: NativeVoiceState;
   #binding: ElectronVoiceBinding | undefined;
   #connection: ElectronVoiceConnectionLike | undefined;
@@ -146,6 +152,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   #reportedForeground: NativeVoiceState["foreground"] = { visible: false, threadId: null, threadTitle: null, composerAvailable: false };
   #composerMode: "queue" | "steer" = "queue";
   #lastViewedThread: string | null = null;
+  #lastVisibleThread: string | null = null;
   #navigationRevision = 0;
   #drainScheduled = false;
   #captureStopped: Promise<void> = Promise.resolve();
@@ -260,12 +267,13 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       recognitionThreadId: active.target, recognitionThreadTitle: active.title, automatic: active.automatic,
       ...(active.continuous && { continuous: true as const }),
       recording: active.recordingId ? { id: active.recordingId, keepListening: active.held, reconnecting: false } : null } : null;
-    state.queue = { count: this.#queue.items.length, bytes: this.#queue.bytes(state.settings),
+    state.queue = { count: this.#queue.items.length, audibleCount: this.#queue.audibleCount(state.settings), bytes: this.#queue.bytes(state.settings),
       droppedReasons: { ...this.#queue.dropped }, droppedCount: Object.values(this.#queue.dropped).reduce((sum, count) => sum + count, 0) };
-    state.actions = { canStart: session && !active, canStop: !!active, canSkip: playing,
+    state.actions = { canStart: session && !active, canStop: !!active, canSkip: playing || !!active?.firstUpdate,
       canRecordDuringPlayback: session && playing && !!active?.item?.threadId,
       canReleaseRetainedTarget: state.settings.audioMode !== "realtime" && !active && state.retainedVoiceTarget !== null,
-      canRetarget: capturing && !active!.retargeting, canResume: isSpeechMode(state.settings.audioMode) && (this.#connectionFailed || this.#notificationsFailed),
+      canRetarget: capturing && active!.retargeting !== "manual" && active!.pendingFinish === undefined,
+      canResume: isSpeechMode(state.settings.audioMode) && (this.#connectionFailed || this.#notificationsFailed),
       canSetKeepListening: capturing && !active!.retargeting, canSend: capturing && !active!.retargeting,
       keepListeningBlockedReason: capturing ? active!.retargeting ? "operation_pending" : null : "not_capturing" };
     return structuredClone(state);
@@ -341,7 +349,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       settingsRevision: this.#preferences.revision, phase: "starting" };
     this.#policy = null; this.#notificationsConnected = false; this.#notificationsFailed = false; this.#connectionFailed = false;
     this.#reportedForeground = { visible: false, threadId: null, threadTitle: null, composerAvailable: false };
-    this.#lastViewedThread = null; this.#catalog = undefined;
+    this.#lastViewedThread = null; this.#lastVisibleThread = null; this.#catalog = undefined;
     const generation = this.#state.connectionGeneration;
     this.#publish();
     try {
@@ -582,8 +590,43 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     return this.#snapshot();
   }
   #foregroundChanged(): void {
-    if (!this.#reportedForeground.visible || !this.#windowVisible) for (const action of this.#controls.values()) action.voiceOnly = true;
+    const { visible, threadId, threadTitle } = this.#reportedForeground;
+    if (!visible || !this.#windowVisible) {
+      for (const action of this.#controls.values()) action.voiceOnly = true;
+    } else if (threadId && threadId !== this.#lastVisibleThread) {
+      // Visiting a non-thread page and returning to the same thread is not a new destination.
+      this.#lastVisibleThread = threadId;
+      if (this.#active?.continuous) this.#followThread(this.#active, threadId, threadTitle);
+    }
     this.#rememberIdleTarget(); this.#publish();
+  }
+  #followThread(active: ActiveInteraction, threadId: string, threadTitle: string | null): void {
+    if (active.retargeting === "manual") return;
+    active.nextDestination = threadId === active.target ? undefined : { threadId, threadTitle };
+    // Once speech belongs to a thread, only the explicit destination picker may move it.
+    if (!active.nextDestination || active.finishing || active.recording?.hasSpeech || active.firstUpdate?.started) return;
+    if (!active.captureStarted || !active.recording) {
+      this.#resumeContinuous(active, "defer");
+      return;
+    }
+    // Keep the microphone open across silent navigation. Bind subsequent speech to the
+    // new destination immediately, but block Send and endpoint delivery until validation.
+    if (active.retargeting) active.retargeting.abort();
+    const change = new AbortController();
+    active.retargeting = change;
+    active.target = threadId; active.title = threadTitle;
+    active.nextDestination = undefined;
+    active.recording.policy.restartSpeechWait();
+    void this.#listenContext(threadId, AbortSignal.any([active.abort.signal, change.signal]), true).then(context => {
+      if (!this.#current(active) || active.retargeting !== change || active.finishing) return;
+      if (!context) { this.#finish(active); return; }
+      if (!context.manualListenEligible) throw new Error("The selected thread cannot accept voice input.");
+      this.#confirmTarget(active, context);
+      this.#finishRetarget(active);
+    }).catch(error => {
+      // A failed destination must never fall back to the previous thread.
+      if (active.retargeting === change) this.#fail(active, error);
+    });
   }
   #retain(threadId: string | null, threadTitle: string | null): void {
     this.#retainedRevision++;
@@ -693,17 +736,24 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     return context.manualListenEligible && (!previous || (active.continuous
       ? context.userInputRevision === previous.userInputRevision : context.activityToken === previous.activityToken));
   }
-  async #listen(active: ActiveInteraction, afterSend = false): Promise<void> {
+  async #listenContext(threadId: string, signal: AbortSignal, allowAttachment: boolean, expectedRevision?: number): Promise<ThreadInputContext | undefined> {
+    // A newly opened or just-submitted thread can take a moment to attach. Never retry a failed request or changed input.
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const context = await this.#context(threadId, signal);
+      signal.throwIfAborted();
+      expectedRevision ??= context.userInputRevision;
+      if (context.userInputRevision !== expectedRevision) return;
+      if (!allowAttachment || context.manualListenEligible || attempt === 6) return context;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+  async #listen(active: ActiveInteraction, allowAttachment = false, expectedRevision?: number): Promise<void> {
     if (!active.target) throw new Error("This reply has no recording destination.");
     this.#state.phase = "validating"; this.#publish();
-    let initial = await this.#context(active.target, active.abort.signal); this.#assertCurrent(active);
-    // Allow the first send to finish establishing the thread. Never retry a failed request or a changed input.
-    for (let i = 0; afterSend && !initial.manualListenEligible && i < 6; i++) {
-      await new Promise(resolve => setTimeout(resolve, 250)); this.#assertCurrent(active);
-      const next = await this.#context(active.target, active.abort.signal); this.#assertCurrent(active);
-      if (next.userInputRevision !== initial.userInputRevision) { this.#finish(active); return; }
-      initial = next;
-    }
+    const initial = await this.#listenContext(active.target, active.abort.signal, allowAttachment, expectedRevision);
+    this.#assertCurrent(active);
+    if (!initial) { this.#finish(active); return; }
     if (!this.#captureAllowed(active, initial)) { if (active.automatic || active.item?.replay) this.#finish(active); else throw new Error("The selected thread cannot accept voice input."); return; }
     active.title = nativeThreadTitle(initial.threadTitle); active.inputContext = initial;
     active.recordingId = this.#uuid(); active.recordingSettings = structuredClone(this.#state.settings);
@@ -773,22 +823,35 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async retargetActiveRecognition(input: Parameters<NativeVoicePlugin["retargetActiveRecognition"]>[0]): Promise<NativeVoiceState> {
     const active = this.#assertRecording(input);
-    if (!active.recording || this.#state.phase !== "listening" || active.finishing || active.retargeting) throw new Error("This recording cannot change thread now.");
+    if (!active.recording || this.#state.phase !== "listening" || active.finishing || active.retargeting === "manual" ||
+        active.pendingFinish !== undefined) throw new Error("This recording cannot change thread now.");
     const target = z.uuid().parse(input.threadId);
-    active.retargeting = true; this.#publish();
+    const replacing = active.retargeting;
+    if (replacing) replacing.abort();
+    active.retargeting = "manual"; this.#publish();
     try {
       const context = await this.#context(target, active.abort.signal); this.#assertCurrent(active);
       if (!context.manualListenEligible || active.finishing) throw new Error("The selected thread cannot accept this recording.");
-      active.target = target; active.title = nativeThreadTitle(context.threadTitle); active.automatic = false; active.inputContext = context;
-      this.#retain(active.target, active.title); this.#clearControls();
+      this.#confirmTarget(active, context);
+    } catch (error) {
+      // A superseded navigation left no validated destination to return to.
+      if (replacing) this.#fail(active, error);
+      throw error;
     } finally {
-      active.retargeting = false;
-      if (this.#current(active)) {
-        this.#publish();
-        if (active.pendingFinish !== undefined) void this.#finishRecording(active, active.pendingFinish);
-      }
+      if (this.#current(active)) this.#finishRetarget(active);
     }
     return this.#publish();
+  }
+  #confirmTarget(active: ActiveInteraction, context: ThreadInputContext): void {
+    active.target = context.threadId; active.title = nativeThreadTitle(context.threadTitle);
+    active.automatic = false; active.inputContext = context;
+    if (active.retargeting === "manual") active.nextDestination = undefined;
+    this.#retain(active.target, active.title); this.#clearControls();
+  }
+  #finishRetarget(active: ActiveInteraction): void {
+    active.retargeting = false;
+    this.#publish();
+    if (active.pendingFinish !== undefined) void this.#finishRecording(active, active.pendingFinish);
   }
   async sendRecording(input: Parameters<NativeVoicePlugin["sendRecording"]>[0]): Promise<NativeVoiceState> {
     const active = this.#assertRecording(input);
@@ -828,6 +891,14 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         this.#assertCurrent(active);
       }
       if (active.composer) {
+        // Snapshot the revision just before handoff, since another input may have landed while recording.
+        // A failed optional lookup must not block the composer's own send.
+        active.inputContext = undefined;
+        if (active.continuous && this.#canWaitForUpdate(active.target)) {
+          const signal = AbortSignal.any([active.abort.signal, AbortSignal.timeout(2_000)]);
+          active.inputContext = await this.#context(active.composer.threadId, signal).catch(() => undefined);
+          this.#assertCurrent(active);
+        }
         if (!this.#snapshot().foreground.visible) throw new Error("The composer was hidden before it could accept the recording. Nothing was sent.");
         this.#offerComposer(active, text, active.composer.mode);
       } else await this.#submit(active, text, mode);
@@ -873,12 +944,13 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   async settleComposerSubmission(input: Parameters<NativeVoicePlugin["settleComposerSubmission"]>[0]): Promise<NativeVoiceState> {
     this.#assertGeneration(input);
     const offer = this.#offers.get(input.handoffId);
-    if (offer?.claimed && this.#current(offer.active)) this.#finishSubmission(offer.active, offer.accepted && z.boolean().parse(input.admitted));
+    if (offer?.claimed && this.#current(offer.active)) this.#finishSubmission(offer.active, offer.accepted ? admittedModeSchema.parse(input.admittedMode) : null);
     return this.#publish();
   }
   async #submit(active: ActiveInteraction, text: string, mode: "queue" | "steer"): Promise<void> {
     this.#assertCurrent(active);
     const context = await this.#context(active.target!, active.abort.signal); this.#assertCurrent(active);
+    active.inputContext = context;
     const mutationId = this.#uuid();
     const body = directInputRequestBodySchema.parse({ mutationId, text, runningPolicy: mode === "steer" && context.steer.availability === "available"
       ? { mode: "steer", target: context.steer.target, onUnavailable: "queue" } : { mode: "queue" } });
@@ -904,23 +976,75 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     if (receipt.admittedMode === "submit" && foreground.visible && foreground.threadId === active.target && this.#binding)
       this.#emit("inputSubmitted", { ...this.#binding, connectionGeneration: active.generation, threadId: active.target,
         operationId: receipt.operationId, text, queuedInputId: receipt.queuedInputId ?? null });
-    this.#finishSubmission(active, ["queued", "submitting", "accepted"].includes(receipt.status));
+    this.#finishSubmission(active, ["queued", "submitting", "accepted"].includes(receipt.status) ? receipt.admittedMode : null);
   }
 
-  #finishSubmission(active: ActiveInteraction, admitted: boolean): void {
+  #finishSubmission(active: ActiveInteraction, admittedMode: z.infer<typeof admittedModeSchema>): void {
     if (!this.#current(active)) return;
-    if (!admitted || !active.continuous || !active.target || !this.#sessionReady()) { this.#finish(active); return; }
-    // Reserve the next manual recording before the local playback FIFO or a deferred listen can drain.
+    if (!admittedMode || !active.continuous || !active.target || !this.#sessionReady()) { this.#finish(active); return; }
+    const previous = active.inputContext;
+    if (admittedMode !== "submit" || active.nextDestination || !previous || previous.progressMuted || !this.#canWaitForUpdate(active.target)) {
+      this.#resumeContinuous(active);
+      return;
+    }
+    // The first matching update may have arrived before the send receipt. Keep
+    // all other playback queued until continuous dictation releases the slot.
     this.#trace("interaction_finished");
     this.#cancelActive();
-    const next = this.#activate(active.target, active.title);
+    const wait = this.#activate(active.target, active.title);
+    wait.continuous = true;
+    wait.firstUpdate = { revision: previous.userInputRevision + 1, previousTurnId: previous.sourceTurnId, started: false };
+    wait.limitTimer = setTimeout(() => this.#resumeContinuous(wait, "defer"), firstUpdateTimeoutMs);
+    this.#state.phase = "waiting_for_update";
+    this.#publish(); this.#scheduleDrain();
+  }
+  #canWaitForUpdate(threadId: string | null): boolean {
+    const settings = this.#state.settings, policy = this.#policy?.settings;
+    return settings.waitForFirstUpdate && settings.audioMode === "speak" && settings.readAloud === "messages" &&
+      (!settings.onlyVoiceThread || settings.voiceThreadId === threadId) && this.#notificationsConnected &&
+      !!policy?.enabled && !policy.silenced && policy.delivery["turn.progress"].voice === "speak";
+  }
+  #matchesUpdate(active: ActiveInteraction, item: ElectronVoiceQueueItem): boolean {
+    const wait = active.firstUpdate, source = item.notification ?? item.early?.identity;
+    const turn = item.notification?.payload.turn?.id ?? item.early?.identity.turnId;
+    return !!wait && item.threadId === active.target && (item.event === "turn.progress" || item.event === "turn.completed") &&
+      !!turn && turn !== wait.previousTurnId && source?.userInputRevision === wait.revision &&
+      (!source.origin || source.origin.clientId === this.#state.originClientId) && this.#eligible(item) &&
+      (!item.notification || !!voiceItemText(item, this.#state.settings));
+  }
+  #resumeContinuous(active: ActiveInteraction, unheard: "consume" | "defer" = "consume"): void {
+    if (!this.#current(active)) return;
+    if (!this.#sessionReady() || !active.target) { this.#finish(active); return; }
+    const destination = active.nextDestination ?? { threadId: active.target, threadTitle: active.title };
+    const { firstUpdate, item } = active;
+    if (firstUpdate && item?.event === "turn.completed") {
+      this.#closeItemFollowup(item);
+      if (item.early) this.#continuedReplies.add(item.early);
+      if (item.notification) this.#continuedReplies.add(item.notification);
+    }
+    const predecessors = firstUpdate?.predecessors;
+    if (unheard === "defer" && predecessors && !firstUpdate?.started && item?.notification &&
+        this.#eligible(item) && voiceItemText(item, this.#state.settings)) {
+      // Keep the original FIFO position, including when earlier progress was evicted during synthesis.
+      active.item = undefined;
+      item.early?.detach();
+      const index = this.#queue.items.findIndex(other => !predecessors.has(other.id));
+      this.#queue.items.splice(index < 0 ? this.#queue.items.length : index, 0, item);
+      for (const dropped of this.#queue.fitSealed(item, this.#state.settings)) this.#discardQueuedItem(dropped);
+    }
+    // Reserve the next manual recording before the local FIFO or a deferred listen can drain.
+    this.#trace("interaction_finished");
+    this.#cancelActive();
+    const next = this.#activate(destination.threadId, destination.threadTitle);
     next.continuous = true;
-    void this.#listen(next, true).catch(error => this.#fail(next, error));
+    const expectedRevision = active.nextDestination ? undefined : active.firstUpdate?.revision;
+    void this.#listen(next, true, expectedRevision).catch(error => this.#fail(next, error));
   }
 
   #audible(active: ActiveInteraction): void {
     if (!this.#current(active)) return;
-    this.#lastAudibleOwner = active.id;
+    if (active.firstUpdate) { active.firstUpdate.started = true; clearTimeout(active.limitTimer); }
+    this.#lastAudibleOwner = active.item?.id ?? active.id;
     this.#state.phase = "speaking"; this.#publish();
   }
   #earlyEligible(reply: ElectronEarlyReply): boolean {
@@ -936,7 +1060,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     reply.detach();
     const index = this.#queue.items.findIndex(item => item.early === reply && !item.notification);
     if (index >= 0) this.#queue.items.splice(index, 1);
-    if (this.#active?.item?.early === reply && !this.#active.item.notification) this.#cancelActive();
+    if (this.#active?.item?.early === reply && !this.#active.item.notification) this.#endPlayback(this.#active);
     this.#scheduleDrain(); this.#publish();
   }
   #retireOpenReplies(): void {
@@ -1001,8 +1125,9 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         this.#queue.drop("progress_parked");
       }
     }
-    const active = this.#active?.item;
-    if (active && stale(active.threadId, progressParkRevision(active))) this.#cancelActive();
+    const active = this.#active;
+    if (active?.item && stale(active.item.threadId, progressParkRevision(active.item))) this.#endPlayback(active);
+    else if (active?.firstUpdate && !active.item && active.target === threadId) this.#resumeContinuous(active);
     this.#scheduleDrain(); this.#publish();
   }
   #discardThreadPlayback(threadId: string | null): void {
@@ -1021,7 +1146,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       }
     }
     const active = this.#active;
-    if (active?.automatic && active.item && affected(active.item) && !active.captureStarted && !active.finalized) this.#cancelActive();
+    if (active?.firstUpdate && (active.target === threadId || active.item && affected(active.item))) this.#resumeContinuous(active);
+    else if (active?.automatic && active.item && affected(active.item) && !active.captureStarted && !active.finalized) this.#cancelActive();
     this.#scheduleDrain();
     this.#publish();
   }
@@ -1061,7 +1187,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       if (reply && item.threadId === reply.identity.threadId && notice.payload.turn?.id === reply.identity.turnId) {
         const existing = this.#queue.items.find(other => other.early === reply) ?? (this.#active?.item?.early === reply ? this.#active.item : undefined);
         if (existing?.notification || this.#queue.seen.has(item.id)) return;
-        if (!notice.playbackOverride && notice.payload.event === reply.identity.event &&
+        const reserved = this.#active?.firstUpdate && this.#active.item?.early === reply ? this.#active : undefined;
+        if ((!reserved || this.#matchesUpdate(reserved, item)) && !notice.playbackOverride && notice.payload.event === reply.identity.event &&
             (notice.payload.event !== "turn.progress" || notice.payload.progress?.itemId === reply.identity.itemId)) {
           this.#trace("early_sealed");
           if (reply.suppressed || !this.#eligible(item) || !voiceItemText(item, this.#state.settings) && !notificationListens(notice, this.#state.settings)) {
@@ -1103,7 +1230,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     this.#retireOpenReplies();
     for (const item of this.#queue.items) if (item.notification) this.#rememberDrained(item.id);
     this.#queue.clearAutomatic("notification_policy_changed");
-    if (this.#active?.automatic && !this.#active.finalized) this.#cancelActive();
+    if (this.#active?.firstUpdate) this.#resumeContinuous(this.#active);
+    else if (this.#active?.automatic && !this.#active.finalized) this.#cancelActive();
     this.#scheduleDrain();
   }
   #discardQueuedItem(item: ElectronVoiceQueueItem): void {
@@ -1136,18 +1264,49 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     queueMicrotask(() => { this.#drainScheduled = false; this.#drain(); });
   }
   #drain(): void {
+    const active = this.#active;
+    if (active?.firstUpdate) {
+      // Once audible, only the playing item's own eligibility applies. Wait settings govern the next send.
+      if (active.firstUpdate.started) {
+        if (active.item && !this.#eligible(active.item)) this.#resumeContinuous(active);
+        return;
+      }
+      if (!this.#canWaitForUpdate(active.target)) {
+        this.#resumeContinuous(active, this.#state.settings.waitForFirstUpdate ? "consume" : "defer");
+        return;
+      }
+      if (active.item) return;
+      const index = this.#queue.items.findIndex(item => this.#matchesUpdate(active, item));
+      if (index < 0) return;
+      active.firstUpdate.predecessors = new Set(this.#queue.items.slice(0, index).map(item => item.id));
+      active.item = this.#queue.items.splice(index, 1)[0]!;
+      this.#play(active);
+      return;
+    }
     if (this.#active || !this.#connection?.registration) return;
     if (this.#applyControls()) return;
     if (!this.#sessionReady()) return;
     for (let item = this.#queue.items.shift(); item; item = this.#queue.items.shift()) {
       if (!this.#eligible(item)) { this.#queue.drop("ineligible"); if (item.early && !item.notification) this.#releaseEarly(item.early); else this.#rememberDrained(item.id); continue; }
       const target = item.notification?.recognitionTarget?.threadId ?? item.threadId;
-      const active = this.#activate(target, target === item.threadId ? item.threadTitle : null, item);
-      this.#trace("dequeued");
-      void this.#playItem(active).catch(error => this.#fail(active, error));
-      this.#publish(); return;
+      this.#play(this.#activate(target, target === item.threadId ? item.threadTitle : null, item));
+      return;
     }
     this.#state.phase = "idle"; this.#publish();
+  }
+  #play(active: ActiveInteraction): void {
+    this.#trace("dequeued");
+    void this.#playItem(active).catch(error => {
+      if (this.#current(active) && active.firstUpdate) {
+        this.#error("voice_interaction_failed", error);
+        this.#resumeContinuous(active);
+      } else this.#fail(active, error);
+    });
+    this.#publish();
+  }
+  #endPlayback(active: ActiveInteraction): void {
+    if (active.firstUpdate) this.#resumeContinuous(active);
+    else this.#finish(active);
   }
   async #turnSpeechCurrent(active: ActiveInteraction, revision: number | undefined): Promise<boolean> {
     const item = active.item!;
@@ -1162,6 +1321,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     }
     const context = await this.#context(item.threadId, active.abort.signal);
     this.#assertCurrent(active);
+    if (active.firstUpdate && (!this.#matchesUpdate(active, item) || context.userInputRevision !== active.firstUpdate.revision ||
+        context.sourceTurnId && context.sourceTurnId !== (item.notification?.payload.turn?.id ?? item.early?.identity.turnId))) return false;
     if (item.event === "turn.progress" && (context.progressMuted || progressParkRevision(item) !== context.progressParkRevision)) {
       if (item.early) item.early.suppressed = true;
       return false;
@@ -1180,9 +1341,9 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
     const revision = item.notification?.userInputRevision ?? item.early?.identity.userInputRevision;
     if (item.event === "turn.summary_published" || revision !== undefined && item.threadId) {
       this.#state.phase = "synthesizing"; this.#publish();
-      if (!await this.#turnSpeechCurrent(active, revision)) { this.#finish(active); return; }
+      if (!await this.#turnSpeechCurrent(active, revision)) { this.#endPlayback(active); return; }
     }
-    if (!this.#eligible(item)) { this.#finish(active); return; }
+    if (!this.#eligible(item)) { this.#endPlayback(active); return; }
     const settings = structuredClone(item.early?.presentationSettings(this.#state.settings) ?? this.#state.settings);
     const text = voiceItemText(item, settings);
     if (text) this.#retain(item.threadId, item.threadTitle);
@@ -1203,10 +1364,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
         }
       }
       this.#assertCurrent(active);
-      if (!item.notification || !this.#eligible(item)) { this.#finish(active); return; }
+      if (!item.notification || !this.#eligible(item)) { this.#endPlayback(active); return; }
       const fresh = await validateSeal();
       this.#assertCurrent(active);
-      if (!fresh || !this.#eligible(item)) { this.#finish(active); return; }
+      if (!fresh || !this.#eligible(item)) { this.#endPlayback(active); return; }
       const { audioMode, readAloud, announceEvents, cleanSpeechText } = item.early.presentationSettings(this.#state.settings);
       Object.assign(settings, { audioMode, readAloud, announceEvents, cleanSpeechText });
       const parts = this.#sealedSpeechParts(item, settings);
@@ -1232,13 +1393,15 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       } finally { this.#playbacks.delete(requestId); playback.cancel(); }
     }
     this.#assertCurrent(active);
+    if (active.firstUpdate) { this.#resumeContinuous(active); return; }
     const listenReserved = [...this.#controls.values()].some(action => action.command.listen && action.command.expiresAt > this.#now());
     const endingSource = [...this.#controls.values()].some(action => action.command.action === "end_interaction" &&
       action.command.sourceThreadId === item.threadId && action.command.sourceTurnId === item.notification?.payload.turn?.id && action.command.expiresAt > this.#now());
     const notice = item.notification;
     if (notice) active.followupBodyDrained = item.event === "turn.summary_published" ? notificationListens(notice, settings)
       : readsThreadFinal(notice, settings) && !!finalReplyBody(notice, settings.cleanSpeechText);
-    const listens = !listenReserved && !endingSource && (item.replay ? this.#state.settings.autoListen
+    const continued = item.early && this.#continuedReplies.has(item.early) || notice && this.#continuedReplies.has(notice);
+    const listens = !listenReserved && !endingSource && !continued && (item.replay ? this.#state.settings.autoListen
       : notice && this.#eligible(item) && this.#mayListen(notice, active.followupBodyDrained));
     if (listens && active.target && this.#sessionReady()) await this.#listen(active);
     else this.#finish(active);
@@ -1363,6 +1526,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   async recordDuringPlayback(input: Parameters<NativeVoicePlugin["recordDuringPlayback"]>[0]): Promise<NativeVoiceState> {
     const old = this.#assertActive(input);
     if (!playbackPhases.has(this.#state.phase) || !this.#sessionReady() || !old.item?.threadId) throw new Error("This playback cannot start a recording.");
+    if (old.firstUpdate) return this.skipCurrentPlayback(input);
     const target = old.item.threadId, title = old.item.threadTitle;
     if (old.item?.early) old.item.early.suppressed = true;
     this.#closeItemFollowup(old.item);
@@ -1373,6 +1537,11 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async skipCurrentPlayback(input: Parameters<NativeVoicePlugin["skipCurrentPlayback"]>[0]): Promise<NativeVoiceState> {
     const active = this.#assertActive(input);
+    if (active.firstUpdate) {
+      if (active.item?.early) active.item.early.suppressed = true;
+      this.#resumeContinuous(active);
+      return this.#publish();
+    }
     if (!active.item || active.finalized) return this.#snapshot();
     if (active.item.early) active.item.early.suppressed = true;
     this.#closeItemFollowup(active.item);
@@ -1381,6 +1550,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async stopPlayback(input: Parameters<NativeVoicePlugin["stopPlayback"]>[0]): Promise<NativeVoiceState> {
     const active = this.#assertActive(input);
+    if (active.firstUpdate) return this.stopCurrentInteraction(input);
     for (const item of [active.item, ...this.#queue.items]) {
       this.#closeItemFollowup(item);
       if (item?.early && !item.notification) item.early.suppressed = true;

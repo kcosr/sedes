@@ -105,10 +105,10 @@ describe("TurnSpeakAction", () => {
     active: { id: "item", eventKind, threadId, threadTitle: null, recognitionThreadId: null, recognitionThreadTitle: null,
       automatic: eventKind !== "replay", recording: null } });
   it.each([
-    ["behind current speech", speaking("turn.completed", "other"), { queue: { count: 1, bytes: 40, droppedCount: 0, droppedReasons: {} } }],
+    ["behind current speech", speaking("turn.completed", "other"), { queue: { count: 1, audibleCount: 1, bytes: 40, droppedCount: 0, droppedReasons: {} } }],
     // Idle-looking voice can still hold the queue: the replay waits until the saved dictation is resolved.
     ["behind a saved dictation", ready({ phase: "recordingRecovery", recordingRecovery: recordingRecovery() }),
-      { queue: { count: 1, bytes: 40, droppedCount: 0, droppedReasons: {} } }],
+      { queue: { count: 1, audibleCount: 1, bytes: 40, droppedCount: 0, droppedReasons: {} } }],
     // Native keeps the replay already queued or playing for this turn and adds nothing.
     ["when this turn's replay is already playing", speaking("replay", "thread-1"), {}],
   ])("announces only Queued to play %s", async (_name, native, after) => {

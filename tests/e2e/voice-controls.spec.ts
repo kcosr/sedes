@@ -277,7 +277,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   // The shortcut uses the same recording-retarget command as the picker. A
   // held native persistence acknowledgement keeps all four actions stationary,
   // even with queued replies; a failed write leaves the same recording intact.
-  const queue = { ...base.queue, count: 2, bytes: 2048 };
+  const queue = { ...base.queue, count: 2, audibleCount: 2, bytes: 2048 };
   const heldRecording = { ...active.recording, keepListening: true };
   await publishVoiceState(page, { active: { ...active, automatic: true, recording: heldRecording }, queue });
   const callsBeforeShortcut = await page.evaluate(() => window.__voiceFixture.calls.length);
@@ -305,7 +305,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await expect(targetThisThread).toBeEnabled();
   await expect(targetThisThread).toBeFocused();
   await expect(cancel).toBeEnabled();
-  await expect(toolbar.locator(".voice-card-sub")).toHaveText("Listening");
+  await expect(toolbar.locator(".voice-card-sub")).toContainText("2 queued");
   expect(await page.evaluate(() => ({ recording: window.__voiceFixture.state.active?.recording,
     target: window.__voiceFixture.state.active?.recognitionThreadId, queue: window.__voiceFixture.state.queue })))
     .toEqual({ recording: heldRecording, target: otherThreadId, queue });

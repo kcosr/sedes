@@ -25,12 +25,13 @@ public class NativeVoiceStoreTest {
         java.lang.reflect.Method write = NativeVoiceStore.class.getDeclaredMethod("write", String.class, String.class, JSONObject.class);
         java.lang.reflect.Method read = NativeVoiceStore.class.getDeclaredMethod("read", String.class, String.class);
         write.setAccessible(true); read.setAccessible(true);
-        for (int version : new int[] {9, 10, 11}) {
+        for (int version : new int[] {9, 10, 11, 12}) {
             NativeVoicePreferences prefs = NativeVoicePreferences.defaults();
             JSONObject previous = prefs.update(binding, prefs.settings(binding).patch(0, NativeVoiceJson.object(
                 "voiceThreadId", "saved-thread", "ttsSpeed", 1.5, "readAloud", "summaries"))).record();
             NativeVoiceJson.put(previous, "settingsVersion", version);
             JSONObject settings = previous.getJSONObject("preferences");
+            settings.remove("waitForFirstUpdate");
             if (version == 11) NativeVoiceJson.put(settings, "readRecipientDirectReplies", true);
             if (version == 9) {
                 settings.remove("announceEvents"); settings.remove("readAloud");
@@ -42,7 +43,8 @@ public class NativeVoiceStoreTest {
             assertEquals(version == 9 ? "none" : "summaries", current.text("readAloud"));
             assertTrue(current.flag("announceEvents")); assertFalse(current.value.has("readRecipientDirectReplies"));
             JSONObject persisted = (JSONObject)read.invoke(store, NativeVoiceStore.DEVICE_BINDING, NativeVoiceStore.PREFERENCES_RECORD);
-            assertEquals(12, persisted.getInt("settingsVersion")); assertFalse(persisted.getJSONObject("preferences").has("speechContent"));
+            assertFalse(persisted.getJSONObject("preferences").getBoolean("waitForFirstUpdate"));
+            assertEquals(13, persisted.getInt("settingsVersion")); assertFalse(persisted.getJSONObject("preferences").has("speechContent"));
             assertEquals(1.5, new NativeVoiceStore(context).settings(binding).decimal("ttsSpeed"), 0.0);
         }
     }

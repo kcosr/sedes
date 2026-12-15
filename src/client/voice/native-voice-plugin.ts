@@ -1,7 +1,7 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import { z } from "zod";
 import { isAndroidClient, isElectronClient } from "../app/client-platform.js";
-import { directInputRequestSchema } from "../../shared/protocol/thread-input.js";
+import { directInputRequestSchema, type DirectInputReceipt } from "../../shared/protocol/thread-input.js";
 import { clientAudioModeSchema } from "../../shared/protocol/client-controls.js";
 import { realtimeVoiceCallOwnerSchema } from "../../shared/protocol/realtime-voice.js";
 import type { SelectedAssistantResult } from "../../shared/protocol/notification.js";
@@ -23,7 +23,7 @@ export interface NativeVoiceInputDevices { devices: NativeVoiceInputDevice[] }
 export const nativeVoiceSettingsSchema = z.strictObject({
   audioMode: clientAudioModeSchema,
   announceEvents: z.boolean(), readAloud: z.enum(["none", "messages", "summaries"]),
-  autoListen: z.boolean(), keepListeningByDefault: z.boolean(), announceRecordingThread: z.boolean(), ignoreOtherDevices: z.boolean(), cleanSpeechText: z.boolean(),
+  autoListen: z.boolean(), waitForFirstUpdate: z.boolean(), keepListeningByDefault: z.boolean(), announceRecordingThread: z.boolean(), ignoreOtherDevices: z.boolean(), cleanSpeechText: z.boolean(),
   speechProvider: z.enum(["openai", "server"]), speechEndpoint: z.string(),
   sttModel: z.string().max(160), ttsModel: z.string().max(160), ttsVoice: z.string().max(160),
   ttsSpeed: z.number().min(0.25).max(4), speechTextLimit: z.number().int().min(2).max(4096),
@@ -97,7 +97,7 @@ export const nativeVoiceStateSchema = z.strictObject({
     dictationEnvironment: z.strictObject({ preset: nativeDictationEnvironmentSchema, revision: z.number().int().nonnegative() }).nullable(),
     audioQuality: nativeVoiceAudioQualitySchema, audioQualityRevision: z.number().int().nonnegative(), credentialConfigured: z.boolean(), catalogStatus: z.enum(["idle", "loading", "ready", "error"]),
     catalog: nativeSpeechCatalogSchema.nullable(), error: z.string().nullable() }),
-  phase: z.enum(["off", "starting", "idle", "synthesizing", "speaking", "waiting_for_reply_text", "validating", "announcing", "arming", "listening", "recognizing", "submitting", "cancelling", "recovering", "recordingRecovery", "error"]),
+  phase: z.enum(["off", "starting", "idle", "synthesizing", "speaking", "waiting_for_reply_text", "waiting_for_update", "validating", "announcing", "arming", "listening", "recognizing", "submitting", "cancelling", "recovering", "recordingRecovery", "error"]),
   ready: z.boolean(), readiness: z.string(),
   foreground: z.strictObject({ visible: z.boolean(), threadId: z.string().nullable(), threadTitle: z.string().nullable(), composerAvailable: z.boolean() }),
   nextRecordingTarget: z.strictObject({ threadId: z.string().min(1), threadTitle: z.string().nullable() }).nullable(),
@@ -106,7 +106,7 @@ export const nativeVoiceStateSchema = z.strictObject({
   active: z.strictObject({ id: z.string(), eventKind: z.string().nullable(), threadId: z.string().nullable(), threadTitle: z.string().nullable(),
     recognitionThreadId: z.string().nullable(), recognitionThreadTitle: z.string().nullable(), automatic: z.boolean(), continuous: z.literal(true).optional(),
     recording: z.strictObject({ id: z.string().min(1), keepListening: z.boolean(), reconnecting: z.boolean() }).nullable() }).nullable(),
-  queue: z.strictObject({ count: z.number().int().nonnegative(), bytes: z.number().int().nonnegative(), droppedCount: z.number().int().nonnegative(),
+  queue: z.strictObject({ count: z.number().int().nonnegative(), audibleCount: z.number().int().nonnegative(), bytes: z.number().int().nonnegative(), droppedCount: z.number().int().nonnegative(),
     droppedReasons: z.record(z.string(), z.number().int().nonnegative()) }),
   actions: z.strictObject({ canStart: z.boolean(), canStop: z.boolean(), canSkip: z.boolean(), canRecordDuringPlayback: z.boolean(), canReleaseRetainedTarget: z.boolean(), canRetarget: z.boolean(), canResume: z.boolean(),
     canSetKeepListening: z.boolean(), canSend: z.boolean(),
@@ -155,8 +155,8 @@ export interface NativeVoicePlugin {
   setForegroundContext(input: NativeVoiceCommandContext & { visible: boolean; threadId?: string | null; threadTitle?: string | null; composerMode?: "queue" | "steer"; composerAvailable: boolean }): Promise<NativeVoiceState>;
   claimComposerHandoff(input: NativeVoiceCommandContext & { handoffId: string }): Promise<NativeVoiceState>;
   completeComposerHandoff(input: NativeVoiceCommandContext & { handoffId: string; outcome: "accepted" | "declined"; submissionPending: boolean; message?: string }): Promise<NativeVoiceState>;
-  /** Releases presentation after the captured composer send attempt settles, regardless of its outcome. */
-  settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admitted: boolean }): Promise<NativeVoiceState>;
+  /** A null mode releases the hold without authorizing another recording. */
+  settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admittedMode: DirectInputReceipt["admittedMode"] | null }): Promise<NativeVoiceState>;
   startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
   startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
@@ -168,7 +168,7 @@ export interface NativeVoicePlugin {
   sendRecording(input: NativeRecordingCommandContext & { continuous?: boolean }): Promise<NativeVoiceState>;
   /** Interrupts this playback and records an explicit reply to its thread, independent of Auto-listen. */
   recordDuringPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
-  /** Skips this interaction, including its optional listening, and advances the remaining queue. */
+  /** During continuous dictation, listen now. Otherwise skip this interaction and advance the remaining queue. */
   skipCurrentPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
   /** Stops this playback and its follow-up, and clears pending playback and voice actions. */
   stopPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;

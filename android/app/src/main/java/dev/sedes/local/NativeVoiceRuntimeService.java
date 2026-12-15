@@ -245,14 +245,17 @@ public final class NativeVoiceRuntimeService extends Service {
             controls.setTextViewText(R.id.voice_notification_status, status);
             controls.setTextViewText(R.id.voice_notification_mode, mode);
             controls.setTextViewText(R.id.voice_notification_rearm, rearm);
+            boolean update = active != null && active.optBoolean("continuous") && actions.optBoolean("canSkip");
+            controls.setViewVisibility(R.id.voice_notification_record, update ? View.GONE : View.VISIBLE);
             controls.setTextViewText(R.id.voice_notification_record, retainedIdle ? "Start" : ordinarySend ? "Send" : "Record");
             controls.setBoolean(R.id.voice_notification_record, "setEnabled", retainedIdle
                 ? actions.optBoolean("canStart") && threadId != null : ordinarySend || actions.optBoolean("canRecordDuringPlayback"));
             controls.setOnClickPendingIntent(R.id.voice_notification_record, pending(retainedIdle ? "start" : ordinarySend ? "send" : "record", state));
             controls.setViewVisibility(R.id.voice_notification_stop, retainedIdle ? View.GONE : View.VISIBLE);
             controls.setTextViewText(R.id.voice_notification_stop, ordinarySend ? "Cancel" : "Stop");
-            controls.setOnClickPendingIntent(R.id.voice_notification_stop, pending(ordinarySend ? "stop" : "stop_playback", state));
+            controls.setOnClickPendingIntent(R.id.voice_notification_stop, pending(ordinarySend || update ? "stop" : "stop_playback", state));
             controls.setViewVisibility(R.id.voice_notification_next, ordinarySend ? View.GONE : View.VISIBLE);
+            if (update) controls.setTextViewText(R.id.voice_notification_next, "Listen now");
             controls.setOnClickPendingIntent(R.id.voice_notification_next, pending(retainedIdle ? "release" : "skip", state));
             controls.setOnClickPendingIntent(R.id.voice_notification_mode, pending("mode", state));
             controls.setOnClickPendingIntent(R.id.voice_notification_rearm, pending("rearm", state));
@@ -314,6 +317,7 @@ public final class NativeVoiceRuntimeService extends Service {
             case "synthesizing": return "Preparing speech";
             case "speaking": return "Speaking";
             case "waiting_for_reply_text": return "Waiting for reply text";
+            case "waiting_for_update": return "Waiting for first update";
             case "validating": return "Checking the target thread";
             case "announcing": return "Announcing the recording thread";
             case "arming": return "Preparing microphone";

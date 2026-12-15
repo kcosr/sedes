@@ -279,7 +279,7 @@ describe("foreground submission to composer", () => {
     let acknowledge!: (state: NativeVoiceState) => void;
     plugin.completeComposerHandoff.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
     let resolve!: () => void, reject!: (error: Error) => void;
-    const submission = new Promise<boolean>((success, failure) => { resolve = () => success(true); reject = failure; });
+    const submission = new Promise<"submit">((success, failure) => { resolve = () => success("submit"); reject = failure; });
     store.registerSubmissionComposer("named", () => ({ submission }), true, {});
     listeners.get("composerHandoff")!(handoffEvent());
     await vi.waitFor(() => expect(plugin.completeComposerHandoff).toHaveBeenCalledExactlyOnceWith({ ...context,
@@ -289,7 +289,7 @@ describe("foreground submission to composer", () => {
     await Promise.resolve();
     expect(plugin.settleComposerSubmission).not.toHaveBeenCalled();
     acknowledge(snapshot());
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: outcome === "resolve" }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: outcome === "resolve" ? "submit" : null }));
     if (outcome === "reject") expect(store.getSnapshot().error).toBe("Admission response lost.");
     expect(plugin.completeComposerHandoff).toHaveBeenCalledOnce();
     expect(plugin.sendRecoveredRecording).not.toHaveBeenCalled();
@@ -300,14 +300,14 @@ describe("foreground submission to composer", () => {
     const { store, plugin, listeners } = fixture();
     await store.initialize();
     let finish!: () => void;
-    const submission = new Promise<boolean>(resolve => { finish = () => resolve(true); });
+    const submission = new Promise<"submit">(resolve => { finish = () => resolve("submit"); });
     plugin.completeComposerHandoff.mockRejectedValueOnce(new Error("Ownership response lost."));
     store.registerSubmissionComposer("named", () => ({ submission }), true, {});
     listeners.get("composerHandoff")!(handoffEvent());
     await vi.waitFor(() => expect(store.getSnapshot().error).toBe("Ownership response lost."));
     expect(plugin.settleComposerSubmission).not.toHaveBeenCalled();
     finish();
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: true }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: "submit" }));
     expect(plugin.completeComposerHandoff).toHaveBeenCalledExactlyOnceWith({ ...context,
       outcome: "accepted", submissionPending: true });
     store.dispose();
@@ -317,7 +317,7 @@ describe("foreground submission to composer", () => {
     const { store, plugin, listeners } = fixture();
     await store.initialize();
     let finish!: () => void;
-    const submission = new Promise<boolean>(resolve => { finish = () => resolve(true); });
+    const submission = new Promise<"submit">(resolve => { finish = () => resolve("submit"); });
     const unregister = store.registerSubmissionComposer("named", () => ({ submission }), true, {});
     listeners.get("composerHandoff")!(handoffEvent());
     await vi.waitFor(() => expect(plugin.completeComposerHandoff).toHaveBeenCalledOnce());
@@ -327,7 +327,7 @@ describe("foreground submission to composer", () => {
     const before = store.getSnapshot();
     plugin.settleComposerSubmission.mockResolvedValueOnce(snapshot({ profileId: "foreign", connectionGeneration: 3, stateRevision: 5 }));
     finish();
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: true }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: "submit" }));
     expect(store.getSnapshot()).toBe(before);
     expect(plugin.setConnection).toHaveBeenCalledOnce();
     store.dispose();
@@ -337,12 +337,12 @@ describe("foreground submission to composer", () => {
     const { store, plugin, listeners } = fixture();
     await store.initialize();
     plugin.settleComposerSubmission.mockRejectedValueOnce(new Error("Settlement unavailable."));
-    store.registerSubmissionComposer("named", () => ({ submission: Promise.resolve(true) }), true, {});
+    store.registerSubmissionComposer("named", () => ({ submission: Promise.resolve("submit" as const) }), true, {});
     listeners.get("composerHandoff")!(handoffEvent());
     await vi.waitFor(() => expect(store.getSnapshot().error).toBe("Settlement unavailable."));
     expect(plugin.completeComposerHandoff).toHaveBeenCalledExactlyOnceWith({ ...context,
       outcome: "accepted", submissionPending: true });
-    expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: true });
+    expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: "submit" });
     store.dispose();
   });
 
@@ -606,7 +606,7 @@ describe("foreground submission to composer", () => {
     let finish!: () => void;
     const flush = new Promise<void>(resolve => { finish = resolve; });
     const delivered = vi.fn();
-    const submission = flush.then(() => { delivered(); return true; });
+    const submission = flush.then(() => { delivered(); return "submit" as const; });
     const accept = vi.fn(() => ({ submission }));
     const unregisterReady = store.registerSubmissionComposer("named", accept, true, owner);
     store.publishComposerDraftFlush("named", flush, owner);
@@ -626,7 +626,7 @@ describe("foreground submission to composer", () => {
     expect(delivered).not.toHaveBeenCalled();
     expect(plugin.settleComposerSubmission).not.toHaveBeenCalled();
     finish();
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: true }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: "submit" }));
     expect(delivered).toHaveBeenCalledOnce();
     expect(accept).toHaveBeenCalledOnce();
     store.dispose();
@@ -718,7 +718,7 @@ describe("foreground submission to composer", () => {
     await vi.waitFor(() => expect(plugin.completeComposerHandoff).toHaveBeenCalledWith(expect.objectContaining({ outcome: "declined" })));
     store.registerSubmissionComposer("named", () => ({ submission: Promise.reject(new Error("Delivery response lost.")) }), true, {});
     listeners.get("composerHandoff")!(handoffEvent({ handoffId: "handoff-2" }));
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledWith({ ...context, handoffId: "handoff-2", admitted: false }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledWith({ ...context, handoffId: "handoff-2", admittedMode: null }));
     expect(store.getSnapshot().error).toBe("Delivery response lost.");
     expect(detached).not.toHaveBeenCalled();
     store.dispose();
@@ -821,8 +821,8 @@ describe("foreground submission to composer", () => {
     expect(guard.signal.aborted).toBe(true);
     expect(() => guard.assertCurrent()).toThrow("recording changed");
     expect(plugin.completeComposerHandoff).not.toHaveBeenCalled();
-    finishSave({ submission: Promise.resolve(true) });
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: true }));
+    finishSave({ submission: Promise.resolve("submit" as const) });
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: "submit" }));
     expect(plugin.completeComposerHandoff).toHaveBeenCalledExactlyOnceWith({ ...context, outcome: "accepted", submissionPending: true });
     store.dispose();
   });
@@ -836,7 +836,7 @@ describe("foreground submission to composer", () => {
       foreground: { visible: true, threadId: "other", threadTitle: null, composerAvailable: true } }));
     store.registerDetachedSubmissionHandler(async (_event, context) => {
       guard = context;
-      return { submission: new Promise<boolean>(resolve => { finish = () => resolve(true); }) };
+      return { submission: new Promise<"submit">(resolve => { finish = () => resolve("submit"); }) };
     });
     listeners.get("composerHandoff")!(handoffEvent());
     await vi.waitFor(() => expect(plugin.completeComposerHandoff).toHaveBeenCalledWith(expect.objectContaining({ outcome: "accepted" })));
@@ -852,7 +852,7 @@ describe("foreground submission to composer", () => {
     listeners.get("stateChanged")!(disconnectedVoiceSnapshot(2));
     expect(guard.signal.aborted).toBe(true);
     finish();
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: true }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: "submit" }));
     expect(plugin.completeComposerHandoff).toHaveBeenCalledOnce();
     store.dispose();
   });
@@ -1035,7 +1035,7 @@ describe("foreground submission to composer", () => {
     listeners.get("composerHandoff")!(handoffEvent());
     await vi.waitFor(() => expect(store.getSnapshot().error).toBe("Native acknowledgement failed."));
     expect(plugin.completeComposerHandoff).toHaveBeenCalledExactlyOnceWith({ ...context, outcome: "accepted", submissionPending: false });
-    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admitted: false }));
+    await vi.waitFor(() => expect(plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({ ...context, admittedMode: null }));
     listeners.get("composerHandoff")!(handoffEvent());
     expect(accept).toHaveBeenCalledExactlyOnceWith(handoffEvent());
     expect(plugin.claimComposerHandoff).toHaveBeenCalledOnce();

@@ -37,6 +37,65 @@ public class NativeVoiceQueueTest {
         NativeVoiceJson.put(completion, "voice", "speak");
         assertFalse(new NativeVoiceQueue.Item(completion, settings("input")).followUp);
     }
+    @Test public void audibleCountExcludesSilentListenButIncludesReplaysRegardlessOfMode() {
+        NativeVoiceQueue queue = new NativeVoiceQueue();
+        NativeVoiceSettings input = settings("input");
+        assertTrue(queue.add(new NativeVoiceQueue.Item(envelope("listen", "turn.completed", "New", null), input)));
+        JSONObject request = NativeVoiceJson.object("threadId", "thread-a", "turnId", "turn-1", "variant", "full", "text", "Replay");
+        assertTrue(queue.addReplay(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(request), null, input)));
+        assertEquals(2, queue.state().optInt("count"));
+        assertEquals(1, queue.state().optInt("audibleCount"));
+        queue.reconfigure(settings("speak")); assertEquals(2, queue.state().optInt("audibleCount"));
+        queue.reconfigure(input); assertEquals(1, queue.state().optInt("audibleCount"));
+        assertTrue(queue.take().followUp);
+        assertEquals(1, queue.state().optInt("audibleCount"));
+        assertTrue(queue.take().isReplay());
+        assertEquals(0, queue.state().optInt("audibleCount"));
+    }
+    @Test public void waitingForFirstUpdateRequiresSpokenProgressAndAnAllowedThread() {
+        NativeVoiceSettings defaults = settings("speak");
+        JSONObject progress = NativeVoiceJson.object("voice", "speak");
+        JSONObject policy = NativeVoiceJson.object("enabled", true, "silenced", false, "delivery", NativeVoiceJson.object("turn.progress", progress));
+        assertFalse(NativeVoiceFirstUpdate.enabled(defaults, policy, "a"));
+        NativeVoiceSettings enabled = defaults.patch(1, NativeVoiceJson.object("waitForFirstUpdate", true, "autoListen", false));
+        assertTrue(NativeVoiceFirstUpdate.enabled(enabled, policy, "a"));
+        assertFalse(NativeVoiceFirstUpdate.enabled(enabled, null, "a"));
+        for (JSONObject patch : new JSONObject[] {
+            NativeVoiceJson.object("audioMode", "input"), NativeVoiceJson.object("readAloud", "none"),
+            NativeVoiceJson.object("readAloud", "summaries"), NativeVoiceJson.object("onlyVoiceThread", true, "voiceThreadId", "b")
+        }) assertFalse(NativeVoiceFirstUpdate.enabled(enabled.patch(2, patch), policy, "a"));
+        NativeVoiceJson.put(policy, "silenced", true); assertFalse(NativeVoiceFirstUpdate.enabled(enabled, policy, "a"));
+        NativeVoiceJson.put(policy, "silenced", false);
+        NativeVoiceJson.put(progress, "voice", "none"); assertFalse(NativeVoiceFirstUpdate.enabled(enabled, policy, "a"));
+    }
+    @Test public void firstUpdateSelectsOnlyTheMatchingNewTurnWithoutReorderingPendingItems() {
+        NativeVoiceFirstUpdate wait = new NativeVoiceFirstUpdate("thread-a", "A", 3, "old-turn", "this-device");
+        NativeVoiceQueue queue = new NativeVoiceQueue();
+        NativeVoiceSettings voice = settings("speak");
+        for (String id : new String[] { "old-turn", "old-revision", "other-device", "other-thread", "partial", "new", "final" }) {
+            JSONObject frame = envelope(id, id.equals("final") ? "turn.completed" : id.equals("partial") ? "turn.partial" : "turn.progress", id, null);
+            JSONObject payload = frame.optJSONObject("payload");
+            NativeVoiceJson.put(payload, "turn", NativeVoiceJson.object("id", id));
+            NativeVoiceJson.put(frame, "userInputRevision", id.equals("old-revision") ? 3 : 4);
+            if (!id.equals("final")) NativeVoiceJson.put(frame, "origin", NativeVoiceJson.object("clientId", id.equals("other-device") ? "elsewhere" : "this-device"));
+            if (id.equals("other-thread")) {
+                NativeVoiceJson.put(payload.optJSONObject("thread"), "id", "thread-b");
+                frame.remove("recognitionTarget");
+            }
+            assertTrue(queue.add(new NativeVoiceQueue.Item(frame, voice)));
+        }
+        int before = queue.bytes(); NativeVoiceQueue.Item next = queue.takeFirstUpdate(wait);
+        assertEquals("new", next.id); assertEquals(before - next.bytes, queue.bytes());
+        assertTrue(wait.current(next, NativeVoiceJson.object("userInputRevision", 4)));
+        assertTrue(wait.current(next, NativeVoiceJson.object("userInputRevision", 4, "sourceTurnId", "new")));
+        assertFalse(wait.current(next, NativeVoiceJson.object("userInputRevision", 5, "sourceTurnId", "new")));
+        assertFalse(wait.current(next, NativeVoiceJson.object("userInputRevision", 4, "sourceTurnId", "other")));
+        assertEquals("final", queue.takeFirstUpdate(wait).id);
+        assertNull(queue.takeFirstUpdate(wait)); assertEquals(5, queue.state().optInt("audibleCount"));
+        for (String id : new String[] { "old-turn", "old-revision", "other-device", "other-thread", "partial" })
+            assertEquals(id, queue.take().id);
+        assertEquals(0, queue.bytes());
+    }
     @Test public void summaryAnnouncementsBodiesAndListeningAreIndependent() {
         JSONObject source = envelope("summary", "turn.summary_published", "", null);
         JSONObject payload = source.optJSONObject("payload");

@@ -29,10 +29,21 @@ public class NativeVoiceSettingsTest {
         org.json.JSONObject old = record(defaults); NativeVoiceJson.put(old, "settingsVersion", 8);
         assertThrows(IllegalArgumentException.class, () -> restore(old));
     }
+    @Test public void firstUpdatePreferenceIsStrictAndDefaultsToImmediate() {
+        NativeVoiceSettings defaults = NativeVoiceSettings.defaults();
+        assertFalse(defaults.flag("waitForFirstUpdate"));
+        NativeVoiceSettings enabled = defaults.patch(0, NativeVoiceJson.object("waitForFirstUpdate", true));
+        assertTrue(restore(record(enabled)).flag("waitForFirstUpdate"));
+        assertTrue(defaults.speechConfigurationEquals(enabled));
+        for (Object invalid : new Object[] { "true", 1, org.json.JSONObject.NULL })
+            assertThrows(IllegalArgumentException.class, () -> defaults.patch(0, NativeVoiceJson.object("waitForFirstUpdate", invalid)));
+        org.json.JSONObject missing = record(enabled); missing.optJSONObject("preferences").remove("waitForFirstUpdate");
+        assertThrows(IllegalArgumentException.class, () -> restore(missing));
+    }
     @Test public void longDictationTimeoutIsAWholeMinuteSettingWithNoOldRecordFallback() {
         NativeVoiceSettings defaults = NativeVoiceSettings.defaults();
         assertEquals(3600000, defaults.number("longDictationTimeoutMs"));
-        assertEquals(12, NativeVoiceSettings.RECORD_VERSION);
+        assertEquals(13, NativeVoiceSettings.RECORD_VERSION);
         for (int duration : new int[] { 60000, 3600000, 86400000 }) {
             NativeVoiceSettings configured = defaults.patch(0, NativeVoiceJson.object("longDictationTimeoutMs", duration));
             assertEquals(duration, restore(record(configured)).number("longDictationTimeoutMs"));

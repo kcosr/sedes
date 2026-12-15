@@ -64,6 +64,12 @@ final class NativeVoiceCapturePolicy {
         lastSpeech = samples;
         frameSamples = 0; squares = 0;
     }
+    /** A new continuous destination gets the whole speech-start interval. Keep partial frame evidence. */
+    boolean restartBeforeSpeech() {
+        if (end != End.CONTINUE || sawSpeech || firstSpeech >= 0) return false;
+        intervalStart = samples;
+        return true;
+    }
     long samples() { return samples; }
     boolean sawSpeech() { return sawSpeech; }
 }
