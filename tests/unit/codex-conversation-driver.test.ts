@@ -20793,6 +20793,7 @@ describe("CodexConversationHandle", () => {
         command: "/opt/sedes/bin/sedes",
         args: ["mcp", "--mode", "individual"],
         env: {
+          SEDES_MCP_CATALOG_ID: expect.any(String),
           SEDES_AGENT_TOOL_ENDPOINT:
             "unix:///run/user/1000/sedes-agent-tools.sock",
           SEDES_AGENT_TOOL_SOURCE_CAPABILITY: agentToolSourceCapability,
@@ -23115,6 +23116,16 @@ describe("Codex archive preparation", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it("still releases a failed thread for archive", async () => {
+    const harness = new RpcHarness();
+    const thread = nativeThread({ status: { type: "systemError" } });
+    harness.enqueue("thread/read", { thread }, { thread });
+    harness.enqueue("thread/goal/get", { goal: null });
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await expect(driver(harness).prepareArchive(archive())).resolves.toEqual({ outcome: "released" });
+    expect(harness.calls.at(-1)?.method).toBe("thread/unsubscribe");
+  });
+
   it("blocks active work and treats loss after observing the session as inconclusive", async () => {
     const harness = new RpcHarness(), input = archive(), selected = driver(harness);
     harness.enqueue("thread/read", { thread: nativeThread({ status: { type: "active", activeFlags: [] } }) },
@@ -23217,7 +23228,18 @@ describe("Codex provider residency release for tool changes", () => {
     });
   });
 
-  it.each(["idle", "notLoaded", "systemError"] as const)("unsubscribes an %s thread without attaching or changing sibling sessions", async status => {
+  it.each(["metadata", "legacy history"] as const)("rejects a tool refresh if %s shows a retained failed session", async stage => {
+    const harness = new RpcHarness();
+    const failed = nativeThread({ status: { type: "systemError" } });
+    harness.enqueue("thread/read", ...(stage === "metadata" ? [] : [{ thread: nativeThread() }]), { thread: failed });
+    await expect(driver(harness).releaseConversationResidency({ ...attachInput(), purpose: "tool_refresh" })).rejects.toMatchObject({
+      category: "invalid_state", backendCode: "codex_residency_refresh_after_failure", retryable: true,
+    });
+    expect(harness.calls.some(call => call.method === "thread/unsubscribe")).toBe(false);
+    expect(harness.retirements).toEqual([]);
+  });
+
+  it.each(["idle", "notLoaded", "systemError"] as const)("unsubscribes a %s thread for ordinary cleanup without attaching or changing sibling sessions", async status => {
     const persistent = { reattachThread: vi.fn(), detachThread: vi.fn() };
     const harness = new RpcHarness(persistent);
     harness.enqueue("thread/read", { thread: nativeThread({ status: { type: status } }) }, { thread: nativeThread({ status: { type: status } }) });

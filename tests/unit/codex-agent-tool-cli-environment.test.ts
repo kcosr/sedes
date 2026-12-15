@@ -2,6 +2,7 @@ import { createAgentToolCliNamedPipeEndpoint } from "../../src/internal/agent-to
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DatabaseCodexAgentToolCliEnvironmentProvider,
+  type codexSedesMcpServer,
   withCodexAgentToolCliEnvironment,
   type CodexAgentToolCliEnvironmentResolution,
 } from "../../src/server/backends/codex/codex-agent-tool-cli-environment.js";
@@ -136,6 +137,7 @@ describe("Codex agent-tool CLI environment", () => {
         command: "/opt/sedes/bin/sedes",
         args: ["mcp", "--mode", "individual"],
         env: {
+          SEDES_MCP_CATALOG_ID: expect.any(String),
           SEDES_AGENT_TOOL_ENDPOINT: "http://127.0.0.1:4784",
           SEDES_AGENT_TOOL_SOURCE_CAPABILITY:
             "m3-test-capability-7Qx2P9vK4nR8sT6wY1aD5fH0jL3cB",
@@ -171,17 +173,27 @@ describe("Codex agent-tool CLI environment", () => {
     ).toThrow("codex_agent_tool_mcp_platform_unsupported");
   });
 
-  it("projects only MCP environment names into durable runtime fingerprints", () => {
-    const params = {
+  it.each(["thread/start", "thread/resume", "thread/fork"])("isolates MCP catalogs while keeping %s fingerprints stable", (method) => {
+    const registration = () => ({
       threadId: "native-thread",
       config: withCodexAgentToolCliEnvironment({}, {
         resolution: { ...available, surface: "native" },
         applicationThreadId: "thread-1",
       }),
-    };
-    const projected = JSON.stringify(
-      codexEnvironmentFingerprintInput("thread/resume", params),
-    );
+    });
+    const params = registration();
+    const resumed = registration();
+    const entry = (request: typeof params) =>
+      request.config["mcp_servers.sedes"] as ReturnType<typeof codexSedesMcpServer>;
+    const catalogId = entry(params).env.SEDES_MCP_CATALOG_ID;
+    expect(catalogId).toBeTruthy();
+    expect(entry(resumed).env.SEDES_MCP_CATALOG_ID).not.toBe(catalogId);
+    expect(entry(resumed).env.SEDES_AGENT_TOOL_SOURCE_CAPABILITY).toBe(available.sourceCapability);
+    const fingerprint = codexEnvironmentFingerprintInput(method, params);
+    expect(codexEnvironmentFingerprintInput(method, resumed)).toEqual(fingerprint);
+    const projected = JSON.stringify(fingerprint);
+    expect(projected).toContain("SEDES_MCP_CATALOG_ID");
+    expect(projected).not.toContain(catalogId);
     expect(projected).not.toContain(available.sourceCapability);
     expect(projected).toContain("SEDES_AGENT_TOOL_SOURCE_CAPABILITY");
     expect(projected).toContain("/opt/sedes/bin/sedes");

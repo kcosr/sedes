@@ -1349,9 +1349,10 @@ describe("ThreadRuntimeCoordinator", () => {
       if (threadId === "unresolved") throw resolutionError;
       return { ...runtimeTarget(threadId), driver: { releaseConversationResidency: release } } as unknown as AcquireConversationActorInput;
     });
-    const options = { failurePolicy: "propagate" } as const;
+    const options = { failurePolicy: "propagate", purpose: "tool_refresh" } as const;
     try {
       await expect(coordinator.releaseProviderResidency(scope, "released", options)).resolves.toBeUndefined();
+      expect(release).toHaveBeenCalledWith(expect.objectContaining({ purpose: "tool_refresh" }));
       await expect(coordinator.releaseProviderResidency(scope, "unresolved", options)).rejects.toBe(resolutionError);
       await expect(coordinator.releaseProviderResidency(scope, "unavailable", options)).rejects.toBe(unavailable);
       await expect(coordinator.releaseProviderResidency(scope, "release-failed", options)).rejects.toBeInstanceOf(ThreadProviderReleaseFailedError);

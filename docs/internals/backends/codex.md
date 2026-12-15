@@ -930,16 +930,25 @@ enabled and the managed sidecar is available.
 Both CLI routes expose one `SEDES_AGENT_TOOL_ENDPOINT`, one opaque encrypted
 `SEDES_AGENT_TOOL_SOURCE_CAPABILITY`, the non-authoritative
 `SEDES_AGENT_TOOL_CLI_MODE` presentation hint, and the built provider CLI
-directory on `PATH`. The Native MCP entry instead gives only the server
-process the endpoint and a reference issued for MCP, runs the same executable
-by absolute path with `mcp --mode <mode>`, and strips every Sedes variable
-from the shell policy. Its environment reaches only that child process, and
-runtime request fingerprints record only its variable names. The reference authenticates thread and ingress beneath the
+directory on `PATH`. The Native MCP entry runs the same executable by
+absolute path with `mcp --mode <mode>`. Only the MCP child receives the
+endpoint, a reference issued for MCP, and a fresh `SEDES_MCP_CATALOG_ID`.
+Runtime request fingerprints record only the environment variable names.
+The reference authenticates thread and ingress beneath the
 server-derived tenant/principal and survives Sedes/provider runtime replacement
 under the same installation key. It never enters the shared daemon environment.
 Current workspace, environment, backend, inventory, policy, and exact active
 Codex turn are re-resolved for every invocation. Runtime teardown aborts
 outstanding use without revoking the serialized reference.
+
+Codex can reuse a nonempty catalog for an optional stdio MCP server across
+thread resumes in the same daemon. With an unchanged command, arguments and
+environment, it can supply the old tools to the model without starting the
+server. A fresh catalog ID on every registration changes the cache key and
+grants no access. The next resume after `thread/unsubscribe` discovers the
+current tools without a daemon-wide `config/mcpServer/reload`. A status query
+can start the server and show fresh tools even when the first model request
+used stale definitions.
 
 Imported threads, network-disabled settings, a missing built CLI, unavailable
 sidecar/capability, or unprovable isolation receive no injection. Network

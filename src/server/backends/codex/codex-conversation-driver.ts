@@ -1374,7 +1374,8 @@ export class CodexConversationBackendDriver implements ConversationBackendDriver
       }
       if (this.#managedTerminalActive(input)) return "busy";
     }
-    return releaseCodexThreadResidency(client, () => this.#client.lifecycleSnapshot(), threadId, input.workspace.canonicalPath, archive);
+    return releaseCodexThreadResidency(client, () => this.#client.lifecycleSnapshot(), threadId, input.workspace.canonicalPath,
+      archive ? { purpose: "archive", ...archive } : { purpose: input.purpose ?? "cleanup" });
   }
 
   async attach(input: AttachConversationInput): Promise<ConversationHandle> {

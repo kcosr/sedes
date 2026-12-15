@@ -771,11 +771,17 @@ ordinary and archive reconciliation must establish a unique receipt owner
 before atomically transferring its replay proof. Provider release and receipt
 ownership are independently verified.
 OpenCode checks unresolved local input before probing the existing service.
-Pi SDK, local Claude and Grok release handle-owned resources during ordinary
-retirement. Tool-policy and presentation changes require confirmed release via
-`releaseConversationResidency`; the dormant archive exception applies only to
-inventory. With an unchanged CLI surface and mode, access edits continue to
-use live admission without retirement.
+The dormant archive exception applies only to inventory.
+
+Tool-policy and presentation changes that rebuild a session require confirmed
+release. For provider state that outlives the handle, call
+`releaseConversationResidency` with purpose `tool_refresh`. Project and
+location removal use ordinary cleanup. Codex must unsubscribe a retained
+failed session during cleanup even when it cannot accept new tool settings.
+Persistent Claude, Antigravity, OpenCode and native Pi use their existing
+release checks for both purposes. Pi SDK, local Claude and Grok release
+resources with the handle. With an unchanged CLI surface and mode, access
+edits continue to use live admission without retirement.
 
 If policy and preference meet, document precedence explicitly. Installation
 policy is a ceiling; principal or thread state may select only admitted values.
@@ -4705,6 +4711,11 @@ new policy. Apply this invariant uniformly to all compiled backends.
 Never update durable presentation while retaining a provider runtime with the
 old mode, and never fall back to another surface when retirement is busy or
 cannot be proved.
+
+For providers that cache tool definitions, verify both additions and removals
+from an already populated catalog in the first model request after a policy
+edit. Querying the provider's tool status or invoking a tool first can trigger
+discovery and mask a stale catalog.
 
 Retirement must not leave open clients with the old saved policy revision.
 Publish the principal-scoped saved policy independently of provider residency,

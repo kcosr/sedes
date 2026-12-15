@@ -357,7 +357,7 @@ export class CodexRuntimeHost implements CodexRuntimeConnection {
     this.#reads++;
     try {
       const outcome = await releaseCodexThreadResidency(ready, () => client.lifecycleSnapshot(), threadId, workspace, {
-        signal, markObserved() {},
+        purpose: "archive", signal, markObserved() {},
         beforeUnsubscribe: () => {
           assertCurrent();
           if (!this.#accepting || hasObligations()) throw new Error("codex_runtime_archive_evidence_changed");

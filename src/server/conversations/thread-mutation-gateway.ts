@@ -3342,10 +3342,15 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     scope: RequestScope,
     applicationThreadId: string,
     apply: () => Result | Promise<Result>,
-    allowProviderReplacement = false,
+    { allowProviderReplacement, ...releaseOptions }: {
+      readonly purpose?: "tool_refresh";
+      readonly allowProviderReplacement?: boolean;
+    },
   ): Promise<Result> {
     const releaseAndApply = async () => {
-      await this.input.runtimes.releaseProviderResidency(scope, applicationThreadId, { failurePolicy: "propagate" });
+      await this.input.runtimes.releaseProviderResidency(scope, applicationThreadId, {
+        failurePolicy: "propagate", ...releaseOptions,
+      });
       return apply();
     };
     return allowProviderReplacement
@@ -3425,6 +3430,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
               },
             );
           },
+          { purpose: "tool_refresh" },
         );
       } catch (error) {
         if (error instanceof ThreadRuntimeNotIdleError) {
@@ -3651,7 +3657,7 @@ export class ThreadMutationGateway implements ThreadApplicationMutationGateway {
     };
     if (runtimeDisposition === "retired") assertAdmission();
     const result = runtimeDisposition === "retired"
-      ? await this.#withProviderSessionReleased(scope, applicationThreadId, persist, canRetireDisconnected)
+      ? await this.#withProviderSessionReleased(scope, applicationThreadId, persist, { allowProviderReplacement: canRetireDisconnected })
       : await persist();
     this.#scheduleSubmissionPublication(scope, applicationThreadId,
       runtimeDisposition === "retired" ? { reattachViewedThread: true } : undefined);

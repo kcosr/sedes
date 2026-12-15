@@ -6540,7 +6540,9 @@ describe("ThreadMutationGateway agent-tool policy", () => {
         ? { message: expect.stringContaining("close any open agent terminal") }
         : {}),
     });
-    expect(subject.releaseProviderResidency).toHaveBeenCalledExactlyOnceWith(scope, "thread-1", { failurePolicy: "propagate" });
+    expect(subject.releaseProviderResidency).toHaveBeenCalledExactlyOnceWith(scope, "thread-1", {
+      failurePolicy: "propagate", purpose: "tool_refresh",
+    });
     expect(subject.update).not.toHaveBeenCalled();
     expect(subject.publishThreadSnapshot).not.toHaveBeenCalled();
   });

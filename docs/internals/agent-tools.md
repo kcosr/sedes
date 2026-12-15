@@ -1003,16 +1003,20 @@ tool.
 Injection is per thread and never changes operator configuration:
 
 - **Codex** receives `config["mcp_servers.sedes"]` on `thread/start`,
-  `thread/resume`, and `thread/fork`, with the command, `--mode`, an
-  environment containing only the endpoint and reference, a 30-second startup
-  timeout, and a 24-hour call timeout so Codex's 60-second default cannot
-  interrupt an admitted long-running operation. The shell policy still strips every Sedes
-  variable. The server lives while Codex keeps the thread loaded; a resume
-  that carries config rebuilds an idle, unsubscribed loaded thread with the
-  current entry. Tool-policy retirement unsubscribes Sedes and invalidates the
+  `thread/resume`, and `thread/fork`. The entry includes the command, `--mode`,
+  a 30-second startup timeout, and a 24-hour call timeout so Codex's 60-second
+  default cannot interrupt an admitted long-running operation. Only the MCP
+  child receives the endpoint, scoped reference, and a fresh
+  `SEDES_MCP_CATALOG_ID` for each registration. This ID prevents reuse of a
+  [cached Codex catalog](backends/codex.md#agent-tool-integration).
+  A resume carrying config rebuilds an idle, unsubscribed loaded thread with
+  the current entry. Tool-policy retirement unsubscribes Sedes and invalidates the
   persistent runtime's cached attach metadata (Codex runtime protocol 4).
-  Unsubscribe does not immediately unload the native thread or stop its MCP
-  process; reconstruction happens on the next configuration-bearing resume.
+  Codex can keep the native thread and its MCP process loaded until that
+  resume. A retained `systemError` thread ignores new config, so Sedes refuses
+  edits requiring a rebuild until a successful turn or a native unload.
+  Archiving a thread or removing its location or project can still release
+  the subscription after a failed turn.
   Another external client subscribed to the same native thread can prevent
   reconstruction, so close that client's thread before changing presentation.
   Runtime request fingerprints record only the entry's variable names.

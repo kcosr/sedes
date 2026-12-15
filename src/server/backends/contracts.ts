@@ -907,6 +907,9 @@ export interface NativeConversationArchiveResult {
 }
 
 export interface ReleaseConversationResidencyInput {
+  /** Tool edits require a session that will accept new configuration on reattach.
+   * Ordinary cleanup only needs to release the existing provider resources. */
+  readonly purpose?: "tool_refresh";
   readonly scope: ExecutionScope;
   readonly binding: ConversationBinding;
   readonly workspace: ValidatedWorkspace;
