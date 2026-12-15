@@ -690,6 +690,7 @@ User-facing changes are collected here before release. See the
 - [Codex Agent tools](docs/operator/backends/codex.md#agent-tools) now refresh
   after an idle thread’s Native tool selection changes, without restarting the
   daemon. If Codex retains a failed turn, Sedes explains when to retry the edit.
+  ([#246](https://github.com/kcosr/sedes/pull/246))
 
 - Overlapping [agent callbacks](docs/internals/agent-tools.md#durable-callback-lifecycle)
   can now reach a running thread in order while an earlier Steer is still in
