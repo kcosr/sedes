@@ -2392,7 +2392,7 @@ export function Composer({
     candidate?: DraftValue,
     requestedMode?: "submit" | "steer" | "queue",
     options?: { refocus?: boolean; voiceRecordingId?: string },
-  ): false | { submission?: Promise<void> } => {
+  ): false | { submission?: Promise<boolean> } => {
     if (tuiActive) {
       if (requestedMode) return false;
       writeDraftToTerminal("submit");
@@ -2461,7 +2461,9 @@ export function Composer({
     setDraftMutationPending(true);
     let deliveryStarted = false;
     let rollbackHandled = false;
+    // A handled rollback is a completed attempt, but cannot authorize another recording.
     const submission = (async () => {
+      let admitted = false;
       await draftQueue.current!.mutation(value, async (persisted) => {
         // Most delivery receipts clear the draft. Pre-mark that expected echo
         // so it does not look like a remote write while the request is active.
@@ -2598,9 +2600,11 @@ export function Composer({
           store.acknowledgeComposerTransferRollback(operationId);
         }
         if (recoveryError) throw recoveryError;
+        admitted = true;
         if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_finished", {
           recordingId: options.voiceRecordingId, composerInstance: voiceComposerInstance, source: "live" });
       });
+      return admitted;
     })()
       .catch(() => {
         if (options?.voiceRecordingId) recordVoiceSendDiagnostic("delivery_failed", {
@@ -2615,6 +2619,7 @@ export function Composer({
           );
           rollbackRestorations.current.delete(operationId);
         }
+        return false;
       })
       .finally(() => {
         draftMutationRunning.current = false;

@@ -64,6 +64,14 @@ afterEach(() => {
 });
 
 describe("voice quick sheet", () => {
+  it("changes the existing recognition cue preference from the quick sheet", async () => {
+    const { fake, sheet } = await renderSheet(ready({ recognitionCues: true }));
+    const cues = within(sheet).getByRole("switch", { name: "Recognition cues" });
+    fireEvent.click(cues);
+    await waitFor(() => expect(cues).not.toBeChecked());
+    expect(fake.plugin.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ patch: { recognitionCues: false } }));
+  });
+
   it("names the mode control and every quick setting with their current values", async () => {
     const { store, sheet } = await renderSheet(ready({ voiceThreadId: "standup", voiceThreadTitle: "Daily standup notes", followComposerMode: true }));
     expect(within(sheet).getByRole("status")).toHaveTextContent("Ready");

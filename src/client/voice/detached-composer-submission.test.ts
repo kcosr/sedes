@@ -75,7 +75,7 @@ describe("detached composer voice submission", () => {
   it("sends the original thread's entire saved draft with its fresh draft and thread revisions", async () => {
     const { api, draft, context } = fixture();
     const adopted = await prepareDetachedVoiceSubmission(api, event, context);
-    await expect(adopted?.submission).resolves.toBeUndefined();
+    await expect(adopted?.submission).resolves.toBe(true);
     expect(api.readThread).toHaveBeenCalledExactlyOnceWith(event.threadId, context.signal);
     expect(api.saveDraft).toHaveBeenCalledExactlyOnceWith(event.threadId,
       { ...draft, text: "Please explain this\n\nExisting composer text" });
@@ -92,7 +92,7 @@ describe("detached composer voice submission", () => {
       ...capability, available: capability.id === "submit",
     }));
     const adopted = await prepareDetachedVoiceSubmission(api, { ...event, mode }, context);
-    await expect(adopted?.submission).resolves.toBeUndefined();
+    await expect(adopted?.submission).resolves.toBe(true);
     expect(api.saveDraft).toHaveBeenCalledOnce();
     expect(api.operateThread).toHaveBeenCalledExactlyOnceWith(event.threadId, {
       kind: "deliver", mode: "submit", mutationId: expect.any(String), expectedThreadRevision: 42, expectedDraftRevision: 8,
@@ -110,7 +110,7 @@ describe("detached composer voice submission", () => {
     snapshot.capabilities.deliveryModes = [{ id: "queue", available: true, steerTarget: null, label: { text: "Queue" } },
       { id: "steer", available: true, steerTarget, label: { text: "Steer" } } as NormalizedThreadSnapshot["capabilities"]["deliveryModes"][number]];
     const adopted = await prepareDetachedVoiceSubmission(api, { ...event, mode }, context);
-    await expect(adopted?.submission).resolves.toBeUndefined();
+    await expect(adopted?.submission).resolves.toBe(true);
     expect(api.operateThread).toHaveBeenCalledWith(event.threadId, expect.objectContaining(expected), { signal: context.signal });
   });
 
@@ -157,7 +157,7 @@ describe("detached composer voice submission", () => {
     const { api, context, snapshot } = fixture();
     snapshot.draft = emptyDraft(7);
     const adopted = await prepareDetachedVoiceSubmission(api, event, context, () => undefined);
-    await expect(adopted?.submission).resolves.toBeUndefined();
+    await expect(adopted?.submission).resolves.toBe(true);
     expect(api.saveDraft).toHaveBeenCalledOnce();
     expect(api.operateThread).toHaveBeenCalledOnce();
   });
@@ -304,7 +304,7 @@ describe("detached composer voice submission", () => {
       ? { status: "delivery_queued", draft: emptyDraft(9) }
       : { status: "delivery_pending_materialization", operationId: mutationId(operation) }) as Awaited<ReturnType<ApiClient["operateThread"]>>);
     const adopted = await prepareDetachedVoiceSubmission(api, event, context);
-    await expect(adopted?.submission).resolves.toBeUndefined();
+    await expect(adopted?.submission).resolves.toBe(true);
     expect(api.operateThread).toHaveBeenCalledOnce();
   });
 

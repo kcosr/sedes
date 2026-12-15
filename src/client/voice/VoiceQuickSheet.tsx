@@ -1,6 +1,6 @@
 import "./voice-sheet.css";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
+import { Bell, ChevronRight, Ear, Headphones, Infinity as InfinityIcon, ListFilter, Merge, MessageSquare, Mic, MicOff, Phone, Pin, Settings2, Volume2 } from "lucide-react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { isAndroidClient } from "../app/client-platform.js";
 import { MOBILE_DRAWER_CONTENT_ID } from "../app/navigation-controls.js";
@@ -129,6 +129,8 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
         </div>}
         <div className="-mx-3 -mt-2 flex flex-col">
           {!realtime && <>
+          <SwitchRow icon={<Bell aria-hidden="true" />} label="Recognition cues" description="Recording and result tones"
+            checked={settings.recognitionCues} locked={locked} onCheckedChange={recognitionCues => update({ recognitionCues })} />
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
           <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"

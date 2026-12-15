@@ -894,6 +894,26 @@ and terminal backfill do not carry this provenance. Native Pi, Grok, and
 Antigravity currently emit no live-progress provenance for these notifications;
 transcript response-phase classification alone does not authorize them.
 
+## Continuous dictation
+
+Native voice bridge v26 adds an optional `continuous` boolean to
+`startManualListen` and `sendRecording`. Omission on Send preserves the current
+choice, including silence endpoints and Android background controls. Only the
+winning finish request can opt in. An exit hold can still opt out while that
+same recording finishes recognition or submission. The active snapshot carries
+`continuous: true` throughout the session. This intent lives on the device in
+the active interaction and never enters saved settings or admission recovery.
+
+A current, matching direct receipt in `queued`, `submitting` or `accepted`, or a
+confirmed composer admission, can reserve the next manual interaction before
+the local queue drains. Each iteration has a new recording ID and uses the
+confirmed destination, current settings and normal target checks. While an
+admitted first turn starts, both clients allow up to six additional initial
+eligibility checks at 250 ms intervals. The turn can change activity token
+without changing the user input revision. A changed input revision during
+validation prevents capture. The loop never bypasses thread admission, changes
+the delivery mode or reorders waiting playback.
+
 ## Foreground composer handoff
 
 Before native direct-input admission, a completed nonblank recording can transfer
@@ -935,14 +955,17 @@ superseded turn's navigation be discarded with its stale reply. Accepting
 ownership immediately retires the native recording. When `submissionPending`
 is true, the hold remains
 until `settleComposerSubmission` reports that the captured save/send attempt has
-settled; this command does not assert successful admission. The client observes
+settled. Its required `admitted` boolean distinguishes a successful submission
+from a failed attempt or draft-only repair. The client observes
 the attempt independently of the mounted composer and sends settlement after
 ownership completion, including when a completion acknowledgment was lost.
 Settlement also retires the original claimed recording if the ownership command
 itself never arrived; it is sent only after the composer has adopted the text.
 Draft-only acceptance and refusal release the hold immediately.
 
-Normal settlement releases playback through its existing input-revision check.
+Continuous dictation keeps the active slot cancellable through settlement.
+A live, accepted handoff with confirmed admission can reserve a new recording.
+Otherwise settlement releases playback through its existing input-revision check.
 Server admission is sufficient; provider execution and transcript materialization
 are not prerequisites. Save/send failures leave recovery with the composer and
 never restore a native sender for adopted text. Navigation, backgrounding,

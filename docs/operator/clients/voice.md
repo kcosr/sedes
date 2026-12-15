@@ -732,6 +732,41 @@ automatic recording explicit and clears deferred server-issued voice actions.
 Queued replies keep their original destinations; a later reply's Auto-listen
 can start recording on its own thread again.
 
+### Continuous dictation
+
+On Android and Electron, hold **Record** for about half a second to start
+continuous dictation. If you are already recording, hold **Send** to send the
+current message and continue. With a keyboard, hold Space or Enter on the
+focused button.
+
+| While continuous dictation is on | Result |
+| --- | --- |
+| Tap **Send** or pause until silence ends the recording | Send one message and listen again on the same thread. |
+| Hold **Send** | Send this last message and end continuous dictation. |
+| Tap **Cancel** | Discard the current unsent recording and end the session. |
+| Say “stop listening” and pause | End without sending when stop commands and silence detection are enabled. |
+
+Wait for **Listening** before speaking again. Each message finishes recognition
+and needs a successful Sedes send before the mic can reopen. The repeat icon
+marks a continuous session. A failed or uncertain send, a draft kept for review,
+a speech-wait timeout or switching voice off ends the session. An empty
+transcript never sends a message. Android's ordinary single retry for detected
+speech with a blank transcript still applies.
+
+The playback queue on this device waits between messages. It resumes in order
+when the session ends, subject to the usual eligibility and freshness checks.
+**Auto-listen** still controls eligible replies after playback. Each message
+uses the usual Queue or Steer rules. Changing the recording destination explicitly
+also changes where the next recording starts. Viewing another thread leaves
+the destination alone.
+
+On Android the active voice service can keep going with the screen locked.
+Use the notification to send or cancel. The session is temporary and cannot
+restart from saved dictation. Toggle **Recognition cues** in the **Voice**
+sheet to silence recording and recognition tones.
+
+### Keep listening and Send
+
 During **Listening**, the infinity button toggles **Keep listening** for the current
 recording. **Keep listening by default**, available in the quick sheet and
 **Settings → Voice**, starts new manual and automatic recordings with it enabled.
@@ -762,7 +797,7 @@ At the limit, capture stops and recognition finishes into **Ready to send**;
 it does not send automatically. There is no on-screen timer or live transcript.
 
 The left status icon, marked with a small caret, opens the **Voice** sheet in
-every state. The sheet has **Audio mode**, **Auto-listen**, **Keep listening by
+every state. The sheet has **Audio mode**, **Recognition cues**, **Auto-listen**, **Keep listening by
 default**, **Follow composer mode**, **Pin default
 thread**, **Only play from default thread**, **Default thread**, and
 **All voice settings**, which opens

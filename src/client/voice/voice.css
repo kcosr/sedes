@@ -451,7 +451,19 @@
   flex: 0 1 auto;
 }
 
+.voice-card-waiting svg {
+  display: none;
+}
+
 @container voice-card-text (max-width: 239px) {
+  .voice-card-waiting svg {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    margin-inline-end: 2px;
+    vertical-align: -0.1em;
+  }
+
   .voice-card-optional {
     display: none;
   }
@@ -491,8 +503,7 @@
 .voice-card-phase[data-tone="active"] { color: var(--voice-active-color); }
 .voice-card-phase[data-tone="warning"] { color: var(--warning); }
 
-/* Line 1 names the card's thread. The only leading glyph is a transient
-   reconnecting indicator when the wider status hint cannot fit. */
+/* Keep session and reconnecting icons visible beside truncated thread names. */
 .voice-card-title[data-thread] {
   display: flex;
   align-items: center;
@@ -699,4 +710,31 @@
     inset-inline-start: calc(100% - var(--control-touch) + var(--space-1));
     inset-inline-end: calc(-1 * var(--space-1));
   }
+}
+
+.voice-press {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.voice-press[data-holding]::after {
+  content: "";
+  position: absolute;
+  inset: auto 18% 12%;
+  height: 3px;
+  border-radius: var(--radius-check);
+  background: currentColor;
+  transform-origin: left;
+  animation: voice-hold var(--voice-hold-time, 0ms) linear;
+}
+
+@keyframes voice-hold {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-press[data-holding]::after { animation: none; }
 }

@@ -20,8 +20,8 @@ export interface VoiceClientState {
   readonly dismissedErrors?: { readonly connectionGeneration: number; readonly errors: readonly NativeVoiceError[] };
 }
 export type VoiceSettingsPatch = Partial<NativeVoiceSettings> | ((current: NativeVoiceState) => Partial<NativeVoiceSettings> | null);
-/** Ownership is synchronous; optional submission work outlives the mounted composer. */
-export type VoiceComposerAdoption = { readonly submission?: Promise<void> } | void;
+/** The captured submission outlives the composer. True confirms admission, false means the composer handled a failure. */
+export type VoiceComposerAdoption = { readonly submission?: Promise<boolean> } | void;
 /** Only pre-adoption work is cancellable. Once speech is saved, return ownership even if this guard changed during the write. */
 export interface VoiceDetachedComposerContext {
   readonly signal: AbortSignal;
@@ -294,7 +294,7 @@ export class NativeVoiceStore {
     }
     let outcome: "accepted" | "declined" = "declined";
     let message: string | undefined;
-    let submission: Promise<{ failed: false } | { failed: true; error: unknown }> | undefined;
+    let submission: Promise<{ admitted: boolean; error?: unknown }> | undefined;
     try {
       this.#assertHandoffCurrent(event, claimed.active?.id);
       // Layout registration is the current view's authority. Native foreground
@@ -306,7 +306,7 @@ export class NativeVoiceStore {
       const adopted = accept ? accept(event) : await this.#adoptDetached(event, claimed.active?.id);
       // Observe rejection immediately, including while native ownership acknowledgement
       // is pending. Delivery failure cannot return already adopted speech to recovery.
-      submission = adopted?.submission?.then(() => ({ failed: false as const }), error => ({ failed: true as const, error }));
+      submission = adopted?.submission?.then(admitted => ({ admitted }), error => ({ admitted: false, error }));
       outcome = "accepted";
       recordVoiceSendDiagnostic("handoff_adopted", { ...diagnostic, submissionPending: submission !== undefined });
     } catch (error) {
@@ -325,13 +325,13 @@ export class NativeVoiceStore {
     if (submission || ownershipUnconfirmed) {
       const result = await submission;
       if (result) recordVoiceSendDiagnostic("submission_settled", diagnostic);
-      if (result?.failed) recordVoiceSendDiagnostic("submission_failed", diagnostic);
-      if (result?.failed && this.#matchesHandoff(event)) this.#error(result.error);
+      if (result && !result.admitted) recordVoiceSendDiagnostic("submission_failed", diagnostic);
+      if (result && "error" in result && this.#matchesHandoff(event)) this.#error(result.error);
       // Settle the original reservation even after navigation, disposal, or a lost
       // ownership acknowledgement, including draft-only adoption. Never bind this
       // completion to a newer connection.
       try {
-        this.#acceptHandoffCompletion(event, await this.plugin.settleComposerSubmission(context));
+        this.#acceptHandoffCompletion(event, await this.plugin.settleComposerSubmission({ ...context, admitted: result?.admitted === true }));
       } catch (error) {
         if (this.#matchesHandoff(event)) this.#error(error);
       }

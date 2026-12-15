@@ -77,6 +77,68 @@ beforeEach(() => {
 afterEach(() => { cleanup(); });
 
 describe("voice controls card", () => {
+  it("keeps a Record hold scoped to the thread chosen in the target picker", async () => {
+    voice.fake.plugin.setConnection.mockResolvedValue(ready());
+    voice.fake.plugin.startManualListen.mockResolvedValue(ready());
+    renderControls();
+    const record = within(await findCard()).getByRole("button", { name: "Start voice recording" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(record, { key: "Enter" });
+      act(() => vi.advanceTimersByTime(550));
+      fireEvent.keyUp(record, { key: "Enter" });
+    } finally { vi.useRealTimers(); }
+    const picker = await screen.findByRole("dialog", { name: "Choose target thread" });
+    expect(voice.fake.plugin.startManualListen).not.toHaveBeenCalled();
+    fireEvent.click(within(picker).getByRole("button", { name: "Release review" }));
+    await waitFor(() => expect(voice.fake.plugin.startManualListen).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, threadId: "named", threadTitle: "Release review", continuous: true }));
+  });
+
+  it("finishes an exit hold on the same recording when silence disables Send", async () => {
+    const capture = listening({ recognitionThreadId: "named", continuous: true });
+    capture.actions.canSend = true;
+    voice.fake.plugin.setConnection.mockResolvedValue(capture);
+    voice.fake.plugin.sendRecording.mockResolvedValue(ready());
+    renderControls();
+    const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(send, { key: " " });
+      act(() => vi.advanceTimersByTime(400));
+      act(() => voice.fake.emit("stateChanged", { ...capture, stateRevision: 2, phase: "recognizing",
+        actions: voiceActions({ canStop: true }) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      fireEvent.keyUp(send, { key: " " });
+      expect(voice.fake.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({
+        expectedConnectionGeneration: 1, recordingId: "recording", continuous: false });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels a keyboard hold if silence advances to another recording before release", async () => {
+    const capture = listening({ recognitionThreadId: "named", recognitionThreadTitle: "Release review", continuous: true });
+    capture.actions.canSend = true;
+    voice.fake.plugin.setConnection.mockResolvedValue(capture);
+    voice.fake.plugin.sendRecording.mockResolvedValue(ready());
+    renderControls();
+    const send = within(await findCard()).getByRole("button", { name: "Send voice recording" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(send, { key: " " });
+      act(() => vi.advanceTimersByTime(500));
+      act(() => voice.fake.emit("stateChanged", { ...capture, stateRevision: 2, active: { ...capture.active!,
+        recording: { ...capture.active!.recording!, id: "another" } } }));
+      act(() => vi.advanceTimersByTime(100));
+      fireEvent.keyUp(send, { key: " " });
+      expect(voice.fake.plugin.sendRecording).not.toHaveBeenCalled();
+      fireEvent.keyDown(send, { key: "Enter" });
+      await act(async () => { await vi.advanceTimersByTimeAsync(550); });
+      fireEvent.keyUp(send, { key: "Enter" });
+      expect(voice.fake.plugin.sendRecording).toHaveBeenCalledExactlyOnceWith({
+        expectedConnectionGeneration: 1, recordingId: "another", continuous: false });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("shares the recording target and native command gates with the large Android controls", async () => {
     navigate(threadPath("named"), { replace: true });
     const idle = ready({ settings: voiceSettings({ audioMode: "input", keepListeningByDefault: true }) });
@@ -537,7 +599,7 @@ describe("voice controls card", () => {
     renderControls();
     const label = keepListeningByDefault ? "Start recording with Keep listening" : "Start voice recording";
     const start = await screen.findByRole("button", { name: label });
-    expect(start).toHaveAttribute("title", label);
+    expect(start).toHaveAttribute("title", label + " · Hold to start continuous dictation");
     expect(start).not.toHaveAttribute("aria-pressed");
     expect(start.querySelector(keepListeningByDefault ? ".lucide-infinity" : ".lucide-mic")).not.toBeNull();
     fireEvent.click(start);

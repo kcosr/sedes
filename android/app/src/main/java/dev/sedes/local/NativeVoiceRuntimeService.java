@@ -213,7 +213,9 @@ public final class NativeVoiceRuntimeService extends Service {
         Intent open = new Intent(this, MainActivity.class).setAction(ACTION_OPEN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("voiceThreadId", threadId).putExtra("voiceProfileId", nullable(state, "profileId"))
             .putExtra("voiceServerOrigin", nullable(state, "serverOrigin")).putExtra("voiceIdentity", nullable(state, "identity"));
-        builder.setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(title).setContentText(label(phase))
+        JSONObject active = state.optJSONObject("active");
+        String status = label(phase) + (active != null && active.optBoolean("continuous") ? " · Continuous" : "");
+        builder.setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(title).setContentText(status)
             .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_SERVICE);
         if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
@@ -231,7 +233,7 @@ public final class NativeVoiceRuntimeService extends Service {
         }
         String mode = settings != null && settings.optString("audioMode").equals("input") ? "Input" : "Speak";
         String rearm = settings != null && settings.optBoolean("autoListen") ? "Rearm on" : "Rearm off";
-        JSONObject active = state.optJSONObject("active"), recording = active == null ? null : active.optJSONObject("recording");
+        JSONObject recording = active == null ? null : active.optJSONObject("recording");
         boolean held = recording != null && recording.optBoolean("keepListening");
         boolean retainedIdle = retainedIdleControls(state);
         boolean ordinarySend = actions != null && actions.optBoolean("canSend") && !held;
@@ -240,7 +242,7 @@ public final class NativeVoiceRuntimeService extends Service {
             // keeps recording, playback and retained-idle controls accessible; custom content is ineligible for promotion.
             RemoteViews controls = new RemoteViews(getPackageName(), R.layout.notification_voice_controls);
             controls.setTextViewText(R.id.voice_notification_title, title);
-            controls.setTextViewText(R.id.voice_notification_status, label(phase));
+            controls.setTextViewText(R.id.voice_notification_status, status);
             controls.setTextViewText(R.id.voice_notification_mode, mode);
             controls.setTextViewText(R.id.voice_notification_rearm, rearm);
             controls.setTextViewText(R.id.voice_notification_record, retainedIdle ? "Start" : ordinarySend ? "Send" : "Record");

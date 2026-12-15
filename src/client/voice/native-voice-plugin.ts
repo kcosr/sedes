@@ -87,7 +87,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 25;
+export const NATIVE_VOICE_BRIDGE_VERSION = 26;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -104,7 +104,7 @@ export const nativeVoiceStateSchema = z.strictObject({
   retainedVoiceTarget: z.strictObject({ threadId: z.string().min(1), threadTitle: z.string().nullable(), revision: z.number().int().nonnegative() }).nullable(),
   idleTargetRevision: z.number().int().nonnegative(),
   active: z.strictObject({ id: z.string(), eventKind: z.string().nullable(), threadId: z.string().nullable(), threadTitle: z.string().nullable(),
-    recognitionThreadId: z.string().nullable(), recognitionThreadTitle: z.string().nullable(), automatic: z.boolean(),
+    recognitionThreadId: z.string().nullable(), recognitionThreadTitle: z.string().nullable(), automatic: z.boolean(), continuous: z.literal(true).optional(),
     recording: z.strictObject({ id: z.string().min(1), keepListening: z.boolean(), reconnecting: z.boolean() }).nullable() }).nullable(),
   queue: z.strictObject({ count: z.number().int().nonnegative(), bytes: z.number().int().nonnegative(), droppedCount: z.number().int().nonnegative(),
     droppedReasons: z.record(z.string(), z.number().int().nonnegative()) }),
@@ -156,8 +156,8 @@ export interface NativeVoicePlugin {
   claimComposerHandoff(input: NativeVoiceCommandContext & { handoffId: string }): Promise<NativeVoiceState>;
   completeComposerHandoff(input: NativeVoiceCommandContext & { handoffId: string; outcome: "accepted" | "declined"; submissionPending: boolean; message?: string }): Promise<NativeVoiceState>;
   /** Releases presentation after the captured composer send attempt settles, regardless of its outcome. */
-  settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string }): Promise<NativeVoiceState>;
-  startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string }): Promise<NativeVoiceState>;
+  settleComposerSubmission(input: NativeVoiceCommandContext & { handoffId: string; admitted: boolean }): Promise<NativeVoiceState>;
+  startManualListen(input: NativeVoiceCommandContext & { threadId?: string; threadTitle?: string; continuous?: boolean }): Promise<NativeVoiceState>;
   startRealtimeCall(input: NativeVoiceCommandContext & { expectedSettingsRevision: number; target: NativeRealtimeVoiceTarget["kind"] }): Promise<NativeVoiceState>;
   setRealtimeMuted(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number; muted: boolean }): Promise<NativeVoiceState>;
   endRealtimeCall(input: NativeVoiceCommandContext & { expectedRealtimeGeneration: number }): Promise<NativeVoiceState>;
@@ -165,7 +165,7 @@ export interface NativeVoicePlugin {
   releaseRetainedVoiceTarget(input: NativeVoiceCommandContext & { expectedRetainedRevision: number }): Promise<NativeVoiceState>;
   retargetActiveRecognition(input: NativeRecordingCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
   setKeepListening(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
-  sendRecording(input: NativeRecordingCommandContext): Promise<NativeVoiceState>;
+  sendRecording(input: NativeRecordingCommandContext & { continuous?: boolean }): Promise<NativeVoiceState>;
   /** Interrupts this playback and records an explicit reply to its thread, independent of Auto-listen. */
   recordDuringPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
   /** Skips this interaction, including its optional listening, and advances the remaining queue. */

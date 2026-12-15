@@ -32,6 +32,99 @@ import org.junit.Test;
 
 /** Exercises the actual owner-thread cancellation and encrypted admission journal without audio. */
 public class NativeVoiceRuntimeTest {
+    @Test public void continuousComposerRearmsOnlyAfterAdmissionAndBeforePlayback() throws Exception {
+        for (String result : new String[] { "admitted", "failed", "cancelled", "expired", "late_exit", "disconnect" }) {
+            try (Fixture f = new Fixture(false, false)) {
+                ComposerWatchdog watchdog = f.composerWatchdog();
+                JSONObject offer = f.composerOfferWithQueuedReply(true);
+                String handoff = offer.getString("handoffId");
+                assertNull(f.command("claimComposerHandoff", NativeVoiceJson.object("handoffId", handoff)));
+                assertNull(f.command("completeComposerHandoff", NativeVoiceJson.object("handoffId", handoff,
+                    "outcome", "accepted", "submissionPending", true)));
+                f.assertComposerPresentationHeld();
+                assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+                f.runtime.nativeVisibility(false); f.flush();
+                if (result.equals("cancelled")) assertNull(f.command("stopCurrentInteraction", new JSONObject()));
+                if (result.equals("late_exit")) assertNull(f.command("sendRecording",
+                    NativeVoiceJson.object("recordingId", offer.getString("recordingId"), "continuous", false)));
+                if (result.equals("expired")) watchdog.now.addAndGet(NativeVoiceComposerSubmissions.TIMEOUT_MS);
+                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff,
+                    "admitted", !result.equals("failed"))));
+                NativeVoiceHttp.Result validation = f.takeClientTarget(f.target);
+                if (result.equals("disconnect")) {
+                    assertEquals("validating", f.runtime.snapshot().getString("phase"));
+                    f.onOwner(f.runtime::clientDisconnected);
+                    validation.done(200, Fixture.inputContext(f.target), null); f.flush();
+                    // The posted drain must validate the queued playback without waiting for another event.
+                    f.takeClientTarget(f.target);
+                }
+                if (result.equals("admitted")) {
+                    assertEquals(1, f.queued());
+                    assertEquals("validating", f.runtime.snapshot().getString("phase"));
+                    assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+                    validation.done(200, Fixture.inputContext(f.target), null); f.flush();
+                    JSONObject running = Fixture.inputContext(f.target);
+                    NativeVoiceJson.put(running, "activityToken", "running");
+                    f.takeClientTarget(f.target).done(200, running, null); f.flush();
+                    assertNotNull(f.speech.transcriptions.poll(10, TimeUnit.SECONDS));
+                    assertEquals(1, f.queued());
+                    assertNotEquals(offer.getString("recordingId"),
+                        f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id"));
+                } else {
+                    assertEquals(0, f.queued());
+                    assertEquals("synthesizing", f.runtime.snapshot().getString("phase"));
+                    assertTrue(f.speech.transcriptions.isEmpty());
+                }
+                assertEquals(0, f.inputAttempts.get());
+            }
+        }
+    }
+
+    @Test public void blockedSendCannotTurnOffContinuousDictation() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            f.recognizing(false);
+            Object active = field(f.runtime, "active");
+            f.onOwner(() -> {
+                set(f.runtime, "phase", "listening"); set(active, "continuous", true);
+                set(active, "recordingMutationPending", true);
+            });
+            assertEquals("recording_operation_pending", f.command("sendRecording", NativeVoiceJson.object(
+                "recordingId", field(active, "recordingId"), "continuous", false)));
+            assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+            assertFalse((boolean) field(active, "captureStopping"));
+        }
+    }
+
+    @Test public void explicitSendCanEnableContinuousDictationOnAnOrdinaryRecording() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            NativeVoiceAudioTest.grant(f.context, "android.permission.RECORD_AUDIO");
+            String capture = f.recognizing(false);
+            Object active = field(f.runtime, "active");
+            f.onOwner(() -> {
+                set(f.runtime, "phase", "listening");
+                assertTrue(((NativeVoiceRecording) field(active, "recording")).accept(captureFrame(1000)));
+                f.invoke("publish", new Class<?>[0]);
+            });
+            String id = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
+            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id, "continuous", true)));
+            f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic);
+            f.synthetic.complete("Please take a closer look"); f.flush();
+            NativeVoiceHttp.Result post = f.inputs.poll(10, TimeUnit.SECONDS); assertNotNull(post);
+            assertTrue(f.contexts.isEmpty());
+            JSONObject receipt = f.receipt("queued");
+            NativeVoiceJson.put(receipt, "mutationId", f.lastRequest.get().getString("mutationId"));
+            post.done(200, receipt, null); f.flush();
+            NativeVoiceHttp.Result validation = f.takeClientTarget(f.target);
+            assertEquals("validating", f.runtime.snapshot().getString("phase"));
+            assertTrue(f.runtime.snapshot().getJSONObject("active").getBoolean("continuous"));
+            f.onOwner(f.runtime::clientDisconnected);
+            validation.done(200, Fixture.inputContext(f.target), null); f.flush();
+            assertTrue(f.runtime.snapshot().isNull("active"));
+            assertTrue(f.speech.transcriptions.isEmpty());
+            assertEquals(1, f.inputAttempts.get());
+        }
+    }
+
     @Test public void composerSubmissionDefersOldReplyFreshnessUntilTheNewInputIsAccepted() throws Exception {
         for (String transition : new String[] { "none", "stop_before_ack", "navigation", "background", "service_detached" }) {
             try (Fixture f = new Fixture(false, false)) {
@@ -55,7 +148,7 @@ public class NativeVoiceRuntimeTest {
                     f.policy(true, false, "speakThenListen"); f.receiveReply("Previous answer", true);
                 }
                 f.assertComposerPresentationHeld();
-                assertNull(f.commandAtGeneration("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff), offer.getLong("connectionGeneration")));
+                assertNull(f.commandAtGeneration("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", true), offer.getLong("connectionGeneration")));
                 NativeVoiceHttp.Result freshness = f.takeClientTarget(f.target);
                 assertTrue("No speech is synthesized before the freshness response", f.speech.speechRequests.isEmpty());
                 JSONObject current = Fixture.inputContext(f.target); NativeVoiceJson.put(current, "userInputRevision", 1);
@@ -78,13 +171,13 @@ public class NativeVoiceRuntimeTest {
                 if (pendingSubmission) {
                     f.assertComposerPresentationHeld();
                     // A rejected send settles too; the server still reports the old input revision.
-                    assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff)));
+                    assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", false)));
                 }
                 f.takeClientTarget(f.target).done(200, Fixture.inputContext(f.target), null); f.flush();
                 SpeechJob speech = f.speech.speechRequests.poll(10, TimeUnit.SECONDS); assertNotNull(speech);
                 assertEquals("Previous answer", speech.text); assertTrue(f.runtime.snapshot().isNull("recordingRecovery"));
                 f.assertRecordingDiscarded(offer.getString("recordingId")); assertEquals(0, f.inputAttempts.get());
-                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff)));
+                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", false)));
                 assertEquals("A duplicate settlement cannot interrupt playback", speech.id, field(field(f.runtime, "active"), "ttsId"));
             }
         }
@@ -115,7 +208,7 @@ public class NativeVoiceRuntimeTest {
             assertNull(f.command("claimComposerHandoff", NativeVoiceJson.object("handoffId", handoff)));
             f.assertComposerPresentationHeld();
             // The UI owns and sends the text, but its earlier completeComposerHandoff command never reached Android.
-            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff)));
+            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", true)));
             f.assertRecordingDiscarded(offer.getString("recordingId"));
             JSONObject accepted = Fixture.inputContext(f.target); NativeVoiceJson.put(accepted, "userInputRevision", 1);
             f.takeClientTarget(f.target).done(200, accepted, null); f.flush();
@@ -136,7 +229,7 @@ public class NativeVoiceRuntimeTest {
             assertEquals("accepted", f.settleClientSwitch(action, null).getString("status"));
             f.assertComposerPresentationHeld(); assertTrue(f.openThreads.isEmpty());
             assertTrue(f.stagedClientActions().contains(action.getString("id")));
-            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff)));
+            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", true)));
             assertNotNull(f.takeClientTarget(destination));
             assertTrue("The explicit listen starts only after composer settlement", f.stagedClientActions().isEmpty());
         }
@@ -153,7 +246,7 @@ public class NativeVoiceRuntimeTest {
             assertEquals("accepted", f.settleClientSwitch(action, null).getString("status"));
             f.assertComposerPresentationHeld(); assertTrue(f.openThreads.isEmpty());
             assertTrue(f.stagedClientActions().contains(action.getString("id")));
-            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff)));
+            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", true)));
             f.takeClientTarget(destination).done(200, Fixture.inputContext(destination), null); f.flushEvents();
             JSONObject opened = f.openThreads.poll(10, TimeUnit.SECONDS); assertNotNull(opened);
             assertEquals(destination, opened.getString("threadId"));
@@ -180,7 +273,7 @@ public class NativeVoiceRuntimeTest {
                 assertEquals("Previous answer", speech.text);
                 if (!ownershipAcknowledged) assertNull(f.command("completeComposerHandoff", NativeVoiceJson.object("handoffId", handoff,
                     "outcome", "accepted", "submissionPending", true)));
-                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff)));
+                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", handoff, "admitted", true)));
                 assertEquals(speech.id, field(field(f.runtime, "active"), "ttsId"));
                 f.assertRecordingDiscarded(offer.getString("recordingId")); assertEquals(0, f.inputAttempts.get());
             }
@@ -253,11 +346,11 @@ public class NativeVoiceRuntimeTest {
                 assertNull(f.command("claimComposerHandoff", NativeVoiceJson.object("handoffId", currentId)));
                 assertNull(f.command("completeComposerHandoff", NativeVoiceJson.object("handoffId", currentId,
                     "outcome", "accepted", "submissionPending", true)));
-                assertNull(f.commandAtGeneration("settleComposerSubmission", NativeVoiceJson.object("handoffId", oldId), old.getLong("connectionGeneration")));
+                assertNull(f.commandAtGeneration("settleComposerSubmission", NativeVoiceJson.object("handoffId", oldId, "admitted", true), old.getLong("connectionGeneration")));
                 long wrongGeneration = switchConnection ? old.getLong("connectionGeneration") : current.getLong("connectionGeneration") + 1;
-                assertNull(f.commandAtGeneration("settleComposerSubmission", NativeVoiceJson.object("handoffId", currentId), wrongGeneration));
+                assertNull(f.commandAtGeneration("settleComposerSubmission", NativeVoiceJson.object("handoffId", currentId, "admitted", true), wrongGeneration));
                 f.assertComposerPresentationHeld();
-                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", currentId)));
+                assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", currentId, "admitted", true)));
                 JSONObject accepted = Fixture.inputContext(f.target); NativeVoiceJson.put(accepted, "userInputRevision", 1);
                 f.takeClientTarget(f.target).done(200, accepted, null); f.flush();
                 assertEquals(0, f.queued()); assertTrue(f.speech.speechRequests.isEmpty()); assertEquals(0, f.inputAttempts.get());
@@ -473,7 +566,7 @@ public class NativeVoiceRuntimeTest {
             capture = f.recognizing(false); String newer = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id");
             assertNull(f.command("completeComposerHandoff",
                 NativeVoiceJson.object("handoffId", oldOffer.getString("handoffId"), "outcome", "accepted", "submissionPending", true)));
-            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", oldOffer.getString("handoffId"))));
+            assertNull(f.command("settleComposerSubmission", NativeVoiceJson.object("handoffId", oldOffer.getString("handoffId"), "admitted", true)));
             f.flush();
             assertEquals(newer, f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").getString("id"));
             f.onStore(() -> {
@@ -4907,11 +5000,12 @@ public class NativeVoiceRuntimeTest {
                 f.runtime.captured(capture, captureFrame(1000));
                 f.runtime.captured(capture, captureFrame(0));
                 assertTrue((boolean) field(active, "endpointReached"));
-                if (beforeOwner) f.invoke("sendRecording", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id));
+                if (beforeOwner) f.invoke("sendRecording", new Class<?>[] { JSONObject.class }, NativeVoiceJson.object("recordingId", id, "continuous", true));
             });
             f.flush();
             assertEquals(NativeVoiceRecording.FinishReason.AUTOMATIC, field(active, "finishReason"));
-            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
+            assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id, "continuous", true)));
+            assertFalse((boolean) field(active, "continuous"));
             assertFalse(f.runtime.snapshot().getJSONObject("actions").getBoolean("canSend"));
             f.runtime.captureEnded(capture); f.synthetic.ready(); awaitCommit(f, f.synthetic); f.synthetic.complete("Automatically completed reply"); f.flush();
             assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS)); assertEquals(1, f.inputAttempts.get());
@@ -8125,9 +8219,11 @@ public class NativeVoiceRuntimeTest {
             onOwner(() -> runtime.setTestComposerSubmissionTiming(watchdog.now::get, watchdog::schedule));
             return watchdog;
         }
-        JSONObject composerOfferWithQueuedReply() throws Exception {
+        JSONObject composerOfferWithQueuedReply() throws Exception { return composerOfferWithQueuedReply(false); }
+        JSONObject composerOfferWithQueuedReply(boolean continuous) throws Exception {
             NativeVoiceAudioTest.grant(context, "android.permission.RECORD_AUDIO");
             foregroundComposer(target, true, "queue"); String capture = recognizing(false);
+            if (continuous) onOwner(() -> set(field(runtime, "active"), "continuous", true));
             settings(NativeVoiceJson.object("audioMode", "speak", "announceEvents", false, "readAloud", "messages", "autoListen", true));
             policy(true, false, "speakThenListen"); holdPlaybackValidation = true;
             receiveReply("Previous answer", true);

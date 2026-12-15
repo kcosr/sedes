@@ -134,11 +134,11 @@ export async function prepareDetachedVoiceSubmission(
           result.draft.contextExcerpts.length !== 0 || result.draft.taskReferences.length !== 0)
         throw new Error("Voice delivery returned an invalid receipt. Check the original thread before sending again.");
       recordVoiceSendDiagnostic("delivery_finished", diagnostic);
-      return;
+      return true;
     }
     if (result.status === "delivery_pending_materialization" && result.operationId === operationId) {
       recordVoiceSendDiagnostic("delivery_finished", diagnostic);
-      return;
+      return true;
     }
     throw new Error("Check the original thread's draft and delivery recovery before sending the dictation again.");
   })();

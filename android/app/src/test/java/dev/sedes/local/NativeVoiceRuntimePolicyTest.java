@@ -22,6 +22,16 @@ public class NativeVoiceRuntimePolicyTest {
         assertFalse("Replay requires manual readiness, regardless of notification eligibility", NativeVoiceRuntime.manualTargetCurrent(current, null));
         assertFalse(NativeVoiceRuntime.manualTargetCurrent(current, "current-epoch"));
     }
+    @Test public void continuousDictationAllowsTurnProgressButRejectsNewInputOrLostEligibility() {
+        org.json.JSONObject current = NativeVoiceJson.object("manualListenEligible", true, "activityToken", "idle", "userInputRevision", 7);
+        assertTrue(NativeVoiceRuntime.continuousTargetCurrent(current, -1));
+        NativeVoiceJson.put(current, "activityToken", "running");
+        assertTrue(NativeVoiceRuntime.continuousTargetCurrent(current, 7));
+        NativeVoiceJson.put(current, "userInputRevision", 8);
+        assertFalse(NativeVoiceRuntime.continuousTargetCurrent(current, 7));
+        NativeVoiceJson.put(current, "manualListenEligible", false);
+        assertFalse(NativeVoiceRuntime.continuousTargetCurrent(current, 8));
+    }
     @Test public void captureSettingsCompareMicrophoneIdentityByValue() throws Exception {
         java.lang.reflect.Method changed = NativeVoiceRuntime.class.getDeclaredMethod("captureSettingsChanged", NativeVoiceSettings.class, NativeVoiceSettings.class);
         changed.setAccessible(true);

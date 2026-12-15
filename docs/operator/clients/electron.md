@@ -454,7 +454,11 @@ still requires validation on the target application; the automated TLS tests
 control system-root enumeration on Linux.
 
 The voice bar supplies recording, Send, Cancel, playback, target selection, and
-Keep listening controls. A completed turn's speaker action replays that reply.
+Keep listening controls. Hold Record or Send for [continuous dictation](voice.md#continuous-dictation).
+After each successful send the mic reopens on that thread before queued playback.
+Wait for **Listening**. Hold Send again to send the final message and exit.
+The Voice sheet includes a **Recognition cues** switch.
+A completed turn's speaker action replays that reply.
 The target picker shows backend, project, environment, and thread status. It
 lists the saved default first, the viewed thread next if distinct, and the
 remaining available threads by most recent activity.

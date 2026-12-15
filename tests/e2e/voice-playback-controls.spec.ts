@@ -392,6 +392,38 @@ test("large Android controls stay docked through idle, queued playback and recor
   await expect(tiles).toBeHidden();
   await expect(bar.locator(".voice-card-sub")).toHaveText("Listening");
   await expect(bar.getByRole("button", { name: "Keep listening" })).toHaveAttribute("aria-pressed", "true");
+
+  // A real touch hold must send exactly once, even if the action changes before the finger lifts.
+  const cdp = await page.context().newCDPSession(page);
+  const hold = async (button: Locator, expected: number) => {
+    const box = (await button.boundingBox())!;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart",
+      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] });
+    await expect.poll(() => calls().then(actions => actions.length)).toBe(expected);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  const calls = () => page.evaluate(() => window.__voiceFixture.calls.filter(call =>
+    call.method === "sendRecording" || call.method === "startManualListen"));
+  const listening = await page.evaluate(() => window.__voiceFixture.state);
+  const send = bar.getByRole("button", { name: "Send voice recording" });
+  await hold(send, 1);
+  await publishVoiceState(page, { phase: "listening", actions: listening.actions, active: { ...listening.active!,
+    continuous: true, recording: { id: "next-recording", keepListening: false, reconnecting: false } } });
+  await expect(bar.getByRole("status")).toContainText("Continuous");
+  await expect(bar.getByRole("status")).toContainText("12 queued");
+  expect(await bar.locator(".voice-card-sub").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-continuous-narrow.png");
+  await hold(send, 2);
+  await publishVoiceState(page, { phase: "idle", active: null, actions: base.actions, queue: base.queue });
+  await toggle.tap();
+  await hold(record, 3);
+  await cdp.detach();
+  expect(await calls()).toEqual([
+    { method: "sendRecording", args: { expectedConnectionGeneration: 1, recordingId: listening.active!.recording!.id, continuous: true } },
+    { method: "sendRecording", args: { expectedConnectionGeneration: 1, recordingId: "next-recording", continuous: false } },
+    { method: "startManualListen", args: { expectedConnectionGeneration: 1, threadId, threadTitle: "Review the release notes", continuous: true } },
+  ]);
 });
 
 test("background recording announcements are opt-in and their preparation can be cancelled on a narrow screen", async ({ page }, testInfo) => {

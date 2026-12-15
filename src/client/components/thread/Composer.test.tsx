@@ -6662,7 +6662,7 @@ describe("foreground voice composer ownership", () => {
     expect(fake.plugin.settleComposerSubmission).not.toHaveBeenCalled();
     await act(async () => deliver());
     await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
-      expectedConnectionGeneration: 1, handoffId: expect.any(String),
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admitted: true,
     }));
   });
 
@@ -6870,7 +6870,9 @@ describe("foreground voice composer ownership", () => {
     await act(async () => reject(new Error("Delivery rejected")));
     await waitFor(() => expect(composerText(screen.getByRole("textbox", { name: "Message Pi" }))).toBe("Explain this\n\nsnippet\n\nnew draft"));
     expect(fake.plugin.completeComposerHandoff).toHaveBeenCalledOnce();
-    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admitted: false,
+    }));
     expect(fake.plugin.sendRecoveredRecording).not.toHaveBeenCalled();
     expect(store.deliver).toHaveBeenCalledOnce();
   });
@@ -6884,7 +6886,9 @@ describe("foreground voice composer ownership", () => {
     await accepted(fake);
     await waitFor(() => expect(composerText(screen.getByRole("textbox", { name: "Message Pi" }))).toBe("Explain this\n\nsnippet"));
     expect(store.deliver).not.toHaveBeenCalled();
-    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledOnce());
+    await waitFor(() => expect(fake.plugin.settleComposerSubmission).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, handoffId: expect.any(String), admitted: false,
+    }));
     expect(fake.plugin.completeComposerHandoff).toHaveBeenCalledWith(expect.objectContaining({ outcome: "accepted", submissionPending: true }));
   });
 
