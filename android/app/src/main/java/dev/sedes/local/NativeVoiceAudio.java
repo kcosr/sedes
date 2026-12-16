@@ -232,15 +232,22 @@ final class NativeVoiceAudio {
         if (Build.VERSION.SDK_INT < 31 || interruptionSource != null) return;
         focusRelease++; // A previous request's grace timer must not cancel a connecting headset.
         try {
-            if (duplex != null && (!duplex.selected() || !duplex.followsOutput())) releaseDuplex();
-            if (duplex == null && hasPermission()) duplex = NativeVoiceDuplex.select(manager, monitorInput);
+            // A call profile can arrive after the headset's media profile. Replan split
+            // routes on each chunk, including promotions with a reusable media track.
+            if (duplex != null && !duplex.split && duplex.selected() && duplex.followsOutput() && hasPermission()) return;
+            if (duplex != null && !duplex.split) releaseTrack();
+            releaseDuplex();
+            if (hasPermission()) duplex = NativeVoiceDuplex.select(manager, monitorInput);
+            if (track != null && duplex != null && !duplex.split) releaseTrack();
             long deadline = SystemClock.elapsedRealtime() + ROUTE_TIMEOUT_MS;
             while (current == generation && interruptible && duplex != null) {
                 if (duplex.selected()) return;
                 if (SystemClock.elapsedRealtime() >= deadline) break;
                 lock.wait(20);
             }
-        } catch (RuntimeException ignored) { /* Use ordinary playback if Android cannot pair the route. */ }
+        } catch (RuntimeException ignored) {
+            if (duplex != null && !duplex.split) releaseTrack();
+        }
         if (current == generation) {
             // A failed SCO connection should not hold up every subsequent chunk. A device
             // or preference change permits an earlier retry than this bounded cooldown.
@@ -288,6 +295,7 @@ final class NativeVoiceAudio {
     int reserveInterruption(String id) {
         synchronized (lock) {
             if (!armed(id) || !interruption.confirmed || !hasPermission() || focus == null || focus.ducked) return 0;
+            if (interruption.route != null && !interruption.route.acceptsOutput(track, false)) return 0;
             interruption.reserved = true;
             generation++; // fence the pump before flushing any remaining audible frames
             releaseTrack();
@@ -301,6 +309,7 @@ final class NativeVoiceAudio {
         synchronized (lock) {
             if (interruption == null || !interruption.reserved || !interruption.armed ||
                 !id.equals(request) || !hasPermission() || focus == null) return false;
+            if (interruption.route != null && !interruption.route.acceptsOutput(null, false)) return false;
             request = captureId;
             capture = true;
             if (!requestFocus(true)) { stop(); return false; }
@@ -390,8 +399,9 @@ final class NativeVoiceAudio {
                 }
                 synchronized (lock) {
                     if (interruption != this || captureFinishing) return "microphone_device_unavailable";
+                    if (validate && route != null && !route.acceptsOutput(track, capture))
+                        return "microphone_device_unavailable";
                     if (validate && !reserved && route != null) {
-                        if (!route.outputMatches(track) || !route.followsOutput()) return "microphone_device_unavailable";
                         // A stalled TTS stream must not leave a silent microphone open.
                         if ((track.getPlaybackHeadPosition() & 0xffffffffL) < trackBase + frames)
                             lastAudible = SystemClock.elapsedRealtime();
@@ -553,7 +563,7 @@ final class NativeVoiceAudio {
                     }
                     if (current != generation) return;
                     if (spool.available() == 0 && spool.ended()) break;
-                    if (!submitted && track == null && interruptible) {
+                    if (!submitted && interruptible) {
                         selectDuplex(current);
                         if (current != generation) return;
                     }
@@ -971,7 +981,7 @@ final class NativeVoiceAudio {
         int minimum = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minimum <= 0) throw new IllegalStateException("playback_format_unavailable");
         track = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
-            .setUsage(duplex == null ? AudioAttributes.USAGE_MEDIA : AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setUsage(duplex == null ? AudioAttributes.USAGE_MEDIA : duplex.playbackUsage())
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(Math.max(minimum, sampleRate / 5 * 2)).setTransferMode(AudioTrack.MODE_STREAM).build();
@@ -986,6 +996,8 @@ final class NativeVoiceAudio {
      * continue the same spool on normal media routing if monitoring lost its device. */
     private void resumeMedia(long current) throws InterruptedException {
         if (duplex == null || interruptible) return;
+        // A split route is already a media track. Android can reroute it without a cut.
+        if (duplex.split) { releaseDuplex(); return; }
         int sampleRate = rate;
         long deadline = SystemClock.elapsedRealtime() + 350;
         while (current == generation && (track.getPlaybackHeadPosition() & 0xffffffffL) < trackBase + frames &&

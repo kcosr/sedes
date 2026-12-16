@@ -423,14 +423,22 @@ redirects an interruption.
 - **Auto-listen** controls ordinary follow-ups. During [continuous
   dictation](#continuous-dictation), the session remembers where to listen
   next, even if you interrupt a reply from another thread.
-- Use the phone speaker and built-in microphone together, or a Bluetooth
-  headset for both. Android 12 or later is required for paired routing.
-  On Android 12, select the headset in microphone settings. On Android 13
-  and later the default input follows a supported media output. Bluetooth
-  may switch to lower-quality call audio. If the route cannot be paired,
-  use **Record reply** or **Listen now** during continuous dictation.
-  Sedes waits up to 30 seconds before trying a failed
-  route again. Losing the route or microphone access ends monitoring.
+- On Android 12 or later, choose **Settings → Voice → Microphone input**.
+  The choice also applies to ordinary dictation. Realtime calls use their
+  own communication route.
+
+| Playback | Microphone for interruptions |
+| --- | --- |
+| Phone speaker | Built-in phone mic |
+| Bluetooth speaker without a call profile | **System default** uses the phone mic and keeps Bluetooth media playback. Stay near the phone when speaking. |
+| Bluetooth headset | **System default** uses the matching headset mic on Android 13 and later. On Android 12, select the headset explicitly. Call audio may reduce playback quality. |
+| Bluetooth headphones with the phone mic | Choose the **Built-in** input to keep Bluetooth media playback and speak into the phone. |
+
+Android must confirm the selected devices. With several connected devices
+or an unclear headset identity, choose the microphone explicitly. If **Mic on**
+stays off, use **Record reply** or **Listen now** during continuous dictation.
+Sedes waits up to 30 seconds before retrying a failed route. Losing the
+route or microphone access ends monitoring.
 
 ### Listening after a reply
 
