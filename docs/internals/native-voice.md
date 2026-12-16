@@ -920,15 +920,36 @@ preference and `active.interruption`. Its `armed` flag drives **Mic on**.
 The `speechDetected` flag tracks the local detector's volume reduction,
 clears on a false alarm and stays set during a confirmed handoff.
 The agent settings allowlist
-excludes this switch. Android pairs communication playback and capture, checks
-the routed source and sink, and runs a local speech and residual echo check.
+excludes this switch. Android checks the routed source and sink before arming,
+then runs local speech detection and a residual echo check.
+
+On API 31 and later, `NativeVoiceDuplex` uses the device's existing microphone
+preference. The phone speaker and matched Bluetooth headsets use paired
+communication audio. A Bluetooth media speaker with no matching call profile
+uses the built-in mic. Selecting a built-in mic explicitly also keeps Classic
+and LE headphones on media output. An unavailable explicit headset or an
+ambiguous call profile cannot silently select the phone mic. On API 31–32
+only one unambiguous external media candidate can be tried. Starting a
+Bluetooth call route there requires an explicit headset selection.
+
+Split routing keeps `MODE_NORMAL`, `USAGE_MEDIA` playback and a separate
+`VOICE_RECOGNITION` recorder. It never sets or clears a communication
+device. The live track must route to the intended output before the mic
+opens. The actual input must be built-in and match any explicit preference.
+On API 36 and later each stream must report exactly one device. The source
+ID stays fixed through handoff. The media destination is rechecked until
+the recorder attaches. Losing the speaker after that does not end a healthy
+phone-mic recording. If monitoring ends, the existing media track can
+continue without reopening it. Each new chunk checks for a headset call
+profile that connected after media playback started.
+
 The detector checks echo against 60 ms of aligned audio so that a short
 pitch match alone does not suppress a different voice. Three voiced 20 ms
 frames lower playback. Confirmation requires four more voiced frames in a
 320 ms window after allowing 100 ms for the gain change. An unconfirmed
 candidate restores playback. Each TTS request owns its own microphone history.
-A device change that breaks pairing retires monitoring and the playback
-pump switches back to media output. A duck request from another app disarms
+A device change that breaks pairing retires monitoring. Communication
+playback switches back to media output. A duck request from another app disarms
 the monitor and lowers playback volume. A confirmed interruption instead
 follows the capture focus loss rules.
 

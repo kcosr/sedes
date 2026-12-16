@@ -355,21 +355,26 @@ explicit Refresh, mode activation, and custom model/voice selection.
 ## Android voice interruption checks
 
 The speaker test in `NativeVoiceAudioTest` opens Android's communication
-route and records during silent PCM playback. The interruption cases in
+route and records during silent PCM playback. The split test uses the
+emulator's media output as a stand-in and checks the live track, built-in
+mic and normal audio mode. `NativeVoiceDuplexTest` checks the Bluetooth
+profile choices separately. The interruption cases in
 `NativeVoiceRuntimeTest` inject microphone frames through the playback pump,
-detector and recording handoff. Neither measures acoustic echo or the quality
-of a Bluetooth call profile.
+detector and recording handoff. These tests cannot measure acoustic echo,
+Bluetooth latency or the quality of a call profile.
 
 For a physical check, use test threads where an unexpected send is harmless.
 Start in **Speak** with **Auto-listen** off and **Keep listening by default**
 on so you can review the destination and cancel before sending. Compare
-**Interrupt by voice** off and on with each available paired route.
+**Interrupt by voice** off and on with each available route.
 
 | Playback and microphone | Check |
 | --- | --- |
 | Phone speaker and built-in mic | Try a quiet room and a noisy room at normal and high playback volume. Count false triggers during uninterrupted replies. |
 | Classic Bluetooth headset | Listen for changes in fidelity and gaps when the call profile activates or releases. Confirm both input and output stay on the headset. |
 | LE Audio headset, when available | Repeat the same prompts and record route setup latency and any clipped first syllables. |
+| Bluetooth speaker without call audio | Select **System default**. Check media playback stays on the speaker and speech near the phone can interrupt. Test quiet and loud playback for echo. |
+| Bluetooth headphones and phone mic | Choose **Built-in** under **Microphone input**. Verify that speech at the phone is captured while music-quality playback stays on the headphones. Repeat with Classic and LE where available, then restore **System default**. |
 
 1. Let a long reply play. Verify the mic indicator on the voice bar and
    Android notification. A brief sound may lower volume, then volume should
@@ -385,6 +390,15 @@ on so you can review the destination and cancel before sending. Compare
 4. Turn monitoring off during playback, switch outputs, disconnect the
    headset and interrupt audio focus. Check that the mic closes and that
    monitoring cannot resume from a stale playback callback.
+   Repeat with the Bluetooth speaker. Check that losing the output during
+   the handoff cancels it and that the phone does not silently use a
+   different mic when an explicitly selected headset is unavailable.
+   After **Listening** appears, turn off the speaker and continue speaking.
+   Check the phone-mic recording still completes and sends once.
+   With **System default** selected, connect headphones during a long
+   streamed reply. If media connects before call audio, check that the
+   next chunk uses the headset mic once its call profile is available.
+   Repeat with **Built-in** selected and check that the phone mic stays in use.
 5. With **Interrupt by voice** on and **Keep listening by default** off,
    enable **Wait for first update** and hold **Record** on A. Check the
    first recording stays open through a reply from B. Send to A. Check

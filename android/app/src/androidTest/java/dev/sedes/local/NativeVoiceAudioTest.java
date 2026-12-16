@@ -3,6 +3,9 @@ package dev.sedes.local;
 import static org.junit.Assert.*;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.ParcelFileDescriptor;
@@ -76,6 +79,60 @@ public class NativeVoiceAudioTest {
             audio.stop();
             InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish);
         }
+    }
+    /** The emulator speaker stands in for the media endpoint. Bluetooth identity and
+     * profile selection are separate from these real track, recorder and mode checks. */
+    @Test public void splitMonitoringKeepsMediaAudioAndUsesTheBuiltInMic() throws Exception {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 33);
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        grant(context, "android.permission.RECORD_AUDIO");
+        MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
+            new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        AudioManager manager = context.getSystemService(AudioManager.class);
+        AudioAttributes media = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+        try {
+            assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
+            java.util.List<AudioDeviceInfo> routes = manager.getAudioDevicesForAttributes(media);
+            assertEquals(1, routes.size());
+            byte[] silence = new byte[48000];
+            try (NativeVoiceDuplex route = NativeVoiceDuplex.mediaRoute(manager, routes.get(0), null)) {
+                assertEquals(AudioAttributes.USAGE_MEDIA, route.playbackUsage());
+                AudioTrack track = new AudioTrack.Builder().setAudioAttributes(media)
+                    .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(silence.length).build();
+                try {
+                    assertEquals(silence.length, track.write(silence, 0, silence.length));
+                    assertEquals(AudioTrack.SUCCESS, track.setLoopPoints(0, silence.length / 2, -1));
+                    track.play();
+                    long deadline = SystemClock.elapsedRealtime() + 2000;
+                    while (!route.outputMatches(track) && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(10);
+                    assertTrue(route.outputMatches(track));
+                    try (NativeVoiceDuplex.Mic mic = route.new Mic()) {
+                        mic.start();
+                        deadline = SystemClock.elapsedRealtime() + 1500;
+                        do { mic.read(NativeVoiceInterruptionDetector.FRAME_BYTES); }
+                        while (!mic.healthy() && SystemClock.elapsedRealtime() < deadline);
+                        assertTrue(mic.healthy());
+                        assertTrue(route.acceptsOutput(track, false));
+                        assertTrue(route.acceptsOutput(null, false));
+                        // A different device ID models a removed media endpoint. The
+                        // mismatch cancels the handoff, but cannot revoke live dictation.
+                        AudioDeviceInfo stale = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)[0];
+                        try (NativeVoiceDuplex lost = NativeVoiceDuplex.mediaRoute(manager, stale, null)) {
+                            assertFalse(lost.acceptsOutput(track, false));
+                            assertFalse(lost.acceptsOutput(null, false));
+                            assertTrue(lost.acceptsOutput(null, true));
+                            assertTrue(mic.healthy());
+                        }
+                        assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
+                    }
+                    assertTrue(route.outputMatches(track));
+                } finally { track.release(); }
+            }
+            assertEquals(AudioManager.MODE_NORMAL, manager.getMode());
+        } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
     }
     @Test public void realAudioRecordStartsReadsAndStops() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();

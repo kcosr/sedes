@@ -132,7 +132,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
           <SwitchRow icon={<Bell aria-hidden="true" />} label="Recognition cues" description="Recording and result tones"
             checked={settings.recognitionCues} locked={locked} onCheckedChange={recognitionCues => update({ recognitionCues })} />
           {isAndroidClient() && settings.audioMode === "speak" && <SwitchRow icon={<Mic aria-hidden="true" />} label="Interrupt by voice"
-            wrap description="Listen during replies, even when locked. A pause sends unless Keep listening is on. Bluetooth may use call audio."
+            wrap description="Listen during replies, even when locked. A pause sends unless Keep listening is on. Bluetooth speakers can use the phone mic."
             checked={settings.interruptByVoice === true} locked={locked} onCheckedChange={interruptByVoice => update({ interruptByVoice })} />}
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
