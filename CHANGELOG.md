@@ -146,7 +146,7 @@ User-facing changes are collected here before release. See the
   keeping other replies queued. In continuous dictation, queued replies play
   between messages until you start speaking. Listening resumes after playback.
   See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
-  ([#248](https://github.com/kcosr/sedes/pull/248))
+  ([#248](https://github.com/kcosr/sedes/pull/248), [#249](https://github.com/kcosr/sedes/pull/249))
 
 - Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
   on Android and Electron. Hold **Send** to turn it on or off without sending.
