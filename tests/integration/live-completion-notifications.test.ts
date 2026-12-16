@@ -120,6 +120,45 @@ async function fixture(observeNotifications = true) {
 }
 
 describe("live completion notification provenance", { timeout: 30_000 }, () => {
+  it.each(["unchanged", "edited", "reset"] as const)(
+    "preserves %s delegated playback on the first and subsequent one-way sends", async choice => {
+      const current = await fixture();
+      const { harness: h, notifications, completions } = current;
+      const { scope } = h;
+      try {
+        const initiator = {
+          kind: "thread_agent" as const, sourceThreadId: await current.send(), sourceWorkspaceId: h.workspaceRecord.id,
+        };
+        const { applicationThreadId: threadId } = await h.lifecycle.createServerDraft(scope, {
+          workspaceId: h.workspaceRecord.id, connectionProfileId: h.connection.id, title: "Reviewer",
+          toolCreationOrigin: { initiator, mutationId: randomUUID() },
+        });
+        if (choice === "edited") {
+          notifications.mutateThreadPlayback(scope, 1, { threadId, override: { readAloud: "messages", announceEvents: true } });
+        } else if (choice === "reset") {
+          notifications.mutateThreadPlayback(scope, 1, null);
+        }
+        const before = notifications.readThreadPlaybackOverrides(scope);
+        const frames: string[] = [];
+        notifications.subscribe(scope, frame => frames.push(frame));
+        for (const message of ["Review this.", "Check again."]) {
+          const sent = await h.mutations.sendDirect(scope, {
+            initiator, targetThreadId: threadId, mutationId: randomUUID(), message, callback: false,
+          });
+          expect(sent).toMatchObject({ status: "delivery_accepted", deliveryMode: "submit" });
+          await vi.waitFor(() => {
+            const turnId = completions.get(scope, threadId, sent.operationId).applicationTurnId;
+            const frame = voiceFrames(frames).find(item => item.payload.turn?.id === turnId);
+            expect(frame).toBeDefined();
+            expect(frame?.playbackOverride).toEqual(before.overrides[threadId]);
+            expect(h.actors.observeInputRuntime(scope, threadId)?.settled).toBe(true);
+          }, { timeout: 10_000 });
+          expect(notifications.readThreadPlaybackOverrides(scope)).toEqual(before);
+        }
+      } finally { await current.close(); }
+    },
+  );
+
   it("keeps a callback turn quiet through materialization, but speaks the caller and a subsequent handoff", async () => {
     const current = await fixture();
     const { harness: h, notifications, executor, completions } = current;

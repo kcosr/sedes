@@ -174,9 +174,11 @@ User-facing changes are collected here before release. See the
 
 - Agents can [group delegated threads](docs/user/provider-features.md#delegate-work-to-another-thread)
   with the caller, filter by creator, and see which saved Agent started a thread.
+  Threads that agents create for delegated work start with **Voice playback**
+  off. Choose **Use default** to restore your device's preferences.
   Turns that return a callback skip automatic speech and auto-listen. The
   caller's reply follows its own voice settings.
-  ([#241](https://github.com/kcosr/sedes/pull/241))
+  ([#241](https://github.com/kcosr/sedes/pull/241), [#251](https://github.com/kcosr/sedes/pull/251))
 
 - Android's [**Large voice controls**](docs/operator/clients/voice.md#targeting-and-controls)
   add easy-to-tap buttons above the voice bar for recording, listening and playback.

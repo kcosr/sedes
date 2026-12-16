@@ -418,6 +418,11 @@ and pass `configuration: { kind: "saved_agent", agentId }`. Omit `targetId`
 only if exactly one target is compatible. A draft never starts a model turn.
 Use `thread.send` for the first turn and subsequent follow-ups.
 
+Drafts created by a thread agent start with a playback override of
+`readAloud: "none"` and `announceEvents: false`, independent of grouping.
+The owner can change or clear it. Later sends leave that choice intact.
+Manual creation and Tool clients keep device defaults.
+
 - `groupWithCaller` omitted joins the caller's current Group if the caller has
   `thread.set_group`. If ungrouped, the caller also needs `thread_group.create`.
   Sedes then creates a Group for both threads, using the caller title within

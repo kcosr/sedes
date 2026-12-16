@@ -4806,6 +4806,11 @@ grants and commit with the draft. Creator discovery must enforce visibility
 of the creator separately from visibility of the child, including when
 filtering before pagination. Group membership never grants access.
 
+When a thread agent calls `thread.create`, Sedes also sets playback to Off
+in the draft transaction, independent of Group grants. Advance the owner's
+playback revision in that transaction and notify clients after commit.
+Later sends and callbacks must preserve user edits and resets.
+
 Named sets, scope defaults and selections are principal-owned. The effective
 policy is resolved and fenced transactionally at creation, stored as independent
 thread state, and copied intact by user forks. Agent and Tool-client forks

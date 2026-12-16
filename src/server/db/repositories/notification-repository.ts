@@ -1,4 +1,5 @@
 import type { ThreadPlaybackOverride, ThreadPlaybackOverrides } from "../../../shared/protocol/thread-playback.js";
+import type { ConversationCreationTransaction } from "../../backends/saved-agent-adapter.js";
 import { prepareCached } from "../prepared-statements.js";
 import { isDeepStrictEqual } from "node:util";
 import { notificationSourceId } from "../../domain/notification-identity.js";
@@ -51,6 +52,25 @@ type NotificationClaim = NotificationDispatchSettings & {
 type PlaybackRow = { readAloud: ThreadPlaybackOverride["readAloud"]; announce: number };
 const playbackValue = (row: PlaybackRow): ThreadPlaybackOverride =>
   ({ readAloud: row.readAloud, announceEvents: row.announce === 1 });
+
+function advancePlaybackRevision(database: Database.Database, scope: RequestScope): number {
+  const row = prepareCached(database, `UPDATE principals SET thread_playback_revision = thread_playback_revision + 1
+    WHERE tenant_id = ? AND id = ? RETURNING thread_playback_revision AS revision`)
+    .get(scope.tenantId, scope.principalId) as { revision: number } | undefined;
+  if (!row) throw new DomainError("not_found", "Thread playback settings are unavailable.");
+  return row.revision;
+}
+
+/** Seed an ordinary, resettable override only while creating the delegated draft. */
+export function initializeDelegatedThreadPlayback(
+  transaction: ConversationCreationTransaction, scope: RequestScope, threadId: string,
+): number {
+  transaction.assertActive();
+  prepareCached(transaction.database, `INSERT INTO thread_playback_overrides
+    (tenant_id, owner_principal_id, thread_id, read_aloud, announce_events) VALUES (?, ?, ?, 'none', 0)`)
+    .run(scope.tenantId, scope.principalId, threadId);
+  return advancePlaybackRevision(transaction.database, scope);
+}
 
 export class NotificationRepository {
   constructor(readonly database: Database.Database) {
@@ -112,9 +132,7 @@ export class NotificationRepository {
             .run(...key, change.override.readAloud, Number(change.override.announceEvents)).changes;
         }
       }
-      if (changed) prepareCached(this.database, "UPDATE principals SET thread_playback_revision = thread_playback_revision + 1 WHERE tenant_id = ? AND id = ?")
-        .run(...owner);
-      return this.#playbackSnapshot(scope, changed ? revision + 1 : revision);
+      return this.#playbackSnapshot(scope, changed ? advancePlaybackRevision(this.database, scope) : revision);
     }).immediate();
   }
 
