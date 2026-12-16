@@ -442,12 +442,17 @@ route or microphone access ends monitoring.
 
 ### Listening after a reply
 
+When a thread agent creates a draft with `thread.create`, Sedes sets **Read aloud**
+to **None** and turns **Announce events** off for that thread. This override
+applies across Android and Electron until you change or reset it. It leaves
+manual playback and Input mode's foreground Auto-listen available.
+
 When another agent [requests a result](../../user/provider-features.md#delegate-work-to-another-thread),
 the turn that consumes that request skips automatic speech, announcements,
 summary playback and auto-listen. You can still play the reply manually.
 Questions, approvals, scripts and summary generation keep their normal behavior.
 The caller's reply follows its own settings. A one-way handoff with
-`callback: false` leaves automatic voice enabled as configured.
+`callback: false` follows the receiving thread's current playback settings.
 
 Automatic recognition requires **Speak then listen**, **Auto-listen**, and a
 still-current eligible target. Progress, partial answers, approvals, blocking

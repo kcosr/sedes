@@ -15,6 +15,7 @@ import { createPrincipalAgentToolClientEligibility } from "../../src/server/conv
 import { BackendConfigurationRepository } from "../../src/server/db/repositories/backend-configuration-repository.js";
 import { ConversationCreationRepository } from "../../src/server/db/repositories/conversation-creation-repository.js";
 import { ConversationDraftRepository } from "../../src/server/db/repositories/conversation-draft-repository.js";
+import { NotificationRepository } from "../../src/server/db/repositories/notification-repository.js";
 import { PrincipalAgentToolClientRepository } from "../../src/server/db/repositories/principal-agent-tool-client-repository.js";
 import { SavedAgentRepository } from "../../src/server/db/repositories/saved-agent-repository.js";
 import { ThreadGroupRepository } from "../../src/server/db/repositories/thread-group-repository.js";
@@ -22,7 +23,7 @@ import { ToolPolicyRepository } from "../../src/server/db/repositories/tool-poli
 import { SavedAgentService } from "../../src/server/domain/saved-agent-service.js";
 import { ToolPolicyService } from "../../src/server/tool-policies/tool-policy-service.js";
 
-// Real draft, policy, origin and group transactions, with no provider process.
+// Real draft, policy, origin, playback and group transactions, with no provider process.
 function fixture(grants = ["thread.set_group", "thread_group.create"]) {
   const f = applicationSummaryFixture(2);
   const { database, scope, inventory, environment } = f;
@@ -69,8 +70,13 @@ function fixture(grants = ["thread.set_group", "thread_group.create"]) {
       summary: { ...workspace, displayPath: workspace.canonicalPath } },
   };
   const resolveNew = vi.fn(async () => target);
+  const playback = new NotificationRepository(database);
+  const onThreadPlaybackChanged = vi.fn(() => {
+    expect(database.inTransaction).toBe(false);
+  });
   const registry = { driver: () => ({ catalog: async () => ({ models: [], commands: [], skills: [], notices: [] }) }) } as never;
   const lifecycle = new ConversationLifecycleService({
+    onThreadPlaybackChanged,
     bindings: f.bindings, completion: f.completion, registry, actors: {} as never,
     drafts: new ConversationDraftRepository(database), creation: new ConversationCreationRepository(database),
     targets: { resolveNew, resolve: resolveNew },
@@ -125,10 +131,34 @@ function fixture(grants = ["thread.set_group", "thread_group.create"]) {
     });
   }
   return { ...f, workspace, sourceThreadId, groups, tools, policy, caller, resolveNew, target, agent, principalToolClients,
-    handoffThreadChange, service, draft, create, requireGrouping };
+    handoffThreadChange, service, draft, create, requireGrouping, playback, onThreadPlaybackChanged };
 }
 
-describe("thread.create group assignment", () => {
+describe("thread.create defaults", () => {
+  it("starts delegated drafts with playback off and leaves subsequent playback choices to the owner", async () => {
+    const f = fixture();
+    const callerPlayback = { readAloud: "messages", announceEvents: true } as const;
+    f.playback.mutateThreadPlayback(f.scope, 0, { threadId: f.sourceThreadId, override: callerPlayback });
+    const custom = await f.create(false);
+    const saved = await f.service.createThread(f.scope, {
+      ...f.draft, configuration: { kind: "saved_agent", agentId: f.agent.id },
+    }, f.caller());
+    const off = { readAloud: "none", announceEvents: false };
+    expect(f.playback.readThreadPlaybackOverrides(f.scope)).toEqual({
+      revision: 3,
+      overrides: { [f.sourceThreadId]: callerPlayback, [custom.threadId]: off, [saved.threadId]: off },
+    });
+    expect(f.onThreadPlaybackChanged).toHaveBeenCalledTimes(2);
+    expect(f.onThreadPlaybackChanged).toHaveBeenNthCalledWith(1, f.scope, custom.threadId, 2);
+    expect(f.onThreadPlaybackChanged).toHaveBeenNthCalledWith(2, f.scope, saved.threadId, 3);
+
+    expect(() => f.playback.mutateThreadPlayback(f.scope, 1, null)).toThrow(/playback settings changed/);
+    f.playback.mutateThreadPlayback(f.scope, 3, { threadId: custom.threadId, override: null });
+    f.playback.mutateThreadPlayback(f.scope, 4, { threadId: saved.threadId, override: callerPlayback });
+    expect(f.playback.readThreadPlayback(f.scope, custom.threadId)).toBeUndefined();
+    expect(f.playback.readThreadPlayback(f.scope, saved.threadId)).toEqual(callerPlayback);
+  });
+
   it("joins concurrent custom and saved-Agent drafts to one new caller group", async () => {
     const f = fixture();
     const [first, second] = await Promise.all([
@@ -205,6 +235,7 @@ describe("thread.create group assignment", () => {
       const f = fixture(grants);
       const child = await f.create();
       expect(f.groups.getAssignment(f.scope, child.threadId).groupId).toBeNull();
+      expect(f.playback.readThreadPlayback(f.scope, child.threadId)).toEqual({ readAloud: "none", announceEvents: false });
       await expect(f.requireGrouping(
         { kind: "thread_agent", sourceThreadId: f.sourceThreadId, backendKind: "pi" }, f.caller().environmentAuthority,
       )).rejects.toMatchObject({
@@ -218,7 +249,7 @@ describe("thread.create group assignment", () => {
     },
   );
 
-  it("rolls back both the draft and any caller assignment when membership insertion fails", async () => {
+  it("rolls back the draft, playback and caller assignment when membership insertion fails", async () => {
     const f = fixture();
     f.database.exec(`CREATE TRIGGER reject_group BEFORE INSERT ON thread_group_memberships
       WHEN (SELECT count(*) FROM thread_group_memberships) = 1
@@ -227,15 +258,19 @@ describe("thread.create group assignment", () => {
     expect(f.groups.list(f.scope)).toEqual([]);
     expect(f.groups.getAssignment(f.scope, f.sourceThreadId)).toMatchObject({ groupId: null, revision: 0 });
     expect(f.database.prepare("SELECT count(*) AS n FROM application_threads").get()).toEqual({ n: 2 });
+    expect(f.playback.readThreadPlaybackOverrides(f.scope)).toEqual({ revision: 0, overrides: {} });
+    expect(f.onThreadPlaybackChanged).not.toHaveBeenCalled();
     expect(f.handoffThreadChange).not.toHaveBeenCalled();
   });
 
-  it("denies creation against another principal or tenant before assigning the caller", async () => {
+  it("denies creation against another principal or tenant before setting playback or assigning the caller", async () => {
     const f = fixture();
     for (const key of ["principalId", "tenantId"]) {
       const other = { ...f.scope, [key]: randomUUID() };
       await expect(f.service.createThread(other, f.draft, f.caller())).rejects.toMatchObject({ code: "not_found" });
     }
+    expect(f.playback.readThreadPlaybackOverrides(f.scope)).toEqual({ revision: 0, overrides: {} });
+    expect(f.onThreadPlaybackChanged).not.toHaveBeenCalled();
     expect(f.groups.list(f.scope)).toEqual([]);
     expect(f.handoffThreadChange).not.toHaveBeenCalled();
   });
@@ -274,6 +309,8 @@ describe("thread.create group assignment", () => {
       { kind: "principal_client", clientId: client.id, credentialGeneration: 1 }, caller.environmentAuthority,
     )).rejects.toMatchObject({ code: "invalid_input", message: expect.stringContaining("requires a calling thread") });
     expect(f.groups.list(f.scope)).toEqual([]);
+    expect(f.playback.readThreadPlaybackOverrides(f.scope)).toEqual({ revision: 0, overrides: {} });
+    expect(f.onThreadPlaybackChanged).not.toHaveBeenCalled();
     expect(f.handoffThreadChange).toHaveBeenCalledTimes(2);
   });
 });

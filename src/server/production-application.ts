@@ -1371,6 +1371,7 @@ export async function startProductionApplication(
     const lifecycleTargets = new DatabaseLifecycleTargetResolver(targets);
     const lifecycle = new ConversationLifecycleService({
       scheduleSettleRefresh,
+      onThreadPlaybackChanged: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
       environmentVariables,
       registry,
       targets: lifecycleTargets,

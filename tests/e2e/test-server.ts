@@ -4844,6 +4844,7 @@ async function main(): Promise<void> {
   const environmentVariables = new EnvironmentVariablesService(database, configurationFixture.repository);
   const lifecycle = new ConversationLifecycleService({
     scheduleSettleRefresh,
+    onThreadPlaybackChanged: (scope, threadId, revision) => notifications.threadPlaybackChanged(scope, threadId, revision),
     environmentVariables,
     registry,
     targets: lifecycleTargets,

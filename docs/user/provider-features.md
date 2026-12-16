@@ -220,11 +220,18 @@ with `thread.create`, then start work with `thread.send`.
 The current workspace and its sole compatible target are enough. If there
 are several compatible targets, the caller must select one.
 
+When an agent creates a thread with `thread.create`, **Voice playback**
+starts off, even outside the caller's Group. This also silences spoken
+announcements for questions and approvals. To hear later replies, open
+**Voice playback** in the thread's header or sidebar menu and choose
+**Use default** or set a [playback override](settings.md#voice).
+
 Results return to the calling thread automatically. The caller can finish
 other work or cleanup and end its turn. Sedes starts a new turn for the
-result if the caller is idle. The reviewer's turn stays quiet and the caller's
-reply follows its usual voice settings. For a one-way handoff, ask the agent
-to send with `callback: false`. The receiving thread then uses its usual voice
+result if the caller is idle. Sedes skips automatic playback of the reviewer's
+reply even if you enable voice for that thread. The caller's reply follows
+its usual voice settings. For a one-way handoff, ask the agent to send with
+`callback: false`. The receiving thread then uses its current playback
 settings and the caller receives no automatic report.
 
 By default a thread agent with `thread.set_group` adds its draft to the

@@ -47,6 +47,7 @@ import { ThreadCompletionCallbackRepository } from "../db/repositories/thread-co
 import { boundDisplayText } from "./payload-policy.js";
 import type { ClientOrigin, DirectInputRequest } from "../../shared/protocol/thread-input.js";
 import { DirectInputRepository } from "../db/repositories/direct-input-repository.js";
+import { initializeDelegatedThreadPlayback } from "../db/repositories/notification-repository.js";
 
 export interface ResolvedLifecycleTarget {
   readonly connection: AgentConnectionProfile;
@@ -183,6 +184,7 @@ type InFlightAttemptOperation = {
 
 export class ConversationLifecycleService {
   readonly #scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
+  readonly #onThreadPlaybackChanged?: (scope: RequestScope, threadId: string, revision: number) => void;
   readonly #registry: AgentBackendRegistry;
   readonly #targets: ConversationLifecycleTargetResolver;
   readonly #backendPersistence: ReadonlyMap<
@@ -220,6 +222,7 @@ export class ConversationLifecycleService {
     readonly actors: ConversationActorManager;
     readonly attachmentDelivery?: ComposerAttachmentDeliveryService;
     readonly scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
+    readonly onThreadPlaybackChanged?: (scope: RequestScope, threadId: string, revision: number) => void;
     readonly now?: () => number;
     readonly id?: () => string;
   }) {
@@ -236,6 +239,7 @@ export class ConversationLifecycleService {
       );
     }
     this.#scheduleSettleRefresh = input.scheduleSettleRefresh;
+    this.#onThreadPlaybackChanged = input.onThreadPlaybackChanged;
     this.#environmentVariables = input.environmentVariables;
     this.#registry = input.registry;
     this.#targets = input.targets;
@@ -436,7 +440,7 @@ export class ConversationLifecycleService {
       }
     }
     signal?.throwIfAborted();
-    return this.#bindings.database.transaction(() => {
+    const { applicationThreadId, draft, playbackRevision } = this.#bindings.database.transaction(() => {
       if (input.configurationCopy) {
         const replay = this.#bindings.findThreadConfigurationCopyReceipt(
           scope,
@@ -467,6 +471,7 @@ export class ConversationLifecycleService {
         now,
       });
       if (variables) this.#environmentVariables?.initialize(scope, created.id, variables);
+      let playbackRevision: number | undefined;
       if (input.toolCreationOrigin) {
         const { initiator, mutationId } = input.toolCreationOrigin;
         this.#bindings.database
@@ -487,6 +492,9 @@ export class ConversationLifecycleService {
             mutationId,
             now,
           );
+        if (initiator.kind === "thread_agent") {
+          playbackRevision = initializeDelegatedThreadPlayback(transaction, scope, created.id);
+        }
       }
       if (input.savedAgentOrigin) {
         this.#bindings.database
@@ -557,8 +565,13 @@ export class ConversationLifecycleService {
       return {
         applicationThreadId: created.id,
         draft: this.#drafts.get(scope, created.id),
+        playbackRevision,
       };
     })();
+    if (playbackRevision !== undefined) {
+      this.#onThreadPlaybackChanged?.(scope, applicationThreadId, playbackRevision);
+    }
+    return { applicationThreadId, draft };
   }
 
   startFirstSend(
