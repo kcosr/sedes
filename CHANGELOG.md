@@ -154,6 +154,7 @@ User-facing changes are collected here before release. See the
   can use the phone mic with a Bluetooth speaker while keeping media playback.
   Headsets still use their own mic by default. Choose the built-in mic to keep
   Bluetooth media audio with headphones.
+  ([#250](https://github.com/kcosr/sedes/pull/250))
 
 - Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
   on Android and Electron. Hold **Send** to turn it on or off without sending.
