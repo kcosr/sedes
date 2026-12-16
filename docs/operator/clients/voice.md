@@ -737,6 +737,14 @@ when idle, the thread a recording would use. An explicit pending selection comes
 first, then the pinned default, retained voice thread, visible thread, or default.
 With neither, the card asks you to choose a thread. The second line shows the
 current state, such as **Ready**, **Speaking**, **Listening** or **Sending**.
+
+**Listening** means the microphone is open. A dot in the microphone's upper
+right corner appears when the device first detects speech and stays through
+pauses. It resets with each recording. When you interrupt playback by voice
+on Android, the dot appears immediately because the device has already detected
+speech. The dot does not confirm transcription or delivery. An amber dot in
+the upper left means an older saved dictation needs attention.
+
 During speech and listening, **2 queued** means two more items are waiting to
 play aloud on this device. A manual replay counts even in Input mode. Silent
 Auto-listen requests do not count. When space is tight the notice kind gives

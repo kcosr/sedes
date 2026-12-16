@@ -1350,6 +1350,14 @@ recording and playback. They are red elsewhere. Each native state update supplie
 the current item, including when the queue advances or Auto-listen begins.
 On Electron the outline is blue during playback and red during recording on
 every view.
+
+While listening, native voice bridge v29 includes `active.recording.speechDetected`
+only after the current capture policy has detected speech. Android and Electron
+publish the first detection once. Pauses and Keep listening changes preserve
+it. A fresh recording or blank retry gets a new capture policy. A confirmed
+Android interruption already has speech evidence when listening starts.
+The voice bar uses this flag for the microphone dot.
+
 The existing animated status icon opens the quick sheet and carries a small
 caret. The title/status area opens the voice target thread. A separate 14 px
 chevron in a 24 px tap area sits immediately after the title and opens the

@@ -159,6 +159,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const activeVoiceThreadId = realtime ? busy ? realtime.threadId : undefined : recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
   const voiceThreadMatchesRoute = android && documentVisible && threadId !== null && activeVoiceThreadId === threadId;
   const capture = active?.recording;
+  const speechDetected = recording && capture?.speechDetected;
   const recordingTools = recording && capture != null;
   const retargets = !off && native.actions.canRetarget && capture != null;
   // Keep the slot through a pending retarget; only the confirmed destination
@@ -228,7 +229,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       if (native.ready && filterWarning) tone = "warning";
     } else {
       tile = playing ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-        : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" /><span className="voice-card-rec" aria-hidden="true" /></>
+        : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" />
+          {speechDetected && <span className="voice-card-rec" id={`${statusId}-speech`}><span className="sr-only">Speech detected</span></span>}</>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
       tone = phaseTone;
       const queued = (speaking || recording) && native.queue.audibleCount > 0 ? `${native.queue.audibleCount} queued` : undefined;
@@ -255,7 +257,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const quiet = route.name === "settings" && route.page === "voice";
   const alerting = message !== undefined && !quiet;
   const threadDescription = !busy && "thread" in line1 ? line1.thread.replace(/\.$/u, "") : undefined;
-  const describedBy = [threadDescription !== undefined ? `${statusId}-thread` : undefined, statusId, alerting ? `${statusId}-alert` : undefined].filter(Boolean).join(" ");
+  const describedBy = [threadDescription !== undefined ? `${statusId}-thread` : undefined, statusId,
+    speechDetected ? `${statusId}-speech` : undefined, alerting ? `${statusId}-alert` : undefined].filter(Boolean).join(" ");
   const targetPicker = realtime ? null : retargets ? "retarget" : !off && active === null && !showingRecovery ? "next" : null;
   const targetLabel = targetPicker === "retarget" ? "Change recording thread" : "Choose target thread";
   // An open picker belongs to this connection and this recording or idle interval.

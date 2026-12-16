@@ -3176,6 +3176,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             }
             NativeVoiceCapturePolicy.End end;
             long before = capturePolicy.samples();
+            boolean hadSpeech = capturePolicy.sawSpeech();
             try { end = capturePolicy.accept(pcm); }
             catch (IllegalArgumentException | IllegalStateException error) {
                 item.endpointReached = true; handler.post(() -> { if (active == item) failActive("microphone_format_unavailable"); }); return;
@@ -3186,6 +3187,12 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
                 if (end != NativeVoiceCapturePolicy.End.CONTINUE) item.inputTrace.stop(end.name());
             }
             if (accepted > 0 && !recording.accept(accepted == pcm.length ? pcm : Arrays.copyOf(pcm, accepted))) return;
+            if (!hadSpeech && capturePolicy.sawSpeech() && end == NativeVoiceCapturePolicy.End.CONTINUE) {
+                handler.post(() -> {
+                    if (active == item && !item.stopped && requestId.equals(item.captureId) &&
+                        !item.captureStopping && !item.endpointReached && phase.equals("listening")) publish();
+                });
+            }
             if (end != NativeVoiceCapturePolicy.End.CONTINUE) {
                 item.endpointReached = true; item.endpoint = end;
                 handler.post(() -> {
@@ -4419,6 +4426,8 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             nextRecordingTarget == null && retainedVoiceTarget == null) retainVoiceTarget(foregroundThread, foregroundTitle);
         JSONObject recording = active == null || active.recordingId == null ? null : NativeVoiceJson.object("id", active.recordingId,
             "keepListening", active.keepListening, "reconnecting", active.reconnecting);
+        if (recording != null && phase.equals("listening") && active.capturePolicy != null && active.capturePolicy.sawSpeech())
+            NativeVoiceJson.put(recording, "speechDetected", true);
         JSONObject current = active == null ? null : NativeVoiceJson.object("id", active.id, "eventKind", active.event,
             "threadId", active.noticeThread, "threadTitle", active.noticeTitle, "recognitionThreadId", active.targetId,
             "recognitionThreadTitle", active.targetTitle, "automatic", active.automatic, "recording", recording);
@@ -4427,7 +4436,7 @@ final class NativeVoiceRuntime implements NativeVoiceAudio.Listener, NativeClien
             (phase.equals("validating") || phase.equals("arming")))) NativeVoiceJson.put(current, "interruptArmed", true);
         String readiness = readiness(), blocked = keepListeningBlockedReason();
         boolean ready = readiness.equals("ready");
-        JSONObject next = NativeVoiceJson.object("version", 28, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
+        JSONObject next = NativeVoiceJson.object("version", 29, "connectionGeneration", connectionGeneration, "idleTargetRevision", idleTargetRevision,
             "profileId", profileId, "serverOrigin", origin, "identity", identity, "originClientId", originId, "clientConnectionToken", clientConnectionToken,
             "settingsRevision", settings.revision, "settings", settings.value, "phase", phase, "ready", ready, "realtime", realtime.state(),
             "speech", NativeVoiceJson.object("credentialConfigured", speechCredential != null, "catalogStatus", catalogStatus,

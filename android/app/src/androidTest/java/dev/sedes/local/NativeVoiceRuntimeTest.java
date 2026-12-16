@@ -135,6 +135,7 @@ public class NativeVoiceRuntimeTest {
             assertEquals("listening", f.runtime.snapshot().getString("phase"));
             JSONObject recording = f.runtime.snapshot().getJSONObject("active").getJSONObject("recording");
             assertTrue(recording.getBoolean("keepListening")); assertEquals(0, job.commits);
+            assertTrue(recording.getBoolean("speechDetected"));
             assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", recording.getString("id"))));
             awaitCommit(f, job);
             job.complete("Reply to the second thread");
@@ -5821,6 +5822,32 @@ public class NativeVoiceRuntimeTest {
             assertNull(f.command("sendRecording", NativeVoiceJson.object("recordingId", id)));
             assertEquals(NativeVoiceRecording.FinishReason.SEND, field(field(f.runtime, "active"), "finishReason"));
             assertFalse(f.runtime.snapshot().getJSONObject("actions").getBoolean("canSend"));
+        }
+    }
+
+    @Test public void recordingPublishesSpeechOnceAtOnsetAndKeepsItThroughPauses() throws Exception {
+        for (boolean held : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            String capture = f.recognizing(false, held);
+            f.onOwner(() -> {
+                set(f.runtime, "phase", "arming");
+                set(f.runtime, "captureOwner", field(f.runtime, "active"));
+                f.runtime.captureStarted(capture);
+            });
+            f.runtime.captured(capture, captureFrame(0));
+            f.runtime.captured(capture, captureFrame(300)); // Below onset, above the continuation threshold.
+            f.flush();
+            JSONObject waiting = f.runtime.snapshot();
+            assertEquals("listening", waiting.getString("phase"));
+            assertFalse(waiting.getJSONObject("active").getJSONObject("recording").has("speechDetected"));
+            f.runtime.captured(capture, captureFrame(1000));
+            f.flush();
+            JSONObject detected = f.runtime.snapshot();
+            assertTrue(detected.getJSONObject("active").getJSONObject("recording").getBoolean("speechDetected"));
+            assertEquals(waiting.getLong("stateRevision") + 1, detected.getLong("stateRevision"));
+            f.runtime.captured(capture, captureFrame(0));
+            f.runtime.captured(capture, captureFrame(1000));
+            f.flush();
+            assertEquals(detected.getLong("stateRevision"), f.runtime.snapshot().getLong("stateRevision"));
         }
     }
 

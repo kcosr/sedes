@@ -286,7 +286,13 @@ test("Android voice controls keep the thread drawer open until the card body is 
   await page.touchscreen.tap(keepBounds.x + keepBounds.width / 2, keepBounds.y - 1);
   await expect(keep).toHaveAttribute("aria-pressed", "true");
   await expect(drawer).toBeVisible();
+  await expect(card.locator(".voice-card-phase")).toHaveText("Listening");
+  await expect(card.locator(".voice-card-tile .lucide-mic")).toBeVisible();
+  await expect(card.locator(".voice-card-rec")).toHaveCount(0);
   await capture(page, testInfo, "android-voice-recording-with-drawer.png");
+  const waiting = await page.evaluate(() => window.__voiceFixture.state.active!);
+  await publishVoiceState(page, { active: { ...waiting, recording: { ...waiting.recording!, speechDetected: true } } });
+  await expectVoiceColor(card, "Listening", "destructive");
 
   const selectRecordingThread = async (title: string) => {
     await card.getByRole("button", { name: /^Change recording thread:/u }).tap();
@@ -410,7 +416,7 @@ test("Android voice color follows the notice being spoken and then the recording
   await expectVoiceColor(card, "Speaking", "info");
 
   await publishVoiceState(page, { phase: "listening", active: { ...finalNotice, recognitionThreadTitle: otherTitle,
-    recording: { id: "queued-notice-follow-up", keepListening: false, reconnecting: false } },
+    recording: { id: "queued-notice-follow-up", keepListening: false, reconnecting: false, speechDetected: true } },
     actions: { ...base.actions, canStart: false, canStop: true, canRetarget: true, canSend: true, canSetKeepListening: true, keepListeningBlockedReason: null } });
   await expect(title).toHaveText(otherTitle);
   await expectVoiceColor(card, "Listening", "destructive");

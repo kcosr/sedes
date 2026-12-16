@@ -11,7 +11,9 @@ final class NativeVoiceCapturePolicy {
     private int frameSamples;
     private double squares;
     private End end = End.CONTINUE;
-    private boolean held, sawSpeech, awaitingTarget;
+    private boolean held, awaitingTarget;
+    // Written by capture, also read by the owner thread when publishing the recording state.
+    private volatile boolean sawSpeech;
     private VoiceInputCapture.Clip trace;
 
     void observe(VoiceInputCapture.Clip trace) { this.trace = trace; }

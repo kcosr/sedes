@@ -270,7 +270,8 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       threadId: active.item?.threadId ?? active.target, threadTitle: active.item?.threadTitle ?? active.title,
       recognitionThreadId: active.target, recognitionThreadTitle: active.title, automatic: active.automatic,
       ...(active.continuous && { continuous: true as const }),
-      recording: active.recordingId ? { id: active.recordingId, keepListening: active.held, reconnecting: false } : null } : null;
+      recording: active.recordingId ? { id: active.recordingId, keepListening: active.held, reconnecting: false,
+        ...(state.phase === "listening" && active.recording?.policy.sawSpeech && { speechDetected: true as const }) } : null } : null;
     state.queue = { count: this.#queue.items.length, audibleCount: this.#queue.audibleCount(state.settings), bytes: this.#queue.bytes(state.settings),
       droppedReasons: { ...this.#queue.dropped }, droppedCount: Object.values(this.#queue.dropped).reduce((sum, count) => sum + count, 0) };
     state.actions = { canStart: session && !active, canStop: !!active, canSkip: playing || !!active?.firstUpdate,
@@ -819,8 +820,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       onPcm: pcm => {
         if (!this.#current(active)) return;
         try {
+          const hadSpeech = recording.policy.sawSpeech;
           const endpoint = recording.accept(pcm);
           if (active.finishing || active.pendingFinish !== undefined) return;
+          if (!hadSpeech && recording.policy.sawSpeech && this.#state.phase === "listening") this.#publish();
           if (endpoint === "no_speech") {
             if (!(active.retargeting instanceof AbortController)) void this.#finishNoSpeech(active);
           } else if (endpoint !== "continue") void this.#finishRecording(active, false);
