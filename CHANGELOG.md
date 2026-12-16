@@ -144,6 +144,7 @@ User-facing changes are collected here before release. See the
 - Android Speak can now listen for interruptions during spoken replies. Turn on
   **Interrupt by voice** to reply hands-free to the thread you hear while
   keeping other replies queued. See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
+  ([#248](https://github.com/kcosr/sedes/pull/248))
 
 - Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
   on Android and Electron. Hold **Send** to turn it on or off without sending.
@@ -507,6 +508,7 @@ User-facing changes are collected here before release. See the
 
 - On Android and Electron, the microphone dot now appears when the device first
   detects speech and stays visible through pauses in that recording.
+  ([#248](https://github.com/kcosr/sedes/pull/248))
 
 - On mobile, the **Composer toolbar** placement for saved prompts puts the
   Prompts icon beside Skills. See
