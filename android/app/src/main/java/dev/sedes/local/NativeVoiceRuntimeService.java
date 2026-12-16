@@ -184,6 +184,8 @@ public final class NativeVoiceRuntimeService extends Service {
         JSONObject active = state.optJSONObject("active"), settings = state.optJSONObject("settings");
         String phase = state.optString("phase", "starting"), threadId = null, threadTitle = null;
         if (active != null) {
+            JSONObject interruption = active.optJSONObject("interruption");
+            if (interruption != null) return interruption;
             boolean recording = phase.equals("validating") || phase.equals("announcing") || phase.equals("arming") || phase.equals("listening") || phase.equals("recognizing") || phase.equals("submitting") || phase.equals("recovering");
             threadId = nullable(active, recording ? "recognitionThreadId" : "threadId");
             threadTitle = nullable(active, recording ? "recognitionThreadTitle" : "threadTitle");
@@ -214,7 +216,8 @@ public final class NativeVoiceRuntimeService extends Service {
             .putExtra("voiceThreadId", threadId).putExtra("voiceProfileId", nullable(state, "profileId"))
             .putExtra("voiceServerOrigin", nullable(state, "serverOrigin")).putExtra("voiceIdentity", nullable(state, "identity"));
         JSONObject active = state.optJSONObject("active");
-        String status = label(phase) + (active != null && active.optBoolean("interruptArmed") ? " · Mic on" : "") + (active != null && active.optBoolean("continuous") ? " · Continuous" : "");
+        JSONObject interruption = active == null ? null : active.optJSONObject("interruption");
+        String status = label(phase) + (interruption != null && interruption.optBoolean("armed") ? " · Mic on" : "") + (active != null && active.optBoolean("continuous") ? " · Continuous" : "");
         builder.setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(title).setContentText(status)
             .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_SERVICE);

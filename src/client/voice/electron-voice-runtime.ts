@@ -1598,6 +1598,9 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       cancelStaged(); current?.close(true); reply.changed = undefined; reply.cancelLookahead = undefined;
     }
   }
+  async retargetInterruption(_input: Parameters<NativeVoicePlugin["retargetInterruption"]>[0]): Promise<NativeVoiceState> {
+    throw new Error("Voice interruption is only available on Android.");
+  }
   async recordDuringPlayback(input: Parameters<NativeVoicePlugin["recordDuringPlayback"]>[0]): Promise<NativeVoiceState> {
     const old = this.#assertActive(input);
     if (!playbackPhases.has(this.#state.phase) || !this.#sessionReady() || !old.item?.threadId) throw new Error("This playback cannot start a recording.");

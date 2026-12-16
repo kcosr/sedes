@@ -388,12 +388,21 @@ permission. The active voice service can also listen during replies when you
 put the phone down or lock it.
 
 When the bar and Android notification show **Mic on**, talk over the reply.
-The volume drops briefly. If speech continues, playback stops and Sedes
-records for the thread you heard, even if another thread is open. There is
+The volume drops briefly and a dot appears on the microphone. If the sound
+stops, the volume returns and the dot disappears. If speech continues,
+playback stops and the dot stays on as recording begins. There is
 no recording start tone. Speak a short phrase, since a single brief word may
 let playback return to normal volume.
 Other queued replies keep their order. Interrupting a progress update stops
 its audio while the agent keeps working.
+
+Your interruption goes to the thread you hear by default. To reply in a
+different chat, open it and tap **Target this thread** while **Mic on** is
+visible. Playback continues. Wait for the bar to show the new thread before
+you speak. The choice survives pauses in the same streamed reply and
+also applies to **Record reply** during that playback.
+The next queued reply starts with its own thread. Browsing alone never
+redirects an interruption.
 
 - Monitoring starts with the next eligible spoken reply, including early
   playback, progress, partial answers, final answers and spoken summaries.
@@ -411,15 +420,16 @@ its audio while the agent keeps working.
   is on. With it on, Sedes uses that thread's selected mode and checks for a
   current Steer target. An unavailable preference or target falls back to
   Queue. An idle thread receives a new message.
-- **Auto-listen** still controls listening after replies finish. Interrupting
-  a continuous dictation first update keeps continuous dictation on. A switch
-  to another chat applies to the next recording after this reply.
+- **Auto-listen** controls ordinary follow-ups. During [continuous
+  dictation](#continuous-dictation), the session remembers where to listen
+  next, even if you interrupt a reply from another thread.
 - Use the phone speaker and built-in microphone together, or a Bluetooth
   headset for both. Android 12 or later is required for paired routing.
   On Android 12, select the headset in microphone settings. On Android 13
   and later the default input follows a supported media output. Bluetooth
   may switch to lower-quality call audio. If the route cannot be paired,
-  use **Record reply**. Sedes waits up to 30 seconds before trying a failed
+  use **Record reply** or **Listen now** during continuous dictation.
+  Sedes waits up to 30 seconds before trying a failed
   route again. Losing the route or microphone access ends monitoring.
 
 ### Listening after a reply
@@ -767,8 +777,8 @@ it does not navigate or start recording. A finishing recording keeps its destina
 On mobile, the picker does not focus its search field automatically.
 The compact bar keeps its title and status beside 40 px action buttons on all
 screen widths. Ordinary playback shows **Next**, **Stop**, **Record**, hiding Next
-when the queue is empty and Auto-listen is off. During the first update in
-continuous dictation, the controls stay on **Stop** and **Listen now**. Recording shows
+when the queue is empty and Auto-listen is off. During playback in continuous
+dictation, the controls stay on **Stop** and **Listen now**. Recording shows
 **Keep listening**, **Cancel**, **Send**, with **Target this thread** immediately
 left of Keep listening when available. Idle shows **Target this thread** beside
 the infinity or microphone Start button when its destination differs from the
@@ -835,7 +845,27 @@ If the thread is read-only, unavailable or takes too long, the session ends
 without sending the message to either thread. Ordinary recordings are discarded.
 On Android, **Keep listening** preserves captured speech in saved dictation.
 
-By default the mic reopens as soon as the send succeeds. To hear an initial
+On Android, use **Speak** with **Interrupt by voice** on, speech gain above
+zero and **Keep listening by default** off to hear replies between messages.
+This combination takes priority over **Wait for first update** and works
+even with **Auto-listen** off. Your saved settings stay the same.
+
+- After a successful send, the mic reopens immediately unless a reply is
+  ready to play. Until the speech dot appears, incoming replies can pause
+  recording. Once the dot appears, replies wait through pauses. Recordings
+  you start yourself and recordings you put on **Keep listening** stay open
+  even if a reply arrives before you speak.
+- Audible items play in queue order across threads. When you see **Mic on**,
+  you can interrupt the thread you hear. For example, if you sent to A
+  and interrupt B, your interruption goes to B. Listening then returns to A,
+  or to the thread you opened in the meantime. Wait for **Listening** before
+  speaking when **Mic on** is absent.
+- Listening resumes without another start tone after the queued replies
+  or while an early reply waits for more text.
+  **Listen now** skips the current reply and gives you the mic ahead of the
+  rest. **Stop** ends the session and leaves the remaining replies queued.
+
+Otherwise the mic reopens as soon as the send succeeds. To hear an initial
 reply first, choose **Speak** and **Read aloud → Messages**, set **Turn progress**
 to **Speak** in Notifications, then turn on **Wait for first update** in the
 Voice sheet or **Settings → Voice**. This preference applies to this device.
@@ -851,8 +881,9 @@ If the update is already playing, let it finish or tap **Listen now** to
 start recording on the new thread. Input mode, Queue and Steer sends skip
 the wait.
 
-Other queued playback waits until the session ends, then resumes in order
-subject to the usual eligibility and freshness checks. **Auto-listen** still
+Outside the Android combination above, other playback waits until the session
+ends, then resumes in order subject to the usual eligibility and freshness
+checks. **Auto-listen** still
 controls eligible replies after playback. The usual Queue and Steer rules apply.
 
 On Android the active voice service can keep going with the screen locked.
@@ -902,7 +933,8 @@ choice as **Settings → General** and the thread sidebar menu.
 Its status line reports readiness or the latest error, and it offers **Resume
 voice** when a session needs it.
 
-- **Record** ends current speech and starts a new reply to the spoken thread,
+- **Record** ends current speech and starts a new reply to the spoken thread
+  or the destination you selected with **Target this thread** during playback,
   even with Auto-listen off. It takes priority over queued speech and uses the
   thread's current input availability. The viewed thread, default, pin, and
   pending selection cannot redirect it. Starting consumes a pending selection.
@@ -912,7 +944,8 @@ voice** when a session needs it.
   unsent recording if the microphone starts before the tap arrives. While idle,
   the target icon releases the retained voice destination; headset and
   notification Next do the same.
-- **Stop** during playback cancels the current interaction and its automatic
+- **Stop** during continuous dictation ends the session and leaves the other
+  replies queued. **Stop** during ordinary playback cancels the current interaction and its automatic
   listen, clears queued speech including manual replays, and cancels pending
   agent-requested voice actions. It also releases the retained voice destination,
   whether the queue was empty or populated. The next manual recording uses an

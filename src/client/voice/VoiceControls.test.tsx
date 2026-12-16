@@ -39,7 +39,7 @@ const listening = (active: Partial<Active>) => ready({ phase: "listening",
   actions: voiceActions({ canStop: true, canRetarget: true, canSetKeepListening: true, keepListeningBlockedReason: null }),
   active: item({ recording: { id: "recording", keepListening: false, reconnecting: false }, ...active }) });
 const speaking = (active: Partial<Active>, patch: Partial<NativeVoiceState> = {}) => ready({ phase: "speaking",
-  actions: voiceActions({ canStop: true, canSkip: true, canRecordDuringPlayback: active.threadId != null }), active: item({ automatic: true, ...active }), ...patch });
+  actions: voiceActions({ canStop: true, canSkip: true, canRecordDuringPlayback: active.threadId != null, canRetarget: !!active.interruption }), active: item({ automatic: true, ...active }), ...patch });
 /** Sets the device preference through its hook, as Settings → Voice does. */
 function ShowWhenOff({ value }: { value: boolean }) {
   const [, setShow] = useShowVoiceBarWhenOff();
@@ -78,6 +78,41 @@ beforeEach(() => {
 afterEach(() => { cleanup(); });
 
 describe("voice controls card", () => {
+  it("shows a reversible detection dot and changes only the current playback reply destination", async () => {
+    navigate(threadPath("named"), { replace: true });
+    const other = { threadId: "untitled", threadTitle: "Other" };
+    const armed = { ...other, armed: true, speechDetected: false };
+    const initial = speaking({ ...other, interruption: armed });
+    voice.fake.plugin.setConnection.mockResolvedValue(initial);
+    renderControls();
+    const tile = within(await findCard()).getByRole("button", { name: "Open voice controls" });
+    expect(tile.querySelector(".voice-card-rec")).toBeNull();
+    act(() => voice.fake.emit("stateChanged", speaking({ ...other, interruption: { ...armed, speechDetected: true } }, { stateRevision: 2 })));
+    expect(tile).toHaveAccessibleDescription(/Possible speech detected/u);
+    expect(tile.querySelector(".voice-card-rec")).toBeVisible();
+    const shortcut = within(card()).getByRole("button", { name: "Target this thread: Release review" });
+    act(() => voice.fake.emit("stateChanged", speaking({ ...other, interruption: { ...armed, armed: false } },
+      { phase: "synthesizing", stateRevision: 3 })));
+    expect(within(card()).getByRole("button", { name: "Target this thread: Release review" })).toBe(shortcut);
+    expect(lines()[1]).not.toContain("Mic on");
+    expect(tile.querySelector(".voice-card-rec")).toBeNull();
+    const selected = { ...armed, threadId: "named", threadTitle: "Release review" };
+    voice.fake.plugin.retargetInterruption.mockResolvedValue(speaking({ ...other, interruption: selected }, { stateRevision: 4 }));
+    const button = within(card()).getByRole("button", { name: "Target this thread: Release review" });
+    button.focus(); fireEvent.click(button);
+    await waitFor(() => expect(lines()[0]).toBe("Release review"));
+    expect(tile).toHaveFocus();
+    expect(lines()[1]).toContain("Speaking · Mic on");
+    expect(voice.fake.plugin.retargetInterruption).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, interactionId: "item", threadId: "named",
+    });
+    expect(voice.fake.plugin.recordDuringPlayback).not.toHaveBeenCalled();
+    expect(button).not.toBeInTheDocument();
+    act(() => voice.fake.emit("stateChanged", speaking({ ...other, id: "next", interruption: armed }, { stateRevision: 5 })));
+    expect(lines()[0]).toBe("Other");
+    expect(within(card()).getByRole("button", { name: "Target this thread: Release review" })).toBeEnabled();
+  });
+
   it("keeps a Record hold scoped to the thread chosen in the target picker", async () => {
     voice.fake.plugin.setConnection.mockResolvedValue(ready());
     voice.fake.plugin.startManualListen.mockResolvedValue(ready());

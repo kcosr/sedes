@@ -27,7 +27,7 @@ import { inputPreference, selectedInputDevice } from "./native-voice-input.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
 import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
-import { canEnableVoice, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
+import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
 import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
@@ -195,7 +195,8 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     <SettingsSection title="Targets and behavior" card>
       {!realtime ? defaultThreadField : null}
       {toggles.filter(([key]) => !desktop || (key !== "interruptByVoice" && key !== "headsetControls" && key !== "announceRecordingThread")).map(([key, label, description]) => <SwitchField key={key} label={label}
-        description={key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread."
+        description={key === "waitForFirstUpdate" ? firstUpdateOverride(settings) ?? description
+          : key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread."
           : key === "recognitionCues" && !desktop ? "Play tones for recording, recognition results, and Realtime calls." : description}
         checked={settings[key] === true} disabled={state.pending}
         onCheckedChange={value => update({ [key]: value })} />)}
