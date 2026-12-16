@@ -395,6 +395,11 @@ on so you can review the destination and cancel before sending. Compare
    a brief pause and playback waits. Try **Listen now** and **Stop** with
    two replies queued and check the second survives. Repeat while locked
    and check the delay between recording, playback and **Mic on**.
+7. While B is speaking with **Mic on**, view A and tap **Target this thread**.
+   Check the title and notification change to A while B keeps speaking. Check
+   a brief sound shows the dot only while playback is quieter. Interrupt with
+   a phrase and verify the dot stays on and only A receives the words. Repeat
+   without interrupting and verify the next reply uses its own destination.
 
 ## Verification handoff
 

@@ -57,7 +57,7 @@ export function fakeVoicePlugin() {
     setConnection: state(), getState: state(), updateSettings: state(), disconnect: state(), setForegroundContext: state(),
     claimComposerHandoff: vi.fn(async (): Promise<NativeVoiceState> => latestHandoff ? voiceComposerHandoffSnapshot(latestHandoff) : voiceSnapshot()),
     completeComposerHandoff: state(), settleComposerSubmission: state(),
-    startManualListen: state(), setNextRecordingTarget: state(), releaseRetainedVoiceTarget: state(), retargetActiveRecognition: state(), recordDuringPlayback: state(), skipCurrentPlayback: state(), stopPlayback: state(), stopCurrentInteraction: state(),
+    startManualListen: state(), setNextRecordingTarget: state(), releaseRetainedVoiceTarget: state(), retargetActiveRecognition: state(), retargetInterruption: state(), recordDuringPlayback: state(), skipCurrentPlayback: state(), stopPlayback: state(), stopCurrentInteraction: state(),
     startRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     setRealtimeMuted: vi.fn(async (_input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),
     endRealtimeCall: vi.fn(async (_input: Parameters<NativeVoicePlugin["endRealtimeCall"]>[0]): Promise<NativeVoiceState> => voiceSnapshot()),

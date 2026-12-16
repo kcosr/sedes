@@ -37,10 +37,11 @@ public class NativeVoiceRuntimeTest {
     private static final class InterruptMic implements NativeVoiceAudio.TestSource {
         final AtomicInteger frames = new AtomicInteger();
         volatile boolean speaking, lost;
+        volatile int voicedFrames = 17;
         @Override public byte[] next() {
             if (lost) return null;
             byte[] pcm = new byte[NativeVoiceInterruptionDetector.FRAME_BYTES];
-            if (speaking && frames.getAndIncrement() < 17) for (int i = 0; i < pcm.length; i += 2) {
+            if (speaking && frames.getAndIncrement() < voicedFrames) for (int i = 0; i < pcm.length; i += 2) {
                 int sample = (int)(4000 * Math.sin(Math.PI * i / 120));
                 pcm[i] = (byte)sample; pcm[i + 1] = (byte)(sample >> 8);
             }
@@ -70,10 +71,74 @@ public class NativeVoiceRuntimeTest {
             long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
             do {
                 JSONObject active = f.runtime.snapshot().optJSONObject("active");
-                if ((active != null && active.optBoolean("interruptArmed")) == expected) return;
+                if ((active != null && active.optJSONObject("interruption") != null &&
+                    active.optJSONObject("interruption").optBoolean("armed")) == expected) return;
                 Thread.sleep(10);
             } while (android.os.SystemClock.elapsedRealtime() < deadline);
             fail("Expected microphone armed=" + expected + " during " + f.runtime.snapshot().getString("phase"));
+        }
+        void awaitSpeech(Fixture f, boolean detected) throws Exception {
+            long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+            do {
+                JSONObject state = f.runtime.snapshot().getJSONObject("active").getJSONObject("interruption");
+                assertTrue(state.getBoolean("armed"));
+                if (state.getBoolean("speechDetected") == detected) return;
+                Thread.sleep(10);
+            } while (android.os.SystemClock.elapsedRealtime() < deadline);
+            fail("Expected interruption speechDetected=" + detected);
+        }
+    }
+
+    @Test public void voiceInterruptionDotClearsOnFalseAlarmAndStaysThroughConfirmation() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            SpeechJob spoken = mic.start(f, false);
+            mic.awaitSpeech(f, false);
+            mic.voicedFrames = 3; mic.speaking = true;
+            mic.awaitSpeech(f, true);
+            mic.awaitSpeech(f, false);
+            assertFalse(spoken.cancelled);
+            assertTrue(f.speech.transcriptions.isEmpty()); assertTrue(f.contexts.isEmpty());
+            mic.voicedFrames = mic.frames.get() + 35;
+            assertNotNull(f.takeClientTarget(f.target));
+            assertTrue(spoken.cancelled);
+            mic.awaitSpeech(f, true);
+        }
+    }
+
+    @Test public void voiceInterruptionTargetsViewedThreadAndNeverFallsBackToSpeaker() throws Exception {
+        for (boolean rejected : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            SpeechJob spoken = mic.start(f, false);
+            String other = UUID.randomUUID().toString();
+            String id = f.runtime.snapshot().getJSONObject("active").getString("id");
+            JSONObject command = NativeVoiceJson.object("interactionId", id, "threadId", other);
+            f.foreground(f.target);
+            assertEquals("target_unavailable", f.command("retargetInterruption", command));
+            f.foregroundComposer(other, true, "queue");
+            assertNull(f.command("retargetInterruption", command));
+            JSONObject state = f.runtime.snapshot();
+            assertEquals("speaking", state.getString("phase"));
+            assertEquals(f.target, state.getJSONObject("active").getString("threadId"));
+            assertEquals(other, NativeVoiceRuntimeService.notificationTarget(state).getString("threadId"));
+            assertTrue(f.contexts.isEmpty()); assertFalse(spoken.cancelled);
+            mic.speaking = true;
+            NativeVoiceHttp.Result gate = f.takeClientTarget(other);
+            assertTrue(f.speech.transcriptions.isEmpty());
+            assertEquals("voice_interaction_changed", f.command("retargetInterruption", command));
+            if (rejected) {
+                gate.done(403, null, null); f.flush();
+                assertTrue(f.contexts.isEmpty()); assertTrue(f.speech.transcriptions.isEmpty());
+                assertTrue(f.inputs.isEmpty()); assertTrue(f.handoffs.isEmpty());
+                assertTrue(f.runtime.snapshot().isNull("active"));
+                continue;
+            }
+            gate.done(200, Fixture.inputContext(other), null);
+            RecognitionJob job = f.nextRecognition(); job.ready(); awaitCommit(f, job);
+            job.complete("Reply here");
+            assertNotNull(f.inputs.poll(10, TimeUnit.SECONDS));
+            assertEquals("/api/threads/" + other + "/inputs", f.lastInputPath.get());
+            assertTrue(f.handoffs.isEmpty()); assertEquals(1, f.inputAttempts.get());
         }
     }
 
@@ -118,10 +183,16 @@ public class NativeVoiceRuntimeTest {
             InterruptMic mic = new InterruptMic();
             SpeechJob first = mic.start(f, false);
             String nextThread = UUID.randomUUID().toString();
+            String chosen = UUID.randomUUID().toString();
+            f.foreground(chosen);
+            JSONObject target = NativeVoiceJson.object("interactionId", f.runtime.snapshot().getJSONObject("active").getString("id"), "threadId", chosen);
+            assertNull(f.command("retargetInterruption", target));
             f.receiveReplyOn(nextThread, "Next answer", false, false);
             assertEquals(1, f.queued());
             first.listener.completed(first.id);
             SpeechJob second = mic.play(f);
+            assertEquals("voice_interaction_changed", f.command("retargetInterruption", target));
+            assertEquals(nextThread, NativeVoiceRuntimeService.notificationTarget(f.runtime.snapshot()).getString("threadId"));
             f.runtime.interruptionConfirmed(first.id); f.flush();
             assertTrue(f.contexts.isEmpty());
             assertFalse(second.cancelled);
@@ -424,6 +495,68 @@ public class NativeVoiceRuntimeTest {
             f.runtime.drained(last.id); f.flush();
             f.openContinuousMic(f.target);
             assertEquals(0, f.queued()); assertTrue(f.inputs.isEmpty());
+        }
+    }
+
+    @Test public void conversationRetainsInterruptionTargetAcrossStreamGapsUntilDisarmed() throws Exception {
+        for (boolean terminal : new boolean[] { false, true }) try (Fixture f = new Fixture(false, false)) {
+            String handoff = f.conversationalHandoff();
+            f.enableEarlyReplies();
+            String id = "bacd".repeat(16), start = "It passed. All four checks passed.";
+            f.earlySpan(id, 0, 0, start);
+            f.settleContinuous(handoff, "submit");
+            InterruptMic mic = new InterruptMic();
+            SpeechJob first = mic.play(f);
+            String chosen = UUID.randomUUID().toString();
+            f.foreground(chosen);
+            JSONObject command = NativeVoiceJson.object("interactionId", id, "threadId", chosen);
+            assertNull(f.command("retargetInterruption", command));
+            f.foreground(f.target);
+            first.listener.completed(first.id);
+            f.openContinuousMic(f.target);
+            if (terminal) {
+                f.holdPlaybackValidation = true;
+                f.earlyTerminal(id, start + " " + NEXT_SENTENCE, true);
+                NativeVoiceHttp.Result gate = f.takeClientTarget(f.target);
+                JSONObject validating = f.runtime.snapshot();
+                assertTrue(validating.getJSONObject("actions").getBoolean("canRetarget"));
+                assertEquals(chosen, NativeVoiceRuntimeService.notificationTarget(validating).getString("threadId"));
+                assertFalse(validating.getJSONObject("active").getJSONObject("interruption").getBoolean("armed"));
+                gate.done(200, Fixture.inputContext(f.target), null);
+            } else f.earlySpan(id, 1, start.length(), " " + NEXT_SENTENCE);
+            SpeechJob next = mic.play(f);
+            assertEquals(chosen, NativeVoiceRuntimeService.notificationTarget(f.runtime.snapshot()).getString("threadId"));
+            if (terminal) {
+                f.settings(NativeVoiceJson.object("interruptByVoice", false));
+                JSONObject state = f.runtime.snapshot();
+                assertFalse(state.getJSONObject("actions").getBoolean("canRetarget"));
+                assertFalse(state.getJSONObject("active").has("interruption"));
+                assertEquals(f.target, NativeVoiceRuntimeService.notificationTarget(state).getString("threadId"));
+                assertFalse(next.cancelled);
+            } else {
+                mic.speaking = true;
+                assertNotNull(f.takeClientTarget(chosen));
+                assertTrue(next.cancelled);
+            }
+        }
+    }
+
+    @Test public void voiceInterruptionAllowsRetargetBetweenAudioChunks() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            SpeechJob first = mic.start(f, true);
+            String chosen = UUID.randomUUID().toString(), id = "bada".repeat(16);
+            f.foreground(chosen);
+            first.listener.completed(first.id);
+            mic.awaitArmed(f, false);
+            JSONObject state = f.runtime.snapshot();
+            assertEquals("waiting_for_reply_text", state.getString("phase"));
+            assertTrue(state.getJSONObject("actions").getBoolean("canRetarget"));
+            assertNull(f.command("retargetInterruption", NativeVoiceJson.object("interactionId", id, "threadId", chosen)));
+            f.earlySpan(id, "turn.progress", "comment", 1, OPENING.length(), " " + NEXT_SENTENCE);
+            mic.play(f);
+            mic.speaking = true;
+            assertNotNull(f.takeClientTarget(chosen));
         }
     }
 
@@ -2150,7 +2283,7 @@ public class NativeVoiceRuntimeTest {
     @Test public void staleBridgeGenerationCannotMutateNewConnectionEvenWhenSettingsRevisionMatches() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.onOwner(() -> set(f.runtime, "connectionGeneration", 2L));
-            String[] actions = { "updateSettings", "startManualListen", "setNextRecordingTarget", "retargetActiveRecognition", "skipCurrentPlayback", "stopPlayback", "recordDuringPlayback",
+            String[] actions = { "updateSettings", "startManualListen", "setNextRecordingTarget", "retargetActiveRecognition", "retargetInterruption", "skipCurrentPlayback", "stopPlayback", "recordDuringPlayback",
                 "stopCurrentInteraction", "resumeInput", "discardInput", "disconnect", "setForegroundContext", "speakReply",
                 "claimComposerHandoff", "completeComposerHandoff" };
             for (String action : actions) {

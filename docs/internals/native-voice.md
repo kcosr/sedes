@@ -247,9 +247,9 @@ before and after the cue, even with announcements off. They fail on that exact
 unavailable target without selecting a fallback, and preserve ordinary capture
 and deferred-admission behavior while client controls reconnect.
 During speech, Record cancels the current playback and reserves a new manual
-recording for the spoken source thread before queued work can drain. It clears
-deferred client switch actions and consumes the pending in-app choice, while
-the spoken thread remains the exact destination. It requires
+recording for the spoken source thread or the explicit Android interruption
+target before queued work can drain. It clears deferred client switch actions
+and consumes the pending in-app choice. It requires
 `manualListenStatus` to be `ready`, then rechecks that status and the fresh activity
 token after the cue. An unavailable target ends this start without fallback.
 This explicit request is independent of Auto-listen and notification policy;
@@ -915,8 +915,11 @@ transcript response-phase classification alone does not authorize them.
 
 ## Interrupt by voice
 
-Native voice bridge v28 exposes Android's device-only `interruptByVoice`
-preference and the active `interruptArmed` flag. The agent settings allowlist
+Native voice bridge v30 exposes Android's device-only `interruptByVoice`
+preference and `active.interruption`. Its `armed` flag drives **Mic on**.
+The `speechDetected` flag tracks the local detector's volume reduction,
+clears on a false alarm and stays set during a confirmed handoff.
+The agent settings allowlist
 excludes this switch. Android pairs communication playback and capture, checks
 the routed source and sink, and runs a local speech and residual echo check.
 The detector checks echo against 60 ms of aligned audio so that a short
@@ -940,6 +943,19 @@ detector marks speech through the confirmation sample, preserving the first
 words even when the longer endpointing window averages them into silence.
 A failed handoff releases the mic and advances the playback queue. No extra
 server event or remote microphone control is involved.
+
+Once monitoring starts, `actions.canRetarget` keeps the playback shortcut
+available between chunks without showing **Mic on** during gaps.
+`retargetInterruption` requires the current connection, interaction ID
+and visible thread. The voice owner orders this command with
+confirmation. It changes the reply destination shown in the bar and notification
+without altering the source notification, its follow-up or the queue. The
+destination follows the same streamed reply through gaps and its final
+notification. If monitoring stops, continuous playback displays the spoken
+thread again. Ordinary **Record reply** still uses the chosen destination.
+Confirmation freezes that choice for both input
+checks and the thread's Queue or Steer preference. A refused target never
+falls back to the spoken thread.
 
 ## Continuous dictation
 
@@ -1006,7 +1022,7 @@ During playback the active item reserves the continuous destination separately
 from the spoken thread. It consumes the ordinary follow-up and carries the
 reservation through subsequent audible items without opening a mic between
 them. The normal interruption eligibility rules still apply. A confirmed
-interruption records for the spoken thread. After a successful send or a
+interruption records for the spoken thread unless explicitly retargeted. After a successful send or a
 blank automatic interruption, the session returns to its reserved destination
 or a newer navigation. Natural playback completion revalidates the destination
 and suppresses the start cue. Stop or a disconnected client ends the reservation.
@@ -1355,7 +1371,7 @@ Recording uses Keep listening, Cancel, Send. During Listening on a different
 available viewed thread, a Target this thread button with the Locate icon
 precedes Keep listening. The idle retained-target shortcut uses the same icon,
 labelled Target this thread for an available viewed thread and Release voice
-target otherwise; playback continues to use Next.
+target otherwise. Armed Android playback also offers Target this thread.
 The Listening shortcut calls the same `retargetActiveRecognition` command as the
 chevron picker:
 the recording ID, captured audio/text, Keep listening setting, and queued replies
@@ -1378,7 +1394,7 @@ the current item, including when the queue advances or Auto-listen begins.
 On Electron the outline is blue during playback and red during recording on
 every view.
 
-While listening, native voice bridge v29 includes `active.recording.speechDetected`
+While listening, native voice bridge v30 includes `active.recording.speechDetected`
 only after the current capture policy has detected speech. Android and Electron
 publish the first detection once. Pauses and Keep listening changes preserve
 it. A fresh recording or blank retry gets a new capture policy. A confirmed

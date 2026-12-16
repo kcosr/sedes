@@ -16,7 +16,7 @@ import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js"
 import { voiceDestinationChoices } from "./voice-destination-choices.js";
 import { useLargeVoiceControls, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
-import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
+import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceInteractionCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
 import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecoveryLabel, recordingRecoveryStatus, recordingRecoveryTitle, savedRecording } from "./VoiceRecordingRecovery.js";
 import { voiceRecordingTarget } from "./voice-recording-target.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
@@ -59,7 +59,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const lastActionPress = useRef<{ kind: "next" | "target" | "stop" | "retarget"; bounds: DOMRect; at: number } | null>(null);
   const shortcutButton = useRef<HTMLButtonElement | null>(null);
   const keepButton = useRef<HTMLButtonElement>(null);
-  const shortcutRetarget = useRef<(NativeRecordingCommandContext & { threadId: string }) | null>(null);
+  const tileButton = useRef<HTMLButtonElement>(null);
+  const shortcutRetarget = useRef<((NativeRecordingCommandContext | NativeVoiceInteractionCommandContext) & { threadId: string }) | null>(null);
   const registerShortcut = useCallback((button: HTMLButtonElement | null) => {
     const previous = shortcutButton.current;
     shortcutButton.current = button;
@@ -71,9 +72,13 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
     const currentRoute = parseRoute(window.location.pathname);
     // Removal can also mean Cancel, navigation, or a replaced connection or
     // recording. Only confirmation of this focused action moves focus.
-    if (document.visibilityState !== "hidden" && currentRoute.name === "thread" && currentRoute.threadId === command.threadId &&
-        current?.phase === "listening" && isSpeechMode(current.settings.audioMode) && current.connectionGeneration === command.expectedConnectionGeneration &&
-        current.active?.recording?.id === command.recordingId && current.active.recognitionThreadId === command.threadId)
+    if (document.visibilityState === "hidden" || currentRoute.name !== "thread" || currentRoute.threadId !== command.threadId ||
+        current?.connectionGeneration !== command.expectedConnectionGeneration || !isSpeechMode(current.settings.audioMode)) return;
+    if ("interactionId" in command) {
+      if (current.active?.id === command.interactionId && current.active.interruption?.threadId === command.threadId)
+        tileButton.current?.focus({ preventScroll: true });
+    } else if (current.phase === "listening" && current.active?.recording?.id === command.recordingId &&
+        current.active.recognitionThreadId === command.threadId)
       keepButton.current?.focus({ preventScroll: true });
   }, [store]);
   const [sheet, setSheet] = useState(false);
@@ -156,15 +161,22 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const firstUpdate = phase === "waiting_for_update" || (speaking && active?.continuous === true);
   const recording = phase === "listening";
   const phaseTone = realtime ? busy ? "info" : undefined : recording || (android && playing) ? "active" : playing ? "info" : undefined;
-  const activeVoiceThreadId = realtime ? busy ? realtime.threadId : undefined : recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
+  const interruption = active?.interruption;
+  const playbackThreadId = interruption?.threadId ?? active?.threadId;
+  const activeVoiceThreadId = realtime ? busy ? realtime.threadId : undefined : recording ? active?.recognitionThreadId : playing ? playbackThreadId : undefined;
   const voiceThreadMatchesRoute = android && documentVisible && threadId !== null && activeVoiceThreadId === threadId;
   const capture = active?.recording;
-  const speechDetected = recording && capture?.speechDetected;
+  const speechDetected = recording ? capture?.speechDetected : interruption?.speechDetected;
+  const speechDot = speechDetected && <span className="voice-card-rec" id={`${statusId}-speech`}>
+    <span className="sr-only">{speaking ? "Possible speech detected" : "Speech detected"}</span></span>;
   const recordingTools = recording && capture != null;
   const retargets = !off && native.actions.canRetarget && capture != null;
   // Keep the slot through a pending retarget; only the confirmed destination
   // or leaving Listening removes it. Native foreground can clear independently.
-  const targetsViewedThread = recordingTools && !off && documentVisible && viewedThreadAvailable && active?.recognitionThreadId !== threadId;
+  const playbackTarget = android && speaking && interruption != null && native.actions.canRetarget;
+  const targetsViewedThread = !off && documentVisible && viewedThreadAvailable &&
+    (recordingTools && active?.recognitionThreadId !== threadId || playbackTarget && playbackThreadId !== threadId);
+  const canTarget = native.actions.canRetarget;
   // Voice is on without a session (Android stopped or refused the service): only a user-initiated mode write resumes it.
   const resumable = !off && native.actions.canResume;
   // Native Stop discards a recording that has not been sent yet.
@@ -180,6 +192,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const idleTargetAction = idleNavigation || idleTargetsViewedThread;
   const showNext = idleTargetAction || (active !== null && !firstUpdate && (!speaking || native.queue.count > 0 || settings.autoListen));
   const [targetId, targetTitle] = showingInput ? [active?.recognitionThreadId, active?.recognitionThreadTitle]
+    : interruption ? [interruption.threadId, interruption.threadTitle]
     : [active?.threadId ?? active?.recognitionThreadId, active?.threadTitle ?? active?.recognitionThreadTitle];
   const activeTitle = targetTitle ?? (targetId ? threads.find(thread => thread.id === targetId)?.title.text.trim() || "Untitled thread" : undefined);
   // Ordinary failures clear on reconnect/progress; an uncertain desktop send requires a user acknowledgement.
@@ -229,17 +242,16 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       if (native.ready && filterWarning) tone = "warning";
     } else {
       tile = playing ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-        : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" />
-          {speechDetected && <span className="voice-card-rec" id={`${statusId}-speech`}><span className="sr-only">Speech detected</span></span>}</>
+        : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" />{speechDot}</>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
       tone = phaseTone;
       const queued = (speaking || recording) && native.queue.audibleCount > 0 ? `${native.queue.audibleCount} queued` : undefined;
       // A failed action takes the phase word's place. Beside a thread's phase and queue count, the kind gives way first on a narrow card.
       // Thread-less speech puts the phase on its own line, so its kind stays visible with the queue on line 2.
       status = actionMessage && !recording ? [phaseWord] : [phaseWord, ...kind ? [queued && cardTitle !== undefined ? { optional: kind } : kind] : [], ...queued ? [{ queued }] : []];
-      if (active?.interruptArmed) {
-        tile = <span className="voice-card-interrupt" aria-hidden="true"><Mic strokeWidth={1.8} />
-          {playing && <span className="voice-card-wave"><i /><i /><i /></span>}</span>;
+      if (interruption?.armed) {
+        tile = <><span className="voice-card-interrupt" aria-hidden="true"><Mic strokeWidth={1.8} />
+          {playing && <span className="voice-card-wave"><i /><i /><i /></span>}</span>{speechDot}</>;
         status = [phaseWord, "Mic on", ...queued ? [{ queued }] : []];
       }
       if (active?.continuous) status.push({ optional: "Continuous" });
@@ -396,10 +408,10 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
-        data-interrupt-armed={active?.interruptArmed}
+        data-interrupt-armed={interruption?.armed || undefined}
         data-continuous-recording={recording && active?.continuous || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
-        <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
+        <button ref={tileButton} type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}
           aria-label={savedElsewhere ? "Saved dictation" : "Open voice controls"} title={savedElsewhere ? "Saved dictation" : "Open voice controls"}
           data-saved-access={savedElsewhere ? "" : undefined} onClick={() => setSheet(true)}>{tile}<ChevronDown className="voice-card-menu-mark" aria-hidden="true" />
           {savedElsewhere ? <span className="voice-card-saved-indicator" aria-hidden="true" /> : null}</button>
@@ -435,16 +447,18 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
                 act(() => store.plugin.sendRecoveredRecording(command));
               }}>{saved.stage === "recognizing" || saved.stage === "admitting" ? <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" /> : <ArrowUp strokeWidth={1.8} aria-hidden="true" />}</button>
           </> : <>
-            {inputActions && targetsViewedThread ? <button ref={registerShortcut} type="button" className="voice-card-button" aria-label={targetThisThreadLabel}
-              title="This thread" aria-disabled={state.pending || !native.actions.canRetarget || undefined} onClick={event => {
+            {targetsViewedThread && active ? <button key={capture?.id ?? active.id} ref={registerShortcut} type="button" className="voice-card-button" aria-label={targetThisThreadLabel}
+              title="This thread" aria-disabled={state.pending || !canTarget || undefined} onClick={event => {
                 const currentRoute = parseRoute(window.location.pathname);
-                if (state.pending || !native.actions.canRetarget || !capture || !viewedThread || document.visibilityState === "hidden" || currentRoute.name !== "thread" || currentRoute.threadId !== threadId) return;
+                if (state.pending || !canTarget || !viewedThread || document.visibilityState === "hidden" || currentRoute.name !== "thread" || currentRoute.threadId !== threadId) return;
                 if (lastActionPress.current?.kind !== "retarget" && repeatsLastAction(event)) return;
                 lastActionPress.current = { kind: "retarget", bounds: event.currentTarget.getBoundingClientRect(), at: event.timeStamp };
-                const command = { expectedConnectionGeneration: native.connectionGeneration, recordingId: capture.id,
-                  threadId: viewedThread.id, threadTitle: threadTitle ?? undefined };
+                const target = { expectedConnectionGeneration: native.connectionGeneration, threadId: viewedThread.id };
+                const command = recordingTools ? { ...target, recordingId: capture.id, threadTitle: threadTitle ?? undefined }
+                  : { ...target, interactionId: active.id };
                 shortcutRetarget.current = command;
-                void store.run(() => store.plugin.retargetActiveRecognition(command)).catch(() => {
+                void store.run(() => "interactionId" in command
+                  ? store.plugin.retargetInterruption(command) : store.plugin.retargetActiveRecognition(command)).catch(() => {
                   if (shortcutRetarget.current === command) shortcutRetarget.current = null;
                 });
               }}><Locate strokeWidth={1.8} aria-hidden="true" /></button> : null}

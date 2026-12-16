@@ -94,6 +94,8 @@ final class NativeEarlyReply {
     boolean waitingInQueue;
     // Its terminal may arrive after the opening yielded and continuous dictation already resumed.
     boolean continuousFollowUp;
+    // A stream can leave the active slot between spans and return as its terminal notice.
+    String replyThread, replyTitle;
     private String endReason;
     private final ArrayList<Segment> frames = new ArrayList<>();
     private StringBuilder source = new StringBuilder();

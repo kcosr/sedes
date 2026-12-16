@@ -388,12 +388,21 @@ permission. The active voice service can also listen during replies when you
 put the phone down or lock it.
 
 When the bar and Android notification show **Mic on**, talk over the reply.
-The volume drops briefly. If speech continues, playback stops and Sedes
-records for the thread you heard, even if another thread is open. There is
+The volume drops briefly and a dot appears on the microphone. If the sound
+stops, the volume returns and the dot disappears. If speech continues,
+playback stops and the dot stays on as recording begins. There is
 no recording start tone. Speak a short phrase, since a single brief word may
 let playback return to normal volume.
 Other queued replies keep their order. Interrupting a progress update stops
 its audio while the agent keeps working.
+
+Your interruption goes to the thread you hear by default. To reply in a
+different chat, open it and tap **Target this thread** while **Mic on** is
+visible. Playback continues. Wait for the bar to show the new thread before
+you speak. The choice survives pauses in the same streamed reply and
+also applies to **Record reply** during that playback.
+The next queued reply starts with its own thread. Browsing alone never
+redirects an interruption.
 
 - Monitoring starts with the next eligible spoken reply, including early
   playback, progress, partial answers, final answers and spoken summaries.
@@ -924,7 +933,8 @@ choice as **Settings → General** and the thread sidebar menu.
 Its status line reports readiness or the latest error, and it offers **Resume
 voice** when a session needs it.
 
-- **Record** ends current speech and starts a new reply to the spoken thread,
+- **Record** ends current speech and starts a new reply to the spoken thread
+  or the destination you selected with **Target this thread** during playback,
   even with Auto-listen off. It takes priority over queued speech and uses the
   thread's current input availability. The viewed thread, default, pin, and
   pending selection cannot redirect it. Starting consumes a pending selection.

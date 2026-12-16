@@ -272,11 +272,18 @@ final class NativeVoiceAudio {
             if (request == null && duplex != null) { releaseTrack(); releaseDuplex(); }
         }
     }
-    boolean armed(String id) {
+    enum Monitor {
+        OFF, PREPARING, ARMED, SPEECH;
+        boolean armed() { return this == ARMED || this == SPEECH; }
+    }
+    Monitor monitor(String id) {
         synchronized (lock) {
-            return interruption != null && interruption.armed && !interruption.reserved && interruption.id.equals(id);
+            if (id == null || !id.equals(request) || !interruptible || interruption != null && interruption.reserved) return Monitor.OFF;
+            if (interruption == null || !interruption.armed) return Monitor.PREPARING;
+            return interruption.lowered ? Monitor.SPEECH : Monitor.ARMED;
         }
     }
+    boolean armed(String id) { return monitor(id).armed(); }
     /** Called by Record reply on the runtime owner. A drain, cancellation or route failure can win. */
     int reserveInterruption(String id) {
         synchronized (lock) {
@@ -423,6 +430,7 @@ final class NativeVoiceAudio {
                         } else {
                             lowered = change == NativeVoiceInterruptionDetector.Change.LOWER;
                             applyVolume();
+                            listener.interruptionChanged(id);
                         }
                     }
                 }

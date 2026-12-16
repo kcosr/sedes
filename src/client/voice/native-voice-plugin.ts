@@ -88,7 +88,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 29;
+export const NATIVE_VOICE_BRIDGE_VERSION = 30;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -106,7 +106,7 @@ export const nativeVoiceStateSchema = z.strictObject({
   idleTargetRevision: z.number().int().nonnegative(),
   active: z.strictObject({ id: z.string(), eventKind: z.string().nullable(), threadId: z.string().nullable(), threadTitle: z.string().nullable(),
     recognitionThreadId: z.string().nullable(), recognitionThreadTitle: z.string().nullable(), automatic: z.boolean(), continuous: z.literal(true).optional(),
-    interruptArmed: z.literal(true).optional(),
+    interruption: z.strictObject({ threadId: z.string().min(1), threadTitle: z.string().nullable(), armed: z.boolean(), speechDetected: z.boolean() }).optional(),
     recording: z.strictObject({ id: z.string().min(1), keepListening: z.boolean(), reconnecting: z.boolean(), speechDetected: z.literal(true).optional() }).nullable() }).nullable(),
   queue: z.strictObject({ count: z.number().int().nonnegative(), audibleCount: z.number().int().nonnegative(), bytes: z.number().int().nonnegative(), droppedCount: z.number().int().nonnegative(),
     droppedReasons: z.record(z.string(), z.number().int().nonnegative()) }),
@@ -166,10 +166,12 @@ export interface NativeVoicePlugin {
   setNextRecordingTarget(input: NativeVoiceCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
   releaseRetainedVoiceTarget(input: NativeVoiceCommandContext & { expectedRetainedRevision: number }): Promise<NativeVoiceState>;
   retargetActiveRecognition(input: NativeRecordingCommandContext & { threadId: string; threadTitle?: string }): Promise<NativeVoiceState>;
+  /** Android only. Change where an interruption of this playback goes. */
+  retargetInterruption(input: NativeVoiceInteractionCommandContext & { threadId: string }): Promise<NativeVoiceState>;
   setKeepListening(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
   setContinuousDictation(input: NativeRecordingCommandContext & { enabled: boolean }): Promise<NativeVoiceState>;
   sendRecording(input: NativeRecordingCommandContext): Promise<NativeVoiceState>;
-  /** Interrupts this playback and records an explicit reply to its thread, independent of Auto-listen. */
+  /** Interrupts this playback and records an explicit reply to its selected destination. */
   recordDuringPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
   /** During continuous dictation, listen now. Otherwise skip this interaction and advance the remaining queue. */
   skipCurrentPlayback(input: NativeVoiceInteractionCommandContext): Promise<NativeVoiceState>;
