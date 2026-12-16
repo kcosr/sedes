@@ -144,7 +144,13 @@ availability. Leaving the thread retires queued requests and cancels preparation
 before capture starts. Active recordings, continuous rearming, and explicit
 replays keep their own lifecycles.
 
-Native voice bridge v20 removes the device-local recipient reply exception. Server-owned playback overrides are scoped to the principal and thread. The server includes the resolved `playbackOverride` in the automatic voice envelope and publishes `thread_playback_changed` after edits. A full-reply override supplies final and unclassified completion text independently of the script’s selected response phases. Device audio mode, origin and thread filters, pause, quiet recipient policy and source freshness still apply. Threads with overrides use completed notification bodies for reply playback. Published summaries use their source thread and input revision. A manual result updates the view quietly.
+Native voice bridge v20 removes the device-local recipient reply exception.
+Server-owned playback overrides are scoped to the principal and thread.
+The server includes the resolved `playbackOverride` in the automatic voice
+envelope. It publishes `thread_playback_changed` after committing an override
+change, including the initial override on a delegated draft.
+
+A full-reply override supplies final and unclassified completion text independently of the script’s selected response phases. Device audio mode, origin and thread filters, pause, quiet recipient policy and source freshness still apply. Threads with overrides use completed notification bodies for reply playback. Published summaries use their source thread and input revision. A manual result updates the view quietly.
 
 The native snapshot includes the device preference `speech.earlyReplyPlayback`
 and its independent `speech.earlyReplyRevision`. The setter checks the expected

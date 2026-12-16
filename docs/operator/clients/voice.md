@@ -311,7 +311,7 @@ For background summaries, select **Summaries**, enable voice for **Summary publi
 
 The thread playback menus appear on Android and Electron in Input or Speak mode. To hear regular replies from your summarizer while using Summaries elsewhere, open **Voice playback** from the summarizer’s thread header or sidebar menu. Choose **Override for thread → Full replies** and turn **Announce events** off. With notifications enabled and the device in Speak mode, completed answers play even when the global **Turn completed → Voice** action is Off. A full reply uses the final answer, falling back to unclassified text. **Summaries** can likewise speak published summaries for the source thread. An override that enables speech on an otherwise disabled event never starts the microphone. Other event types retain their configured Voice actions. The recipient’s own notification-triggered work still honors **Allow voice for the recipient’s reply**.
 
-Choose **Use default** to restore device preferences for one thread. **Settings → Voice → Reset thread overrides…** clears all your thread overrides across devices. Voice settings and the Quick settings voice switch stay available on these clients in Off mode. Manual playback still reads the reply variant you selected.
+Choose **Use default** to restore device preferences for one thread. **Settings → Voice → Reset thread overrides…** clears all your thread overrides across devices, including the ones that silence new delegated threads. Voice settings and the Quick settings voice switch stay available on these clients in Off mode. Manual playback still reads the reply variant you selected.
 
 ### Early reply playback
 
@@ -450,7 +450,8 @@ manual playback and Input mode's foreground Auto-listen available.
 When another agent [requests a result](../../user/provider-features.md#delegate-work-to-another-thread),
 the turn that consumes that request skips automatic speech, announcements,
 summary playback and auto-listen. You can still play the reply manually.
-Questions, approvals, scripts and summary generation keep their normal behavior.
+Spoken announcements for questions and approvals follow the thread's playback
+settings. Scripts and summary generation continue as configured.
 The caller's reply follows its own settings. A one-way handoff with
 `callback: false` follows the receiving thread's current playback settings.
 

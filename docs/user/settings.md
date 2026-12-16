@@ -684,7 +684,11 @@ app does not wait for voice.
   while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. In **Input**, Auto-listen can open the mic after a turn finishes only if you keep that thread on screen until listening starts.
 - With this device in **Input** or **Speak** mode, open **Voice playback** in the thread’s header or sidebar menu. On mobile, the controls open in the same bottom sheet. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
-- **Use default** restores that thread to each device’s preferences. **Reset thread overrides…** in **Settings → Voice** clears the overrides for your account after confirmation. Overrides are shared by Android and Electron. Each device retains its own audio mode and filters.
+- **Use default** restores that thread to each device’s preferences.
+  **Reset thread overrides…** in **Settings → Voice** does this for all your
+  threads after confirmation, including [delegated threads](provider-features.md#delegate-work-to-another-thread)
+  that started with playback off. Android and Electron share overrides.
+  Each device retains its own audio mode and filters.
 
 - **Speech provider** selects OpenAI or **Own speech server**.
   OpenAI connects directly to its hosted speech API. For local model setup, see
