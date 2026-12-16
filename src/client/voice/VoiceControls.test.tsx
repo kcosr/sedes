@@ -1600,16 +1600,23 @@ describe("voice controls card", () => {
       expect(card()).not.toHaveAttribute("data-tone");
       act(() => voice.fake.emit("stateChanged", { ...listening(active), stateRevision: 3 }));
       expectTone("active");
+      expect(card().querySelector(".voice-card-tile .lucide-mic")).toBeVisible();
+      expect(card().querySelector(".voice-card-rec")).toBeNull();
+      const recording = { id: "recording", keepListening: false, reconnecting: false, speechDetected: true as const };
+      act(() => voice.fake.emit("stateChanged", { ...listening({ ...active, recording }), stateRevision: 4 }));
       expect(card().querySelector(".voice-card-rec")).toBeVisible();
+      expect(within(card()).getByRole("button", { name: "Open voice controls" })).toHaveAccessibleDescription(/Speech detected/u);
       expect(match()).toBe(false);
       act(() => navigate(threadPath("named")));
       expect(match()).toBe(android);
       act(() => { visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); });
       expect(match()).toBe(false);
       act(() => { visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange")); });
-      act(() => voice.fake.emit("stateChanged", { ...listening({ threadId: "named" }), stateRevision: 4 }));
+      act(() => voice.fake.emit("stateChanged", { ...listening({ threadId: "named", recording: {
+        id: "next", keepListening: false, reconnecting: false } }), stateRevision: 5 }));
+      expect(card().querySelector(".voice-card-rec")).toBeNull();
       expect(match()).toBe(false);
-      act(() => voice.fake.emit("stateChanged", speaking({ recognitionThreadId: "named" }, { stateRevision: 5 })));
+      act(() => voice.fake.emit("stateChanged", speaking({ recognitionThreadId: "named" }, { stateRevision: 6 })));
       expect(match()).toBe(false);
       act(() => navigate("/"));
       expect(match()).toBe(false);

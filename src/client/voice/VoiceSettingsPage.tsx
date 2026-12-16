@@ -41,6 +41,7 @@ const earlyReplyOptions = [
 const toggles = [
   ["pinDefaultVoiceThread", "Pin default thread", "Use this as the initial recording target while viewing other threads."],
   ["autoListen", "Auto-listen", "Eligible notifications reopen the microphone."],
+  ["interruptByVoice", "Interrupt by voice", "In Speak, listen during replies, even with the screen locked. Speaking interrupts playback and starts a reply to that thread. A pause sends it unless Keep listening is on. Bluetooth may use call audio."],
   ["waitForFirstUpdate", "Wait for first update", "With Speak, Messages and spoken turn progress enabled, continuous dictation waits up to 8 seconds for the first update on a new turn. Listening resumes after playback."],
   ["keepListeningByDefault", "Keep listening by default", "Use Keep listening for new manual and auto-listen recordings. The ∞ control changes only the current recording."],
   ["ignoreOtherDevices", "Ignore voice started on other devices", "Automations are still included."],
@@ -193,10 +194,10 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     </SettingsSection>
     <SettingsSection title="Targets and behavior" card>
       {!realtime ? defaultThreadField : null}
-      {toggles.filter(([key]) => !desktop || (key !== "headsetControls" && key !== "announceRecordingThread")).map(([key, label, description]) => <SwitchField key={key} label={label}
+      {toggles.filter(([key]) => !desktop || (key !== "interruptByVoice" && key !== "headsetControls" && key !== "announceRecordingThread")).map(([key, label, description]) => <SwitchField key={key} label={label}
         description={key === "onlyVoiceThread" && !settings.voiceThreadId ? "Requires a default thread."
           : key === "recognitionCues" && !desktop ? "Play tones for recording, recognition results, and Realtime calls." : description}
-        checked={settings[key]} disabled={state.pending}
+        checked={settings[key] === true} disabled={state.pending}
         onCheckedChange={value => update({ [key]: value })} />)}
     </SettingsSection>
     <SettingsSection title="Audio and timing" card>

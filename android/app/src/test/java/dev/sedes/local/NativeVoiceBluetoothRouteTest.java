@@ -9,6 +9,27 @@ public class NativeVoiceBluetoothRouteTest {
     private static NativeVoiceBluetoothRoute.Device device(int id, int type, String address, String name) {
         return new NativeVoiceBluetoothRoute.Device(id, new NativeVoiceInput(type, address, name));
     }
+    @Test public void classicMediaAndCallsUseTheSameRedactionAndAddressNormalization() {
+        for (String raw : new String[]{"02:00:00:00:00:00", "00:00:00:00:00:00", "aa:bb:cc:dd:ee:ff"}) {
+            NativeVoiceInput media = new NativeVoiceInput(8, NativeVoiceInput.stableAddress(8, raw), "Headset");
+            NativeVoiceInput calls = new NativeVoiceInput(7, NativeVoiceInput.stableAddress(7, raw), "Headset");
+            assertTrue(NativeVoiceBluetoothRoute.sameOutput(media, calls));
+            assertEquals(raw.startsWith("aa") ? ADDRESS : null, media.address);
+        }
+    }
+    @Test public void matchesMediaToTheSameBluetoothOutputEvenAcrossProfiles() {
+        for (int type : new int[]{8, 26}) {
+            int callType = type == 8 ? 7 : 26;
+            NativeVoiceInput media = new NativeVoiceInput(type, ADDRESS, "Media");
+            NativeVoiceInput hidden = new NativeVoiceInput(type, null, "Headset");
+            assertTrue(NativeVoiceBluetoothRoute.sameOutput(media, new NativeVoiceInput(callType, ADDRESS, "Calls")));
+            assertFalse(NativeVoiceBluetoothRoute.sameOutput(media, new NativeVoiceInput(callType, OTHER_ADDRESS, "Media")));
+            assertFalse(NativeVoiceBluetoothRoute.sameOutput(media, new NativeVoiceInput(callType, null, "Media")));
+            assertFalse(NativeVoiceBluetoothRoute.sameOutput(hidden, new NativeVoiceInput(callType, ADDRESS, "Headset")));
+            assertFalse(NativeVoiceBluetoothRoute.sameOutput(hidden, new NativeVoiceInput(callType, null, "Other")));
+            assertTrue(NativeVoiceBluetoothRoute.sameOutput(hidden, new NativeVoiceInput(callType, null, "Headset")));
+        }
+    }
     @Test public void systemPairingAcceptsDifferentInputAndOutputNamesWithRedactedAddresses() {
         for (int type : new int[] { 7, 26 }) for (String sinkAddress : new String[] { ADDRESS, null })
             for (String sourceAddress : new String[] { ADDRESS, null }) {

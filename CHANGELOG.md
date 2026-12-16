@@ -14,7 +14,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **212**, native voice bridge **27** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **212**, native voice bridge **29** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -140,6 +140,11 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81), [#83](https://github.com/kcosr/sedes/pull/83), [#87](https://github.com/kcosr/sedes/pull/87), [#88](https://github.com/kcosr/sedes/pull/88), [#92](https://github.com/kcosr/sedes/pull/92), [#95](https://github.com/kcosr/sedes/pull/95), [#111](https://github.com/kcosr/sedes/pull/111))
 
 ### Added
+
+- Android Speak can now listen for interruptions during spoken replies. Turn on
+  **Interrupt by voice** to reply hands-free to the thread you hear while
+  keeping other replies queued. See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
+  ([#248](https://github.com/kcosr/sedes/pull/248))
 
 - Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)
   on Android and Electron. Hold **Send** to turn it on or off without sending.
@@ -500,6 +505,10 @@ User-facing changes are collected here before release. See the
   ([#81](https://github.com/kcosr/sedes/pull/81))
 
 ### Changed
+
+- On Android and Electron, the microphone dot now appears when the device first
+  detects speech and stays visible through pauses in that recording.
+  ([#248](https://github.com/kcosr/sedes/pull/248))
 
 - On mobile, the **Composer toolbar** placement for saved prompts puts the
   Prompts icon beside Skills. See

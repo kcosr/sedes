@@ -159,6 +159,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const activeVoiceThreadId = realtime ? busy ? realtime.threadId : undefined : recording ? active?.recognitionThreadId : playing ? active?.threadId : undefined;
   const voiceThreadMatchesRoute = android && documentVisible && threadId !== null && activeVoiceThreadId === threadId;
   const capture = active?.recording;
+  const speechDetected = recording && capture?.speechDetected;
   const recordingTools = recording && capture != null;
   const retargets = !off && native.actions.canRetarget && capture != null;
   // Keep the slot through a pending retarget; only the confirmed destination
@@ -228,13 +229,19 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       if (native.ready && filterWarning) tone = "warning";
     } else {
       tile = playing ? <span className="voice-card-wave" aria-hidden="true"><i /><i /><i /><i /><i /></span>
-        : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" /><span className="voice-card-rec" aria-hidden="true" /></>
+        : recording ? <><Mic strokeWidth={1.8} aria-hidden="true" />
+          {speechDetected && <span className="voice-card-rec" id={`${statusId}-speech`}><span className="sr-only">Speech detected</span></span>}</>
           : <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />;
       tone = phaseTone;
       const queued = (speaking || recording) && native.queue.audibleCount > 0 ? `${native.queue.audibleCount} queued` : undefined;
       // A failed action takes the phase word's place. Beside a thread's phase and queue count, the kind gives way first on a narrow card.
       // Thread-less speech puts the phase on its own line, so its kind stays visible with the queue on line 2.
       status = actionMessage && !recording ? [phaseWord] : [phaseWord, ...kind ? [queued && cardTitle !== undefined ? { optional: kind } : kind] : [], ...queued ? [{ queued }] : []];
+      if (active?.interruptArmed) {
+        tile = <span className="voice-card-interrupt" aria-hidden="true"><Mic strokeWidth={1.8} />
+          {playing && <span className="voice-card-wave"><i /><i /><i /></span>}</span>;
+        status = [phaseWord, "Mic on", ...queued ? [{ queued }] : []];
+      }
       if (active?.continuous) status.push({ optional: "Continuous" });
       if (recording && capture?.reconnecting) status.push({ reconnecting: true });
     }
@@ -250,7 +257,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
   const quiet = route.name === "settings" && route.page === "voice";
   const alerting = message !== undefined && !quiet;
   const threadDescription = !busy && "thread" in line1 ? line1.thread.replace(/\.$/u, "") : undefined;
-  const describedBy = [threadDescription !== undefined ? `${statusId}-thread` : undefined, statusId, alerting ? `${statusId}-alert` : undefined].filter(Boolean).join(" ");
+  const describedBy = [threadDescription !== undefined ? `${statusId}-thread` : undefined, statusId,
+    speechDetected ? `${statusId}-speech` : undefined, alerting ? `${statusId}-alert` : undefined].filter(Boolean).join(" ");
   const targetPicker = realtime ? null : retargets ? "retarget" : !off && active === null && !showingRecovery ? "next" : null;
   const targetLabel = targetPicker === "retarget" ? "Change recording thread" : "Choose target thread";
   // An open picker belongs to this connection and this recording or idle interval.
@@ -388,6 +396,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
+        data-interrupt-armed={active?.interruptArmed}
         data-continuous-recording={recording && active?.continuous || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}

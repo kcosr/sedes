@@ -24,6 +24,21 @@ public class NativeVoiceQueueTest {
             NativeVoiceJson.object("itemId", id, "phase", event.equals("turn.partial") ? "partial" : "provisional", "text", text));
         return result;
     }
+    @Test public void onlySpokenReplyContentIsInterruptible() {
+        NativeVoiceSettings speak = settings("speak");
+        NativeVoiceSettings announcements = speak.patch(1, NativeVoiceJson.object("readAloud", "none"));
+        for (String event : new String[]{"turn.progress", "turn.partial", "turn.completed"}) {
+            JSONObject frame = envelope(event, event, "Answer", null);
+            assertTrue(new NativeVoiceQueue.Item(frame, speak).interruptible(speak));
+            assertFalse(new NativeVoiceQueue.Item(frame, announcements).interruptible(announcements));
+        }
+        JSONObject empty = envelope("empty", "turn.completed", "Unused", null);
+        empty.optJSONObject("payload").remove("assistantResult");
+        assertFalse(new NativeVoiceQueue.Item(empty, speak).interruptible(speak));
+        assertFalse(new NativeVoiceQueue.Item(envelope("admin", "approval.requested", "Read me", null), speak).interruptible(speak));
+        JSONObject replay = NativeVoiceJson.object("threadId", "thread-a", "turnId", "turn-1", "variant", "full", "text", "Replay");
+        assertFalse(NativeVoiceQueue.Item.replay(NativeVoiceQueue.replayRequest(replay), null, speak).interruptible(speak));
+    }
     @Test public void inputModeSilencesEveryNotificationWithOnlyEligibleCompletionFollowup() {
         NativeVoiceQueue.Item item = new NativeVoiceQueue.Item(envelope("one", "turn.completed", "Answer", null), settings("input"));
         assertEquals("", item.speech); assertTrue(item.followUp);

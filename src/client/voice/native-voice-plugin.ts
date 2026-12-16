@@ -23,6 +23,7 @@ export interface NativeVoiceInputDevices { devices: NativeVoiceInputDevice[] }
 export const nativeVoiceSettingsSchema = z.strictObject({
   audioMode: clientAudioModeSchema,
   announceEvents: z.boolean(), readAloud: z.enum(["none", "messages", "summaries"]),
+  interruptByVoice: z.boolean().optional(), // Android only
   autoListen: z.boolean(), waitForFirstUpdate: z.boolean(), keepListeningByDefault: z.boolean(), announceRecordingThread: z.boolean(), ignoreOtherDevices: z.boolean(), cleanSpeechText: z.boolean(),
   speechProvider: z.enum(["openai", "server"]), speechEndpoint: z.string(),
   sttModel: z.string().max(160), ttsModel: z.string().max(160), ttsVoice: z.string().max(160),
@@ -87,7 +88,7 @@ export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 27;
+export const NATIVE_VOICE_BRIDGE_VERSION = 29;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),
@@ -105,7 +106,8 @@ export const nativeVoiceStateSchema = z.strictObject({
   idleTargetRevision: z.number().int().nonnegative(),
   active: z.strictObject({ id: z.string(), eventKind: z.string().nullable(), threadId: z.string().nullable(), threadTitle: z.string().nullable(),
     recognitionThreadId: z.string().nullable(), recognitionThreadTitle: z.string().nullable(), automatic: z.boolean(), continuous: z.literal(true).optional(),
-    recording: z.strictObject({ id: z.string().min(1), keepListening: z.boolean(), reconnecting: z.boolean() }).nullable() }).nullable(),
+    interruptArmed: z.literal(true).optional(),
+    recording: z.strictObject({ id: z.string().min(1), keepListening: z.boolean(), reconnecting: z.boolean(), speechDetected: z.literal(true).optional() }).nullable() }).nullable(),
   queue: z.strictObject({ count: z.number().int().nonnegative(), audibleCount: z.number().int().nonnegative(), bytes: z.number().int().nonnegative(), droppedCount: z.number().int().nonnegative(),
     droppedReasons: z.record(z.string(), z.number().int().nonnegative()) }),
   actions: z.strictObject({ canStart: z.boolean(), canStop: z.boolean(), canSkip: z.boolean(), canRecordDuringPlayback: z.boolean(), canReleaseRetainedTarget: z.boolean(), canRetarget: z.boolean(), canResume: z.boolean(),

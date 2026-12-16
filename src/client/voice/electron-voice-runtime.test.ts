@@ -490,6 +490,29 @@ describe("Electron app-session voice", () => {
     expect((await h.runtime.getState()).queue.count).toBe(0);
   });
 
+  it.each([false, true])("publishes the first speech detection once per recording with Keep listening=%s", async held => {
+    const h = harness(); await h.enable({ keepListeningByDefault: held }); await h.begin(THREAD, true);
+    const recording = (await h.runtime.getState()).active!.recording!;
+    const changed = vi.fn();
+    await h.runtime.addListener("stateChanged", changed);
+    h.pcm(new Uint8Array(4800));
+    h.pcm(new Uint8Array(new Int16Array(2400).fill(300).buffer));
+    expect(changed).not.toHaveBeenCalled();
+    expect(recording.speechDetected).toBeUndefined();
+    h.pcm();
+    expect(changed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      active: expect.objectContaining({ recording: { ...recording, speechDetected: true } }),
+    }));
+    h.pcm(new Uint8Array(4800)); h.pcm();
+    expect(changed).toHaveBeenCalledOnce();
+    expect((await h.runtime.getState()).active?.recording?.speechDetected).toBe(true);
+    await h.send();
+    await vi.waitFor(async () => expect((await h.runtime.getState()).phase).toBe("listening"));
+    const next = (await h.runtime.getState()).active!.recording!;
+    expect(next.id).not.toBe(recording.id);
+    expect(next.speechDetected).toBeUndefined();
+  });
+
   it.each([false, true])("toggles before speech without restarting the recording or changing Keep listening (%s)", async held => {
     const h = harness(); await h.enable({ recognitionStartTimeoutMs: 1000, keepListeningByDefault: held });
     await h.begin();

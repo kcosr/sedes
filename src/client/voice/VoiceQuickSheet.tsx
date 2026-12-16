@@ -131,6 +131,9 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
           {!realtime && <>
           <SwitchRow icon={<Bell aria-hidden="true" />} label="Recognition cues" description="Recording and result tones"
             checked={settings.recognitionCues} locked={locked} onCheckedChange={recognitionCues => update({ recognitionCues })} />
+          {isAndroidClient() && settings.audioMode === "speak" && <SwitchRow icon={<Mic aria-hidden="true" />} label="Interrupt by voice"
+            wrap description="Listen during replies, even when locked. A pause sends unless Keep listening is on. Bluetooth may use call audio."
+            checked={settings.interruptByVoice === true} locked={locked} onCheckedChange={interruptByVoice => update({ interruptByVoice })} />}
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
           {settings.audioMode === "speak" && settings.readAloud === "messages" && <SwitchRow icon={<Repeat2 aria-hidden="true" />} label="Wait for first update"
@@ -185,19 +188,19 @@ function DefaultThreadRow({ choice, locked, onClick }: { choice: string; locked?
 }
 
 /** The whole row toggles the switch, which is named by the label alone. */
-function SwitchRow({ icon, label, description, checked, locked, onCheckedChange }: {
-  icon: ReactNode; label: string; description: string; checked: boolean; locked?: true; onCheckedChange: (checked: boolean) => void;
+function SwitchRow({ icon, label, description, wrap, checked, locked, onCheckedChange }: {
+  icon: ReactNode; label: string; description: string; wrap?: boolean; checked: boolean; locked?: true; onCheckedChange: (checked: boolean) => void;
 }) {
   const id = useId();
   return <label className={rowClass}>
-    {icon}<RowText id={id} label={label} description={description} />
+    {icon}<RowText id={id} label={label} description={description} wrap={wrap} />
     <Switch className={lockedClass} checked={checked} aria-disabled={locked} onCheckedChange={onCheckedChange} aria-labelledby={`${id}-label`} aria-describedby={`${id}-description`} />
   </label>;
 }
-function RowText({ id, label, description }: { id: string; label: string; description: string }) {
+function RowText({ id, label, description, wrap }: { id: string; label: string; description: string; wrap?: boolean }) {
   return <span className="flex min-w-0 flex-1 flex-col gap-0.5">
     <span id={`${id}-label`} className="whitespace-normal">{label}</span>
-    <span id={`${id}-description`} className="truncate text-(length:--text-ui) leading-[18px] text-muted-foreground">{description}</span>
+    <span id={`${id}-description`} className={cn("text-(length:--text-ui) leading-[18px] text-muted-foreground", wrap ? "whitespace-normal" : "truncate")}>{description}</span>
   </span>;
 }
 function SettingsRow({ onClick }: { onClick: () => void }) {

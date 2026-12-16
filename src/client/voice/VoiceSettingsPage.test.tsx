@@ -54,6 +54,19 @@ afterEach(() => {
 });
 
 describe("voice settings page", () => {
+  it("can disarm voice interruptions in the full settings page", async () => {
+    const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak", interruptByVoice: true }) });
+    const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,
+      stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, interruptByVoice: false } }));
+    const toggle = screen.getByRole("switch", { name: "Interrupt by voice" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(fake.plugin.updateSettings).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1,
+      expectedRevision: 0, patch: { interruptByVoice: false } });
+    store.dispose();
+  });
+
   it("saves the continuous dictation wait independently of recording defaults", async () => {
     const native = voiceSnapshot({ settings: voiceSettings({ audioMode: "speak" }) });
     const { fake, store } = await renderPage(native, fake => fake.plugin.updateSettings.mockResolvedValue({ ...native,

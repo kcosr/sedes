@@ -152,6 +152,15 @@ final class NativeVoiceQueue {
             JSONObject turn = envelope.optJSONObject("payload").optJSONObject("turn");
             return turn == null ? null : turn.optString("id", null);
         }
+        /** Only automatic reply content can open a mic. A title or event announcement alone cannot. */
+        boolean interruptible(NativeVoiceSettings settings) {
+            if (opening()) return true;
+            if (envelope == null || speech.isEmpty()) return false;
+            if (requiresBodyDrain()) return true;
+            if (!readAloud(settings).equals("messages")) return false;
+            if (!progress() && !event.equals("turn.partial") && !event.equals("turn.completed")) return false;
+            return !speech(envelope.optJSONObject("payload"), false, "messages", settings.flag("cleanSpeechText")).isEmpty();
+        }
         boolean isReplay() { return request != null; }
         boolean summary() { return event.equals("turn.summary_published"); }
         boolean summaryFor(String sourceThread, String sourceTurn) {

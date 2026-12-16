@@ -5,6 +5,22 @@ import java.util.Arrays;
 import org.junit.Test;
 
 public class NativeVoiceCapturePolicyTest {
+    @Test public void confirmedInterruptionCannotTimeOutWithinQuietPreRoll() {
+        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(100, 5000, 100, NativeVoiceEnvironment.Preset.LOUD);
+        policy.confirmSpeechThrough(5 * NativeVoiceCapturePolicy.FRAME_SAMPLES);
+        assertTrue(policy.sawSpeech());
+        assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
+        assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(500)));
+        for (int i = 0; i < 3; i++) assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
+        assertEquals(NativeVoiceCapturePolicy.End.SILENCE, policy.accept(frame(0)));
+    }
+    @Test public void fullInterruptionHistoryDoesNotSpendTheShortestCompletionLimit() {
+        NativeVoiceCapturePolicy policy = new NativeVoiceCapturePolicy(1000, 1000, 200, NativeVoiceEnvironment.Preset.QUIET);
+        policy.confirmSpeechThrough(NativeVoiceCapturePolicy.SAMPLE_RATE);
+        for (int i = 0; i < 10; i++) assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(0)));
+        for (int i = 0; i < 9; i++) assertEquals(NativeVoiceCapturePolicy.End.CONTINUE, policy.accept(frame(1000)));
+        assertEquals(NativeVoiceCapturePolicy.End.MAX_DURATION, policy.accept(frame(1000)));
+    }
     @Test public void environmentChangesOnlyTheLevelThatKeepsDictationOpen() {
         assertThresholds(NativeVoiceEnvironment.Preset.QUIET, 132);
         assertThresholds(NativeVoiceEnvironment.Preset.EVERYDAY, 164);

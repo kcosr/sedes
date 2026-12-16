@@ -630,7 +630,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   ]);
   expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "stopCurrentInteraction"))).toEqual([]);
   await publishVoiceState(page, { phase: "listening", settings: base.settings, ready: true, readiness: "ready",
-    active: { ...active, id: "new-interaction", recording: { id: "new-recording", keepListening: false, reconnecting: false } },
+    active: { ...active, id: "new-interaction", recording: { id: "new-recording", keepListening: false, reconnecting: false, speechDetected: true } },
     actions: { ...base.actions, canStart: false, canStop: true, canRetarget: true, canSetKeepListening: false, keepListeningBlockedReason: "saved_recording_pending" },
     recordingRecovery: { ...saved, recordingId: "older-recording", revision: 9, stage: "admitting", hasUnrecognizedAudio: false, captureIncomplete: false, canRetryRecognition: false,
       admission: { mutationId: "original-input", status: "uncertain", cancelled: false } } });
@@ -641,7 +641,12 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   expect(savedAccessBox!.width).toBe(40);
   await expect(keep).toHaveAttribute("title", "Resolve saved dictation first");
   await expect(savedAccess).toHaveAttribute("title", "Saved dictation");
-  await expect(savedAccess.locator(".voice-card-saved-indicator")).toBeVisible();
+  const savedMarker = savedAccess.locator(".voice-card-saved-indicator");
+  const speechMarker = savedAccess.locator(".voice-card-rec");
+  await expect(savedMarker).toBeVisible();
+  await expect(speechMarker).toBeVisible();
+  const [savedBounds, speechBounds] = await Promise.all([savedMarker.boundingBox(), speechMarker.boundingBox()]);
+  expect(savedBounds!.x + savedBounds!.width).toBeLessThan(speechBounds!.x);
   await measureRow("olderSavedDuringRecording", 4);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-saved-access-during-recording-narrow.png");

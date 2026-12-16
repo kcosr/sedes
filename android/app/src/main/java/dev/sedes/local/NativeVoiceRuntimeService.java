@@ -214,7 +214,7 @@ public final class NativeVoiceRuntimeService extends Service {
             .putExtra("voiceThreadId", threadId).putExtra("voiceProfileId", nullable(state, "profileId"))
             .putExtra("voiceServerOrigin", nullable(state, "serverOrigin")).putExtra("voiceIdentity", nullable(state, "identity"));
         JSONObject active = state.optJSONObject("active");
-        String status = label(phase) + (active != null && active.optBoolean("continuous") ? " · Continuous" : "");
+        String status = label(phase) + (active != null && active.optBoolean("interruptArmed") ? " · Mic on" : "") + (active != null && active.optBoolean("continuous") ? " · Continuous" : "");
         builder.setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle(title).setContentText(status)
             .setContentIntent(PendingIntent.getActivity(this, NOTIFICATION, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setCategory(NotificationCompat.CATEGORY_SERVICE);

@@ -11,7 +11,9 @@ final class NativeVoiceCapturePolicy {
     private int frameSamples;
     private double squares;
     private End end = End.CONTINUE;
-    private boolean held, sawSpeech, awaitingTarget;
+    private boolean held, awaitingTarget;
+    // Written by capture, also read by the owner thread when publishing the recording state.
+    private volatile boolean sawSpeech;
     private VoiceInputCapture.Clip trace;
 
     void observe(VoiceInputCapture.Clip trace) { this.trace = trace; }
@@ -23,6 +25,16 @@ final class NativeVoiceCapturePolicy {
         startSamples = SAMPLE_RATE * (long) startTimeoutMs / 1000;
         completionSamples = SAMPLE_RATE * (long) completionTimeoutMs / 1000;
         silenceSamples = SAMPLE_RATE * (long) endSilenceMs / 1000;
+    }
+
+    /** The interruption gate has already heard speech in this pre-roll. A quieter
+     * 100 ms average must neither forget it nor endpoint inside the leading silence. */
+    void confirmSpeechThrough(int through) {
+        if (samples != 0 || through <= 0) throw new IllegalStateException("invalid_interruption_start");
+        sawSpeech = true;
+        // The recording clock starts at confirmation. Even the minimum one-second
+        // completion limit must leave time for live speech after a full pre-roll.
+        firstSpeech = lastSpeech = through;
     }
 
     End accept(byte[] pcm) {
@@ -38,7 +50,7 @@ final class NativeVoiceCapturePolicy {
                 if (speech) {
                     sawSpeech = true;
                     if (firstSpeech < 0) firstSpeech = samples;
-                    lastSpeech = samples;
+                    lastSpeech = Math.max(samples, lastSpeech);
                 }
                 frameSamples = 0; squares = 0;
                 if (!held) {

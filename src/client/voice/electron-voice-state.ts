@@ -45,7 +45,7 @@ export function electronVoiceDefaults(): NativeVoiceSettings {
 /** Validate desktop preferences without accepting Android-only hardware or lifecycle options. */
 export function desktopVoiceSettings(value: unknown): NativeVoiceSettings {
   const settings = nativeVoiceSettingsSchema.parse(value);
-  if (settings.headsetControls || settings.announceRecordingThread || settings.startupPreRollMs !== 0)
+  if (settings.interruptByVoice !== undefined || settings.headsetControls || settings.announceRecordingThread || settings.startupPreRollMs !== 0)
     throw new Error("This voice option is not supported by the desktop client.");
   if (settings.inputDevice && (!("platform" in settings.inputDevice) || settings.inputDevice.platform !== "electron"))
     throw new Error("Choose a desktop microphone.");

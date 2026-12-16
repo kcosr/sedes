@@ -352,6 +352,40 @@ request coalescing, invalidation, and retention
 after temporary failures. Settings tests cover automatic freshness checks,
 explicit Refresh, mode activation, and custom model/voice selection.
 
+## Android voice interruption checks
+
+The speaker test in `NativeVoiceAudioTest` opens Android's communication
+route and records during silent PCM playback. The interruption cases in
+`NativeVoiceRuntimeTest` inject microphone frames through the playback pump,
+detector and recording handoff. Neither measures acoustic echo or the quality
+of a Bluetooth call profile.
+
+For a physical check, use test threads where an unexpected send is harmless.
+Start in **Speak** with **Auto-listen** off and **Keep listening by default**
+on so you can review the destination and cancel before sending. Compare
+**Interrupt by voice** off and on with each available paired route.
+
+| Playback and microphone | Check |
+| --- | --- |
+| Phone speaker and built-in mic | Try a quiet room and a noisy room at normal and high playback volume. Count false triggers during uninterrupted replies. |
+| Classic Bluetooth headset | Listen for changes in fidelity and gaps when the call profile activates or releases. Confirm both input and output stay on the headset. |
+| LE Audio headset, when available | Repeat the same prompts and record route setup latency and any clipped first syllables. |
+
+1. Let a long reply play. Verify the mic indicator on the voice bar and
+   Android notification. A brief sound may lower volume, then volume should
+   recover. With no user speech there should be no transcription or send.
+2. Say a distinctive opening word over a progress update, an early reply and
+   a final answer. Check the time to lower volume, the first word in the
+   resulting message and the spoken thread's destination. Repeat with the
+   screen locked after enabling Voice. Check **Send** and cancellation.
+3. Disable **Keep listening by default** to check sending on silence. With
+   a different chat visible, test a running turn in both Queue and Steer,
+   and an idle thread. Check an existing draft stays intact and two waiting
+   replies resume in order. Repeat at the boundary between two replies.
+4. Turn monitoring off during playback, switch outputs, disconnect the
+   headset and interrupt audio focus. Check that the mic closes and that
+   monitoring cannot resume from a stale playback callback.
+
 ## Verification handoff
 
 Run the normal typecheck, unit/integration suite, build, browser E2E, Android

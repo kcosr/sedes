@@ -64,6 +64,27 @@ afterEach(() => {
 });
 
 describe("voice quick sheet", () => {
+  it("opts in to interrupting spoken replies without changing Auto-listen", async () => {
+    const { fake, sheet, store } = await renderSheet(ready({ interruptByVoice: false, autoListen: false }));
+    const toggle = within(sheet).getByRole("switch", { name: "Interrupt by voice" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(patches(fake)).toEqual([{ interruptByVoice: true }, { interruptByVoice: false }]);
+    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).not.toBeChecked();
+    store.dispose();
+  });
+
+  it.each(["electron", "input"])("limits voice interruption controls to Android Speak (%s)", async mode => {
+    platform.electron = mode === "electron";
+    const { sheet, store } = await renderSheet(ready({ audioMode: platform.electron ? "speak" : "input" }));
+    expect(within(sheet).getByRole("switch", { name: "Auto-listen" })).toBeEnabled();
+    expect(within(sheet).queryByRole("switch", { name: "Interrupt by voice" })).toBeNull();
+    store.dispose();
+  });
+
   it("offers the continuous dictation wait in Speak independently of Auto-listen", async () => {
     const { fake, sheet, store } = await renderSheet(ready({ autoListen: false }));
     const toggle = within(sheet).getByRole("switch", { name: "Wait for first update" });
