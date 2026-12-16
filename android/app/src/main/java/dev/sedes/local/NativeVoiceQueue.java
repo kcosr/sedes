@@ -41,6 +41,7 @@ final class NativeVoiceQueue {
         int bytes;
         NativeEarlyReply early;
         boolean opening() { return early != null && envelope == null; }
+        boolean audible() { return opening() || !speech.isEmpty(); }
         Item(NativeEarlyReply early) {
             playbackOverride = null; this.early = early; id = early.id; event = early.event; speech = "";
             threadId = early.thread; threadTitle = early.title; origin = early.origin;
@@ -283,6 +284,19 @@ final class NativeVoiceQueue {
         return false;
     }
     boolean addOpening(Item opening) { return !seen.contains(opening.id) && !contains(opening.id) && enqueue(opening); }
+    /** Resume the oldest audible item ahead of later speech, preserving any silent predecessors. */
+    boolean returnOpening(Item item) {
+        item.bytes = item.early.pendingBytes();
+        if (pending.size() >= MAX_ITEMS || bytes + item.bytes > MAX_BYTES) return false;
+        ArrayList<Item> silent = new ArrayList<>();
+        while (!pending.isEmpty() && !pending.peekFirst().audible()) silent.add(take());
+        pending.addFirst(item); bytes += item.bytes;
+        for (int i = silent.size() - 1; i >= 0; i--) {
+            pending.addFirst(silent.get(i)); bytes += silent.get(i).bytes;
+        }
+        trace(NativeVoiceDiagnostics.Event.QUEUED, item, null);
+        return true;
+    }
     /** Grow only the owning queue position. Overflow yields that position. */
     boolean accountOpening(NativeEarlyReply reply) {
         for (Item item : pending) if (item.opening() && item.early == reply) {
@@ -393,7 +407,7 @@ final class NativeVoiceQueue {
         for (Item item : old) {
             Item next = item.rebuild(settings); next.followUpCancelled = item.followUpCancelled;
             if (next.followUpCancelled) next.followUp = false;
-            if (next.opening() || !next.speech.isEmpty() || next.followUp) enqueue(next); else drop(next, "settings_changed");
+            if (next.audible() || next.followUp) enqueue(next); else drop(next, "settings_changed");
         }
     }
     /** Leave all other pending items in order, including unrelated replays and silent listens. */
@@ -419,6 +433,15 @@ final class NativeVoiceQueue {
         order.add(position, item);
         pending.clear(); pending.addAll(order);
         return true;
+    }
+    /** A continuous listen can yield to speech. Silent Auto-listens keep their place for ordinary drain. */
+    Item peek(boolean audibleOnly) {
+        if (!audibleOnly) return pending.peekFirst();
+        for (Item item : pending) if (item.audible()) return item;
+        return null;
+    }
+    void remove(Item item) {
+        if (pending.remove(item)) bytes -= item.bytes;
     }
     Item take() { Item value = pending.pollFirst(); if (value != null) bytes -= value.bytes; return value; }
     void clear(String reason) { while (!pending.isEmpty()) drop(take(), reason); }
@@ -482,7 +505,7 @@ final class NativeVoiceQueue {
         JSONObject reasons = new JSONObject(); int count = 0;
         for (Map.Entry<String, Integer> entry : dropped.entrySet()) { NativeVoiceJson.put(reasons, entry.getKey(), entry.getValue()); count += entry.getValue(); }
         int audible = 0;
-        for (Item item : pending) if (item.opening() || !item.speech.isEmpty()) audible++;
+        for (Item item : pending) if (item.audible()) audible++;
         return NativeVoiceJson.object("count", size(), "audibleCount", audible, "bytes", bytes, "droppedCount", count, "droppedReasons", reasons);
     }
     static String speech(JSONObject payload, boolean announce, String content, boolean cleanup) {

@@ -90,6 +90,8 @@ final class NativeEarlyReply {
     String reservation;
     long lastSpan, urgentSince = -1;
     boolean detached, skipped;
+    // A continuous mic can own the active slot while this opening awaits more words.
+    boolean waitingInQueue;
     // Its terminal may arrive after the opening yielded and continuous dictation already resumed.
     boolean continuousFollowUp;
     private String endReason;

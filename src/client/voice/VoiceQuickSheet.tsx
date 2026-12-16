@@ -15,7 +15,7 @@ import { Switch } from "../components/ui/switch.js";
 import { cn } from "../lib/utils.js";
 import { useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
-import { canEnableVoice, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
+import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeDictationEnvironment, type NativeVoiceSettings } from "./native-voice-plugin.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
@@ -137,7 +137,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
           <SwitchRow icon={<Ear aria-hidden="true" />} label="Auto-listen" description="Eligible notifications reopen the mic"
             checked={settings.autoListen} locked={locked} onCheckedChange={autoListen => update({ autoListen })} />
           {settings.audioMode === "speak" && settings.readAloud === "messages" && <SwitchRow icon={<Repeat2 aria-hidden="true" />} label="Wait for first update"
-            description="Pause continuous dictation for spoken turn progress"
+            wrap description={firstUpdateOverride(settings) ?? "Pause continuous dictation for spoken turn progress"}
             checked={settings.waitForFirstUpdate} locked={locked} onCheckedChange={waitForFirstUpdate => update({ waitForFirstUpdate })} />}
           <SwitchRow icon={<InfinityIcon aria-hidden="true" />} label="Keep listening by default" description="New manual and auto-listen recordings"
             checked={settings.keepListeningByDefault} locked={locked} onCheckedChange={keepListeningByDefault => update({ keepListeningByDefault })} />

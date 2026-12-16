@@ -143,7 +143,9 @@ User-facing changes are collected here before release. See the
 
 - Android Speak can now listen for interruptions during spoken replies. Turn on
   **Interrupt by voice** to reply hands-free to the thread you hear while
-  keeping other replies queued. See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
+  keeping other replies queued. In continuous dictation, queued replies play
+  between messages until you start speaking. Listening resumes after playback.
+  See [voice controls](docs/operator/clients/voice.md#interrupt-by-voice).
   ([#248](https://github.com/kcosr/sedes/pull/248))
 
 - Hold **Record** to start [continuous dictation](docs/operator/clients/voice.md#continuous-dictation)

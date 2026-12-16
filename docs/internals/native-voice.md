@@ -984,6 +984,33 @@ request error, changed input revision or expired deadline ends the attempt.
 Stop and a newer destination invalidate outstanding checks. This window is
 independent of same-thread rearming and the optional wait for spoken progress.
 
+On Android, Speak with `interruptByVoice`, positive speech gain and
+`keepListeningByDefault` off bypasses the first-update lookup and wait.
+After admission, the oldest eligible audible item may play before microphone
+startup. The same check runs during startup, on queue arrivals and after
+silent navigation settles. The capture lock serializes the speech-onset check
+with the last accepted PCM frame. A silent recording can yield only when
+automatically rearmed. Manual starts, explicit retargets, **Listen now**,
+held recordings, blank retries, recognized text and detected speech all
+protect the current capture. Silent Auto-listens keep their queue positions.
+
+An early opening only takes the mic once its next speech request has text.
+During a gap it returns to the front of the audible queue with the drained
+prefix intact. An append, yield or terminal can make speech ready again.
+If all words have already played, the terminal leaves the mic open unless a
+deferred action from that turn still requires an input freshness check.
+The usual two-second urgent and sixty-second ordinary wait limits still apply
+while the microphone owns the slot.
+
+During playback the active item reserves the continuous destination separately
+from the spoken thread. It consumes the ordinary follow-up and carries the
+reservation through subsequent audible items without opening a mic between
+them. The normal interruption eligibility rules still apply. A confirmed
+interruption records for the spoken thread. After a successful send or a
+blank automatic interruption, the session returns to its reserved destination
+or a newer navigation. Natural playback completion revalidates the destination
+and suppresses the start cue. Stop or a disconnected client ends the reservation.
+
 The device preference `waitForFirstUpdate` defaults to false. A recording can
 span other input on the same thread, so the client refreshes the input revision
 just before submission. If the optional lookup fails or takes over two seconds,

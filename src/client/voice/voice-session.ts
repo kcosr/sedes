@@ -28,6 +28,13 @@ export function isSpeechMode(mode: NativeVoiceSettings["audioMode"]): boolean {
   return mode === "input" || mode === "speak";
 }
 
+/** Keep the saved wait preference visible when Android is listening between replies instead. */
+export function firstUpdateOverride(settings: NativeVoiceSettings): string | null {
+  return settings.audioMode === "speak" && settings.interruptByVoice && settings.ttsGain > 0 && !settings.keepListeningByDefault
+    ? "Interrupt by voice takes priority. Continuous dictation listens immediately and plays queued replies until you speak."
+    : null;
+}
+
 /** A complete speech destination and native credential are required for Input and Speak. */
 export function canEnableVoice(settings: NativeVoiceSettings, credentialConfigured: boolean): boolean {
   return credentialConfigured && settings.speechEndpoint !== "" && settings.sttModel !== "" && settings.ttsModel !== "" && settings.ttsVoice !== "";

@@ -385,6 +385,16 @@ on so you can review the destination and cancel before sending. Compare
 4. Turn monitoring off during playback, switch outputs, disconnect the
    headset and interrupt audio focus. Check that the mic closes and that
    monitoring cannot resume from a stale playback callback.
+5. With **Interrupt by voice** on and **Keep listening by default** off,
+   enable **Wait for first update** and hold **Record** on A. Check the
+   first recording stays open through a reply from B. Send to A. Check
+   queued speech plays in order, then listening resumes without a start tone.
+   During silent listening let B reply again. Interrupt B when **Mic on**
+   appears. Check the message reaches B and listening returns to A.
+6. Repeat while speaking before B replies. Check the dot stays lit through
+   a brief pause and playback waits. Try **Listen now** and **Stop** with
+   two replies queued and check the second survives. Repeat while locked
+   and check the delay between recording, playback and **Mic on**.
 
 ## Verification handoff
 
