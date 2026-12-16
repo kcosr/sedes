@@ -404,6 +404,33 @@
 .voice-card-wave i:nth-child(4) { height: 14px; animation-delay: -150ms; }
 .voice-card-wave i:nth-child(5) { height: 8px; animation-delay: -450ms; }
 
+/* Keep playback motion visible next to the live microphone. */
+.voice-card-interrupt {
+  display: flex;
+  align-items: center;
+}
+
+.voice-card-interrupt .voice-card-wave {
+  gap: 2px;
+  transform: scale(0.75);
+}
+
+@container voice-card-text (width < 205px) {
+  .voice-card[data-interrupt-armed] .voice-card-sub:has(.voice-card-queued) {
+    font-size: var(--text-label);
+    letter-spacing: -0.025em;
+  }
+  .voice-card[data-interrupt-armed] .voice-card-dot {
+    margin-inline: 1px;
+  }
+}
+
+@container voice-card-text (width < 152px) {
+  .voice-card[data-interrupt-armed] .voice-card-queued {
+    display: none;
+  }
+}
+
 .voice-card-wave[data-static] {
   transform: scale(0.85);
 }

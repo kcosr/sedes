@@ -134,7 +134,7 @@ notices follow the call's regular error handling.
 
 The Android `NativeVoice` Capacitor plugin exposes settings, snapshots, and
 actions. `NativeVoiceRuntime` owns the state machine on one handler thread.
-Android settings v13 and Electron preferences v5 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Queued items rebuild from their original envelope after a setting change.
+Android settings v14 and Electron preferences v5 store `announceEvents` and `readAloud` (none, messages, summaries) as device playback preferences. The upgrade maps Announcements to on/none, Messages to off/messages, and Both to on/messages. Queued items rebuild from their original envelope after a setting change.
 
 In Input mode, a silent completion can request Auto-listen only for the visible
 foreground thread on that device. Android requires a resumed activity and
@@ -480,8 +480,9 @@ Agent `replay_turn` commands bypass that queue; see
 [Turn reply replay](#turn-reply-replay).
 
 The device preferences envelope has format version 1 and carries the strict
-settings `RECORD_VERSION` 13. Versions 9 through 12 upgrade with the wait for
-the first update disabled. Earlier records reset to defaults, including
+settings `RECORD_VERSION` 14. Versions 9 through 13 upgrade with Interrupt by
+voice disabled. Versions 9 through 12 also start with the first update wait
+disabled. Earlier records reset to defaults, including
 scoped default-thread selections. Separately stored device speech credentials
 and version-2 dictation manifests remain readable. Restore the speech endpoint
 and model settings before retrying saved audio when the provider requires them.
@@ -912,9 +913,37 @@ and terminal backfill do not carry this provenance. Native Pi, Grok, and
 Antigravity currently emit no live-progress provenance for these notifications;
 transcript response-phase classification alone does not authorize them.
 
+## Interrupt by voice
+
+Native voice bridge v28 exposes Android's device-only `interruptByVoice`
+preference and the active `interruptArmed` flag. The agent settings allowlist
+excludes this switch. Android pairs communication playback and capture, checks
+the routed source and sink, and runs a local speech and residual echo check.
+The detector checks echo against 60 ms of aligned audio so that a short
+pitch match alone does not suppress a different voice. Three voiced 20 ms
+frames lower playback. Confirmation requires four more voiced frames in a
+320 ms window after allowing 100 ms for the gain change. An unconfirmed
+candidate restores playback. Each TTS request owns its own microphone history.
+A device change that breaks pairing retires monitoring and the playback
+pump switches back to media output. A duck request from another app disarms
+the monitor and lowers playback volume. A confirmed interruption instead
+follows the capture focus loss rules.
+
+A confirmation reserves the existing AudioRecord before retiring the output
+generation. A bounded in-memory queue holds up to five seconds including
+up to one second of pre-roll through target validation and recognition startup.
+The recording completion timer starts at confirmation. New speech and
+the buffered frames share the ordinary capture policy and recording journal
+only after validation. Both readiness checks share six 250 ms retries while
+the destination is initializing and its input revision stays the same. The
+detector marks speech through the confirmation sample, preserving the first
+words even when the longer endpointing window averages them into silence.
+A failed handoff releases the mic and advances the playback queue. No extra
+server event or remote microphone control is involved.
+
 ## Continuous dictation
 
-Native voice bridge v27 accepts the optional `continuous` flag on
+The bridge accepts the optional `continuous` flag on
 `startManualListen` and a separate `setContinuousDictation` command with the
 current recording ID and desired boolean `enabled`. Holding Send toggles the
 mode without ending the recording, changing Keep listening or submitting.

@@ -272,7 +272,7 @@ for that destination. Removing a Sedes server profile preserves device voice
 preferences and speech credentials. Remove a speech credential explicitly in
 the native credential dialog.
 
-Android preference versions 9 through 12 upgrade to version 13 and preserve
+Android preference versions 9 through 13 upgrade to version 14 and preserve
 device playback defaults. To replace an enabled recipient direct-reply switch,
 set a **Full replies** override on the recipient thread. Installations upgrading
 from before version 9 must reconfigure voice and their default thread. Separately
@@ -378,6 +378,49 @@ speaking early while the thread is still Parked. If you selected **Provisional**
 in the completion’s **Response text**, ordinary completion playback reads that
 section before the final answer. When the final answer has already played
 early, its remaining selected sections may follow it.
+
+### Interrupt by voice
+
+On Android, open the voice bar in **Speak** and turn on **Interrupt by voice**.
+The same switch is in **Settings → Voice**. It starts off and applies to this
+device across connections. Start Voice from the visible app with microphone
+permission. The active voice service can also listen during replies when you
+put the phone down or lock it.
+
+When the bar and Android notification show **Mic on**, talk over the reply.
+The volume drops briefly. If speech continues, playback stops and Sedes
+records for the thread you heard, even if another thread is open. There is
+no recording start tone. Speak a short phrase, since a single brief word may
+let playback return to normal volume.
+Other queued replies keep their order. Interrupting a progress update stops
+its audio while the agent keeps working.
+
+- Monitoring starts with the next eligible spoken reply, including early
+  playback, progress, partial answers, final answers and spoken summaries.
+  Announcement-only notices, tones, replays and gaps between replies leave
+  the mic off. Turn the switch off to stop monitoring. Once a recording
+  starts, use the usual recording controls to cancel or send it.
+- The detector keeps up to one second of recent microphone audio in memory.
+  Sedes checks the destination before passing confirmed speech, including
+  its opening words, to the configured transcription service. Nearby speech
+  or loud echo can trigger a reply. If the thread refuses input or setup
+  outlasts the five-second buffer, the words are discarded. Turn on
+  **Keep listening by default** to require a manual Send.
+- An interruption sends speech alone. Existing drafts and attachments stay
+  in the composer. A busy thread uses Queue unless **Follow composer mode**
+  is on. With it on, Sedes uses that thread's selected mode and checks for a
+  current Steer target. An unavailable preference or target falls back to
+  Queue. An idle thread receives a new message.
+- **Auto-listen** still controls listening after replies finish. Interrupting
+  a continuous dictation first update keeps continuous dictation on. A switch
+  to another chat applies to the next recording after this reply.
+- Use the phone speaker and built-in microphone together, or a Bluetooth
+  headset for both. Android 12 or later is required for paired routing.
+  On Android 12, select the headset in microphone settings. On Android 13
+  and later the default input follows a supported media output. Bluetooth
+  may switch to lower-quality call audio. If the route cannot be paired,
+  use **Record reply**. Sedes waits up to 30 seconds before trying a failed
+  route again. Losing the route or microphone access ends monitoring.
 
 ### Listening after a reply
 

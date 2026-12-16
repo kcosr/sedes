@@ -385,14 +385,20 @@ test("Android voice color follows the notice being spoken and then the recording
   await expect(title).toHaveText(viewedTitle);
   await expectVoiceColor(card, "Speaking", "info");
   await capture(page, testInfo, "android-voice-playback-in-visible-chat.png");
-  await publishVoiceState(page, { queue: { ...base.queue, count: 2, audibleCount: 2, bytes: 160 } });
+  await publishVoiceState(page, { settings: { ...base.settings, interruptByVoice: true },
+    active: { ...viewedNotice, continuous: true, interruptArmed: true }, queue: { ...base.queue, count: 2, audibleCount: 2, bytes: 160 } });
   await expect(card.locator(".voice-card-sub")).toContainText("2 queued");
   await expectVoiceColor(card, "Speaking", "info");
+  await expect(card.locator(".voice-card-tile .lucide-mic")).toBeVisible();
+  await expect(card.locator(".voice-card-sub")).toContainText("Mic on");
+  expect(await card.locator(".voice-card-sub").evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await capture(page, testInfo, "android-voice-interruption-armed.png");
 
   await publishVoiceState(page, { active: { ...viewedNotice, id: "second-notice", threadId: otherId, threadTitle: otherTitle },
     queue: { ...base.queue, count: 1, audibleCount: 1, bytes: 80 } });
   await expect(title).toHaveText(otherTitle);
   await expectVoiceColor(card, "Speaking", "destructive");
+  await expect(card.locator(".voice-card-sub")).not.toContainText("Mic on");
   await capture(page, testInfo, "android-voice-playback-from-another-chat.png");
   const finalNotice = { ...viewedNotice, id: "third-notice", recognitionThreadId: otherId };
   await publishVoiceState(page, { active: finalNotice, queue: base.queue });

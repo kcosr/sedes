@@ -15,6 +15,13 @@ final class NativeVoiceBluetoothRoute {
     private NativeVoiceBluetoothRoute(NativeVoiceInput preference, int sinkId, int sourceId) {
         this.preference = preference; this.sinkId = sinkId; this.sourceId = sourceId;
     }
+    /** Resolve a media sink to its call-audio profile. Never infer pairing from a lone
+     * connected headset. The caller also rejects multiple matching candidates. */
+    static boolean sameOutput(NativeVoiceInput media, NativeVoiceInput call) {
+        if ((media.type == 8 ? 7 : media.type) != call.type || call.type != 7 && call.type != 26) return false;
+        if (media.address != null || call.address != null) return media.address != null && media.address.equals(call.address);
+        return !media.name.isEmpty() && !media.name.equals("Microphone") && media.name.equals(call.name);
+    }
     static Device selectedSink(NativeVoiceInput preference, List<Device> available, Device active) {
         if (preference == null || active == null || (preference.type != 7 && preference.type != 26)) return null;
         List<NativeVoiceInput> identities = new ArrayList<>();
@@ -33,7 +40,7 @@ final class NativeVoiceBluetoothRoute {
         if (active == null || source == null || active.id != sinkId || source.id != sourceId) return false;
         return paired(selectedSink(preference, available, active), source);
     }
-    private static boolean paired(Device sink, Device source) {
+    static boolean paired(Device sink, Device source) {
         if (sink == null || source == null || sink.identity.type != source.identity.type) return false;
         // setCommunicationDevice selects the matching source itself. When either endpoint's address is
         // unavailable, the verified active sink and Bluetooth source type are the platform's pairing proof.

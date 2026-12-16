@@ -45,10 +45,14 @@ final class NativeVoicePreferences {
     }
     static NativeVoicePreferences upgradeRecord(JSONObject previous) {
         JSONObject record = NativeVoiceJson.copy(previous);
-        long version = NativeVoiceJson.integer(record, "settingsVersion", 9, 12);
+        long version = NativeVoiceJson.integer(record, "settingsVersion", 9, 13);
         JSONObject preferences = NativeVoiceJson.requiredObject(record, "preferences");
-        if (preferences.has("waitForFirstUpdate")) throw new IllegalArgumentException("unexpected_voice_preferences");
-        NativeVoiceJson.put(preferences, "waitForFirstUpdate", false);
+        if (preferences.has("interruptByVoice")) throw new IllegalArgumentException("unexpected_voice_preferences");
+        NativeVoiceJson.put(preferences, "interruptByVoice", false);
+        if (version <= 12) {
+            if (preferences.has("waitForFirstUpdate")) throw new IllegalArgumentException("unexpected_voice_preferences");
+            NativeVoiceJson.put(preferences, "waitForFirstUpdate", false);
+        }
         if (version == 11) {
             NativeVoiceJson.bool(preferences, "readRecipientDirectReplies");
             preferences.remove("readRecipientDirectReplies");

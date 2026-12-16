@@ -235,6 +235,11 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       // A failed action takes the phase word's place. Beside a thread's phase and queue count, the kind gives way first on a narrow card.
       // Thread-less speech puts the phase on its own line, so its kind stays visible with the queue on line 2.
       status = actionMessage && !recording ? [phaseWord] : [phaseWord, ...kind ? [queued && cardTitle !== undefined ? { optional: kind } : kind] : [], ...queued ? [{ queued }] : []];
+      if (active?.interruptArmed) {
+        tile = <span className="voice-card-interrupt" aria-hidden="true"><Mic strokeWidth={1.8} />
+          {playing && <span className="voice-card-wave"><i /><i /><i /></span>}</span>;
+        status = [phaseWord, "Mic on", ...queued ? [{ queued }] : []];
+      }
       if (active?.continuous) status.push({ optional: "Continuous" });
       if (recording && capture?.reconnecting) status.push({ reconnecting: true });
     }
@@ -388,6 +393,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
       {canExpand && largeControls && <LargeVoiceControls>{speechActions(true)}</LargeVoiceControls>}
       <div ref={pickerAnchor} className="voice-card" role="group" aria-label="Voice controls" data-tone={phaseTone}
         data-voice-thread-matches-route={voiceThreadMatchesRoute || undefined}
+        data-interrupt-armed={active?.interruptArmed}
         data-continuous-recording={recording && active?.continuous || undefined}
         data-off={off && !showingRecovery && !state.uncertainInputWarning ? "" : undefined} data-input-actions={inputActions ? "" : undefined} data-saved={showingRecovery ? "" : undefined}>
         <button type="button" className="voice-card-tile" data-tone={tone} aria-haspopup="dialog" aria-describedby={describedBy}

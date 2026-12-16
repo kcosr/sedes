@@ -25,6 +25,16 @@ final class NativeVoiceCapturePolicy {
         silenceSamples = SAMPLE_RATE * (long) endSilenceMs / 1000;
     }
 
+    /** The interruption gate has already heard speech in this pre-roll. A quieter
+     * 100 ms average must neither forget it nor endpoint inside the leading silence. */
+    void confirmSpeechThrough(int through) {
+        if (samples != 0 || through <= 0) throw new IllegalStateException("invalid_interruption_start");
+        sawSpeech = true;
+        // The recording clock starts at confirmation. Even the minimum one-second
+        // completion limit must leave time for live speech after a full pre-roll.
+        firstSpeech = lastSpeech = through;
+    }
+
     End accept(byte[] pcm) {
         if ((pcm.length & 1) != 0) throw new IllegalArgumentException("invalid_capture_pcm");
         for (int offset = 0; offset < pcm.length && end == End.CONTINUE; offset += 2) {
@@ -38,7 +48,7 @@ final class NativeVoiceCapturePolicy {
                 if (speech) {
                     sawSpeech = true;
                     if (firstSpeech < 0) firstSpeech = samples;
-                    lastSpeech = samples;
+                    lastSpeech = Math.max(samples, lastSpeech);
                 }
                 frameSamples = 0; squares = 0;
                 if (!held) {

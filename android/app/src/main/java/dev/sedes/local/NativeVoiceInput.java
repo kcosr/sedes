@@ -47,7 +47,7 @@ final class NativeVoiceInput {
         // USB ALSA card/device numbers, like AudioDeviceInfo IDs, are assigned on each connection.
         if (address.isEmpty() || address.length() > 512 || address.chars().anyMatch(Character::isISOControl) ||
             (type == 11 || type == 12 || type == 22) && address.matches("(?i).*card=\\d+.*")) return null;
-        if (type == 7 || type == 26) {
+        if (type == 7 || type == 8 || type == 26) {
             address = address.toUpperCase(Locale.ROOT);
             if (address.equals("02:00:00:00:00:00") || address.equals("00:00:00:00:00:00")) return null;
         }
