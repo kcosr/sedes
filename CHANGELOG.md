@@ -727,6 +727,7 @@ User-facing changes are collected here before release. See the
   succeed after Force reset abandoned a message originally sent as Steer
   on an earlier remote Codex runtime. Retry Archive once the replacement
   runtime can confirm release.
+  ([#253](https://github.com/kcosr/sedes/pull/253))
 
 - [Codex Agent tools](docs/operator/backends/codex.md#agent-tools) now refresh
   after an idle thread’s Native tool selection changes, without restarting the
