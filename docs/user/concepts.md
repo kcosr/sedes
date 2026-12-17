@@ -149,13 +149,14 @@ provider turn is running.
   wakes it.
 - **Parked**: out of the working set. New input, including an automation
   prompt, or a new request for your answer or approval returns it to Active.
-  **Park until done** also brings it back when the selected turn ends.
 - **Settled** records that you consider the work finished. You can revisit
   the conversation, and sending a follow-up returns it to Active.
 - **Archived**: removed from the normal sidebar and unable to accept new input
   until restored.
 
-Pinning and Group membership are independent of these states.
+While a turn runs, [Park when done and Settle when done](organize-work.md#park-quiet-work)
+leave the thread Active until that turn succeeds. You can cancel or replace the
+choice. A Steer keeps it. Pinning and Group membership are independent of these states.
 
 ## What is local to one browser
 

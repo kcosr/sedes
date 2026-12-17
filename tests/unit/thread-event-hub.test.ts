@@ -1281,6 +1281,20 @@ describe("ThreadEventHub", () => {
     subscriber.close();
   });
 
+  it.each([true, false])("keeps the pending choice's replacement availability during release (running %s)", running => {
+    const hub = new ThreadEventHub();
+    const initial = replacement("generation");
+    initial.snapshot.thread.pendingAction = "park";
+    const operation = settleOperation(running, running);
+    initial.snapshot.capabilities.operations.push(operation);
+    hub.publish(initial);
+    const subscriber = hub.subscribe(vi.fn(), hub.currentCheckpoint()!.eventId);
+    try {
+      hub.refreshSettlementAvailability(() => !running);
+      expect(hub.snapshot!.capabilities.operations).toContainEqual(operation);
+    } finally { subscriber.close(); }
+  });
+
   it("coalesces Settle changes for open viewers and preserves the authority of retained controls", async () => {
     const scope = { tenantId: "tenant", principalId: "principal" };
     const registry = new ScopedThreadEventHubRegistry();

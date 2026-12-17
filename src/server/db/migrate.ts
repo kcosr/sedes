@@ -1,3 +1,4 @@
+import { turnInventoryActionsMigration } from "./migrations/202-turn-inventory-actions.js";
 import { threadGroupMainMigration } from "./migrations/201-thread-group-main.js";
 import { settledThreadInventoryMigration } from "./migrations/200-settled-thread-inventory.js";
 import { antigravityToolPermissionsMigration } from "./migrations/199-antigravity-tool-permissions.js";
@@ -417,6 +418,7 @@ export const backendNormalizedMigrations = [
   antigravityToolPermissionsMigration,
   settledThreadInventoryMigration,
   threadGroupMainMigration,
+  turnInventoryActionsMigration,
 ] as const;
 
 export type DatabaseMigration = {

@@ -31,7 +31,7 @@ export function ThreadRowInventoryActions({
   readonly onError: (message: string) => void;
   readonly onConfirmPark: (impact: ThreadArchiveImpact) => void;
 }): React.JSX.Element | null {
-  async function apply(action: QuickAction): Promise<void> {
+  async function apply(action: QuickAction | "cancel_when_done"): Promise<void> {
     if (pendingRef.current) return;
     pendingRef.current = true;
     onPendingChange(true);
@@ -56,9 +56,11 @@ export function ThreadRowInventoryActions({
   }
 
   function button(action: QuickAction) {
-    const label = inventoryActionLabel(action, thread.parkUntilTurnEnd);
-    const Icon = action === "wake" ? undefined : actionIcons[action];
-    const blocked = action === "settle" && !canSettleThread(thread);
+    const cancel = thread.pendingAction === action;
+    const label = (cancel ? "Cancel " : "") + inventoryActionLabel(action, cancel || !!thread.inventoryTurnId);
+    const Icon = cancel ? Undo2 : action === "wake" ? undefined : actionIcons[action];
+    const blocked = !cancel && ((action === "settle" && !canSettleThread(thread)) ||
+      (action === "park" && thread.pendingAction !== undefined && !thread.inventoryTurnId));
     return (
       <button
         type="button"
@@ -67,7 +69,7 @@ export function ThreadRowInventoryActions({
         aria-description={blocked ? threadSettlementUnavailableReason : undefined}
         title={blocked ? threadSettlementUnavailableReason : label}
         disabled={pending || blocked}
-        onClick={() => void apply(action)}
+        onClick={() => void apply(cancel ? "cancel_when_done" : action)}
       >
         {Icon ? <Icon size={15} strokeWidth={1.8} aria-hidden="true" /> : label}
       </button>

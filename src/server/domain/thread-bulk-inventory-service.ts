@@ -314,6 +314,9 @@ export class ThreadBulkInventoryService {
             throw new DomainError("not_found", "The thread was not found.");
           stashedPromptCount += summary.stashedPromptCount;
           pendingQuestionCount += summary.pendingQuestionCount;
+          if ((action === "park" || action === "settle") && summary.pendingAction) {
+            blocked.set(threadId, "active");
+          }
           if (action === "settle" && this.input.inventoryService.hasRuntimeWorkPreventingSettle(scope, threadId)) {
             blocked.set(threadId, "active");
           }

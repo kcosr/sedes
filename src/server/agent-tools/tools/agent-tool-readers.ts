@@ -18,6 +18,8 @@ export interface AgentSourceContext {
 export interface ThreadStatusResult extends AgentThreadSnoozeFields, AgentThreadAttentionFields, AgentThreadCreationFields {
   readonly threadId: string;
   readonly backend: BackendKind;
+  readonly pendingAction?: "park" | "settle";
+  readonly turnActionNotice?: string;
   readonly lifecycle: NormalizedThreadSummary["inventoryState"];
   readonly pinned: boolean;
   readonly group: AgentThreadGroup | null;

@@ -4528,7 +4528,7 @@ async function main(): Promise<void> {
   }
 
   const inventoryRepository: InventoryRepository = new InventoryRepository(database,
-    (scope, threadId) => actors.currentTurnForParking(scope, threadId));
+    (scope, threadId) => actors.currentInventoryTurn(scope, threadId));
   const userInputs = new UserInputRevisionRepository(database);
   const notificationLifecycle = new NotificationLifecycleObserver(
     inventoryRepository,
@@ -4779,12 +4779,13 @@ async function main(): Promise<void> {
     AuthoritativeCompletionObserver | undefined;
   let publishApplicationThread: ApplicationThreadChangePublisher | undefined;
   const actors = new ConversationActorManager({
-    onParkAvailabilityChanged: (eventScope, id) => {
+    onInventoryTurnChanged: (eventScope, id) => {
       void publishApplicationThread?.publish(eventScope, id).catch(() => undefined);
     },
     observeTurnSettlement(scope, threadId, outcomeForTurn) {
       const now = Date.now();
-      const state = inventoryRepository.unparkIfTurnEnded(scope, threadId, outcomeForTurn, now);
+      const state = inventoryRepository.finishTurnAction(scope, threadId, outcomeForTurn, now,
+          () => inventory.hasRuntimeWorkPreventingSettle(scope, threadId));
       if (state) authoritativeCompletionFollowUp.defer(() => inventory.publishCommitted(scope, [state], now));
     },
     onModelFeedback: (eventScope, threadId, input) => automaticModelRetries?.onModelFeedback(eventScope, threadId, input.identity, input.automaticRetry),

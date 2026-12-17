@@ -52,7 +52,7 @@ import { createPiSubmissionAttestation, piSubmissionAttestationType } from "../.
 import { PiConversationBackendDriver } from "../../src/server/backends/pi/pi-conversation-driver.js";
 import { loadOrCreateToolProvenanceKey } from "../../src/server/security/installation-secret.js";
 import { applicationTurnIdForBackendTurn } from "../../src/server/conversations/conversation-projector.js";
-import * as parkedTurnRecovery from "../../src/server/conversations/parked-turn-recovery.js";
+import * as turnActionRecovery from "../../src/server/conversations/turn-action-recovery.js";
 import { RemoteExecutionEnvironment } from "../../src/server/execution/remote-execution-environment.js";
 import { acquirePiSessionWriterLock } from "../../src/server/backends/pi/pi-session-writer-lock.js";
 import { lockIdentity } from "../../src/server/security/locks.js";
@@ -880,7 +880,7 @@ describe("production configuration reconciliation", () => {
       expect.objectContaining({ component: "host_policy", subjectLabel: "/additional-root", state: "awaiting_host" }));
   });
 
-  it("recovers ended and Sedes-owned parked Pi SDK turns after restarting main without an accepted submission record", async () => {
+  it("recovers ended and Sedes-owned Pi SDK turn actions after restarting main without an accepted submission record", async () => {
     const { service, scope, environmentId } = await fixture();
     const database = service.repository.database;
     const now = Date.now();
@@ -900,7 +900,7 @@ describe("production configuration reconciliation", () => {
     const bindings = new ConversationBindingRepository(database);
     const pi = new PiConversationRepository(database);
     const installationKey = await loadOrCreateToolProvenanceKey(cwd);
-    const seed = async (evidence: "answered" | "failed" | "interrupted" | "user only" | "other turn" | "signed root" | "wrong session", selfPark = false) => {
+    const seed = async (evidence: "answered" | "superseded" | "failed" | "interrupted" | "user only" | "other turn" | "signed root" | "wrong session", settle = false) => {
       const sessionId = randomUUID(), sessionFile = path.join(sessions, `${sessionId}.jsonl`);
       const userId = evidence === "other turn" ? "other-user" : backendTurnId;
       const timestamp = new Date(now).toISOString();
@@ -919,14 +919,14 @@ describe("production configuration reconciliation", () => {
             applicationOperationId: marker.applicationOperationId, requestFingerprint: marker.requestFingerprint, userEntryId: userId,
           }, { conversationId: evidence === "wrong session" ? randomUUID() : sessionId, installationKey }),
         }] : []),
-        ...(evidence === "answered" || evidence === "other turn" || evidence === "failed" || evidence === "interrupted" ? [
+        ...(evidence === "answered" || evidence === "superseded" || evidence === "other turn" || evidence === "failed" || evidence === "interrupted" ? [
           { type: "message", id: "answer", parentId: userId, timestamp, message: {
             role: "assistant", content: [{ type: "text", text: "Review finished." }], stopReason: evidence === "failed" ? "error" : evidence === "interrupted" ? "aborted" : "stop", timestamp: now,
           } },
         ] : []),
         // Move the answered turn outside the SDK's ten-turn snapshot. Recovery
         // must locate the original turn by its application identity.
-        ...(evidence === "answered" ? Array.from({ length: 12 }, (_, index) => ({
+        ...(evidence === "superseded" ? Array.from({ length: 12 }, (_, index) => ({
           type: "message", id: `later-${index}`, parentId: index ? `later-${index - 1}` : "answer", timestamp,
           message: { role: "user", content: "Later work", timestamp: now },
         })) : []),
@@ -935,12 +935,13 @@ describe("production configuration reconciliation", () => {
       const { id } = bindings.createUnboundThread(scope, { workspaceId: workspace.id, connectionProfileId: profile.id, title: evidence, now });
       bindings.bindDiscoveredConversation(scope, id, { backendConversationId: sessionId, now });
       pi.saveBindingDetails(scope, id, { backendConversationId: sessionId, opaqueBindingDetail: serializePiBindingDetail(sessionId, sessionFile), nativeSessionPath: sessionFile });
-      inventory.parkThread(scope, id, {
-        ...(selfPark ? { selfParkTurnId: applicationTurnIdForBackendTurn({ backendInstanceId, sourceApplicationThreadId: id, backendTurnId }) } : {}),
+      inventory.transitionInventory(scope, id, {
+        change: { action: settle ? "settle" : "park" },
         mutationId: randomUUID(), expectedRevision: inventory.getInventory(scope, id).inventoryRevision, now,
       });
       return id;
     };
+    const superseded = await seed("superseded", true);
     const answered = await seed("answered"), pending = await seed("user only"), other = await seed("other turn");
     const signed = await seed("signed root", true), wrongSession = await seed("wrong session");
     const selfSuccess = await seed("answered", true), selfFailure = await seed("failed", true), selfInterrupted = await seed("interrupted", true);
@@ -948,18 +949,27 @@ describe("production configuration reconciliation", () => {
     await application!.close();
     application = undefined;
 
-    const recover = vi.spyOn(parkedTurnRecovery, "recoverParkedTurns");
+    const recover = vi.spyOn(turnActionRecovery, "recoverTurnActions");
     const attach = vi.spyOn(PiConversationBackendDriver.prototype, "attach");
     const restarted = await openApplication(sessions);
     await vi.waitFor(() => expect(recover.mock.calls.some(([pass]) => pass.backendInstanceId === backendInstanceId)).toBe(true));
     const pass = recover.mock.calls.findIndex(([input]) => input.backendInstanceId === backendInstanceId);
     expect(await recover.mock.results[pass]!.value).toBe(true);
     const recovered = new InventoryRepository(restarted.service.repository.database);
-    for (const id of [answered, signed, selfFailure, selfInterrupted]) expect(recovered.getInventory(scope, id).inventoryState).toBe("active");
-    for (const id of [pending, other, wrongSession, selfSuccess]) expect(recovered.getInventory(scope, id).inventoryState).toBe("parked");
+    for (const id of [signed, selfFailure, selfInterrupted]) expect(recovered.getInventory(scope, id)).toMatchObject({
+      inventoryState: "active", turnActionNotice: expect.stringContaining("Settle canceled"),
+    });
+    for (const id of [pending, other, wrongSession]) expect(recovered.getInventory(scope, id)).toMatchObject({
+      inventoryState: "active", pendingAction: "park",
+    });
+    expect(recovered.getInventory(scope, superseded)).toMatchObject({
+      inventoryState: "active", turnActionNotice: "Settle canceled · newer work",
+    });
+    expect(recovered.getInventory(scope, answered).inventoryState).toBe("parked");
+    expect(recovered.getInventory(scope, selfSuccess).inventoryState).toBe("settled");
     expect(restarted.service.repository.database.prepare(
-      "SELECT parked_until_turn_id AS target, park_keep_on_success AS keep FROM thread_principal_state WHERE thread_id = ?",
-    ).get(selfSuccess)).toEqual({ target: null, keep: 0 });
+      "SELECT inventory_turn_id AS target, turn_action AS action FROM thread_principal_state WHERE thread_id = ?",
+    ).get(selfSuccess)).toEqual({ target: null, action: null });
     expect(attach).not.toHaveBeenCalled();
   }, 15_000);
 

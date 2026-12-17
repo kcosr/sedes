@@ -184,8 +184,10 @@ test.describe.serial("blocking interaction panel", () => {
       await showParked.click();
       await page.keyboard.press("Escape");
       await approvalThread.click({ button: "right" });
-      await page.getByRole("menuitem", { name: "Park until done", exact: true }).click();
-      await expect(approvalThread).toHaveCount(0);
+      await page.getByRole("menuitem", { name: "Park when done", exact: true }).click();
+      await expect(approvalThread).toBeVisible();
+      const pending = sidebar.getByRole("img", { name: "Park when done" });
+      await expect(pending).toBeVisible();
       await otherComposer.focus();
 
       const [requestId] = await openScenario(page, threadId, "mcp_invocation");
@@ -195,6 +197,7 @@ test.describe.serial("blocking interaction panel", () => {
       await expect(page).toHaveURL(otherThreadPath);
       await expect(otherComposer).toBeFocused();
       await expect(dialog).toHaveCount(0);
+      await expect(pending).toBeHidden();
       await approvalThread.click();
       await expect(dialog).toBeVisible();
       await expect(dialog).toContainText("Invocation parameters");
@@ -225,6 +228,11 @@ test.describe.serial("blocking interaction panel", () => {
       });
       await releaseInteraction(page, requestId);
       await expect(dialog).toHaveCount(0);
+      const notice = page.getByTestId("turn-action-status");
+      await expect(notice).toContainText("Park canceled");
+      await capture(page, testInfo, "park-canceled-mobile.png");
+      await notice.getByRole("button", { name: "Dismiss cancellation notice" }).click();
+      await expect(notice).toBeHidden();
 
       // The same running turn can next request actual data. Those fields are
       // independent of the preceding tool's read-only invocation parameters.

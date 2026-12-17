@@ -36,7 +36,11 @@ import {
   serializeTaskReferences,
 } from "../composer-tasks-json.js";
 
-export type ParkedTurnOutcome = "completed" | "failed" | "interrupted" | "owner_stopped";
+function turnActionCanceled(action: "park" | "settle", reason: string): string {
+  return `${action === "park" ? "Park" : "Settle"} canceled · ${reason}`;
+}
+
+export type TurnActionOutcome = "completed" | "failed" | "interrupted" | "owner_stopped" | "superseded" | "needs_input";
 
 export type InventoryState = "active" | "snoozed" | "parked" | "settled" | "archived";
 export const inventoryWakeReasons = [
@@ -303,6 +307,8 @@ export type InventoryThreadRecord = {
 };
 
 export type InventoryPrincipalStateRecord = {
+  readonly pendingAction?: "park" | "settle";
+  readonly turnActionNotice?: string;
   readonly tenantId: string;
   readonly principalId: string;
   readonly threadId: string;
@@ -355,6 +361,7 @@ export type InventoryThreadAggregate = {
 };
 
 export type InventoryTransition =
+  | { readonly action: "cancel_when_done" }
   | { readonly action: "park" }
   | { readonly action: "unpark" }
   | { readonly action: "settle" }
@@ -413,20 +420,28 @@ const threadColumns = `
   last_activity_at AS lastActivityAt,
   revision, created_at AS createdAt, updated_at AS updatedAt
 `;
-const inventoryColumns = `
-  tenant_id AS tenantId, principal_id AS principalId,
-  thread_id AS threadId, inventory_state AS inventoryState,
-  state_changed_at AS stateChangedAt,
-  snoozed_at AS snoozedAt, snoozed_until AS snoozedUntil,
-  woke_at AS wokeAt, wake_reason AS wakeReason,
-  wake_acknowledged_at AS wakeAcknowledgedAt,
-  inventory_revision AS inventoryRevision,
-  pinned, pin_revision AS pinRevision,
-  bookmark_revision AS bookmarkRevision,
-  preferred_worktree_root_id AS preferredWorktreeRootId,
-  preferred_worktree_revision AS preferredWorktreeRevision,
-  wake_reminder_text AS wakeReminderText
-`;
+interface InventoryRow {
+  tenant_id: string;
+  principal_id: string;
+  thread_id: string;
+  inventory_state: InventoryState;
+  state_changed_at: number;
+  snoozed_at: number | null;
+  snoozed_until: number | null;
+  woke_at: number | null;
+  wake_reason: InventoryWakeReason | null;
+  wake_acknowledged_at: number | null;
+  inventory_revision: number;
+  pinned: 0 | 1;
+  pin_revision: number;
+  bookmark_revision: number;
+  preferred_worktree_root_id: string | null;
+  preferred_worktree_revision: number;
+  wake_reminder_text: string | null;
+  turn_action: "park" | "settle" | null;
+  turn_action_notice: string | null;
+}
+
 const draftColumns = `
   tenant_id AS tenantId, principal_id AS principalId,
   thread_id AS threadId, text, selected_skill_id AS selectedSkillId,
@@ -714,7 +729,7 @@ export class InventoryRepository {
 
   constructor(
     readonly database: Database.Database,
-    readonly currentParkTurn?: (scope: RequestScope, threadId: string) => string | undefined,
+    readonly currentInventoryTurn?: (scope: RequestScope, threadId: string) => string | undefined,
   ) {
     this.#attachments = new ComposerAttachmentRepository(database);
   }
@@ -1408,15 +1423,26 @@ export class InventoryRepository {
   ): InventoryPrincipalStateRecord {
     const row = prepareCached(this.database,
         `
-          SELECT ${inventoryColumns}
-          FROM thread_principal_state
+          SELECT * FROM thread_principal_state
           WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
         `,
       )
       .get(scope.tenantId, scope.principalId, threadId) as
-      InventoryPrincipalStateRecord | undefined;
+      InventoryRow | undefined;
     if (!row) throw new DomainError("not_found", "The thread was not found.");
-    return row;
+    return {
+      tenantId: row.tenant_id, principalId: row.principal_id, threadId: row.thread_id,
+      inventoryState: row.inventory_state, stateChangedAt: row.state_changed_at,
+      snoozedAt: row.snoozed_at, snoozedUntil: row.snoozed_until,
+      wokeAt: row.woke_at, wakeReason: row.wake_reason, wakeAcknowledgedAt: row.wake_acknowledged_at,
+      inventoryRevision: row.inventory_revision, pinned: row.pinned, pinRevision: row.pin_revision,
+      bookmarkRevision: row.bookmark_revision,
+      preferredWorktreeRootId: row.preferred_worktree_root_id,
+      preferredWorktreeRevision: row.preferred_worktree_revision,
+      wakeReminderText: row.wake_reminder_text,
+      ...(row.turn_action && { pendingAction: row.turn_action }),
+      ...(row.turn_action_notice && { turnActionNotice: row.turn_action_notice }),
+    };
   }
 
   getDraft(scope: RequestScope, threadId: string): InventoryDraftRecord {
@@ -1951,6 +1977,7 @@ export class InventoryRepository {
       readonly mutationId: string;
       readonly change: InventoryTransition;
       readonly now: number;
+      readonly expectedTurnId?: string | null;
       readonly assertRuntimeAllowsChange?: () => void;
     },
   ): {
@@ -1967,6 +1994,7 @@ export class InventoryRepository {
       change.action === "park" || change.action === "unpark"
         ? { action: inventoryActionReceiptToken(change.action) }
         : change,
+      ...(input.expectedTurnId ? [input.expectedTurnId] : []),
     ]);
     return this.database.transaction(() => {
       const receipt = this.#receipt(scope, input.mutationId);
@@ -1992,17 +2020,26 @@ export class InventoryRepository {
         );
       }
       this.#assertTransitionNotBlocked(scope, threadId, input.change);
-      const next = this.#nextInventory(current, input.change, input.now);
-      if (next !== current) {
-        input.assertRuntimeAllowsChange?.();
-        if (change.action === "settle" && this.hasWorkPreventingSettle(scope, threadId)) {
-          throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
+      const turnId = change.action === "settle" || change.action === "park"
+        ? this.#targetTurn(current, input.expectedTurnId) : undefined;
+      if (change.action === "cancel_when_done") {
+        if (current.pendingAction || current.turnActionNotice) this.#setTurnAction(current);
+      } else {
+        const next = this.#nextInventory(current, change, input.now);
+        if (next !== current) {
+          if (turnId && (change.action === "settle" || change.action === "park")) {
+            this.#setTurnAction(current, { turnId, action: change.action });
+          } else {
+            input.assertRuntimeAllowsChange?.();
+            if (change.action === "settle" && this.hasWorkPreventingSettle(scope, threadId)) {
+              throw new DomainError("invalid_transition", threadSettlementUnavailableReason);
+            }
+            this.#writeInventory(next);
+            this.#bumpGeneration(scope);
+          }
         }
-        this.#writeInventory(next);
-        this.#bumpGeneration(scope);
       }
-      const state =
-        next === current ? current : this.getInventory(scope, threadId);
+      const state = this.getInventory(scope, threadId);
       this.#insertReceipt(
         scope,
         threadId,
@@ -2161,7 +2198,7 @@ export class InventoryRepository {
     scope: RequestScope,
     threadId: string,
     input: {
-      readonly selfParkTurnId?: string;
+      readonly expectedTurnId?: string | null;
       readonly expectedRevision: number;
       readonly mutationId: string;
       readonly now: number;
@@ -2181,6 +2218,7 @@ export class InventoryRepository {
     const requestFingerprint = fingerprint([
       parkThreadReceiptSeed,
       threadId,
+      ...(input.expectedTurnId ? [input.expectedTurnId] : []),
       input.expectedRevision,
       storedDispositionToken(disposition),
       ...(input.expectedOpenTaskSnapshot === undefined
@@ -2228,8 +2266,14 @@ export class InventoryRepository {
         input.now,
       );
       if (next !== current) {
-        this.#writeInventory(next, input.selfParkTurnId);
-        this.#bumpGeneration(scope);
+        const turnId = this.#targetTurn(current, input.expectedTurnId);
+        if (turnId) {
+          if (disposition !== "keep") throw new DomainError("invalid_transition", "Park when done keeps Tasks attached.");
+          this.#setTurnAction(current, { turnId, action: "park", stashCount: input.expectedStashedPromptCount });
+        } else {
+          this.#writeInventory(next);
+          this.#bumpGeneration(scope);
+        }
       }
       const state =
         next === current ? current : this.getInventory(scope, threadId);
@@ -2563,6 +2607,10 @@ export class InventoryRepository {
         );
       }
 
+      if ((input.action === "park" || input.action === "settle") &&
+          affectedStates.some(state => state.pendingAction || this.currentInventoryTurn?.(scope, state.threadId))) {
+        throw new DomainError("conflict", "Wait for running turns or schedule actions on individual threads.");
+      }
       if (input.action === "settle" && (
         affectedThreadIds.some(input.hasRuntimeWorkPreventingSettle) ||
         this.findThreadsWithWorkPreventingSettle(scope, affectedThreadIds).size > 0
@@ -2833,13 +2881,27 @@ export class InventoryRepository {
   }
 
   #hasUnfinishedTurnOrQuestion(scope: RequestScope, threadId: string): boolean {
-    if (this.currentParkTurn?.(scope, threadId)) return true;
+    return !!this.currentInventoryTurn?.(scope, threadId) || this.#hasPendingQuestion(scope, threadId);
+  }
+
+  #awaitingResultDelivery(scope: RequestScope, threadId: string, turnId: string): boolean {
+    // The provider can release the turn before the completion observer writes
+    // its turn ID. Only a registered result owed by this target can defer Settle.
+    return prepareCached(this.database, `
+      SELECT 1 FROM thread_completion_callbacks AS callback
+      JOIN submission_completion_observations AS completion
+        ON completion.tenant_id = callback.tenant_id AND completion.owner_principal_id = callback.owner_principal_id
+        AND completion.application_thread_id = callback.target_thread_id AND completion.operation_id = callback.target_operation_id
+      WHERE callback.tenant_id = ? AND callback.owner_principal_id = ? AND callback.target_thread_id = ?
+        AND callback.state = 'registered' AND (completion.application_turn_id IS NULL OR completion.application_turn_id = ?)
+      LIMIT 1
+    `).get(scope.tenantId, scope.principalId, threadId, turnId) !== undefined;
+  }
+
+  #hasPendingQuestion(scope: RequestScope, threadId: string): boolean {
     const awaiting = prepareCached(this.database, `
       SELECT 1 FROM question_requests
       WHERE tenant_id = @tenantId AND principal_id = @principalId AND thread_id = @threadId AND payload_json IS NOT NULL
-      UNION ALL
-      SELECT 1 FROM thread_principal_state
-      WHERE tenant_id = @tenantId AND principal_id = @principalId AND thread_id = @threadId AND parked_until_turn_id IS NOT NULL
       LIMIT 1
     `).get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId });
     return awaiting !== undefined;
@@ -2882,10 +2944,10 @@ export class InventoryRepository {
     })();
   }
 
-  listParkedTurnTargets(scope: RequestScope, backendInstanceId: string, after: string, limit: number) {
+  listPendingTurnActions(scope: RequestScope, backendInstanceId: string, after: string, limit: number) {
     return prepareCached(this.database, `
-      SELECT state.thread_id AS threadId, state.parked_until_turn_id AS turnId,
-        state.progress_park_revision AS progressParkRevision,
+      SELECT state.thread_id AS threadId, state.inventory_turn_id AS turnId,
+        state.inventory_revision AS inventoryRevision,
         (thread.availability = 'available' AND workspace.availability = 'available') AS readable
       FROM thread_principal_state state
       JOIN application_threads thread ON thread.id = state.thread_id AND thread.tenant_id = state.tenant_id
@@ -2894,43 +2956,61 @@ export class InventoryRepository {
         AND workspace.owner_principal_id = thread.owner_principal_id
       JOIN projects project ON project.id = workspace.project_id AND project.tenant_id = workspace.tenant_id
         AND project.owner_principal_id = workspace.owner_principal_id
-      WHERE state.tenant_id = ? AND state.principal_id = ? AND state.parked_until_turn_id IS NOT NULL
-        AND state.inventory_state = 'parked' AND thread.backend_instance_id = ? AND state.thread_id > ?
+      WHERE state.tenant_id = ? AND state.principal_id = ? AND state.inventory_turn_id IS NOT NULL
+        AND state.inventory_state = 'active' AND thread.backend_instance_id = ? AND state.thread_id > ?
         AND thread.backing_state = 'bound' AND workspace.removed_at IS NULL AND project.removed_at IS NULL
       ORDER BY state.thread_id LIMIT ?
     `).all(scope.tenantId, scope.principalId, backendInstanceId, after, limit) as Array<{
-      threadId: string; turnId: string; progressParkRevision: number; readable: 0 | 1;
+      threadId: string; turnId: string; inventoryRevision: number; readable: 0 | 1;
     }>;
   }
 
-  /** Only the terminal status of the exact turn captured at park can consume its target. */
-  unparkIfTurnEnded(
+  /** Live events and history use the same exact-turn check and consume a decision at most once. */
+  finishTurnAction(
     scope: RequestScope,
     threadId: string,
-    outcomeForTurn: (turnId: string) => ParkedTurnOutcome | undefined,
+    outcomeForTurn: (turnId: string) => TurnActionOutcome | undefined,
     now: number,
-    expectedParkRevision?: number,
+    runtimePreventsSettle: () => boolean,
+    expectedRevision?: number,
   ): InventoryPrincipalStateRecord | undefined {
     return this.database.transaction(() => {
       const target = prepareCached(this.database, `
-        SELECT parked_until_turn_id AS turnId, progress_park_revision AS revision, park_keep_on_success AS keepOnSuccess
+        SELECT inventory_turn_id AS turnId, inventory_revision AS revision, turn_action AS action,
+          turn_action_stash_count AS stashCount
         FROM thread_principal_state
         WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-          AND inventory_state = 'parked' AND parked_until_turn_id IS NOT NULL
-      `).get(scope.tenantId, scope.principalId, threadId) as { turnId: string; revision: number; keepOnSuccess: number } | undefined;
-      if (!target || (expectedParkRevision !== undefined && expectedParkRevision !== target.revision)) return undefined;
+          AND inventory_state = 'active' AND inventory_turn_id IS NOT NULL
+      `).get(scope.tenantId, scope.principalId, threadId) as {
+        turnId: string; revision: number; action: "park" | "settle"; stashCount: number | null;
+      } | undefined;
+      if (!target || (expectedRevision !== undefined && expectedRevision !== target.revision)) return undefined;
       const outcome = outcomeForTurn(target.turnId);
       if (!outcome) return undefined;
-      if (target.keepOnSuccess && outcome === "completed") {
-        // A successful self-park becomes an ordinary idle park. Consume its
-        // target once so late or repeated evidence cannot reopen the thread.
-        prepareCached(this.database, `
-          UPDATE thread_principal_state SET parked_until_turn_id = NULL, park_keep_on_success = 0
-          WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-        `).run(scope.tenantId, scope.principalId, threadId);
-        return undefined;
+      const current = this.getInventory(scope, threadId);
+      const action = target.action;
+      let reason: string | undefined;
+      if (outcome === "superseded") reason = "newer work";
+      else if (outcome === "needs_input" || this.#hasPendingQuestion(scope, threadId)) reason = "input requested";
+      else if (outcome !== "completed") reason = outcome === "failed" ? "turn failed" : "turn interrupted";
+      else if (this.currentInventoryTurn?.(scope, threadId)) reason = "another turn is running";
+      else if (prepareCached(this.database, `
+        SELECT 1 FROM queued_inputs WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ?
+          AND state IN ('pending', 'retry_wait', 'dispatching', 'uncertain') LIMIT 1
+      `).get(scope.tenantId, scope.principalId, threadId)) reason = "input is still pending";
+      // The completed target still owes its caller a result. Recheck after
+      // delivery commits, without waiving the caller's own callback guard.
+      else if (action === "settle" && this.#awaitingResultDelivery(scope, threadId, target.turnId)) return undefined;
+      else if (action === "settle" && (runtimePreventsSettle() || this.hasWorkPreventingSettle(scope, threadId))) {
+        reason = "work is still outstanding";
+      } else if (target.stashCount !== null && this.#countStashedPrompts(scope, [threadId]) !== target.stashCount) {
+        reason = "stashed prompts changed";
       }
-      activateParkedOrSettledThread(this.database, scope, threadId, now);
+      if (reason) this.#setTurnAction(current, undefined, turnActionCanceled(action, reason));
+      else {
+        this.#writeInventory(this.#nextInventory(current, { action }, now));
+        this.#bumpGeneration(scope);
+      }
       return this.getInventory(scope, threadId);
     })();
   }
@@ -2955,6 +3035,10 @@ export class InventoryRepository {
     scope: RequestScope, threadId: string, now: number,
   ): InventoryPrincipalStateRecord | undefined {
     const current = this.getInventory(scope, threadId);
+    if (current.pendingAction) {
+      this.#setTurnAction(current, undefined, turnActionCanceled(current.pendingAction, "input requested"));
+      return this.getInventory(scope, threadId);
+    }
     if (current.inventoryState === "parked" || current.inventoryState === "settled") {
       activateParkedOrSettledThread(this.database, scope, threadId, now);
       return this.getInventory(scope, threadId);
@@ -3315,12 +3399,16 @@ export class InventoryRepository {
     change: InventoryTransition,
     now: number,
   ): InventoryPrincipalStateRecord {
+    // Mirror the inventory transition trigger in snapshots returned to publishers.
+    const { pendingAction: _action, turnActionNotice: _notice, ...previous } = current;
     const base = {
-      ...current,
+      ...previous,
       inventoryRevision: current.inventoryRevision + 1,
       stateChangedAt: now,
     };
     switch (change.action) {
+      case "cancel_when_done":
+        throw new Error("cancel_when_done_is_not_a_lifecycle_change");
       case "park":
         if (current.inventoryState === "parked") return current;
         if (
@@ -3573,6 +3661,15 @@ export class InventoryRepository {
     expectedCount: number | undefined,
   ): void {
     if (expectedCount === undefined) return;
+    if (this.#countStashedPrompts(scope, threadIds) !== expectedCount) {
+      throw new DomainError(
+        "conflict",
+        "Stashed prompts changed while this action was being confirmed. Review the updated impact and try again.",
+      );
+    }
+  }
+
+  #countStashedPrompts(scope: RequestScope, threadIds: readonly string[]): number {
     let actualCount = 0;
     for (let offset = 0; offset < threadIds.length; offset += 500) {
       const page = threadIds.slice(offset, offset + 500);
@@ -3588,12 +3685,7 @@ export class InventoryRepository {
       };
       actualCount += row.count;
     }
-    if (actualCount !== expectedCount) {
-      throw new DomainError(
-        "conflict",
-        "Stashed prompts changed while this action was being confirmed. Review the updated impact and try again.",
-      );
-    }
+    return actualCount;
   }
 
   // A recovery record is eligible for preparation at preview time. After
@@ -3652,7 +3744,7 @@ export class InventoryRepository {
     }
   }
 
-  #writeInventory(state: InventoryPrincipalStateRecord, selfParkTurnId?: string): void {
+  #writeInventory(state: InventoryPrincipalStateRecord): void {
     const result = prepareCached(this.database,
         `
           UPDATE thread_principal_state
@@ -3685,17 +3777,33 @@ export class InventoryRepository {
         "The thread inventory changed in another client.",
       );
     }
-    if (state.inventoryState === "parked") {
-      // Observe the current execution owner without attaching, in the same
-      // synchronous transaction as the transition and its mutation receipt.
-      const turnId = this.currentParkTurn?.(state, state.threadId);
-      if (turnId) {
-        prepareCached(this.database, `
-          UPDATE thread_principal_state SET parked_until_turn_id = ?, park_keep_on_success = ?
-          WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-        `).run(turnId, turnId === selfParkTurnId ? 1 : 0, state.tenantId, state.principalId, state.threadId);
-      }
+  }
+
+  #targetTurn(current: InventoryPrincipalStateRecord, expected: string | null | undefined): string | undefined {
+    const live = this.currentInventoryTurn?.(current, current.threadId);
+    if (expected !== undefined && (live ?? null) !== expected) {
+      throw new DomainError("conflict", "The running turn changed. Review the thread and try again.");
     }
+    if (current.pendingAction && !live) {
+      throw new DomainError("conflict", "The turn is ending. Wait for the pending action or cancel it.");
+    }
+    return live;
+  }
+
+  #setTurnAction(current: InventoryPrincipalStateRecord,
+    request?: { turnId: string; action: "park" | "settle"; stashCount?: number }, notice?: string,
+  ): void {
+    if (request && current.inventoryState !== "active") {
+      throw new DomainError("invalid_transition", "Return this thread to Active before scheduling an action.");
+    }
+    const changed = prepareCached(this.database, `
+      UPDATE thread_principal_state SET inventory_turn_id = ?, turn_action = ?, turn_action_stash_count = ?,
+        turn_action_notice = ?, inventory_revision = inventory_revision + 1
+      WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND inventory_revision = ?
+    `).run(request?.turnId ?? null, request?.action ?? null, request?.stashCount ?? null, notice ?? null,
+      current.tenantId, current.principalId, current.threadId, current.inventoryRevision);
+    if (!changed.changes) throw new DomainError("inventory_revision_conflict", "The pending action changed.");
+    this.#bumpGeneration(current);
   }
 
   #receipt(

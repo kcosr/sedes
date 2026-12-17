@@ -19,7 +19,7 @@ import {
 
 registerNotificationSettingsCleanup();
 
-test("partial notifications stay separate from progress, Park until done wakes on completion, and recipient routing works from mobile footer", async ({
+test("partial notifications stay separate from progress, Settle when done applies on completion, and recipient routing works from mobile footer", async ({
   page,
   browser,
 }, testInfo) => {
@@ -90,10 +90,10 @@ test("partial notifications stay separate from progress, Park until done wakes o
   await expect(codexTurn.getByTestId("activity-group")).toBeVisible();
   const row = page.getByTestId("desktop-sidebar").locator(`[data-thread-id="${codexThreadId}"]`);
   await row.getByTestId("thread-row-link").click({ button: "right" });
-  const parkInSidebar = page.getByTestId("thread-context-menu").getByRole("menuitem", { name: "Park until done", exact: true });
+  const parkInSidebar = page.getByTestId("thread-context-menu").getByRole("menuitem", { name: "Park when done", exact: true });
   await expect(parkInSidebar).toBeEnabled();
-  await expect(parkInSidebar).toHaveAccessibleDescription("Returns to Active when this turn ends.");
-  await capture(page, testInfo, "park-until-done-sidebar-desktop.png");
+  await expect(parkInSidebar).toHaveAccessibleDescription("Moves to Parked if this turn succeeds.");
+  await capture(page, testInfo, "when-done-sidebar-desktop.png");
   await page.keyboard.press("Escape");
   await expect(parkInSidebar).toBeHidden();
 
@@ -101,20 +101,35 @@ test("partial notifications stay separate from progress, Park until done wakes o
   const threadActions = page.getByRole("button", { name: "Thread actions", exact: true });
   await threadActions.click();
   const sheet = page.getByTestId("thread-settings-sheet");
-  const parkInHeader = sheet.getByRole("menuitem", { name: "Park until done", exact: true });
+  const parkInHeader = sheet.getByRole("menuitem", { name: "Park when done", exact: true });
   await expect(parkInHeader).toBeEnabled();
-  await expect(parkInHeader).toHaveAccessibleDescription("Returns to Active when this turn ends.");
+  await expect(parkInHeader).toHaveAccessibleDescription("Moves to Parked if this turn succeeds.");
   await overlaySettled(sheet);
   await parkInHeader.scrollIntoViewIfNeeded();
   await expectNoPageOverflow(page);
-  await capture(page, testInfo, "park-until-done-header-mobile.png");
+  await capture(page, testInfo, "when-done-header-mobile.png");
   await parkInHeader.click();
   await expect(sheet).toBeHidden();
+  const decision = page.getByTestId("turn-action-status");
+  await expect(decision).toHaveText("Park when done");
+  await capture(page, testInfo, "park-pending-mobile.png");
+  await decision.getByRole("button", { name: "Cancel Park when done" }).click();
+  await expect(decision).toBeHidden();
   await threadActions.click();
-  await expect(sheet.getByRole("menuitem", { name: "Unpark", exact: true })).toBeEnabled();
-  await page.keyboard.press("Escape");
+  await parkInHeader.click();
+  await expect(decision).toHaveText("Park when done");
+  await threadActions.click();
+  await expect(sheet.getByRole("menuitem", { name: "Cancel Park when done" })).toBeEnabled();
+  await sheet.getByRole("menuitem", { name: "Settle when done", exact: true }).click();
   await expect(sheet).toBeHidden();
-  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(decision).toHaveText("Settle when done");
+  await page.getByRole("button", { name: "Open thread navigation" }).click();
+  const pendingBadge = page.getByRole("img", { name: "Settle when done" });
+  await expect(pendingBadge).toBeVisible();
+  await overlaySettled(page.getByRole("dialog").last());
+  await capture(page, testInfo, "settle-sidebar-mobile.png");
+  await page.keyboard.press("Escape");
+  await expect(pendingBadge).toBeHidden();
 
   expect((await page.request.post(`/__e2e/codex/partial-answer/${codexThreadId}`)).status()).toBe(204);
   await expect.poll(async () => (await payloads()).filter(payload => payload.event === "turn.partial").length).toBe(1);
@@ -128,14 +143,27 @@ test("partial notifications stay separate from progress, Park until done wakes o
   await expect(codexTurn).toHaveAttribute("data-turn-status", "in_progress");
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect(codexTurn.getByText(partial.progress!.text, { exact: true })).toBeVisible();
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "settle-pending-mobile.png");
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await capture(page, testInfo, "notification-partial-active.png");
   expect((await page.request.post("/__e2e/codex/turn-completion/release")).status()).toBe(204);
   await expect.poll(async () => (await payloads()).filter(payload => payload.event === "turn.completed" && payload.thread?.id === codexThreadId).length).toBe(1);
   expect((await payloads()).find(payload => payload.event === "turn.completed" && payload.thread?.id === codexThreadId)?.assistantResult?.partial)
     .toEqual({ text: partial.progress!.text });
+  await expect(decision).toBeHidden();
+  // The same shelf is available in both Projects and Timeline views.
+  const settledShelf = page.getByTestId("desktop-sidebar").locator('[data-shelf="settled"], [data-group="settled"]');
+  const expandSettled = settledShelf.getByRole("button", { name: /^Settled · /u });
+  await expect(expandSettled).toBeVisible();
+  if (await expandSettled.getAttribute("aria-expanded") === "false") await expandSettled.click();
+  await expect(settledShelf.locator(`[data-thread-id="${codexThreadId}"]`)).toBeVisible();
   await threadActions.click();
-  await expect(page.getByRole("menu", { name: "Thread actions" }).getByRole("menuitem", { name: "Park", exact: true })).toBeEnabled();
-  await page.keyboard.press("Escape");
+  const unsettle = page.getByRole("menu", { name: "Thread actions" }).getByRole("menuitem", { name: "Unsettle", exact: true });
+  await expect(unsettle).toBeEnabled();
+  await capture(page, testInfo, "settled-after-completion.png");
+  await unsettle.click();
+  await expect(unsettle).toBeHidden();
   settings = await openNotifications(page);
   await expect(settings.getByRole("switch", { name: "Send to thread: Turn completed", exact: true })).toBeDisabled();
   await settings.getByRole("button", { name: "Choose thread", exact: true }).click();

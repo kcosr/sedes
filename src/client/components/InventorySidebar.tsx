@@ -1,3 +1,4 @@
+import { TurnActionBadge } from "./thread/TurnActionStatus.js";
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
 import { archiveImpactChanged, getThreadArchiveOperations, leaveArchivedThread } from "../operations/thread-archive.js";
 import { useThreadRename, ThreadRenameEditor } from "../operations/thread-rename.js";
@@ -441,6 +442,7 @@ function DefaultThreadRow({ thread, store, threadRegistry, selected, onNavigate 
             onClick={() => { openThreadRoute(thread.id); onNavigate(); }}>
             <DefaultThreadIndicator thread={thread} />
             <span className="thread-title flat-row-title">{thread.title.text || "Untitled thread"}</span>
+            <TurnActionBadge thread={thread} />
           </button>
         )}
       </div>
@@ -3887,7 +3889,7 @@ function FlatRowItemContent(
       {parkDialogMounted && (
         <ParkImpactDialog
           open={parkChoicesOpen}
-          parkUntilTurnEnd={thread.parkUntilTurnEnd === true}
+          whenDone={Boolean(thread.inventoryTurnId)}
           onOpenChange={setParkChoicesOpen}
           impact={parkImpact}
           loadImpact={() => store.getThreadArchiveImpact(thread.id)}
@@ -4569,6 +4571,7 @@ function ThreadRow({
           <span className="thread-title">
             {thread.title.text || "Untitled thread"}
           </span>
+          <TurnActionBadge thread={thread} />
           {locationLabel && (
             <span
               className="thread-row-location"
@@ -4833,7 +4836,7 @@ function ThreadRow({
       {parkDialogMounted && (
         <ParkImpactDialog
           open={parkChoicesOpen}
-          parkUntilTurnEnd={thread.parkUntilTurnEnd === true}
+          whenDone={Boolean(thread.inventoryTurnId)}
           onOpenChange={setParkChoicesOpen}
           impact={parkImpact}
           loadImpact={() => store.getThreadArchiveImpact(thread.id)}

@@ -75,8 +75,8 @@ import { ExecutionWorkspaceMenu } from "./thread/ExecutionWorkspaceMenu.js";
 import { ThreadReplyViewMenu } from "./thread/ThreadReplyViewMenu.js";
 import { contextMenuParts } from "./thread/menu-parts.js";
 import { canSettleThread, threadSettlementUnavailableReason } from "../../shared/thread-settlement.js";
-import { threadParkAction } from "../../shared/thread-parking.js";
-import { useThreadParkDescription } from "./thread/inventory-action-labels.js";
+import { threadParkAction, turnActionLabel, settleWhenDone } from "../../shared/thread-parking.js";
+import { settleWhenDoneDescription, useThreadParkDescription } from "./thread/inventory-action-labels.js";
 import {
   ParkImpactDialog,
   parkNeedsConfirmation,
@@ -422,8 +422,8 @@ export function ThreadContextMenu({
     archiveAction.start();
   };
   const archived = thread.inventoryState === "archived";
-  const parkAction = threadParkAction(thread.parkUntilTurnEnd === true);
-  const parkDescription = useThreadParkDescription(parkAction.untilDone);
+  const parkAction = threadParkAction(Boolean(thread.inventoryTurnId));
+  const parkDescription = useThreadParkDescription(parkAction.whenDone);
   const settleAvailable = menuContentMounted && canSettleThread(thread);
   const latestFork = latestTurnForkDecision(forkState);
   const forkUnavailableDescriptionId = `sidebar-fork-unavailable-${thread.id}`;
@@ -700,15 +700,24 @@ export function ThreadContextMenu({
     </>
   ) : (
     <>
-      {thread.inventoryState === "parked" ? (
+      {thread.pendingAction && (
+        <ContextMenuItem onSelect={() => mutate("cancel_when_done")}>
+          <Undo2 aria-hidden="true" />
+          Cancel {turnActionLabel(thread.pendingAction)}
+        </ContextMenuItem>
+      )}
+      {thread.pendingAction === "park" ? null : thread.inventoryState === "parked" ? (
         <ContextMenuItem onSelect={() => mutate("unpark")}>
           <ArrowUpFromDot aria-hidden="true" />
           Unpark
         </ContextMenuItem>
       ) : (
         <ContextMenuItem
+          disabled={Boolean((thread.pendingAction && !thread.inventoryTurnId) ||
+            (thread.inventoryState === "snoozed" && thread.inventoryTurnId))}
           aria-label={parkAction.label}
-          aria-description={parkDescription}
+          aria-description={thread.inventoryState === "snoozed" && thread.inventoryTurnId
+            ? "Wake this thread before scheduling Park." : parkDescription}
           onSelect={() => afterSheet(requestPark)}
         >
           <ArrowDownToDot aria-hidden="true" />
@@ -720,7 +729,7 @@ export function ThreadContextMenu({
           </span>
         </ContextMenuItem>
       )}
-      {thread.inventoryState === "settled" ? (
+      {thread.pendingAction === "settle" ? null : thread.inventoryState === "settled" ? (
         <ContextMenuItem onSelect={() => mutate("unsettle")}>
           <Undo2 aria-hidden="true" />
           Unsettle
@@ -729,11 +738,15 @@ export function ThreadContextMenu({
         <ContextMenuItem
           disabled={!settleAvailable}
           title={settleAvailable ? undefined : threadSettlementUnavailableReason}
-          aria-description={settleAvailable ? undefined : threadSettlementUnavailableReason}
+          aria-label={thread.inventoryTurnId ? settleWhenDone : "Settle"}
+          aria-description={settleAvailable ? (thread.inventoryTurnId ? settleWhenDoneDescription : undefined) : threadSettlementUnavailableReason}
           onSelect={() => mutate("settle")}
         >
           <CircleCheck aria-hidden="true" />
-          Settle
+          <span className="min-w-0 flex-1">
+            {thread.inventoryTurnId ? settleWhenDone : "Settle"}
+            {thread.inventoryTurnId && <ContextMenuItemDescription>{settleWhenDoneDescription}</ContextMenuItemDescription>}
+          </span>
         </ContextMenuItem>
       )}
       {thread.inventoryState === "snoozed" ? (
@@ -1009,7 +1022,7 @@ export function ThreadContextMenu({
       {parkDialogMounted && (
         <ParkImpactDialog
           open={parkChoicesOpen}
-          parkUntilTurnEnd={parkAction.untilDone}
+          whenDone={parkAction.whenDone}
           onOpenChange={setParkChoicesOpen}
           impact={parkImpact}
           loadImpact={() => store.getThreadArchiveImpact(thread.id)}

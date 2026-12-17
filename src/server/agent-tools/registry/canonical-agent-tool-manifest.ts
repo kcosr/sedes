@@ -551,7 +551,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.status": manifestEntry({
     environmentAuthority: { kind: "direct_resource", resource: "thread" },
     id: "thread.status",
-    schemaVersion: 10,
+    schemaVersion: 11,
     description:
       "Returns a Sedes thread's lifecycle, activity, Group, pin state, snooze, unseen updates, and available creator and saved Agent details.",
     catalog: { groupId: "threads", label: "Thread status", order: 10 },
@@ -560,7 +560,7 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
   "thread.list": manifestEntry({
     environmentAuthority: { kind: "scoped_query", resource: "thread" },
     id: "thread.list",
-    schemaVersion: 14,
+    schemaVersion: 15,
     description:
       "Find threads by title, Group, activity, unseen updates or creator. Use createdByMe to find your previous delegations and thread.send to follow up. Includes available creator and saved Agent details. Defaults to the caller's environment, newest activity first.",
     catalog: { groupId: "threads", label: "List threads", order: 20 },
@@ -671,9 +671,9 @@ export const CANONICAL_AGENT_TOOL_MANIFEST = Object.freeze({
       defaultToSource: true,
     },
     id: "thread.set_state",
-    schemaVersion: 2,
+    schemaVersion: 3,
     description:
-      "Sets an admitted Sedes thread to active, parked, settled, or snoozed. Settle marks quiet Active or Parked work as finished. During your own turn, you can park your thread or settle another quiet thread. The user can settle your thread after your turn. Park also accepts Settled threads. Sending a follow-up returns either to Active. Omit threadId to target the calling thread or the Tool client's configured default. Parking mutes progress speech. If the thread has a turn in progress, it returns to Active when that turn ends. If an agent parks its own thread from that same turn, success keeps it parked and failure or interruption returns it to Active. New approval or input requests, including nonblocking questions, wake parked, settled, and snoozed threads even after an agent self-park. Parking keeps Tasks and stashes attached. Set a parked or settled thread to active before snoozing it. A thread already in the requested lifecycle keeps its current settings. Use thread.restore for archived threads.",
+      "Set a thread to active, parked, settled, or snoozed. Omit threadId for the caller or configured default. Park sets work aside. Settle marks finished work. Idle changes apply immediately. For a running thread (including your own), Park and Settle replace any pending action and apply only after that turn completes successfully and passes outstanding-work checks. Speech continues. Steer preserves the request. Set active to cancel it. Failure, interruption, new input for another turn or a new question or approval cancels it. Verify actual work before scheduling Settle and cancel if a later step fails. Tasks and stashes remain attached. Use thread.restore for archived threads.",
     catalog: { groupId: "threads", label: "Set thread state", order: 85 },
     effects: { application: "write", modelUsage: "none", external: "none" },
   }),

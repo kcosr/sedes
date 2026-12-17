@@ -38,7 +38,7 @@ import {
   serializeTaskReferences,
   taskReferencesFromContexts,
 } from "../composer-tasks-json.js";
-import { activateParkedOrSettledThread } from "./parked-or-settled-thread-activation.js";
+import { activateParkedOrSettledThread, supersedeTurnAction } from "./parked-or-settled-thread-activation.js";
 import type { DeliveryInputOrigin, RealtimeVoiceInputOrigin } from "../../../shared/protocol/conversation.js";
 import type { BoundedDisplayText } from "../../../shared/protocol/payload.js";
 import { ThreadCompletionCallbackRepository } from "./thread-completion-callback-repository.js";
@@ -994,6 +994,9 @@ export class QueuedInputRepository {
           );
         }
       }
+      if (!("resolvedDeliveryMode" in input.source) || input.source.resolvedDeliveryMode !== "steer") {
+        supersedeTurnAction(this.database, scope, applicationThreadId, "new input");
+      }
       activateParkedOrSettledThread(
         this.database,
         scope,
@@ -1933,6 +1936,7 @@ export class QueuedInputRepository {
           "The pending Steer intent changed before fallback was recorded.",
         );
       }
+      supersedeTurnAction(this.database, scope, applicationThreadId, "new input queued");
       this.#touchThread(scope, applicationThreadId, input.now, false);
       return this.get(scope, applicationThreadId, id);
     })();
@@ -2333,6 +2337,7 @@ export class QueuedInputRepository {
           failed.isUserInput,
           failed.hasThreadReferenceBody ?? 0,
         );
+      supersedeTurnAction(this.database, scope, applicationThreadId, "new input queued");
       this.#touchThread(scope, applicationThreadId, input.now, false);
       return {
         item: this.get(scope, applicationThreadId, id),

@@ -217,7 +217,7 @@ credentials in the native keystores, enables early playback, and backgrounds
 the Activity. The host waits for the registered client's input to be accepted
 before it streams an answer. The fixture supplies 24 kHz PCM with zero startup pre-roll. Requests normally
 supply one second of audio. The Park case extends the progress body so playback
-can be interrupted after the device reports advancing frames.
+is still in progress when the host schedules Park.
 
 - All four cases select **Both**. The host supplies a short opening sentence and
   withholds further text until the notification type and thread title drain
@@ -235,10 +235,10 @@ can be interrupted after the device reports advancing frames.
   second commentary item. The host sends its remaining text and a distinct final answer.
   It checks the synthesis inputs, six physical drains, and zero microphone
   captures in `android-early-progress.log`.
-- The Park case waits for the progress body's AudioTrack playback head to advance
-  before parking the running thread. It checks that the body stops before draining,
-  the suppressed progress never reaches synthesis again, and the final answer
-  drains as the thread returns to Active. See `android-early-park-progress.log`.
+- The Park case schedules Park when done after the progress body's AudioTrack
+  playback head advances. It checks that the opening and suffix drain while the
+  thread stays Active, the final answer plays, and the thread moves to Parked.
+  See `android-early-park-progress.log`.
 
 An explicit serial is required. The harness verifies that it is an emulator,
 clears `dev.sedes.local` application data between scenarios, installs the

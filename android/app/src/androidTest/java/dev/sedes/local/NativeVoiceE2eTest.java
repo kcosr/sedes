@@ -680,12 +680,15 @@ public class NativeVoiceE2eTest {
             } catch (IllegalStateException released) { return false; }
         }, 45000, "progress body reached the speaker after its preamble drained");
         reportVoiceStage("voiceProgressAudible", NativeVoiceJson.object("interactionId", progressId, "playedFrames", played.get()));
-        await(() -> idleVoice(runtime.snapshot()) && audio.trackForTest() == null, 45000, "Park released the active progress track");
-        assertEquals("Only the preamble drained before Park interrupted the progress body", 1, newPlaybackDrains(audio, baseline).size());
-        reportVoiceStage("voiceParked", NativeVoiceJson.object("interactionId", progressId, "physicalDrains", 1));
-        await(() -> idleVoice(runtime.snapshot()) && newPlaybackDrains(audio, baseline).size() == 2, 45000, "final reply physically drained");
+        await(() -> idleVoice(runtime.snapshot()) && newPlaybackDrains(audio, baseline).size() == 3,
+            45000, "Park when done allowed both the progress opening and its suffix to drain");
+        List<NativeVoiceAudio.PlaybackDrain> progress = newPlaybackDrains(audio, baseline);
+        assertPlaybackDrain(progress.get(1), 24_000, 288_000);
+        assertPlaybackDrain(progress.get(2), 24_000, 24_000);
+        reportVoiceStage("voiceProgressSettled", NativeVoiceJson.object("interactionId", progressId));
+        await(() -> idleVoice(runtime.snapshot()) && newPlaybackDrains(audio, baseline).size() == 4, 45000, "final reply physically drained");
         List<NativeVoiceAudio.PlaybackDrain> drains = newPlaybackDrains(audio, baseline);
-        JSONObject answer = assertPlaybackDrain(drains.get(1), 24_000, 24_000);
+        JSONObject answer = assertPlaybackDrain(drains.get(3), 24_000, 24_000);
         assertNotEquals(preamble.getString("requestId"), answer.getString("requestId"));
         assertFalse(runtime.snapshot().getJSONObject("foreground").getBoolean("visible"));
         assertFalse(phases.contains("listening"));

@@ -163,6 +163,8 @@ const threadItemSchema = Type.Object(
       maxLength: 8,
       description: "Thread inventory state.",
     }),
+    pendingAction: Type.Optional(Type.String({ enum: ["park", "settle"], maxLength: 6 })),
+    turnActionNotice: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
     ...threadSnoozeOutputProperties,
     ...threadAttentionOutputProperties,
     ...threadCreationOutputProperties,
@@ -174,7 +176,7 @@ const threadItemSchema = Type.Object(
     group: threadGroupMembershipToolSchema,
     pinned: Type.Boolean({ description: "Whether this thread is pinned for the current user." }),
   },
-  { additionalProperties: false, maxProperties: 17 },
+  { additionalProperties: false, maxProperties: 19 },
 );
 
 const threadListScopeSchema = Type.Union(

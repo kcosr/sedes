@@ -730,7 +730,7 @@ export function createThreadSetStateToolDefinition(
   const lifecycle = Type.String({
     enum: ["active", "parked", "settled", "snoozed"],
     maxLength: 7,
-    description: "Set settled to mark a quiet Active or Parked thread as finished. During your own turn you can settle another quiet thread or set your thread to parked. Set active to unpark, unsettle, or wake a thread.",
+    description: "Set parked to set work aside, settled to mark it finished, or active to cancel a pending action, unpark, unsettle, or wake.",
   });
   return {
     ...setStateManifest,
@@ -768,12 +768,14 @@ export function createThreadSetStateToolDefinition(
         {
           threadId: identifierSchema,
           lifecycle,
+          pendingAction: Type.Optional(Type.String({ enum: ["park", "settle"], maxLength: 6,
+            description: "Scheduled for successful completion of the current turn. Lifecycle is unchanged until then." })),
           ...threadSnoozeOutputProperties,
         },
         {
           $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
           additionalProperties: false,
-          maxProperties: 4,
+          maxProperties: 5,
         },
       ),
     ),
@@ -795,7 +797,7 @@ export function createThreadSetStateToolDefinition(
         name: "sedes_thread_set_state",
         label: "Set Sedes thread state",
         promptSnippet:
-          "Park, settle, snooze, or activate a Sedes thread. During your own turn, you can settle another quiet thread. To set your own thread aside, park it. Success keeps it Parked and failure or interruption returns it to Active.",
+          "Park or settle on success for a running turn, immediately for idle work. Verify the task before requesting settlement. Set active to cancel.",
       },
       mcp: { name: "sedes_thread_set_state" },
       http: { invocation: "inline" },
@@ -806,8 +808,7 @@ export function createThreadSetStateToolDefinition(
         { tenantId: context.tenantId, principalId: context.principalId },
         {
           ...request,
-          ...(context.subject.kind === "thread_agent" && context.subject.sourceThreadId === (request.threadId ?? context.defaults.threadId) &&
-            context.selfParkTurnId ? { selfParkTurnId: context.selfParkTurnId } : {}),
+          expectedTurnId: context.inventoryTurnId,
           mutationId: context.mutationId,
           environmentAuthority: context.environmentAuthority,
         },

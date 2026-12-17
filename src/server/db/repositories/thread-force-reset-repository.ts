@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import { supersedeTurnAction } from "./parked-or-settled-thread-activation.js";
 import type {
   ThreadForceResetBlockerKind,
   ThreadForceResetBlockerSummary,
@@ -306,6 +307,7 @@ export class ThreadForceResetRepository {
       }
 
       const threadIds = capture.affectedThreadIds;
+      for (const id of threadIds) supersedeTurnAction(this.database, scope, id, "force reset");
       const placeholders = threadIds.map(() => "?").join(", ");
       const scoped = [scope.tenantId, scope.principalId, ...threadIds] as const;
 

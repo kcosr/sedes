@@ -117,24 +117,32 @@ order and fenced against newer events and responses completed during the read.
 Application abandonment can release an exact scoped terminal provider receipt,
 but cannot establish native non-consumption or discard a pending callback.
 
-Park during a run belongs to the principal's thread inventory. On Pi SDK,
-native Pi, Codex, Claude, Grok, OpenCode, and Antigravity, turn completion
-can unpark a thread only on confirmed terminal evidence for the turn captured
-at Park, including evidence recovered from history. Use the same in-progress
-turn evidence for the sidebar and header. Antigravity can keep its prompt
-open for background work after the foreground turn has already ended. A
-successful outcome keeps the thread parked when Sedes verified that an agent
-parked its own thread from that exact turn.
-Failure or interruption returns it to Active. On startup or after losing control, Sedes
-checks the saved turn in backend history, including provider-originated turns
-with no accepted Sedes submission. An unfinished transcript can carry a display
-status without proving that the turn ended. For a Pi SDK turn submitted by
-Sedes, an authenticated root input plus an idle exclusive writer or confirmed
-absence of a live writer can establish that the model loop stopped. Recovery backs off per parked
-thread and rechecks when the connection or session owner changes.
+Park and Settle during a run belong to the principal's thread inventory.
+Use the same normalized foreground turn identity in the header, sidebar and
+tool admission across all backends. A pending choice leaves the thread Active
+with normal speech. A Steer retains it. New work for another turn, including
+fallback to Queue, cancels it. A sequenced terminal event or confirmed history
+for that exact turn supplies the outcome. Where terminal success precedes
+authoritative idle, wait for idle before applying the move. Failure, interruption
+or confirmed owner loss cancels the choice. Check for queued input and open
+requests before moving either way. Settle also checks for outstanding work.
+Wait for the finishing turn's own result callback to be delivered, then recheck
+the target. A requested result still owed by another thread blocks Settle.
+Antigravity can retain background work after the foreground ends.
+
+On startup or after losing control, check the saved turn in backend history,
+including provider-originated turns without an accepted Sedes submission.
+Require the latest turn and check for missed questions on replacement. A
+dormant actor cannot vouch for live work. Its recovery snapshot must show
+idle, and outstanding or unknown background activity blocks Settle.
+A display status alone cannot prove that the turn ended. For a Pi SDK turn
+submitted by Sedes, an authenticated root input plus an idle exclusive writer
+or confirmed absence of a live writer can establish that the model loop stopped.
+Recovery backs off per thread and rechecks when the connection or session owner
+changes. Match the decision revision before applying a recovered result.
 
 A newly opened blocking interaction or a newly created nonblocking question
-request returns its principal’s Parked, Settled, or Snoozed thread to Active. This also
+request cancels a pending inventory action or returns its principal’s Parked, Settled, or Snoozed thread to Active. This also
 applies when the agent parked its own thread. Apply the change once per request
 identity, independently of notification settings or browser presence. Drivers whose
 response routing ID can change on reconnect or recur for a new request must

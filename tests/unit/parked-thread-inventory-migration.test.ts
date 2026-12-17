@@ -179,31 +179,50 @@ describe("migration 172 parked thread inventory", () => {
   });
 });
 
-describe("migration 174 park until done", () => {
-  it("binds self-park policy to the exact current turn and ignores superseded reads and mutation retries", () => {
+describe("turn inventory actions", () => {
+  it("matches the thread, turn and decision revision, including across retries and replacement", () => {
     const { database, scope, createThread } = fixture();
     try {
       const threadId = createThread("Current turn");
       applyDatabaseMigrations(database, backendNormalizedMigrations);
-      let activeTurn = "original";
+      let activeTurn: string | undefined = "original";
       const inventory = new InventoryRepository(database, () => activeTurn);
-      const first = { selfParkTurnId: activeTurn, expectedRevision: 0, mutationId: randomUUID(), now: 150 };
-      inventory.parkThread(scope, threadId, first);
-      const stored = () => database.prepare(`
-        SELECT parked_until_turn_id AS turn, park_keep_on_success AS keep, progress_park_revision AS epoch
-        FROM thread_principal_state WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-      `).get(scope.tenantId, scope.principalId, threadId);
-      expect(stored()).toEqual({ turn: "original", keep: 1, epoch: 1 });
-      inventory.transitionInventory(scope, threadId, { change: { action: "unpark" }, expectedRevision: 1, mutationId: randomUUID(), now: 151 });
-      // The new turn took over before the self-park request from the old turn committed.
+      const first = { expectedTurnId: activeTurn, expectedRevision: 0, mutationId: randomUUID(), now: 150 };
+      expect(inventory.parkThread(scope, threadId, first).state).toMatchObject({
+        inventoryState: "active", pendingAction: "park", inventoryRevision: 1,
+      });
+      const decide = (action: "cancel_when_done" | "settle", expectedRevision: number) =>
+        inventory.transitionInventory(scope, threadId, { change: { action }, expectedRevision, mutationId: randomUUID(), now: 151 });
+      expect(decide("settle", 1).state.pendingAction).toBe("settle");
+      expect(inventory.parkThread(scope, threadId, first).replayed).toBe(true);
+      expect(inventory.finishTurnAction(scope, threadId, () => "interrupted", 152, () => false, 1)).toBeUndefined();
+      expect(inventory.getInventory(scope, threadId).pendingAction).toBe("settle");
+      expect(decide("cancel_when_done", 2).state.pendingAction).toBeUndefined();
       activeTurn = "replacement";
-      inventory.parkThread(scope, threadId, { ...first, mutationId: randomUUID(), expectedRevision: 2, now: 152 });
-      expect(stored()).toEqual({ turn: "replacement", keep: 0, epoch: 2 });
-      expect(inventory.parkThread(scope, threadId, { ...first, selfParkTurnId: undefined }).replayed).toBe(true);
-      expect(inventory.unparkIfTurnEnded(scope, threadId, () => "interrupted", 153, 1)).toBeUndefined();
-      expect(stored()).toEqual({ turn: "replacement", keep: 0, epoch: 2 });
-      expect(inventory.unparkIfTurnEnded(scope, threadId, id => id === activeTurn ? "completed" : undefined, 154, 2)?.inventoryState).toBe("active");
-      expect(stored()).toEqual({ turn: null, keep: 0, epoch: 2 });
+      expect(() => inventory.parkThread(scope, threadId, { ...first, mutationId: randomUUID(), expectedRevision: 3 }))
+        .toThrow("running turn changed");
+      expect(decide("settle", 3).state.pendingAction).toBe("settle");
+      activeTurn = undefined;
+      expect(inventory.finishTurnAction(scope, threadId, id => id === "original" ? "completed" : undefined, 153, () => false))
+        .toBeUndefined();
+      expect(inventory.finishTurnAction(scope, threadId, id => id === "replacement" ? "completed" : undefined, 154, () => true))
+        .toMatchObject({ inventoryState: "active", turnActionNotice: "Settle canceled · work is still outstanding" });
+      expect(inventory.finishTurnAction(scope, threadId, () => "completed", 155, () => false)).toBeUndefined();
+    } finally { database.close(); }
+  });
+
+  it("returns previous until-done parks to Active on upgrade without hiding completed work", () => {
+    const { database, owner, createThread } = fixture();
+    try {
+      const threadId = createThread("Previously running");
+      applyDatabaseMigrations(database, backendNormalizedMigrations.filter(({ version }) => version < 202));
+      database.prepare(`UPDATE thread_principal_state SET inventory_state = 'parked' WHERE tenant_id=? AND principal_id=? AND thread_id=?`).run(...owner, threadId);
+      database.prepare(`UPDATE thread_principal_state SET parked_until_turn_id = 'old',
+        park_keep_on_success = 1 WHERE tenant_id=? AND principal_id=? AND thread_id=?`).run(...owner, threadId);
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      expect(database.prepare(`SELECT inventory_state, inventory_turn_id, turn_action FROM thread_principal_state
+        WHERE tenant_id=? AND principal_id=? AND thread_id=?`).get(...owner, threadId))
+        .toEqual({ inventory_state: "active", inventory_turn_id: null, turn_action: null });
     } finally { database.close(); }
   });
 
@@ -217,15 +236,15 @@ describe("migration 174 park until done", () => {
         .run(...owner, threadId);
       applyDatabaseMigrations(database, backendNormalizedMigrations);
       const stored = (id = threadId) => database.prepare(`
-        SELECT inventory_state AS state, parked_until_turn_id AS target, park_keep_on_success AS keep, progress_park_revision AS revision
+        SELECT inventory_state AS state, inventory_turn_id AS target, turn_action AS action, progress_park_revision AS revision
         FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?
       `).get(...owner, id);
-      expect(stored()).toEqual({ state: "parked", target: null, keep: 0, revision: 1 });
-      expect(stored(companion)).toEqual({ state: "active", target: null, keep: 0, revision: 0 });
+      expect(stored()).toEqual({ state: "parked", target: null, action: null, revision: 1 });
+      expect(stored(companion)).toEqual({ state: "active", target: null, action: null, revision: 0 });
       inventory.transitionInventory(scope, threadId, {
         expectedRevision: 0, mutationId: randomUUID(), change: { action: "unpark" }, now: 130,
       });
-      expect(stored()).toEqual({ state: "active", target: null, keep: 0, revision: 1 });
+      expect(stored()).toEqual({ state: "active", target: null, action: null, revision: 1 });
       const bulk = {
         action: "park" as const,
         targets: [{ threadId, expectedRevision: 1 }, { threadId: companion, expectedRevision: 0 }],
@@ -235,7 +254,7 @@ describe("migration 174 park until done", () => {
       };
       expect(inventory.bulkInventoryTransition(scope, bulk).replayed).toBe(false);
       expect(inventory.bulkInventoryTransition(scope, bulk).replayed).toBe(true);
-      expect(stored()).toEqual({ state: "parked", target: null, keep: 0, revision: 2 });
+      expect(stored()).toEqual({ state: "parked", target: null, action: null, revision: 2 });
     } finally { database.close(); }
   });
 });

@@ -1408,6 +1408,8 @@ export const normalizedThreadSummarySchema = z.strictObject({
   backingState: z.enum(["unbound", "creating", "bound", "creation_unknown"]),
   inventoryState: threadInventoryStateSchema,
   inventoryRevision: z.number().int().nonnegative(),
+  pendingAction: z.enum(["park", "settle"]).optional(),
+  turnActionNotice: z.string().min(1).max(160).optional(),
   threadRevision: z.number().int().nonnegative(),
   runState: threadRunStateSchema,
   queuedInputCount: safeCountSchema,

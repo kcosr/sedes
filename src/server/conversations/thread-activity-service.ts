@@ -185,7 +185,10 @@ export class ThreadActivityService {
     // Refresh the canonical display title on every read without making a rename an input-activity boundary.
     const durable = JSON.stringify([
       stored.activityRevision, stored.backingState, stored.availability,
-      stored.inventoryState, stored.workspaceAvailable, stored.workspaceRemovedAt, stored.projectRemovedAt,
+      // Manual lifecycle changes advance activityRevision. Completing a
+      // scheduled move shares the finishing turn's input boundary.
+      stored.inventoryState === "archived" || stored.inventoryState === "snoozed",
+      stored.workspaceAvailable, stored.workspaceRemovedAt, stored.projectRemovedAt,
     ]);
     const runtime = runtimeKey(observation, dormant);
     const stateKey = key(scope, threadId);

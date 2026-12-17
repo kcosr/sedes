@@ -574,8 +574,8 @@ updates that reservation in place. An interest change takes effect against the
 current stream. Each new connection receives a fresh token.
 
 Client protocol 185 adds a principal- and thread-scoped park revision to
-`turn.progress` voice notifications and their early `begin` frames. A Park
-increments the revision and sends `progress_parked` to native subscribers.
+`turn.progress` voice notifications and their early `begin` frames. Scheduling Park or Settle on a running turn leaves speech unchanged.
+Only the transition to Parked increments the revision and sends `progress_parked` to native subscribers.
 Devices immediately skip older automatic progress from that thread. Before
 speaking progress, including its preamble, devices require an input context
 with `progressMuted: false` and a matching `progressParkRevision`. This check
@@ -872,8 +872,10 @@ policy read can also return `initializing` to require a fresh check.
 Other targets return `unavailable`. Only continuous navigation waits for a cold
 destination. A manual start or replay still requires immediate readiness.
 
-Activity tokens are independent of inventory revisions. Admission and lifecycle
-changes advance a durable activity revision. The conversation owner's
+Activity tokens are independent of inventory revisions. Admission and manual
+lifecycle changes advance a durable activity revision. A Park or Settle applied
+at the end of the selected turn preserves the final reply's listening token,
+including when the provider reports idle separately. The conversation owner's
 generation, whether authority is current or being re-established, run state,
 settlement, the source turn and its status, and blocking interactions also
 contribute. Projection generation does not. An in-place replacement snapshot

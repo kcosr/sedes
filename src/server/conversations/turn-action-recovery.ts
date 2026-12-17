@@ -1,24 +1,25 @@
+import { hasOutstandingBackgroundActivity } from "../../shared/protocol/background-activity.js";
 import { backendHistoryPageSchema, backendTurnSchema } from "../../shared/protocol/backend.js";
-import type { InventoryPrincipalStateRecord, InventoryRepository, ParkedTurnOutcome } from "../db/repositories/inventory-repository.js";
+import type { InventoryPrincipalStateRecord, InventoryRepository, TurnActionOutcome } from "../db/repositories/inventory-repository.js";
 import type { RequestScope } from "../identity/identity-provider.js";
 import { MAXIMUM_TARGETED_TURN_LOOKUP_CANDIDATES } from "./conversation-actor.js";
 import type { AcquireConversationActorInput } from "./conversation-actor-manager.js";
 import { applicationTurnIdForBackendTurn, confirmedTurnOutcome } from "./conversation-projector.js";
 import type { DatabaseActorTargetResolver } from "./database-conversation-adapters.js";
 
-export interface ParkedTurnRetry {
-  readonly parkRevision: number;
+export interface TurnActionRetry {
+  readonly actionRevision: number;
   readonly delay: number;
   readonly nextReadAt: number;
   readonly lastError?: string;
 }
 
-async function readParkedTurnOutcome(
+async function readTurnActionOutcome(
   target: AcquireConversationActorInput,
   turnId: string,
   signal: AbortSignal,
   readAllowed: () => boolean,
-): Promise<ParkedTurnOutcome | undefined> {
+): Promise<{ outcome: TurnActionOutcome; backgroundWork?: boolean } | undefined> {
   const { scope, binding, workspace, opaqueBindingDetail, driver } = target;
   const matchesBackendTurnId = (backendTurnId: string) => applicationTurnIdForBackendTurn({
     backendInstanceId: binding.backendInstanceId, sourceApplicationThreadId: binding.applicationThreadId, backendTurnId,
@@ -43,22 +44,33 @@ async function readParkedTurnOutcome(
     const turn = turns[id];
     if (turn?.backendTurnId !== id) return undefined;
     const outcome = confirmedTurnOutcome(backendTurnSchema.parse(turn));
-    if (outcome) return outcome;
-    if (await reader.confirmTurnOwnerStopped?.({ backendTurnId: id, signal })) return "owner_stopped";
+    if (outcome === "completed") {
+      // Dormant actors have no live-work guard. A history cut must prove that
+      // the exact successful turn still represents the end of this thread.
+      if (id !== snapshot.orderedBackendTurnIds.at(-1) || snapshot.activeBackendTurnId !== undefined ||
+          snapshot.runState !== "idle") return { outcome: "superseded" };
+      if (Object.values(snapshot.itemsById).some(item => item.backendTurnId === id && item.semanticKind === "assistant_message" && item.nonblockingQuestions)) {
+        return { outcome: "needs_input" };
+      }
+      return { outcome, backgroundWork: hasOutstandingBackgroundActivity(snapshot.backgroundActivity) };
+    }
+    if (outcome) return { outcome };
+    if (await reader.confirmTurnOwnerStopped?.({ backendTurnId: id, signal })) return { outcome: "owner_stopped" };
     return undefined;
   } finally { await reader.close(); }
 }
 
-/** One admitted read-only pass. Pending parks survive absence, partial history and failed reads. */
-export async function recoverParkedTurns(input: {
+/** One admitted read-only pass. Pending actions survive absence, partial history and failed reads. */
+export async function recoverTurnActions(input: {
   readonly scope: RequestScope;
   readonly backendInstanceId: string;
-  /** Scoped to this principal and backend runtime. A new park bypasses the prior delay. */
-  readonly retries: Map<string, ParkedTurnRetry>;
-  readonly inventory: Pick<InventoryRepository, "listParkedTurnTargets" | "unparkIfTurnEnded">;
+  /** Scoped to this principal and backend runtime. A new action bypasses the prior delay. */
+  readonly retries: Map<string, TurnActionRetry>;
+  readonly inventory: Pick<InventoryRepository, "listPendingTurnActions" | "finishTurnAction">;
   readonly targets: Pick<DatabaseActorTargetResolver, "resolve">;
   readonly signal: AbortSignal;
   readonly isAdmitted: () => boolean;
+  readonly runtimePreventsSettle: (threadId: string) => boolean;
   readonly hasLiveTurn: (threadId: string, turnId: string) => boolean;
   readonly publish: (state: InventoryPrincipalStateRecord) => void | Promise<void>;
   readonly onError: (threadId: string, error: unknown) => void;
@@ -70,15 +82,15 @@ export async function recoverParkedTurns(input: {
   let remaining = false;
   let after = "";
   while (admitted()) {
-    const candidates = inventory.listParkedTurnTargets(scope, backendInstanceId, after, pageSize);
-    for (const { threadId, turnId, progressParkRevision, readable } of candidates) {
+    const candidates = inventory.listPendingTurnActions(scope, backendInstanceId, after, pageSize);
+    for (const { threadId, turnId, inventoryRevision, readable } of candidates) {
       if (!admitted()) return remaining;
       after = threadId;
       obsolete.delete(threadId);
       const readAllowed = () => admitted() && !input.hasLiveTurn(threadId, turnId);
       if (!readable || !readAllowed()) { remaining = true; continue; }
       const previous = retries.get(threadId);
-      const retry = previous?.parkRevision === progressParkRevision ? previous : undefined;
+      const retry = previous?.actionRevision === inventoryRevision ? previous : undefined;
       if (retry && Date.now() < retry.nextReadAt) { remaining = true; continue; }
       let lastError: string | undefined;
       try {
@@ -90,12 +102,15 @@ export async function recoverParkedTurns(input: {
           remaining = true;
           continue;
         }
-        const outcome = await readParkedTurnOutcome(target, turnId, signal, readAllowed);
-        if (outcome && readAllowed()) {
-          const changed = inventory.unparkIfTurnEnded(scope, threadId, id => id === turnId ? outcome : undefined, Date.now(), progressParkRevision);
-          retries.delete(threadId);
-          if (changed) await input.publish(changed);
-          continue;
+        const evidence = await readTurnActionOutcome(target, turnId, signal, readAllowed);
+        if (evidence && readAllowed()) {
+          const changed = inventory.finishTurnAction(scope, threadId, id => id === turnId ? evidence.outcome : undefined, Date.now(),
+            () => evidence.backgroundWork === true || input.runtimePreventsSettle(threadId), inventoryRevision);
+          if (changed) {
+            retries.delete(threadId);
+            await input.publish(changed);
+            continue;
+          }
         }
       } catch (error) {
         lastError = error instanceof Error ? error.message.slice(0, 2048) : "unknown error";
@@ -103,7 +118,7 @@ export async function recoverParkedTurns(input: {
       }
       remaining = true;
       const delay = retry ? Math.min(retry.delay * 2, 30 * 60_000) : 30_000;
-      retries.set(threadId, { parkRevision: progressParkRevision, nextReadAt: Date.now() + delay, delay, lastError });
+      retries.set(threadId, { actionRevision: inventoryRevision, nextReadAt: Date.now() + delay, delay, lastError });
     }
     if (candidates.length < pageSize) break;
   }

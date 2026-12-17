@@ -380,7 +380,7 @@ export class ConversationActor {
   #synchronousCoalescerOutputs?: ProjectionCoalescerOutput[];
   #snapshotState?: ConversationActorSnapshotState;
   #snapshotTimelineDirty = false;
-  #hadParkTarget = false;
+  #inventoryTurnId: string | undefined;
 
   readonly #nativeEffects: ConversationNativeEffectFence;
   readonly #providerIdleObservers = new Set<() => void>();
@@ -564,10 +564,14 @@ export class ConversationActor {
     return this.#canRetire(false, true);
   }
 
+  get hasPendingInteraction(): boolean {
+    return this.#pendingInteractions.size > 0;
+  }
+
   /** Positive local evidence also blocks a disconnected projection. */
   get archiveHasLiveWork(): boolean {
     const background = this.#snapshotState && this.#projector.backgroundActivity;
-    return this.#pendingInteractions.size > 0 || background?.state === "known" && hasOutstandingBackgroundActivity(background);
+    return this.hasPendingInteraction || background?.state === "known" && hasOutstandingBackgroundActivity(background);
   }
 
   /** Positive work that could still belong to this provider after a lost connection. */
@@ -1312,14 +1316,22 @@ export class ConversationActor {
     return undefined;
   }
 
+  /** A result can precede normalized idle and the provider's own release
+   * notification. Known background work still needs an immediate decision. */
+  get inventoryTurnFinishing(): boolean {
+    return !this.currentInventoryTurn() && !this.archiveHasLiveWork &&
+      (!this.authoritativelySettled || this.#handle.retirementBlocked === true);
+  }
+
   /** Synchronous inventory admission must see an accepted input even before its first turn event. */
   get hasWorkPreventingSettle(): boolean {
     const state = this.#snapshotState;
     return !this.authoritativelySettled || !state || this.#projectionAuthority(state) !== "current" ||
-      this.#handle.retirementBlocked === true || this.archiveHasLiveWork || this.currentTurnForParking() !== undefined;
+      this.#handle.retirementBlocked === true || this.hasPendingInteraction ||
+      hasOutstandingBackgroundActivity(this.#projector.backgroundActivity) || this.currentInventoryTurn() !== undefined;
   }
 
-  currentTurnForParking(): string | undefined {
+  currentInventoryTurn(): string | undefined {
     const state = this.#snapshotState;
     if (!state) return undefined;
     const live = this.#isProjectorLive(state);
@@ -1327,7 +1339,7 @@ export class ConversationActor {
     if (!id) return undefined;
     const status = live ? this.#projector.projectedTurn(id)?.status : state.timeline.turnsById[id]?.status;
     if (status !== "in_progress") return undefined;
-    // A confirmed foreground can be parked even when reconciliation blocks input.
+    // A confirmed foreground can accept an inventory action even while input is blocked.
     return this.#projectionAuthority(state) ? id : undefined;
   }
 
@@ -1948,7 +1960,7 @@ export class ConversationActor {
     this.#completionBaselineGapRevision = completionGapRevision;
     this.#snapshotState = state;
     this.#snapshotTimelineDirty = false;
-    this.#hadParkTarget = this.currentTurnForParking() !== undefined;
+    this.#inventoryTurnId = this.currentInventoryTurn();
     this.#publish({ type: "projection_replaced", state });
     this.#publishSnapshotSubmissions();
     this.#publishSnapshotCompletions();
@@ -2356,13 +2368,12 @@ export class ConversationActor {
       const runStateChanged = application.events.some(
         (event) => event.type === "run_state",
       );
-      const hadParkTarget = this.#hadParkTarget;
       if (this.#snapshotState) {
         this.#snapshotTimelineDirty = true;
       }
-      const hasParkTarget = this.currentTurnForParking() !== undefined;
-      this.#hadParkTarget = hasParkTarget;
-      const parkTargetChanged = hadParkTarget !== hasParkTarget;
+      const inventoryTurnId = this.currentInventoryTurn();
+      const inventoryTurnChanged = this.#inventoryTurnId !== inventoryTurnId;
+      this.#inventoryTurnId = inventoryTurnId;
       const outputs: ProjectionCoalescerOutput[] = [];
       this.#synchronousCoalescerOutputs = outputs;
       try {
@@ -2407,7 +2418,7 @@ export class ConversationActor {
         for (const output of outputs) await this.#applyCoalescerOutput(output);
       }
       // A held prompt can keep the run state running when its foreground settles.
-      if (runStateChanged || parkTargetChanged) this.publishOperationAvailabilityChanged();
+      if (runStateChanged || inventoryTurnChanged) this.publishOperationAvailabilityChanged();
       return;
     }
     if (application.event.type === "interaction_opened") {

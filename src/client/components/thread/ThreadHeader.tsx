@@ -21,8 +21,9 @@ import type {
   OpenTaskDisposition,
   ThreadArchiveImpact,
 } from "../../../shared/index.js";
-import { parkUntilDone } from "../../../shared/thread-parking.js";
-import { useThreadParkDescription } from "./inventory-action-labels.js";
+import { TurnActionStatus } from "./TurnActionStatus.js";
+import { parkWhenDone, turnActionLabel } from "../../../shared/thread-parking.js";
+import { settleWhenDoneDescription, useThreadParkDescription } from "./inventory-action-labels.js";
 import { DEFAULT_THREAD_TITLE } from "../../../shared/index.js";
 import {
   automationsPath,
@@ -311,8 +312,9 @@ export const ThreadHeader = memo(function ThreadHeader({
   );
   const park = snapshot.capabilities.operations.find(({ id }) => id === "park");
   const parkLabel = park?.label.text ?? "Park";
-  const parkUntilTurnEnd = parkLabel === parkUntilDone.label;
-  const parkDescription = useThreadParkDescription(parkUntilTurnEnd);
+  const whenDone = parkLabel === parkWhenDone.label;
+  const scheduled = snapshot.thread.pendingAction;
+  const parkDescription = useThreadParkDescription(whenDone);
   const parkDisabled = applicationActionsDisabled || park?.available !== true;
   const settleAction = snapshot.thread.inventoryState === "settled" ? "unsettle" : "settle";
   const settle = snapshot.capabilities.operations.find(({ id }) => id === settleAction);
@@ -385,7 +387,7 @@ export const ThreadHeader = memo(function ThreadHeader({
   }, [applicationPin?.bookmarkRevision, store]);
   const applicationThreadSummary = {
     ...snapshot.thread,
-    ...(parkUntilTurnEnd ? { parkUntilTurnEnd: true as const } : {}),
+    ...(whenDone && snapshot.activeTurnId ? { inventoryTurnId: snapshot.activeTurnId } : {}),
     // A freshly created thread can render before its first application
     // upsert. Its principal-owned pin state starts at the durable defaults.
     pinned: applicationPin?.pinned ?? false,
@@ -863,7 +865,15 @@ export const ThreadHeader = memo(function ThreadHeader({
                       {disabled && <ReasonShortcut reason={busyReason} />}
                     </DropdownMenuItem>
                   )}
-                  {snapshot.thread.inventoryState === "parked" ? (
+                  {scheduled && (
+                    <DropdownMenuItem disabled={applicationActionPending} onSelect={keepOpen(() =>
+                      void mutateInventory("cancel_when_done").catch(() => undefined),
+                    )}>
+                      <Undo2 aria-hidden="true" />
+                      Cancel {turnActionLabel(scheduled)}
+                    </DropdownMenuItem>
+                  )}
+                  {scheduled === "park" ? null : snapshot.thread.inventoryState === "parked" ? (
                     <DropdownMenuItem
                       disabled={applicationActionsDisabled}
                       onSelect={keepOpen(() =>
@@ -894,18 +904,23 @@ export const ThreadHeader = memo(function ThreadHeader({
                       )}
                     </DropdownMenuItem>
                   )}
-                  {settle && (
+                  {settle && scheduled !== "settle" && (
                     <DropdownMenuItem
                       disabled={settleDisabled}
                       aria-label={settle.label.text}
-                      aria-description={settle.unavailableReason?.text}
+                      aria-description={settle.unavailableReason?.text ?? (whenDone ? settleWhenDoneDescription : undefined)}
                       title={settle.unavailableReason?.text}
                       onSelect={keepOpen(() =>
                         void mutateInventory(settleAction).catch(() => undefined),
                       )}
                     >
                       {settleAction === "unsettle" ? <Undo2 aria-hidden="true" /> : <CircleCheck aria-hidden="true" />}
-                      {settle.label.text}
+                      <span className="min-w-0 flex-1">
+                        {settle.label.text}
+                        {whenDone && (
+                          <DropdownMenuItemDescription>{settleWhenDoneDescription}</DropdownMenuItemDescription>
+                        )}
+                      </span>
                       {settleDisabled && <ReasonShortcut reason={applicationActionPending ? busyReason : "Unavailable"} />}
                     </DropdownMenuItem>
                   )}
@@ -1101,6 +1116,8 @@ export const ThreadHeader = memo(function ThreadHeader({
           </div>
         }
       />
+      <TurnActionStatus thread={snapshot.thread} disabled={applicationActionPending}
+        onCancel={() => void mutateInventory("cancel_when_done").catch(() => setActionsOpen(true))} />
       {pinError && (
         <p className="thread-pin-error" role="alert" id={`thread-pin-error-${snapshot.thread.id}`}>
           {pinError}
@@ -1185,7 +1202,7 @@ export const ThreadHeader = memo(function ThreadHeader({
       />
       <ParkImpactDialog
         open={active && parkChoicesOpen}
-        parkUntilTurnEnd={parkUntilTurnEnd}
+        whenDone={whenDone}
         onOpenChange={setParkChoicesOpen}
         impact={parkImpact}
         loadImpact={() =>

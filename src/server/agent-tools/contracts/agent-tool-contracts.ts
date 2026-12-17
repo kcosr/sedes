@@ -318,8 +318,8 @@ export interface TrustedClientTurn {
 }
 
 export interface TrustedToolInvocationContext {
-  /** Exact source turn captured at admission of a thread agent's self-park. */
-  readonly selfParkTurnId?: string;
+  /** Exact target captured at admission. Null means the thread had no foreground turn. */
+  readonly inventoryTurnId?: string | null;
   readonly clientTurn?: TrustedClientTurn;
   readonly invocationId: string;
   /** Fresh per execution and never exposed as transport retry identity. */

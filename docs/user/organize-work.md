@@ -421,19 +421,26 @@ snoozing when a scheduled automation run has begun dispatching.
 
 ## Park quiet work
 
-Use **Park** to set a thread aside. When a turn is in
-progress, choose **Park until done** from the thread header or its sidebar menu.
-If only background work remains after a turn finishes, the sidebar offers **Park**.
-The turn keeps running. Its progress speech stops immediately, and the thread
-returns to Active when that turn completes, fails, or is interrupted. A confirmed
-outcome recovered after a disconnect also brings it back. **Unpark** brings it
-back early. New progress can speak again, and skipped updates stay silent.
+Use **Park** to set a thread aside. **Unpark** brings it back to Active.
+If only background work remains after a turn finishes, the menu offers **Park**.
 
-A new approval, input dialog, or nonblocking follow-up question also returns
-the thread to Active, even if the agent parked its own thread. You can finish
-what you’re doing in your current chat before opening the request. If you park
-the thread again while the request is pending, reopening the same dialog leaves
-it parked. A new request can bring it back again.
+While a turn is running, the thread header and sidebar menu offer **Park when
+done** and **Settle when done**. The thread stays Active, in place, with normal
+voice playback. To quiet a thread immediately, use **Voice playback** in its menu.
+The header and sidebar show your choice. Cancel it with **×** in the header or
+**Cancel** in the thread menu, or choose the other action to replace it.
+If the running thread is Snoozed, wake it first.
+
+A Steer keeps the choice. A message queued for another turn, including a Steer
+that falls back to Queue, cancels it. A new approval, input request or question,
+a failure or an interruption also cancels it. If a message was already queued
+or a question was already open, it must clear before the move. The header
+explains why the thread stayed Active.
+
+Sedes moves the thread after that turn finishes successfully. It can confirm
+the outcome after reconnecting. The move keeps the final reply's unread status.
+A successful turn can still report unfinished work in its reply. If the outcome
+matters, ask the agent to check it before requesting the move.
 
 - Timeline and Flat list place unpinned parked threads in a bottom **Parked**
   section.
@@ -449,11 +456,8 @@ Park never pauses an automation; snooze the thread to skip runs. Open Tasks
 remain unchanged and attached to their threads, without a task-handling prompt.
 Stashes also remain attached, with a warning before parking.
 
-Agents with the `thread.set_state` grant can park, unpark, settle, unsettle, snooze, or wake
-their own thread or another thread within their tool scope. When an agent
-parks its own thread from the turn that is running, success keeps it Parked.
-Failure or interruption brings it back to Active. Parking another running
-thread, or parking one from an external Tool client, uses **Park until done**.
+Agents with the `thread.set_state` grant can make or cancel the same choice on
+their own thread or another thread within their tool scope.
 See [Sedes tools](provider-features.md#let-an-agent-use-sedes-tools).
 
 ## Settle finished work
@@ -462,6 +466,12 @@ Choose **Settle** when you consider the work finished and want to find the
 conversation again, for example after merging a change. You can settle a quiet
 Active or Parked thread. Choose **Park** to move it directly from Settled to
 Parked, or **Unsettle** to return it to Active.
+
+For a running thread, [**Settle when done**](#park-quiet-work) also checks for
+unfinished work at the end of the turn. For example, if a background task or a
+result you requested from another thread is still outstanding, the thread stays
+Active and shows a reason. Finish that work before choosing **Settle** again.
+A thread sending its own result back waits for delivery before it settles.
 
 The collapsible **Settled** section shows the most recently settled threads
 first. **View options** has separate visibility controls for Parked and Settled.

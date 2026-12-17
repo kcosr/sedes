@@ -67,7 +67,7 @@ describe("agent management tool definitions", () => {
       "task.update",
     ]);
     expect(registry.get("workspace.list", 5).schemaVersion).toBe(5);
-    expect(registry.get("thread.list", 14).schemaVersion).toBe(14);
+    expect(registry.get("thread.list", 15).schemaVersion).toBe(15);
     expect(() => registry.get("thread.list", 13)).toThrow();
     expect(registry.get("thread.create", 7).schemaVersion).toBe(7);
     expect(() => registry.get("thread.create", 6)).toThrow();
@@ -136,7 +136,7 @@ describe("agent management tool definitions", () => {
     registry.register(definition);
     const context = invocationContext();
     for (const input of [{ createdByMe: true }, { createdByThreadId: "another-thread" }]) {
-      expect(registry.validatesInput("thread.list", 14, input)).toBe(true);
+      expect(registry.validatesInput("thread.list", 15, input)).toBe(true);
       await definition.execute(input, context);
       expect(listThreads).toHaveBeenLastCalledWith(
         { tenantId: context.tenantId, principalId: context.principalId },
@@ -146,8 +146,8 @@ describe("agent management tool definitions", () => {
         context.abortSignal,
       );
     }
-    expect(registry.validatesInput("thread.list", 14, { createdByMe: "yes" })).toBe(false);
-    expect(registry.validatesInput("thread.list", 14, { createdByThreadId: "" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 15, { createdByMe: "yes" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 15, { createdByThreadId: "" })).toBe(false);
     await expect(definition.execute({ createdByMe: true, createdByThreadId: "other" }, context))
       .rejects.toMatchObject({ code: "invalid_input" });
     expect(listThreads).toHaveBeenCalledTimes(2);
@@ -175,8 +175,8 @@ describe("agent management tool definitions", () => {
       [{ kind: "principal_client", clientId: "private" }, false],
       [{ kind: "thread", threadId: "caller" }, false],
     ] as const) {
-      expect(registry.validatesOutput("thread.status", 10, { ...status, threadId: summary.id, createdBy })).toBe(valid);
-      expect(registry.validatesOutput("thread.list", 14, { items: [{ ...summary, createdBy }] })).toBe(valid);
+      expect(registry.validatesOutput("thread.status", 11, { ...status, threadId: summary.id, createdBy })).toBe(valid);
+      expect(registry.validatesOutput("thread.list", 15, { items: [{ ...summary, createdBy }] })).toBe(valid);
     }
   });
 
@@ -208,8 +208,8 @@ describe("agent management tool definitions", () => {
     const registry = new AgentToolRegistry();
     registry.register(definition);
     const context = invocationContext();
-    expect(registry.validatesInput("thread.list", 14, { hasUnseenUpdate: false })).toBe(true);
-    expect(registry.validatesInput("thread.list", 14, { hasUnseenUpdate: "true" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 15, { hasUnseenUpdate: false })).toBe(true);
+    expect(registry.validatesInput("thread.list", 15, { hasUnseenUpdate: "true" })).toBe(false);
     await expect(definition.execute({ hasUnseenUpdate: true }, context)).resolves.toEqual({ items: [item] });
     expect(listThreads).toHaveBeenCalledWith(
       { tenantId: context.tenantId, principalId: context.principalId },
@@ -218,8 +218,8 @@ describe("agent management tool definitions", () => {
       context.environmentAuthority,
       context.abortSignal,
     );
-    expect(registry.validatesOutput("thread.list", 14, { items: [item] })).toBe(true);
-    expect(registry.validatesOutput("thread.list", 14, {
+    expect(registry.validatesOutput("thread.list", 15, { items: [item] })).toBe(true);
+    expect(registry.validatesOutput("thread.list", 15, {
       items: [{ ...item, wake: { ...wake, reminderText: "X".repeat(1_001) } }],
     })).toBe(false);
   });
@@ -279,7 +279,7 @@ describe("agent management tool definitions", () => {
     ).toBe(false);
     expect(registry.validatesInput("environment.list", 1, {})).toBe(true);
     expect(
-      registry.validatesInput("thread.list", 14, {
+      registry.validatesInput("thread.list", 15, {
         scope: { kind: "all_allowed_environments" },
         query: "user docs",
         groupId: "10000000-0000-4000-8000-000000000001",
@@ -288,18 +288,18 @@ describe("agent management tool definitions", () => {
         hasAutomation: false,
       }),
     ).toBe(true);
-    expect(registry.validatesInput("thread.list", 14, { groupId: null })).toBe(true);
-    expect(registry.validatesInput("thread.list", 14, { groupId: "a group name" })).toBe(false);
+    expect(registry.validatesInput("thread.list", 15, { groupId: null })).toBe(true);
+    expect(registry.validatesInput("thread.list", 15, { groupId: "a group name" })).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 14, { lifecycle: "settled" }),
+      registry.validatesInput("thread.list", 15, { lifecycle: "settled" }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.list", 14, {
+      registry.validatesInput("thread.list", 15, {
         scope: { kind: "workspace" },
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.list", 14, { titleFilter: "obsolete" }),
+      registry.validatesInput("thread.list", 15, { titleFilter: "obsolete" }),
     ).toBe(false);
     expect(
       registry.validatesInput("environment.list", 1, { environmentId: "x" }),

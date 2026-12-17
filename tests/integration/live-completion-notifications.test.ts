@@ -335,6 +335,12 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         const target = (await h.mutations.inputContext(h.scope, id)).steer;
         expect(target.availability).toBe("available");
         if (target.availability !== "available") throw new Error("Expected a steerable recipient.");
+        const decision = humanRoot ? "settle" : "park";
+        const state = () => h.inventoryRepository.getInventory(h.scope, id);
+        await h.inventory.transition(h.scope, id, {
+          mutationId: randomUUID(), expectedRevision: state().inventoryRevision, change: { action: decision },
+        });
+        expect(state().pendingAction).toBe(decision);
         if (humanRoot) {
           await h.mutations.admitRecipientInput(h.scope, id, { replay: () => undefined,
             firstSend: async () => { throw new Error("Expected the bound recipient."); },
@@ -347,6 +353,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
             origin: { clientId: randomUUID() }, runningPolicy: { mode: "steer", target: target.target, onUnavailable: "queue" } });
         }
         await vi.waitFor(() => expect(current.completions.find(h.scope, id, steer)?.backendCorrelation).toBe(steer));
+        expect(state().pendingAction).toBe(decision);
         const terminal = { ...turn, status: "completed" as const, endedBy: "agent_settled" as const,
           completionCorrelations: [steer, root] };
         record.snapshot.turnsById[turn.backendTurnId] = terminal;
@@ -356,6 +363,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         h.driver.emit(record, { type: "run_state_changed", state: "idle" });
         await vi.waitFor(() => expect(current.executor).toHaveBeenCalledOnce(), { timeout: 10_000 });
         await Promise.all(current.publications);
+        await vi.waitFor(() => expect(state().inventoryState).toBe(humanRoot ? "settled" : "parked"));
         if (humanRoot) {
           expect(voiceFrames(frames)).toMatchObject([{ playbackOverride, voice: "speak" }]);
         } else {
@@ -437,7 +445,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
     } finally { await current.close(); }
   });
 
-  it("drops progress spanning Park and Unpark, then speaks new progress and an early final", async () => {
+  it("keeps live progress and the early final audible while Park is pending", async () => {
     const current = await fixture();
     const { harness, notifications } = current;
     const { driver, scope } = harness;
@@ -459,7 +467,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
       const runtime = await harness.runtimes.acquire(scope, id);
       try {
         const [record, turn] = responses.mock.calls[0]!;
-        const change = (action: "park" | "unpark") => harness.inventory.transition(scope, id, {
+        const change = (action: "park" | "unpark" | "cancel_when_done") => harness.inventory.transition(scope, id, {
           expectedRevision: harness.inventoryRepository.getInventory(scope, id).inventoryRevision,
           change: { action }, mutationId: randomUUID(),
         });
@@ -482,42 +490,44 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         const first = open("Already speaking");
         await vi.waitFor(() => expect(early()).toMatchObject([{kind: "begin", progressParkRevision: 0}]));
         await change("park");
-        expect(frames.filter(frame => frame.startsWith("event: progress_parked\n"))).toHaveLength(1);
-        expect(early().some(frame => frame.kind === "cancel" && frame.replyId === early()[0]!.replyId)).toBe(true);
-        const muted = open("Started while parked");
-        await runtime.actor.captureSnapshotState();
-        await change("unpark");
+        expect(frames.filter(frame => frame.startsWith("event: progress_parked\n"))).toHaveLength(0);
+        expect(early().some(frame => frame.kind === "cancel")).toBe(false);
         close(first);
-        close(muted);
-        const audible = open("Started after unpark");
+        const audible = open("Still working");
         await vi.waitFor(() => expect(early().filter(frame => frame.kind === "begin")).toMatchObject([
-          {progressParkRevision: 0}, {progressParkRevision: 1, text: expect.stringContaining("Started after unpark")},
+          {progressParkRevision: 0}, {progressParkRevision: 0, text: expect.stringContaining("Still working")},
         ]));
         close(audible);
         await vi.waitFor(() => expect(voiceFrames(frames)).toMatchObject([
-          {progressParkRevision: 1, payload: {event: "turn.progress", progress: {text: audible.markdown.text}}},
+          {progressParkRevision: 0, payload: {event: "turn.progress", progress: {text: first.markdown.text}}},
+          {progressParkRevision: 0, payload: {event: "turn.progress", progress: {text: audible.markdown.text}}},
         ]));
-        await vi.waitFor(() => expect(current.executor).toHaveBeenCalledTimes(3));
 
-        await change("park");
         const final = open("Finished the review", "final");
         await vi.waitFor(() => expect(early().at(-1)).toMatchObject({kind: "begin", event: "turn.completed"}));
-        expect(harness.inventoryRepository.getInventory(scope, id).inventoryState).toBe("parked");
+        expect(harness.inventoryRepository.getInventory(scope, id).pendingAction).toBe("park");
         close(final);
         const terminal = {...turn, status: "completed" as const, endedBy: "agent_settled" as const};
         record.snapshot.turnsById[turn.backendTurnId] = terminal;
         record.snapshot.runState = "idle";
         delete record.snapshot.activeBackendTurnId;
         driver.emit(record, {type: "turn_completed", turn: terminal});
+        await runtime.actor.captureSnapshotState();
+        await vi.waitFor(() => expect(current.observations).toHaveLength(1));
+        const terminalToken = (await harness.mutations.inputContext(scope, id)).activityToken;
         driver.emit(record, {type: "run_state_changed", state: "idle"});
-        await vi.waitFor(() => expect(voiceFrames(frames).map(frame => frame.payload.event)).toEqual(["turn.progress", "turn.completed"]));
+        await vi.waitFor(() => expect(voiceFrames(frames).map(frame => frame.payload.event))
+          .toEqual(["turn.progress", "turn.progress", "turn.completed"]));
         await Promise.all(harness.completionFollowUps.splice(0));
-        expect(harness.inventoryRepository.getInventory(scope, id).inventoryState).toBe("active");
-        const afterUnpark = await harness.mutations.inputContext(scope, id);
-        expect(afterUnpark.automaticListenEligible).toBe(true);
+        expect(harness.inventoryRepository.getInventory(scope, id).inventoryState).toBe("parked");
+        const parked = await harness.mutations.inputContext(scope, id);
+        expect(parked.automaticListenEligible).toBe(true);
+        expect(parked.activityToken).toBe(terminalToken);
         expect(voiceFrames(frames).at(-1)?.recognitionTarget).toMatchObject({
-          threadId: id, sourceTurnId: afterUnpark.sourceTurnId, activityToken: afterUnpark.activityToken,
+          threadId: id, sourceTurnId: parked.sourceTurnId, activityToken: parked.activityToken,
         });
+        await change("unpark");
+        expect((await harness.mutations.inputContext(scope, id)).activityToken).not.toBe(terminalToken);
       } finally { runtime.release(); }
     } finally { await current.close(); }
   });
@@ -533,7 +543,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         notifications.subscribe(scope, frame => frames.push(frame),
           notifications.reserveVoiceStream(scope, randomUUID()));
         const responses = vi.spyOn(driver, "scheduleScriptedResponse").mockImplementation(() => {});
-        const change = (action: "park" | "unpark") => harness.inventory.transition(scope, id, {
+        const change = (action: "park" | "unpark" | "cancel_when_done") => harness.inventory.transition(scope, id, {
           expectedRevision: harness.inventoryRepository.getInventory(scope, id).inventoryRevision,
           change: { action }, mutationId: randomUUID(),
         });
@@ -555,7 +565,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
             sourceOrder: turn.orderedBackendItemIds.length, markdown: { text: "Reviewing the next change." } };
           record.snapshot.itemsById[item.backendItemId] = item;
           turn.orderedBackendItemIds.push(item.backendItemId);
-          if (parkTime === "during the turn") await change("unpark");
+          if (parkTime === "during the turn") await change("cancel_when_done");
           driver.emit(record, {type: "resnapshot_required", reason: "history_changed"});
           const replacement = await runtime.actor.captureSnapshotState();
           expect(Object.values(replacement.timeline.itemsById)).toContainEqual(expect.objectContaining({ markdown: item.markdown }));
@@ -566,7 +576,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
           await runtime.actor.captureSnapshotState();
           await vi.waitFor(() => expect(current.publications.length).toBeGreaterThan(publicationsBeforeProgress));
           await Promise.all(current.publications);
-          expect(voiceFrames(frames).map(notice => notice.progressParkRevision)).toEqual(parkTime === "before submit" ? [1] : []);
+          expect(voiceFrames(frames).map(notice => notice.progressParkRevision)).toEqual(parkTime === "before submit" ? [1] : [0]);
         } finally { runtime.release(); }
       } finally { await current.close(); }
     },
@@ -606,20 +616,20 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
           const snapshot = await threads.snapshot(scope, id);
           expect(snapshot.runState).toBe(held ? "running" : "reconciling");
           expect(snapshot.capabilities.operations.find(op => op.id === "park")).toMatchObject({
-            available: true, label: { text: held ? "Park" : "Park until done" },
+            available: true, label: { text: held ? "Park" : "Park when done" },
           });
-          expect(actors.currentTurnForParking(scope, id)).toBe(held ? undefined : foreground);
+          expect(actors.currentInventoryTurn(scope, id)).toBe(held ? undefined : foreground);
           if (!held) expect(actors.observeInputRuntime(scope, id)?.authoritative).toBe(false);
           inventoryRepository.parkThread(scope, id, { expectedRevision: snapshot.thread.inventoryRevision,
             mutationId: randomUUID(), now: Date.now() });
-          expect(database.prepare("SELECT parked_until_turn_id AS target FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?")
+          expect(database.prepare("SELECT inventory_turn_id AS target FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?")
             .get(scope.tenantId, scope.principalId, id)).toEqual({ target: held ? null : foreground });
           record.snapshot.turnsById[turn.backendTurnId] = settled;
           record.snapshot.runState = "idle";
           delete record.snapshot.activeBackendTurnId;
           driver.emit(record, { type: "resnapshot_required", reason: "history_changed" });
           await runtime.actor.captureSnapshotState();
-          expect(inventoryRepository.getInventory(scope, id).inventoryState).toBe(held ? "parked" : "active");
+          expect(inventoryRepository.getInventory(scope, id).inventoryState).toBe("parked");
         } finally { runtime.release(); }
       } finally { await current.close(); }
     },
@@ -638,28 +648,28 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         let sourceTurnId: string | undefined;
         const unsubscribe = actors.subscribeInputActivity((eventScope, threadId) => {
           if (threadId === id && actors.observeInputRuntime(eventScope, id)?.reestablishing) {
-            sourceTurnId = actors.currentTurnForParking(eventScope, id);
+            sourceTurnId = actors.currentInventoryTurn(eventScope, id);
           }
         });
         try {
           driver.emit(record, { type: "resnapshot_required", reason: "history_changed" });
           await runtime.actor.captureSnapshotState();
           expect(sourceTurnId).toBe(targetId);
-          inventoryRepository.parkThread(scope, id, { selfParkTurnId: sourceTurnId, mutationId: randomUUID(),
+          inventoryRepository.parkThread(scope, id, { expectedTurnId: sourceTurnId, mutationId: randomUUID(),
             expectedRevision: inventoryRepository.getInventory(scope, id).inventoryRevision, now: Date.now() });
-          expect(database.prepare("SELECT park_keep_on_success AS keep FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?")
-            .get(scope.tenantId, scope.principalId, id)).toEqual({ keep: 1 });
+          expect(database.prepare("SELECT turn_action AS action FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?")
+            .get(scope.tenantId, scope.principalId, id)).toEqual({ action: "park" });
         } finally { unsubscribe(); }
       } finally { runtime.release(); }
     } finally { await current.close(); }
   });
 
   it.each([
-    ["ordinary", "completed"], ["ordinary", "failed"], ["ordinary", "interrupted"],
-    ["self", "completed"], ["self", "failed"], ["self", "interrupted"],
+    ["park", "completed"], ["park", "failed"], ["park", "interrupted"],
+    ["settle", "completed"], ["settle", "failed"], ["settle", "interrupted"],
   ] as const)(
-    "settles a %s park when a replacement snapshot confirms the captured turn %s",
-    async (parkedBy, outcome) => {
+    "resolves %s when a replacement snapshot confirms the captured turn %s",
+    async (action, outcome) => {
       const current = await fixture();
       const { harness } = current;
       const { driver, scope, inventoryRepository } = harness;
@@ -672,16 +682,15 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
           const targetId = before.timeline.activeTurnId!;
           const [record, turn] = responses.mock.calls[0]!;
           const inventory = () => inventoryRepository.getInventory(scope, id);
-          const park = () => inventoryRepository.parkThread(scope, id, {
-            ...(parkedBy === "self" ? { selfParkTurnId: targetId } : {}),
+          const parked = inventoryRepository.transitionInventory(scope, id, {
+            change: { action }, expectedTurnId: targetId,
             mutationId: randomUUID(), expectedRevision: inventory().inventoryRevision, now: Date.now(),
           });
-          const parked = park();
           const storedTarget = () => harness.database.prepare(
-            "SELECT parked_until_turn_id AS target, progress_park_revision AS revision FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?",
+            "SELECT inventory_turn_id AS target, progress_park_revision AS revision FROM thread_principal_state WHERE tenant_id=? AND principal_id=? AND thread_id=?",
           ).get(scope.tenantId, scope.principalId, id);
-          expect(storedTarget()).toEqual({ target: targetId, revision: 1 });
-          expect(inventoryRepository.unparkIfTurnEnded({ ...scope, principalId: randomUUID() }, id, () => "completed", Date.now())).toBeUndefined();
+          expect(storedTarget()).toEqual({ target: targetId, revision: 0 });
+          expect(inventoryRepository.finishTurnAction({ ...scope, principalId: randomUUID() }, id, () => "completed", Date.now(), () => false)).toBeUndefined();
 
           const oldTurn = { backendTurnId: "older-turn", orderedBackendItemIds: [], status: "completed" as const };
           record.snapshot.orderedBackendTurnIds.unshift(oldTurn.backendTurnId);
@@ -693,7 +702,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
           const replaced = await replace();
           expect(replaced.timeline.generation).not.toBe(before.timeline.generation);
           expect(replaced.timeline.activeTurnId).toBe(targetId);
-          expect(inventory()).toMatchObject({ inventoryState: "parked", inventoryRevision: parked.state.inventoryRevision });
+          expect(inventory()).toMatchObject({ inventoryState: "active", pendingAction: action, inventoryRevision: parked.state.inventoryRevision });
 
           // A provider-originated turn need not retain an application input
           // correlation. Its confirmed normalized end still fulfills this park.
@@ -704,21 +713,24 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
           delete record.snapshot.activeBackendTurnId;
           const ended = await replace();
           expect(ended.timeline.turnsById[targetId]?.status).toBe(outcome);
-          const keep = parkedBy === "self" && outcome === "completed";
-          expect(inventory()).toMatchObject({ inventoryState: keep ? "parked" : "active",
-            inventoryRevision: parked.state.inventoryRevision + (keep ? 0 : 1), wokeAt: null });
-          expect(storedTarget()).toEqual({ target: null, revision: 1 });
+          const success = outcome === "completed";
+          const destination = action === "park" ? "parked" : "settled";
+          expect(inventory()).toMatchObject({ inventoryState: success ? destination : "active",
+            inventoryRevision: parked.state.inventoryRevision + 1, wokeAt: null });
+          const parks = action === "park" && success ? 1 : 0;
+          expect(storedTarget()).toEqual({ target: null, revision: parks });
           await Promise.all(harness.completionFollowUps.splice(0));
 
-          if (keep) {
-            expect(inventoryRepository.unparkIfTurnEnded(scope, id, () => "failed", Date.now())).toBeUndefined();
-            expect(inventory()).toEqual(parked.state);
+          expect(inventoryRepository.finishTurnAction(scope, id, () => "failed", Date.now(), () => false)).toBeUndefined();
+          if (success) {
             inventoryRepository.transitionInventory(scope, id, { expectedRevision: inventory().inventoryRevision,
-              mutationId: randomUUID(), change: { action: "unpark" }, now: Date.now() });
-          }
-          const idlePark = park();
+              mutationId: randomUUID(), change: { action: action === "park" ? "unpark" : "unsettle" }, now: Date.now() });
+          } else expect(inventory().turnActionNotice).toContain(outcome);
+          const idlePark = inventoryRepository.parkThread(scope, id, {
+            mutationId: randomUUID(), expectedRevision: inventory().inventoryRevision, now: Date.now(),
+          });
           await replace();
-          expect(storedTarget()).toEqual({ target: null, revision: 2 });
+          expect(storedTarget()).toEqual({ target: null, revision: parks + 1 });
           expect(inventory()).toEqual(idlePark.state);
         } finally { runtime.release(); }
       } finally { await current.close(); }
@@ -742,7 +754,7 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
       expect(before.runState).toBe("running");
       expect(before.capabilities.operations.find(({ id }) => id === "snooze")?.available).toBe(true);
       expect(before.capabilities.operations.find(({ id }) => id === "park")).toMatchObject({
-        available: true, label: { text: "Park until done" },
+        available: true, label: { text: "Park when done" },
       });
       const snoozedAt = Date.now() + 1;
       const snoozedUntil = snoozedAt + 60_000;
@@ -751,6 +763,10 @@ describe("live completion notification provenance", { timeout: 30_000 }, () => {
         mutationId: randomUUID(),
         change: { action: "snooze", snoozedUntil, wakeReminderText: "Review the reply" },
       }, snoozedAt);
+      const snoozed = await harness.threads.snapshot(harness.scope, threadId);
+      expect(snoozed.capabilities.operations.find(({ id }) => id === "park")).toMatchObject({
+        available: false, unavailableReason: { text: "Wake this thread before scheduling Park." },
+      });
       const settle = release!;
       release = undefined;
       settle();

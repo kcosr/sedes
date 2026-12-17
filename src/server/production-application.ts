@@ -3,7 +3,7 @@ import { captureProviderReplyInputPolicy, notificationTurnPolicy, providerReplyC
 import { ThreadNotificationRouter } from "./domain/thread-notification-router.js";
 import { createThreadTurnSummaries } from "./events/thread-turn-summary-delivery.js";
 import { TurnSummaryRepository } from "./db/repositories/turn-summary-repository.js";
-import { recoverParkedTurns, type ParkedTurnRetry } from "./conversations/parked-turn-recovery.js";
+import { recoverTurnActions, type TurnActionRetry } from "./conversations/turn-action-recovery.js";
 import { storedFileRootBinding } from "./db/repositories/workspace-file-root-authority.js";
 import { canonicalLocalWorkspaceRoots } from "./execution/local-workspace-roots.js";
 import { ThreadAppliedToolPolicySetRepository } from "./db/repositories/thread-applied-tool-policy-set-repository.js";
@@ -674,8 +674,8 @@ export async function startProductionApplication(
         .map(connectionProfile);
     };
     let profiles = configuredProfiles();
-    const currentParkTurn = (eventScope: RequestScope, threadId: string) => actors?.currentTurnForParking(eventScope, threadId);
-    const inventoryRepository = new InventoryRepository(database, currentParkTurn);
+    const currentInventoryTurn = (eventScope: RequestScope, threadId: string) => actors?.currentInventoryTurn(eventScope, threadId);
+    const inventoryRepository = new InventoryRepository(database, currentInventoryTurn);
     const userInputs = new UserInputRevisionRepository(database);
     const clientControls = new ClientControlService();
     resources.defer("client controls", () => clientControls.close());
@@ -1286,8 +1286,8 @@ export async function startProductionApplication(
     let observeAuthoritativeCompletion:
       AuthoritativeCompletionObserver | undefined;
     const pageRepository = new PageRepository(database);
-    const pendingParkChecks = new Set<string>();
-    let checkParkedAfterControlChange: ((backendId: string, threadId: string) => void) | undefined;
+    const pendingActionChecks = new Set<string>();
+    let checkActionsAfterControlChange: ((backendId: string, threadId: string) => void) | undefined;
     let publishApplicationThread: ApplicationThreadChangePublisher | undefined;
     actors = new ConversationActorManager({
       captureProviderReplyContext: (eventScope, threadId) => ({
@@ -1307,15 +1307,15 @@ export async function startProductionApplication(
         });
         recordProviderReplyDiagnostic(threadId, input.applicationTurnId, decision);
       },
-      onParkAvailabilityChanged: (eventScope, id) => {
+      onInventoryTurnChanged: (eventScope, id) => {
         void publishApplicationThread?.publish(eventScope, id).catch(() => undefined);
       },
-      onControlChanged: (backendId, threadId) => checkParkedAfterControlChange?.(backendId, threadId),
+      onControlChanged: (backendId, threadId) => checkActionsAfterControlChange?.(backendId, threadId),
       observeTurnSettlement(eventScope, threadId, outcomeForTurn) {
-        // Commit before completion speech captures its input activity token.
         // Publication can re-enter the actor, so dispatch it outside this observer.
         const now = Date.now();
-        const state = inventoryRepository.unparkIfTurnEnded(eventScope, threadId, outcomeForTurn, now);
+        const state = inventoryRepository.finishTurnAction(eventScope, threadId, outcomeForTurn, now,
+          () => inventory.hasRuntimeWorkPreventingSettle(eventScope, threadId));
         if (state) threadRuntimeFollowUp.defer(() => inventory.publishCommitted(eventScope, [state], now));
       },
       onModelFeedback: (eventScope, threadId, input) => automaticModelRetries?.onModelFeedback(eventScope, threadId, input.identity, input.automaticRetry),
@@ -1727,6 +1727,17 @@ export async function startProductionApplication(
     const completionCallbackDispatcher = new ThreadCompletionCallbackDispatcher(
       {
         scheduleSettleRefresh,
+        onResultDelivered(eventScope, { callback, applicationTurnId, outcome }) {
+          const id = callback.targetThreadId;
+          // A dormant target must first pass the independent history checks.
+          if (!actors || actors.isInputRuntimeDormant(eventScope, id) ||
+              actors.ownsInventoryTurn(eventScope, id, applicationTurnId)) return;
+          const now = Date.now();
+          const changed = inventoryRepository.finishTurnAction(eventScope, id,
+            turn => turn === applicationTurnId ? outcome : undefined, now,
+            () => inventory.hasRuntimeWorkPreventingSettle(eventScope, id));
+          if (changed) threadRuntimeFollowUp.defer(() => inventory.publishCommitted(eventScope, [changed], now));
+        },
         callbacks: completionCallbacks,
         inventory: inventoryRepository,
         repository: queueRepository,
@@ -1990,8 +2001,10 @@ export async function startProductionApplication(
       {
         onParked(eventScope, threadId) {
           notifications.progressParked(eventScope, threadId);
+        },
+        onTurnActionPending(eventScope, threadId) {
           const binding = bindings.getBinding(eventScope, threadId);
-          if (binding) pendingParkChecks.add(binding.backendInstanceId);
+          if (binding) pendingActionChecks.add(binding.backendInstanceId);
         },
         publishMany(eventScope, states) {
           requestAutomationReadmission?.();
@@ -2415,7 +2428,7 @@ export async function startProductionApplication(
       agentToolPolicies,
       agentToolEnvironmentAuthority,
       agentToolSources,
-      runtimes, clientControlTools, currentParkTurn,
+      runtimes, clientControlTools, currentInventoryTurn,
     );
     const principalClientAgentTools = new PrincipalAgentToolClientService(
       toolProvenanceKey,
@@ -2951,35 +2964,36 @@ export async function startProductionApplication(
           unresolvedSubmissionRetryTimers.add(timer);
         });
     };
-    // A park can belong to a provider-originated turn or Pi SDK. Neither an
+    // A pending action can belong to a provider-originated turn or Pi SDK. Neither an
     // accepted submission nor permission to start an execution owner is needed
     // to inspect its canonical history. A pending read never launches a turn.
-    const parkedTurnPasses = new WeakSet<BackendModuleRuntime>();
-    const parkedTurnRetries = new WeakMap<BackendModuleRuntime, Map<string, ParkedTurnRetry>>();
-    const checkParkedTurns = (backendId: string): void => {
+    const turnActionPasses = new WeakSet<BackendModuleRuntime>();
+    const turnActionRetries = new WeakMap<BackendModuleRuntime, Map<string, TurnActionRetry>>();
+    const checkTurnActions = (backendId: string): void => {
       const module = moduleRuntimes.get(backendId);
-      pendingParkChecks.delete(backendId);
+      pendingActionChecks.delete(backendId);
       if (!unresolvedSubmissionRecoveryReady || !module || drain.isDraining) return;
-      if (parkedTurnPasses.has(module)) { pendingParkChecks.add(backendId); return; }
+      if (turnActionPasses.has(module)) { pendingActionChecks.add(backendId); return; }
       const isAdmitted = backendAttachmentAdmission(backendId, module);
-      const retries = parkedTurnRetries.get(module) ?? new Map<string, ParkedTurnRetry>();
-      parkedTurnRetries.set(module, retries);
+      const retries = turnActionRetries.get(module) ?? new Map<string, TurnActionRetry>();
+      turnActionRetries.set(module, retries);
       const admitted = discoveryOperations.admit(async signal => {
-        const remaining = await recoverParkedTurns({
+        const remaining = await recoverTurnActions({
           scope, backendInstanceId: backendId, inventory: inventoryRepository, targets: actorTargets, signal, retries,
           isAdmitted: () => !drain.isDraining && isAdmitted(),
-          hasLiveTurn: (threadId, turnId) => actors?.currentTurnForParking(scope, threadId) === turnId,
+          hasLiveTurn: (threadId, turnId) => actors?.ownsInventoryTurn(scope, threadId, turnId) === true,
+          runtimePreventsSettle: id => inventory.hasRuntimeWorkPreventingSettle(scope, id),
           publish: state => inventory.publishCommitted(scope, [state], Date.now()),
-          onError: (threadId, error) => reportBackgroundError(`Backend ${backendId}: parked turn recovery for ${threadId}`)(error),
+          onError: (threadId, error) => reportBackgroundError(`Backend ${backendId}: turn action recovery for ${threadId}`)(error),
         });
-        if (remaining && !signal.aborted && isAdmitted()) pendingParkChecks.add(backendId);
+        if (remaining && !signal.aborted && isAdmitted()) pendingActionChecks.add(backendId);
       });
       if (admitted) {
-        parkedTurnPasses.add(module);
+        turnActionPasses.add(module);
         void admitted.catch(error => {
-          if (!drain.isDraining && moduleRuntimes.get(backendId) === module) pendingParkChecks.add(backendId);
-          reportBackgroundError(`Backend ${backendId}: parked turn recovery`)(error);
-        }).finally(() => parkedTurnPasses.delete(module));
+          if (!drain.isDraining && moduleRuntimes.get(backendId) === module) pendingActionChecks.add(backendId);
+          reportBackgroundError(`Backend ${backendId}: turn action recovery`)(error);
+        }).finally(() => turnActionPasses.delete(module));
       }
     };
     const attachProviderRetainedWork = (backendId: string): void => {
@@ -3001,7 +3015,7 @@ export async function startProductionApplication(
     const attachRetainedWork = (backendId: string): void => {
       // An existing module can be readmitted without applying a new module.
       // The timer already owns a pass for each backend with a pending park.
-      if (!pendingParkChecks.has(backendId)) checkParkedTurns(backendId);
+      if (!pendingActionChecks.has(backendId)) checkTurnActions(backendId);
       attachProviderRetainedWork(backendId);
       recoverUnresolvedSubmissions(backendId);
     };
@@ -4037,8 +4051,8 @@ export async function startProductionApplication(
         for (const backend of environmentBackendIds(id)) {
           // A re-established connection may make previously failed threads openable.
           const module = moduleRuntimes.get(backend);
-          if (module) parkedTurnRetries.delete(module);
-          checkParkedTurns(backend);
+          if (module) turnActionRetries.delete(module);
+          checkTurnActions(backend);
           recoverUnresolvedSubmissions(backend, { retryFailed: true });
           attachRetainedWork(backend);
         }
@@ -4281,25 +4295,25 @@ export async function startProductionApplication(
     // Recovery opens threads after startup recovery has made completion
     // observation available, and never delays serving requests.
     unresolvedSubmissionRecoveryReady = true;
-    checkParkedAfterControlChange = (id, threadId) => {
+    checkActionsAfterControlChange = (id, threadId) => {
       const module = moduleRuntimes.get(id);
-      if (module) parkedTurnRetries.get(module)?.delete(threadId);
-      if (module && (pendingParkChecks.has(id) || parkedTurnPasses.has(module))) {
-        threadRuntimeFollowUp.defer(() => checkParkedTurns(id));
+      if (module) turnActionRetries.get(module)?.delete(threadId);
+      if (module && (pendingActionChecks.has(id) || turnActionPasses.has(module))) {
+        threadRuntimeFollowUp.defer(() => checkTurnActions(id));
       }
     };
     onBackendApplied = id => {
-      checkParkedTurns(id);
+      checkTurnActions(id);
       recoverUnresolvedSubmissions(id, { inspectFirst: true });
     };
     for (const backendId of moduleRuntimes.keys()) onBackendApplied(backendId);
     // History can still be incomplete on the first read, or the live owner
     // can lose authority after parking. Recheck without requiring a UI visit.
-    const parkedTurnTimer = setInterval(() => {
-      for (const backendId of [...pendingParkChecks]) checkParkedTurns(backendId);
+    const turnActionTimer = setInterval(() => {
+      for (const backendId of [...pendingActionChecks]) checkTurnActions(backendId);
     }, 30_000);
-    parkedTurnTimer.unref();
-    resources.defer("parked turn recovery timer", () => clearInterval(parkedTurnTimer));
+    turnActionTimer.unref();
+    resources.defer("turn action recovery timer", () => clearInterval(turnActionTimer));
     // Fork recovery can launch providers; it never delays serving requests.
     void forks
       .recoverInterruptedForks(scope)

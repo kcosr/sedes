@@ -117,6 +117,8 @@ export interface AgentThreadSummary extends AgentThreadSnoozeFields, AgentThread
     readonly label: string;
   };
   readonly backend: BackendKind;
+  readonly pendingAction?: "park" | "settle";
+  readonly turnActionNotice?: string;
   readonly lifecycle: NormalizedThreadSummary["inventoryState"];
   readonly pinned: boolean;
   readonly group: AgentThreadGroup | null;
@@ -550,7 +552,8 @@ export class AgentManagementService {
         `
           SELECT thread.id, thread.last_activity_at AS sort, principal.pinned,
             thread_group.id AS groupId, thread_group.name AS groupName,
-            principal.inventory_state AS inventoryState,
+            principal.inventory_state AS inventoryState, principal.turn_action AS pendingAction,
+            principal.turn_action_notice AS turnActionNotice,
             principal.snoozed_until AS snoozedUntil,
             ${agentThreadAttentionColumns},
             ${threadCreationColumns},
@@ -585,6 +588,8 @@ export class AgentManagementService {
       readonly id: string;
       readonly sort: number;
       readonly pinned: number;
+      readonly pendingAction: "park" | "settle" | null;
+      readonly turnActionNotice: string | null;
       readonly inventoryState: AgentThreadSummary["lifecycle"];
       readonly snoozedUntil: number | null;
       readonly backend: BackendKind;
@@ -632,6 +637,8 @@ export class AgentManagementService {
           },
           backend: row.backend,
           lifecycle: row.inventoryState,
+          ...(row.pendingAction && { pendingAction: row.pendingAction }),
+          ...(row.turnActionNotice && { turnActionNotice: row.turnActionNotice }),
           ...projectAgentThreadSnooze(row),
           ...projectAgentThreadAttention(row),
           ...projectThreadCreation(row),

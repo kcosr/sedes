@@ -121,7 +121,8 @@ export class DatabaseAgentToolApplicationReader
         `
           SELECT backend.kind AS backendKind, principal.pinned,
             thread_group.id AS groupId, thread_group.name AS groupName,
-            principal.inventory_state AS inventoryState,
+            principal.inventory_state AS inventoryState, principal.turn_action AS pendingAction,
+            principal.turn_action_notice AS turnActionNotice,
             principal.snoozed_until AS snoozedUntil,
             ${threadCreationColumns},
             ${agentThreadAttentionColumns}
@@ -143,6 +144,8 @@ export class DatabaseAgentToolApplicationReader
       | (ThreadGroupMembershipRow & AgentThreadAttentionRow & AgentThreadCreationRow & {
           readonly backendKind: BackendKind;
           readonly pinned: 0 | 1;
+          readonly pendingAction: "park" | "settle" | null;
+          readonly turnActionNotice: string | null;
           readonly inventoryState: ThreadStatusResult["lifecycle"];
           readonly snoozedUntil: number | null;
         })
@@ -154,6 +157,8 @@ export class DatabaseAgentToolApplicationReader
       pinned: row.pinned === 1,
       group: projectThreadGroup(row),
       lifecycle: row.inventoryState,
+      ...(row.pendingAction && { pendingAction: row.pendingAction }),
+      ...(row.turnActionNotice && { turnActionNotice: row.turnActionNotice }),
       ...projectAgentThreadSnooze(row),
       ...projectAgentThreadAttention(row),
       ...projectThreadCreation(row),

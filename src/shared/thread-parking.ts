@@ -1,9 +1,11 @@
-const park = { untilDone: false, label: "Park" } as const;
-export const parkUntilDone = {
-  untilDone: true,
-  label: "Park until done",
-} as const;
+const park = { whenDone: false, label: "Park" } as const;
+export const parkWhenDone = { whenDone: true, label: "Park when done" } as const;
+export const settleWhenDone = "Settle when done";
 
-export function threadParkAction(parkUntilTurnEnd: boolean) {
-  return parkUntilTurnEnd ? parkUntilDone : park;
+export function threadParkAction(whenDone: boolean) {
+  return whenDone ? parkWhenDone : park;
+}
+
+export function turnActionLabel(action: "park" | "settle") {
+  return action === "park" ? parkWhenDone.label : settleWhenDone;
 }
