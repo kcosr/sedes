@@ -274,10 +274,8 @@ bytes.
 The canonical blob store is under the Sedes application state directory in
 `composer-attachments/`; local execution snapshots are under
 `execution-attachments/`. SQLite owns attachment identities, descriptors, and
-references. Back up the locked/quiescent application state directory as one
-unit so the overlay and canonical blob store remain consistent. Canonical bytes
-are required for restore; execution snapshots are derived delivery material and
-can be rebuilt from them.
+references. A restore requires the canonical bytes that match the overlay.
+Sedes can rebuild execution snapshots from those bytes.
 
 Uploaded bytes may contain secrets and delivered paths allow the selected agent
 to read those bytes. The same server-derived principal scope, host/origin

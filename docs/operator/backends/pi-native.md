@@ -252,7 +252,7 @@ If a recorded kernel boot identity proves that the host rebooted, Sedes can
 recover the stale marker automatically. Same or unknown boot identity requires
 the operator checks above.
 
-Back up native Pi configuration and session directories alongside Sedes state.
+Pi stores its configuration and sessions separately from Sedes state.
 Remote runtimes also require the sidecar's private state, including its native
 Pi authentication key, to verify retained operation evidence. Session files
 alone do not carry that private authority.

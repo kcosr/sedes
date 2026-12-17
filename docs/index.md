@@ -10,7 +10,7 @@ from top to bottom.
 | --- | --- |
 | Install Sedes and create a first thread | [Getting started](user/getting-started.md) |
 | Learn the product and its daily workflows | [User guide](user/index.md) |
-| Configure, deploy, back up, or upgrade a server | [Operator guide](operator/index.md) |
+| Configure, deploy, or upgrade a server | [Operator guide](operator/index.md) |
 | Set up a provider | [Backend setup and support](operator/backends/index.md) |
 | Build an Android or Electron client | [Preview client guides](operator/clients/index.md) |
 | Understand and change the repository | [Developer overview](developer/overview.md) |

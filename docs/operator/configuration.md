@@ -1038,11 +1038,9 @@ Settings change.
 ### Offline legacy import
 
 For a schema-10 installation, perform one explicit offline import with the new
-source checkout. First settle active work, stop the old main server, and back up
-the complete state directory, original server JSON, protected credential files,
-and provider-native state. If remote services may still run, inventory their
-resources and quiesce them for a consistent backup; main shutdown alone does
-not prove they stopped. See the full [backup procedure](operations.md#state-upgrades-and-backups).
+source checkout. Settle active work, inventory remote resources, and stop the
+old main server. Remote services can keep running after the main server stops.
+See [Schema-10 cutover](operations.md#schema-10-cutover).
 
 Validate the exact old file and explicit local workspace grants without opening
 the database or starting providers:
@@ -1080,11 +1078,11 @@ conflicts instead of overwriting it.
 
 ### Rollback and recovery
 
-Keep the matched old binary, configuration, and full stopped-state backup for
-recovery. Never run an old binary against the upgraded database. Rollback must
-also account for remote work and receipts created since the backup; do not
-restore stale ownership over a still-running sidecar. No deployment is performed
-by a source-code update itself.
+A [rollback](operations.md#restore-and-rollback) requires matching versions of
+the binary, configuration, and application state. Never run an old binary
+against the upgraded database. Reconcile remote work and receipts before
+restoring state so a running sidecar retains its ownership. A source update
+alone does not deploy Sedes.
 
 ## Notification scripts
 

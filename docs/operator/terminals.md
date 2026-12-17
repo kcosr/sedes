@@ -74,9 +74,8 @@ silently discarding output.
 Terminal metadata is stored in `overlay.sqlite`. A checksummed serialized
 checkpoint and checksummed NDJSON journal suffix are stored for each terminal
 under `$APP_STATE_DIR/terminals` for main-owned retained state. Persistent remote
-terminals also retain bounded state on their sidecar while main is absent. Back
-up the entire main state directory and the relevant remote state under confirmed
-quiescence; a main database-only backup cannot restore terminal history.
+terminals also retain bounded state on their sidecar while main is absent.
+The automatic SQLite backup excludes terminal checkpoints and journals.
 
 The headless server emulator retains at most 20,000 scrollback rows. After
 4 MiB of output, 2,048 journal records, or an output `CSI 3 J`
@@ -177,8 +176,7 @@ Before enabling terminals:
    should offer shells.
 3. Confirm the fixed 8-process-per-thread and 64-MiB-per-terminal limits are
    appropriate for the host; they are not configurable in this release.
-4. Keep `$APP_STATE_DIR` owner-only and include its terminal hierarchy in
-   quiescent backup and restore tests.
+4. Keep `$APP_STATE_DIR` and its terminal hierarchy owner-only.
 5. Prefer loopback or an admitted private HTTPS boundary. If direct trusted-LAN
    HTTP is deliberately enabled, verify the exact Host, packaged origin, and
    firewall boundary and treat every reachable client as shell-authorized.

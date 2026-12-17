@@ -24,7 +24,7 @@ If you only want to use an existing installation, start with
 | Configure and recover interactive terminal resources | [Operating terminal resources](terminals.md) |
 | Install the optional server browser for HTML screenshots | [HTML preview browser](page-previews.md) |
 | Operate a production process | [Production lifecycle](operations.md#production-lifecycle) |
-| Back up, upgrade, or roll back | [State, upgrades, and backups](operations.md#state-upgrades-and-backups) |
+| Upgrade or roll back | [State, upgrades, and backups](operations.md#state-upgrades-and-backups) |
 | Reach Sedes through a tailnet | [Tailscale Serve](operations.md#tailscale-serve) |
 | Put a private HTTPS proxy in front | [Private HTTPS reverse proxy](operations.md#private-https-reverse-proxy) |
 | Connect a packaged client | [Android and Electron](clients/index.md) |
@@ -60,9 +60,8 @@ Decide these boundaries before startup:
 4. **Network boundary.** Loopback is the safe default. Sedes has no general
    client login, so do not treat Host, Origin, CORS, or CSRF checks as remote
    authentication.
-5. **State and backup locations.** Select a persistent `APP_STATE_DIR`, keep
-   the server JSON outside disposable source/build directories, and plan a
-   quiescent backup of both Sedes and provider-native state.
+5. **State locations.** Select a persistent `APP_STATE_DIR` and keep the
+   server JSON outside disposable source and build directories.
 
 ## Run from source
 
@@ -120,9 +119,7 @@ Before relying on an installation:
 - use a service manager that sends `SIGTERM` and allows the 30-second bounded
   shutdown to complete;
 - health-check the running process and inspect the UI for target and execution
-  environment availability;
-- take a stopped, complete backup and practice restoring it before the data is
-  irreplaceable; and
+  environment availability; and
 - keep the application build, server configuration, overlay state, provider
   state, and packaged-client protocol version aligned during upgrades and
   rollbacks.
@@ -198,9 +195,8 @@ running a CLI or provider process outside the server host.
 - **After configuration changes:** restart Sedes, require a healthy process,
   and verify affected targets and environments in the UI. Configuration is
   startup-owned and is not hot-reloaded.
-- **Before upgrades:** settle or review uncertain work, stop the process, back
-  up all state, retain the matching old binary/configuration, then start the
-  new build.
+- **Before upgrades:** settle or review uncertain work, stop the process, and
+  retain the matching binary and configuration before starting the new build.
 - **After upgrades:** check health, backend availability, migration diagnostics,
   packaged-client compatibility, and one non-destructive provider attach before
   resuming scheduled work.

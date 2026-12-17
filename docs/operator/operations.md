@@ -58,18 +58,11 @@ before you change a deployment shape, upgrade, or restore.
   and the startup file lives at the selected `server.json` path. Provider
   authentication and native conversation stores stay provider-owned. See
   [State, upgrades, and backups](#state-upgrades-and-backups).
-- **Minimum backup.** Stop Sedes, verify the process is no longer running, copy
-  the complete state directory while it is quiescent, and keep the server JSON,
-  protected credential files, and provider-native backups beside it. A
-  database-only copy is incomplete. Archive, checksum, and restore commands are
-  in [State, upgrades, and backups](#state-upgrades-and-backups) and
-  [Restore and rollback](#restore-and-rollback).
-- **Upgrade.** Settle active work, inventory remote sidecar work, stop and back
-  up, build the exact commit or tag that will run, then start it and require a
-  successful health check. An older binary rejects a newer database, so keep the
-  matched pre-upgrade set for rollback. The ordered procedure is in
-  [State, upgrades, and backups](#state-upgrades-and-backups); a schema-10
-  installation first needs the one-time [schema-10 cutover](#schema-10-cutover).
+- **Upgrade.** Settle active work, inventory remote sidecar work, stop Sedes,
+  build the selected commit or tag, then start it and check health. See
+  [State, upgrades, and backups](#state-upgrades-and-backups) for migration
+  details. A schema-10 installation first needs the one-time
+  [schema-10 cutover](#schema-10-cutover).
 
 ## Deployment shapes and network exposure
 
@@ -201,11 +194,10 @@ Local stops on application exit and is not installed as a system service.
 
 Managed Local state and `server.json` live together beneath the Electron
 user-data directory's private `managed-local` subtree, not in the traditional
-XDG service locations. Back up that complete subtree only while Electron is
-stopped. Do not share it with a source checkout, user service, another Electron
-installation, or a concurrently running process. Provider authentication,
-native conversation stores, and separately installed provider executables are
-not included in that backup.
+XDG service locations. Do not share it with a source checkout, user service,
+another Electron installation, or a concurrently running process. Provider
+authentication, native conversation stores, and separately installed provider
+executables live outside that subtree.
 
 Switching away from Local is transactional. Electron warns that active Local
 agents and terminals will end, retains Local while the selected Direct or SSH
@@ -336,10 +328,9 @@ policy-limited Tool client when a caller needs narrower permissions.
 Authentication records and hashed secrets live in
 `authentication/authentication.sqlite` beneath the state directory, the only
 part of that directory whose permissions authentication restricts; see
-[Network ingress](configuration.md#network-ingress) for the exact modes. Back up
-the complete state directory consistently and protect it as server-account
-authority. The server does not store recoverable
-pairing codes or client credential plaintext in this database.
+[Network ingress](configuration.md#network-ingress) for the exact modes. Protect
+the entire state directory as server-account authority. The server does not
+store recoverable pairing codes or client credential plaintext in this database.
 
 Prefer HTTPS through the documented private ingress. The explicitly admitted
 trusted-LAN HTTP mode still sends pairing codes, bearer credentials, cookies,
@@ -438,10 +429,9 @@ systemctl --user daemon-reload
 systemctl --user enable --now sedes.service
 ```
 
-To upgrade, follow the backup steps in
-[State, upgrades, and backups](#state-upgrades-and-backups), then build the new
-version and run the installer again; it stages the new release beside the old
-one and activates it. Restart the service to pick it up:
+To upgrade, review the [migration notes](#state-upgrades-and-backups),
+build the new version, and run the installer again. It stages the new release
+beside the old one and activates it. Restart the service to pick it up.
 
 ```sh
 npm run install:server -- --package /absolute/extracted-release --systemd
@@ -562,8 +552,8 @@ restart-safe agent-tool thread source references, provider-private operation,
 context, Task, attachment and history provenance, and principal Tool client
 verifiers. Losing or replacing it breaks continuity of that evidence and
 invalidates outstanding source references and Tool client credentials.
-Treat the entire directory as one backup unit. `.state.lock` is a separate
-transient process-ownership directory and is removed after a clean shutdown.
+
+Sedes removes the temporary `.state.lock` directory after a clean shutdown.
 The state lock contains one uniquely named owner record with the
 owner's PID, and on Linux and macOS its process start time and boot identity.
 The next start recovers a lock whose owner exited, including one whose PID now
@@ -586,25 +576,22 @@ recovery, bindings, settings, lineage, and related metadata. Durable blobs live
 under `composer-attachments/` for normalized user input and
 `output-artifacts/blobs/` for supported immutable provider output; derived
 local staging is under `execution-attachments/`. Terminal restore checkpoints
-and their ordered output-journal suffixes are stored under `terminals/`. SQLite
-and all of these files are one quiescent backup unit, so a database-only copy
-is incomplete. Terminal output is sensitive application state; each retained
+and their ordered output-journal suffixes are stored under `terminals/`.
+Terminal output is sensitive application state. Each retained
 resource keeps a bounded checkpoint plus the raw suffix after its checkpoint.
 Pi SDK/native Pi sessions and authentication, Codex native state, Claude
 configuration and sessions, Grok native state, OpenCode databases, and
 Antigravity SQLite conversations remain provider-owned, along with each
 provider's authentication. Follow the [backend guides](backends/index.md) for
 the actual native directories on each execution host.
-Keep the bootstrap, original pre-import JSON, and protected credential files
-with the installation backup. Remote sidecar state and provider-native stores
-are separate backup units on their hosts; main state alone cannot restore a
-remote terminal's newest offline output or reconcile its active runtime.
+Remote sidecars keep their own state on their hosts. Main state alone cannot
+restore a remote terminal's newest offline output or reconcile its active runtime.
 
 Durable usage observations and session/turn summaries are also stored in
-`overlay.sqlite`, scoped to the authenticated owner. Backing up main state retains
-captured accounting; it cannot recover unobserved provider work. No usage sidecar
-spool or separate usage service is required. Existing provider replay/history may
-recover some gaps. A complete successful Pi history reconciliation clears its
+`overlay.sqlite`, scoped to the authenticated owner. The database contains
+only the usage Sedes observed. No usage sidecar spool or separate usage
+service is required. Provider replay or history may recover some gaps.
+A complete successful Pi history reconciliation clears its
 interrupted-capture and storage-failure gaps; unproven coverage and conflicting
 evidence remain visible. SDK numeric cost estimates are rounded to at most 18
 fractional decimal places before storage, then summed with decimal arithmetic.
@@ -614,15 +601,13 @@ separate legacy summary with unknown coverage and its recorded time, and removes
 their old authority.
 Legacy totals are never added to newly selected accounting facts. Opening older
 history registers visible turn identities without performing a global backfill.
-Use the ordinary pre-migration backup and rollback procedure below.
 
 Migration 126 introduces projects and makes every remembered directory a
 location of exactly one project. It groups directories by display name: those
 sharing a name become one project when each environment has at most one active
 directory of that name, and separate projects otherwise. A removed directory
 joins only when that is unambiguous, and a project starts removed only when all
-of its directories were. The migration is one-way, so back up the state
-directory, including `overlay.sqlite`, before upgrading. Afterwards review
+of its directories were. The migration is one-way. Afterwards review
 **Settings → Projects**, which notes names that several projects share, and
 merge or move locations as needed.
 
@@ -642,8 +627,7 @@ and Workpads of removed locations reappear while their project is active. The
 Task, Workpad, archive, and workspace-open agent tools change version at the
 same time; a Native MCP session that a sidecar kept across the upgrade lists
 the previous schemas until its runtime restarts, while each call is checked
-against the current version. The migration is one-way, so back up the state
-directory, including `overlay.sqlite`, before upgrading.
+against the current version. The migration is one-way.
 
 Migration 172 converts the stored inventory value from `settled` to `parked`.
 Upgrade the server, browser, Android, and Electron clients together to client
@@ -698,39 +682,16 @@ Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,
    queue, mutation, provider-feature, interaction, and automation state.
-2. Inventory remote sidecar work. Stop/quiesce managed services explicitly if
-   the upgrade or backup needs a globally stopped snapshot; stopping main Sedes
-   does not stop remote turns, shells, or retained results. Do not infer remote
-   cleanup from an unreachable host.
+2. Inventory remote sidecar work. If the upgrade requires all work to stop,
+   stop the affected managed services explicitly. Stopping main Sedes leaves
+   remote turns, shells, and retained results on their hosts. An unreachable
+   host gives no evidence of cleanup.
 3. Stop Sedes and verify the process is no longer running.
-4. Copy the complete `APP_STATE_DIR` while it is quiescent.
-5. Back up the server JSON and provider-native stores using the provider's
-   own procedure.
-6. Build the final source commit or tag that will actually run. With the
+4. Build the final source commit or tag that will actually run. With the
    [installed user service](#installed-user-service-on-linux), run the
    installer to stage and activate the new release.
-7. Run the explicit configuration import if required, replace the old startup
-   file with bootstrap11, then start it against the selected state and require a successful health check.
-
-For example, after stopping and verifying the process, archive the state
-directory by its parent so hidden files and all blob subdirectories are
-included:
-
-```sh
-tar --create --gzip \
-  --file /absolute/backup/path/sedes-state-YYYYMMDD_HHMM.tar.gz \
-  --directory /absolute/path/to state-directory-name
-tar --list \
-  --file /absolute/backup/path/sedes-state-YYYYMMDD_HHMM.tar.gz
-sha256sum /absolute/backup/path/sedes-state-YYYYMMDD_HHMM.tar.gz \
-  > /absolute/backup/path/sedes-state-YYYYMMDD_HHMM.sha256
-```
-
-Record the source commit/tag, schema-era configuration file, provider-native
-backup identifiers, packaged-client build, archive checksum, and stop time
-beside the backup. Preserve modes and ownership when restoring. Test restores
-against an isolated state path, port, and provider environment; never use a
-production provider store as a downgrade experiment.
+5. Complete the [schema-10 cutover](#schema-10-cutover) if required.
+   Start the new build against the selected state and verify service health.
 
 ### Schema-10 cutover
 
@@ -773,9 +734,9 @@ current directory:
    confirm it contains the expected single state root, `overlay.sqlite`,
    `.tool-provenance-key`, and the expected blob directories; reject unexpected
    absolute paths or traversal entries.
-3. Create a **fresh**, empty, owner-only restore parent and extract there. Do
-   not extract over, copy into, or partially replace a live or previously used
-   `APP_STATE_DIR`.
+3. Create a **fresh**, empty, owner-only restore parent and extract there.
+   Preserve file permissions and ownership. Do not extract over, copy into,
+   or partially replace a live or previously used `APP_STATE_DIR`.
 4. Restore test copies of the exact source commit/build, server configuration,
    provider-native stores, protected token material, and packaged client
    recorded with that snapshot. An application-state archive alone is not a
@@ -821,9 +782,9 @@ For an existing older database, startup creates and integrity-checks a
 pre-migration SQLite backup under `$APP_STATE_DIR/backups/` before applying the
 one-way migrations. Automatic retention keeps at least the newest five, every
 recognized backup no older than 30 days, and the newest backup for each schema;
-other recognized backups may be pruned after migration. Do not rely on that
-directory as the only operator backup, and do not edit a deployed migration to
-make older code accept newer state.
+other recognized backups may be pruned after migration. These backups cover
+only `overlay.sqlite`. Do not edit a deployed migration to make older code
+accept newer state.
 
 An older binary rejects a newer database. Rollback therefore means stopping
 the new binary and restoring the matching pre-upgrade application state,
@@ -1411,8 +1372,8 @@ grants are retained when runtime eligibility is unavailable; tool settings show
 the reason separately. Availability describes current known eligibility, not
 proof that an external provider has applied a new catalog.
 
-For an older affected session, back up the state directory before upgrading
-and migrating the database, then stop the Sedes server. Use the installed `sedes` CLI as
+For an older affected session, upgrade Sedes and let the database migration
+finish, then stop the Sedes server. Use the installed `sedes` CLI as
 the server account with explicit database, tenant, principal, thread and native
 session identities. This command defaults to a read-only preview and never
 migrates a database:

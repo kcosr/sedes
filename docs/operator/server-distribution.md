@@ -159,9 +159,9 @@ their existing meanings. `--force` can replace only an inactive same-version
 release. Active releases are never overwritten. Application versions therefore
 need to differ to retain both old and new builds for rollback.
 
-Stop the service and back up complete application state, configuration, and
-provider state as described in the operations guide before upgrading. To
-roll back, restore the matching pre-upgrade state backup, then:
+Follow the [upgrade procedure](operations.md#state-upgrades-and-backups)
+and stop the service before upgrading. To [roll back](operations.md#restore-and-rollback),
+restore the matching pre-upgrade state and activate the previous release.
 
 ```sh
 node /absolute/extracted-release/scripts/install-server.mjs --activate PREVIOUS_VERSION

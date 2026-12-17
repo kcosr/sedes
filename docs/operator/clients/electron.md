@@ -224,7 +224,7 @@ before backup or manual configuration changes.
 Electron owns the installation bootstrap; backend and model policy are edited
 in the Local server's Settings, not in its connection chooser or startup JSON.
 An old execution-configuration file requires explicit import before cutover.
-Stop Electron and back up the complete `managed-local` subtree before migration.
+Stop Electron before migration.
 Invalid bootstrap fails visibly on the Local card. Never point another Sedes
 process or worktree at the same state directory.
 

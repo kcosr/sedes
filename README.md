@@ -203,7 +203,7 @@ falls back to a source-tree example during production startup.
 
 Existing schema-10 installations require an explicit offline
 [configuration import](docs/operator/configuration.md#configuration-changes-and-rollback)
-with a stopped server, complete state backup, and explicit workspace grants.
+with a stopped server and explicit workspace grants.
 Provider examples under `config/legacy-import/` are conversion inputs, not
 startup files. Runtime settings thereafter live in SQLite and are edited in
 Settings.

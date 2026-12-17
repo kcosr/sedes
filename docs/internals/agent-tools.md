@@ -1491,9 +1491,9 @@ Rolling back to a pre-`htr2_` binary likewise requires another provider restart
 or reattach.
 
 Tool client persistence and principal-client provenance are one-way database
-changes. Back up the complete application state and installation key before
-upgrading. Rolling back across those migrations requires restoring the matching
-pre-upgrade state; an older binary must never open the migrated database.
+changes. Rolling back across those migrations requires the matching
+pre-upgrade state and installation key. An older binary must never open the
+migrated database.
 
 ## Verification surfaces
 
