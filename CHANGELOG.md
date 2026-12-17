@@ -144,6 +144,7 @@ User-facing changes are collected here before release. See the
 - Group stacks open a saved main thread. Choose **Make main in group** from a
   member’s menu. A spinner beside the group name counts other visible threads
   at work in Card and Compact views. See [thread groups](docs/user/organize-work.md#stack-related-rows).
+  ([#252](https://github.com/kcosr/sedes/pull/252))
 
 - Android Speak can now listen for interruptions during spoken replies. Turn on
   **Interrupt by voice** to reply hands-free to the thread you hear while
