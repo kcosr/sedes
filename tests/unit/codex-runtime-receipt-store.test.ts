@@ -42,6 +42,8 @@ function initialize(database: Database.Database) {
   database.exec(`CREATE TABLE application_threads (
     tenant_id TEXT, owner_principal_id TEXT, id TEXT, backing_state TEXT,
     backend_instance_id TEXT, environment_id TEXT, connection_profile_id TEXT);
+    CREATE TABLE mutation_receipts (tenant_id TEXT, principal_id TEXT, thread_id TEXT, mutation_id TEXT,
+      operation_kind TEXT, result_code TEXT);
     CREATE TABLE conversation_bindings (tenant_id TEXT, owner_principal_id TEXT,
     application_thread_id TEXT, backend_instance_id TEXT, execution_environment_id TEXT, backend_conversation_id TEXT, connection_profile_id TEXT);
     CREATE TABLE submission_completion_observations (tenant_id TEXT, owner_principal_id TEXT,

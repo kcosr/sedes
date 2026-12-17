@@ -18,7 +18,7 @@ import {
 } from "../../../shared/protocol/conversation.js";
 import { DomainError } from "../../domain/errors.js";
 import type { RequestScope } from "../../identity/identity-provider.js";
-import { queuedInputAbandonmentReceiptId } from "./conversation-operation-repository.js";
+import { queuedInputAbandonmentFingerprint, queuedInputAbandonmentReceiptId } from "./conversation-operation-repository.js";
 
 const MAXIMUM_AFFECTED_THREADS = 10_000;
 const BLOCKER_KIND_ORDER: readonly ThreadForceResetBlockerKind[] = [
@@ -367,7 +367,7 @@ export class ThreadForceResetRepository {
         if (!row) throw new DomainError("conflict", "The queued input changed during Force Reset.");
         insertAbandonedInput.run(scope.tenantId, scope.principalId, blocker.threadId,
           queuedInputAbandonmentReceiptId(blocker.threadId, row.operationId),
-          hash(["queued_input_abandonment", 1, blocker.threadId, blocker.id, row.operationId, input.mutationId]),
+          queuedInputAbandonmentFingerprint(blocker.threadId, blocker.id, row.operationId, input.mutationId),
           JSON.stringify({ version: 1, operationId: row.operationId, queuedInputId: blocker.id, forceResetMutationId: input.mutationId }),
           input.now);
       }

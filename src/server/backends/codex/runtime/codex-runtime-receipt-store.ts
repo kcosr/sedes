@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 import { z } from "zod";
+import { ConversationOperationRepository } from "../../../db/repositories/conversation-operation-repository.js";
 import { CodexSpeedPublicationRepository } from "../codex-speed-publication-repository.js";
 import { codexTurnSettingsUpdateMethod } from "../codex-active-speed-protocol.js";
 import type { ProviderTransportScope } from "../../../provider-protocol/transport/assured-framed-transport.js";
@@ -18,6 +19,14 @@ const methodForKind = { create: "thread/start", fork: "thread/fork", start: "tur
 export type CodexRuntimeReceiptCorrelation = z.infer<typeof correlationSchema>;
 export type CodexRuntimeReceiptAuthority = Readonly<{ scope: ProviderTransportScope; runtimeId: string }>;
 type ReleasedThread = Readonly<{ applicationThreadId: string; nativeThreadId: string; connectionProfileId: string }>;
+
+/** Request-local evidence. Only a registered owner can distinguish a receipt
+ * from an earlier runtime from one still awaiting the current owner's reply. */
+export class CodexRegisteredArchiveRelease {
+  constructor(readonly scope: ProviderTransportScope, readonly target: ReleasedThread,
+    readonly runtimeId: string, readonly isCurrent: () => boolean) {}
+}
+
 export type CodexRuntimeReceiptRetirementProof = Readonly<{
   disposition: "confirmed_retired";
   runtimeId: string;
@@ -83,12 +92,13 @@ function key(authority: CodexRuntimeReceiptAuthority): string[] {
 const whereScope = `tenant_id = ? AND principal_id = ? AND execution_environment_id = ? AND backend_instance_id = ?`;
 const where = `${whereScope} AND runtime_id = ?`;
 // The application's proof slot is unique across every backend, environment and runtime.
-const competingSubmission = `SELECT 1 FROM codex_runtime_receipts AS contender
+const competingOperation = `SELECT 1 FROM codex_runtime_receipts AS contender
   WHERE contender.tenant_id = candidate.tenant_id AND contender.principal_id = candidate.principal_id
     AND contender.application_thread_id = candidate.application_thread_id
-    AND contender.application_operation_id = candidate.application_operation_id AND contender.kind = candidate.kind
+    AND contender.application_operation_id = candidate.application_operation_id
     AND (contender.execution_environment_id, contender.backend_instance_id, contender.runtime_id, contender.operation_id)
       != (candidate.execution_environment_id, candidate.backend_instance_id, candidate.runtime_id, candidate.operation_id)`;
+const competingSubmission = `${competingOperation} AND contender.kind = candidate.kind`;
 const columns = `operation_id AS operationId, method, request_fingerprint AS requestFingerprint,
   application_operation_id AS applicationOperationId, application_thread_id AS applicationThreadId,
   kind, native_generation AS nativeGeneration, state, outcome_json AS outcomeJson, outcome_fingerprint AS outcomeFingerprint`;
@@ -145,10 +155,13 @@ function project(observation: CodexRuntimeReceiptObservation): CodexCriticalRece
  * Reconciliation's synchronous callback writes authoritative app state using the
  * same database transaction. A thrown callback rolls back both writes. */
 export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
+  readonly #operations: ConversationOperationRepository;
+
   constructor(readonly database: Database.Database,
     readonly limits: Readonly<{ maximumRecords: number; maximumRecordsPerRuntime: number; maximumRetiredRuntimes?: number }> = {
       maximumRecords: 65_536, maximumRecordsPerRuntime: 4_096,
     }, readonly onSpeedChanged?: (scope: { tenantId: string; principalId: string }, threadId: string) => void) {
+    this.#operations = new ConversationOperationRepository(database);
     for (const limit of Object.values(limits)) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("codex_runtime_receipt_limit_invalid");
     }
@@ -163,6 +176,11 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     if (methodForKind[correlation.kind] !== method) throw new Error("codex_runtime_receipt_kind_mismatch");
     return this.database.transaction(() => {
       if (this.#retired(scope)) throw new Error("codex_runtime_receipt_incarnation_retired");
+      // A reservation normally allows retry under its original wire ID. A
+      // reset Steer must never be sent again, even on another incarnation.
+      if (correlation.kind === "steer" && this.#operations.isSteerAbandoned(authority.scope, correlation.applicationThreadId, correlation.applicationOperationId)) {
+        throw new Error("codex_runtime_steer_abandoned");
+      }
       const byId = this.#row(scope, operationId) ?? this.#applicationProofByOperation(authority, operationId);
       const existing = this.database.prepare(`SELECT ${columns} FROM codex_runtime_receipts WHERE ${where}
         AND application_operation_id = ? AND application_thread_id = ? AND kind = ?`)
@@ -230,10 +248,30 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     }).immediate();
   }
 
-  hasPendingForThread(scope: Pick<ProviderTransportScope, "tenantId" | "principalId">, threadId: string): boolean {
-    return this.database.prepare(`SELECT 1 FROM codex_runtime_receipts
-      WHERE tenant_id = ? AND principal_id = ? AND application_thread_id = ? AND state != 'reconciled' LIMIT 1`)
-      .get(scope.tenantId, scope.principalId, threadId) !== undefined;
+  hasPendingForThread(scope: Pick<ProviderTransportScope, "tenantId" | "principalId">, threadId: string,
+    release?: object): boolean {
+    const pending = `tenant_id = ? AND principal_id = ? AND application_thread_id = ? AND state != 'reconciled'`;
+    const args = [scope.tenantId, scope.principalId, threadId];
+    // Leave every reservation intact for late outcomes and ordinary recovery.
+    // Only this Archive can disregard an unambiguous, explicitly reset Steer.
+    return this.database.transaction(() => {
+      if (!this.database.prepare(`SELECT 1 FROM codex_runtime_receipts WHERE ${pending} LIMIT 1`).get(...args)) return false;
+      if (!(release instanceof CodexRegisteredArchiveRelease) || !release.isCurrent() ||
+          release.scope.tenantId !== scope.tenantId || release.scope.principalId !== scope.principalId ||
+          release.target.applicationThreadId !== threadId || !this.#matchesBinding(release.scope, release.target)) return true;
+      const rows = this.database.prepare(`SELECT application_operation_id AS operationId,
+          (execution_environment_id = ? AND backend_instance_id = ? AND runtime_id != ?
+            AND kind = 'steer' AND method = 'turn/steer' AND state = 'reserved'
+            AND outcome_json IS NULL AND outcome_fingerprint IS NULL
+            AND NOT EXISTS (${competingOperation})) AS eligible
+        FROM codex_runtime_receipts AS candidate WHERE ${pending}`)
+        .iterate(release.scope.executionEnvironmentId, release.scope.backendInstanceId, release.runtimeId, ...args) as
+          Iterable<{ operationId: string; eligible: number }>;
+      for (const row of rows) {
+        if (!row.eligible || !this.#operations.isUnacceptedResetSteer(scope, threadId, row.operationId)) return true;
+      }
+      return false;
+    })();
   }
 
   pending(authority: CodexRuntimeReceiptAuthority, threadId?: string): readonly CodexRuntimeReceipt[] {
@@ -261,13 +299,17 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
       .get(...scopeKey(scope), id.parse(threadId)) as Pick<ReleasedThread, "nativeThreadId" | "connectionProfileId"> | undefined;
   }
 
+  #matchesBinding(scope: ProviderTransportScope, target: ReleasedThread): boolean {
+    const binding = this.#binding(scope, target.applicationThreadId);
+    return binding?.nativeThreadId === target.nativeThreadId && binding.connectionProfileId === target.connectionProfileId;
+  }
+
   /** A released native inspection applies to precisely this binding. Historical
    * starts and steers are settled locally under their own runtime IDs.
    * The coordinator still checks for any remaining durable work before committing Archive. */
   reconcileReleasedThread(scope: ProviderTransportScope, target: ReleasedThread, currentRuntimeId?: string): boolean {
     return this.database.transaction(() => {
-      const binding = this.#binding(scope, target.applicationThreadId);
-      if (!binding || binding.nativeThreadId !== target.nativeThreadId || binding.connectionProfileId !== target.connectionProfileId) return false;
+      if (!this.#matchesBinding(scope, target)) return false;
       if (currentRuntimeId !== undefined) {
         this.reconcileRecordedApplicationState({ scope, runtimeId: currentRuntimeId }, target.applicationThreadId);
       }
@@ -483,6 +525,9 @@ export class CodexRuntimeReceiptStore implements CodexRuntimeReceiptSink {
     const ledgerKey = [...key(authority), row.operationId];
     if (row.kind === "start" || row.kind === "steer") {
       if (row.method !== methodForKind[row.kind]) return false;
+      // A late native success and an application acceptance cannot silently
+      // supersede a conflicting reset. Leave both sources of evidence intact.
+      if (row.kind === "steer" && this.#operations.isSteerAbandoned(authority.scope, row.applicationThreadId, row.applicationOperationId)) return false;
       if (row.state === "recorded") {
         if (!row.outcomeJson || digest(row.outcomeJson) !== row.outcomeFingerprint) return false;
         const outcome = outcomeSchema.safeParse(JSON.parse(row.outcomeJson));

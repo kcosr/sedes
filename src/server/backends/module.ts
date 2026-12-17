@@ -349,7 +349,7 @@ export interface BackendRuntimeDiagnostic {
  */
 export interface BackendModule {
   /** Scoped provider receipts that still need recovery even when the configured runtime is disabled/offline. */
-  hasDurableArchiveWork?(database: Database.Database, scope: RequestScope, threadId: string): boolean;
+  hasDurableArchiveWork?(database: Database.Database, scope: RequestScope, threadId: string, releaseEvidence?: object): boolean;
   /** Omitted when this backend has no reachable abandoned-creation binding to repair. */
   readonly creationProvenanceRepair?: import("./creation-provenance-repair.js").BackendCreationProvenanceRepairAdapter;
   /** Provider I/O starts only after HTTP and host carriers are ready. */

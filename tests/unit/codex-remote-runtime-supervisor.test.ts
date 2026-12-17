@@ -3,7 +3,7 @@ import { SidecarOperationError } from "../../src/internal/sidecar-protocol/opera
 import { CodexRemoteRuntimeSupervisor } from "../../src/server/backends/codex/runtime/codex-remote-runtime-supervisor.js";
 import { CodexServerRequestRouter } from "../../src/server/backends/codex/codex-server-request-router.js";
 import type { CodexRuntimeConfiguration } from "../../src/server/backends/codex/runtime/codex-runtime-host-registry.js";
-import type { CodexRuntimeReceiptSink } from "../../src/server/backends/codex/runtime/codex-runtime-receipt-store.js";
+import { CodexRegisteredArchiveRelease, type CodexRuntimeReceiptSink } from "../../src/server/backends/codex/runtime/codex-runtime-receipt-store.js";
 
 const scope = { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" };
 const emptyReceipts: CodexRuntimeReceiptSink = {
@@ -73,7 +73,9 @@ it.each(["offline", "missing", "ready", "released", "binding changed", "policy d
       const result = supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "cp",
         threadId: "native", workspace: "/workspace", signal, markObserved });
       if (["carrier lost after lookup", "policy denied", "target grant denied", "target grant changed"].includes(condition)) await expect(result).rejects.toThrow();
-      else await expect(result).resolves.toEqual({ outcome: condition === "released" ? "released" : condition === "ready" ? "busy" : ["binding changed", "carrier lost after release"].includes(condition) ? "inconclusive" : "offline" });
+      else if (condition === "released") await expect(result).resolves.toMatchObject({ outcome: "released",
+        releaseEvidence: { runtimeId: "retained", scope, target: { applicationThreadId: "app", nativeThreadId: "native", connectionProfileId: "cp" } } });
+      else await expect(result).resolves.toEqual({ outcome: condition === "ready" ? "busy" : ["binding changed", "carrier lost after release"].includes(condition) ? "inconclusive" : "offline" });
       expect(markObserved).toHaveBeenCalledTimes(["ready", "carrier lost after lookup", "target grant changed"].includes(condition) ? 1 : 0);
       expect(lookup).toHaveBeenCalledTimes(condition === "offline" || condition === "policy denied" ? 0 : 1);
       if (condition === "ready") expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "retained" }),
@@ -216,11 +218,16 @@ it("uses newly installed scoped profiles for the original registered archive own
     const signal = AbortSignal.timeout(5_000), markObserved = vi.fn();
     const check = () => supervisor.client.inspectExistingArchive!({ applicationThreadId: "app", connectionProfileId: "added",
       threadId: "native", workspace: "/workspace", signal, markObserved });
-    await expect(check()).resolves.toEqual({ outcome: "released" });
+    const result = await check();
+    if (result.outcome !== "released") throw new Error("expected_registered_release");
+    const evidence = result.releaseEvidence;
+    if (!(evidence instanceof CodexRegisteredArchiveRelease)) throw new Error("missing_release_evidence");
+    expect(evidence.isCurrent()).toBe(true);
     expect(lookup.mock.calls.at(-1)?.[0].connections).toEqual([archiveProfile]);
     expect(inspect).toHaveBeenCalledWith(expect.objectContaining({ runtimeId: "runtime" }),
       { applicationThreadId: "app", targetId: "new-template", threadId: "native", workspace: "/workspace" }, signal);
     profiles = [archiveProfile, { ...newProfile, executionEnvironmentId: "other" }];
+    expect(evidence.isCurrent()).toBe(false);
     await expect(check()).resolves.toEqual({ outcome: "inconclusive" });
     expect(inspect).toHaveBeenCalledOnce();
     profiles = [newProfile];

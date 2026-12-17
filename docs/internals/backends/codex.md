@@ -403,6 +403,25 @@ Ordinary receipt processing uses the same checks. The database transfers the
 replay proof under the original runtime and wire operation IDs atomically.
 The final archive check covers outstanding receipts across every runtime.
 
+Only a registered remote owner that confirms release can distinguish a
+different runtime's reserved `turn/steer` from its own. For this archive
+attempt alone, Sedes can disregard such a reservation if the tenant,
+principal, environment, backend, thread, profile and native binding match.
+The Steer receipt and fingerprinted queue abandonment marker must identify
+the same operation and Force reset, including its affected thread and exact
+failed queue entry acknowledged by that reset. A separate Steer of an
+already queued input uses a different operation ID. Reset clears the link
+between those IDs, so Archive cannot infer it later. A competing claim, acceptance
+or submission observation, or any recorded outcome prevents this exception.
+Sedes checks the evidence again at inventory commit. Unregistered external
+inspection and offline preparation cannot grant the exception.
+
+The ledger keeps the wire identity and reservation under the original
+runtime. It still counts toward capacity and prevents runtime compaction.
+The abandoned Steer cannot be resubmitted. A late native reply remains
+recordable, and a success conflicting with reset cannot be transferred as
+accepted. Abandonment establishes neither delivery nor non-delivery.
+
 After the local commit, native archive synchronization can use a ready normal
 connection or wait within its deadline for a normal connection already being
 established or scheduled. A recovery-only connection can verify the thread but

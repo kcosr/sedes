@@ -291,7 +291,7 @@ function canAutomaticallyRelease(runtime: EstablishedRuntime): boolean {
 }
 
 interface ThreadArchiveMaintenance {
-  readonly hasDurableArchiveWork?: (scope: RequestScope, threadId: string) => boolean;
+  readonly hasDurableArchiveWork?: (scope: RequestScope, threadId: string, releaseEvidence?: object) => boolean;
   readonly archiveObligations?: Pick<ThreadArchiveObligationRepository, "read" | "markRetained" | "markSettled" | "remember" | "clear">;
   readonly settleArchiveSnapshot?: (
     scope: RequestScope, threadId: string, snapshot: BackendConversationSnapshot,
@@ -589,7 +589,7 @@ export class ThreadRuntimeCoordinator {
     scope: RequestScope,
     applicationThreadId: string,
     options?: { readonly failurePolicy?: "propagate"; readonly purpose?: "archive" | "tool_refresh"; readonly signal?: AbortSignal; readonly onStage?: PrepareConversationArchiveInput["onStage"] },
-  ): Promise<void> {
+  ): Promise<void | (() => void)> {
     if (options?.purpose === "archive") {
       return this.#prepareArchive(scope, applicationThreadId, options.signal ?? AbortSignal.timeout(15_000), options.onStage);
     }
@@ -626,9 +626,10 @@ export class ThreadRuntimeCoordinator {
     if (outcome === "undelivered") throw new ThreadProviderOutputUndeliveredError();
   }
 
-  async #prepareArchive(scope: RequestScope, threadId: string, signal: AbortSignal, onStage?: PrepareConversationArchiveInput["onStage"]): Promise<void> {
+  async #prepareArchive(scope: RequestScope, threadId: string, signal: AbortSignal,
+    onStage?: PrepareConversationArchiveInput["onStage"]): Promise<void | (() => void)> {
     const obligations = this.#archive.archiveObligations;
-    const hasDurableWork = () => this.#archive.hasDurableArchiveWork?.(scope, threadId) === true;
+    const hasDurableWork = (evidence?: object) => this.#archive.hasDurableArchiveWork?.(scope, threadId, evidence) ?? (evidence !== undefined);
     const previous = obligations?.read(scope, threadId);
     let observed = previous !== undefined;
     let evidenceToken = previous?.evidenceToken;
@@ -697,13 +698,17 @@ export class ThreadRuntimeCoordinator {
     }
     signal.throwIfAborted();
     switch (result.outcome) {
-      case "released":
-        if (hasDurableWork()) throw inconclusive("durable_work");
+      case "released": {
+        const evidence = result.releaseEvidence;
+        const verify = () => { if (hasDurableWork(evidence)) throw inconclusive("durable_work"); };
+        verify();
         if (retainedOwner !== undefined) throw inconclusive("retained_output", "Sedes still needs confirmation from the original session that its retained output was saved.");
         if (obligations?.read(scope, threadId) && (!evidenceToken || !obligations.clear(scope, threadId, evidenceToken))) {
           throw inconclusive("evidence_changed", "New evidence of work appeared while Sedes was preparing this archive. Try archiving again.");
         }
-        return;
+        // A late receipt can arrive while other family members are preparing.
+        return evidence ? verify : undefined;
+      }
       case "offline":
         if (observed || obligations?.read(scope, threadId) || hasDurableWork()) throw inconclusive("offline_with_work", "The agent is offline and Sedes still needs to verify previously observed work. Reconnect it and try again.");
         return;

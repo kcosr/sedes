@@ -138,6 +138,7 @@ function resetCoordinator(
   bridgeReady = Promise.resolve(),
   onThreadChanged?: (eventScope: typeof scope, threadId: string) => Promise<void>,
   isAutomaticModelRetryPending?: (eventScope: typeof scope, threadId: string) => boolean,
+  hasDurableArchiveWork?: (eventScope: typeof scope, threadId: string, releaseEvidence?: object) => boolean,
 ) {
   const actorRelease = actors.map(() => vi.fn());
   let actorIndex = 0;
@@ -209,6 +210,7 @@ function resetCoordinator(
     retentionMilliseconds,
     onThreadChanged,
     isAutomaticModelRetryPending,
+    hasDurableArchiveWork,
   });
   return { coordinator, actorRelease, replacementPublications, interactionRelease, interactionDetach };
 }
@@ -1246,6 +1248,31 @@ describe("ThreadRuntimeCoordinator", () => {
       expect(refusals).toEqual([expect.objectContaining({ applicationThreadId: "archive-diagnostic", stage, errors })]);
       expect(entries.join("\n")).not.toContain("private daemon response");
     } finally { await coordinator.close(); log.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
+  it("rechecks the original release evidence when late work arrives during family preparation", async () => {
+    const evidence = {};
+    let lateWork = false;
+    const { coordinator } = resetCoordinator([], 60_000, threadId => ({
+      ...runtimeTarget(threadId), driver: { prepareArchive: async () => {
+        if (threadId === "first") return { outcome: "released", releaseEvidence: evidence };
+        lateWork = true;
+        return { outcome: "released" };
+      } },
+    } as unknown as AcquireConversationActorInput), undefined, undefined, undefined, undefined,
+    (_scope, id, proof) => {
+      expect(proof).toBe(id === "first" ? evidence : undefined);
+      return id === "first" && lateWork;
+    });
+    const write = vi.fn();
+    try {
+      await expect(runWithArchivedThreadRuntimesRetired({
+        scope, threadIds: ["first", "second"], runtimes: coordinator, purpose: "archive",
+        operation: async beginCommit => { beginCommit(); write(); },
+      })).rejects.toMatchObject({ code: "invalid_transition", retryable: true });
+      expect(lateWork).toBe(true);
+      expect(write).not.toHaveBeenCalled();
+    } finally { await coordinator.close(); }
   });
 
   it("passes archive-only proof and provider recheck through the same fenced retirement", async () => {

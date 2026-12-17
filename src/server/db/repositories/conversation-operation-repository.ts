@@ -227,6 +227,10 @@ export function queuedInputAbandonmentReceiptId(threadId: string, operationId: s
   return `force_reset_input:${fingerprint([1, threadId, operationId])}`;
 }
 
+export function queuedInputAbandonmentFingerprint(threadId: string, queuedInputId: string, operationId: string, resetId: string): string {
+  return fingerprint(["queued_input_abandonment", 1, threadId, queuedInputId, operationId, resetId]);
+}
+
 function assertOperationNotAbandoned(
   row: Pick<ReceiptRow, "resultCode" | "operationKind">,
   operationKinds: ReadonlySet<string>,
@@ -934,16 +938,13 @@ export class ConversationOperationRepository {
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND mutation_id = ?
           AND (state = 'cancelled' OR (state = 'failed' AND failure_acknowledged_at IS NOT NULL)) LIMIT 1`)
         .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined) return true;
-      if (prepareCached(this.database, `SELECT 1 FROM mutation_receipts
-        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND mutation_id = ?
-          AND operation_kind = 'conversation_steer' AND result_code = 'abandoned' LIMIT 1`)
-        .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined) return true;
+      if (this.isSteerAbandoned(scope, threadId, operationId)) return true;
       if (prepareCached(this.database, `SELECT 1 FROM conversation_creation_attempts
         WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND mutation_id = ?
           AND creation_kind = 'first_input'
           AND force_reset_at IS NOT NULL AND force_reset_mutation_id IS NOT NULL LIMIT 1`)
         .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined) return true;
-      return this.#isQueuedInputAbandoned(scope, threadId, operationId);
+      return this.#queuedInputAbandonment(scope, threadId, operationId) !== undefined;
     });
   }
 
@@ -959,14 +960,55 @@ export class ConversationOperationRepository {
       WHERE tenant_id = ? AND owner_principal_id = ? AND application_thread_id = ? AND mutation_id = ?
         AND force_reset_at IS NOT NULL AND force_reset_mutation_id IS NOT NULL LIMIT 1`)
       .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined) return true;
-    return this.#isQueuedInputAbandoned(scope, threadId, operationId);
+    return this.#queuedInputAbandonment(scope, threadId, operationId) !== undefined;
   }
 
-  #isQueuedInputAbandoned(scope: RequestScope, threadId: string, operationId: string): boolean {
+  isSteerAbandoned(scope: RequestScope, threadId: string, operationId: string): boolean {
+    return prepareCached(this.database, `SELECT 1 FROM mutation_receipts
+      WHERE tenant_id = ? AND principal_id = ? AND thread_id = ? AND mutation_id = ?
+        AND operation_kind = 'conversation_steer' AND result_code = 'abandoned'`)
+      .get(scope.tenantId, scope.principalId, threadId, operationId) !== undefined;
+  }
+
+  /** Both the Steer and its queue entry must have been abandoned by the
+   * same confirmed reset. A dismissal is never authority for this decision. */
+  isUnacceptedResetSteer(scope: RequestScope, threadId: string, operationId: string): boolean {
+    const marker = this.#queuedInputAbandonment(scope, threadId, operationId);
+    if (!marker || marker.fingerprint !== queuedInputAbandonmentFingerprint(
+      threadId, marker.queuedInputId, operationId, marker.resetId,
+    )) return false;
+    return prepareCached(this.database, `SELECT 1 FROM mutation_receipts AS steer
+      JOIN thread_force_reset_receipts AS reset
+        ON reset.tenant_id = steer.tenant_id AND reset.principal_id = steer.principal_id
+          AND reset.mutation_id = @resetId AND reset.reset_at = @resetAt
+      JOIN queued_inputs AS input
+        ON input.tenant_id = steer.tenant_id AND input.owner_principal_id = steer.principal_id
+          AND input.application_thread_id = steer.thread_id AND input.mutation_id = steer.mutation_id
+          AND input.id = @queuedInputId
+      WHERE steer.tenant_id = @tenantId AND steer.principal_id = @principalId
+        AND steer.thread_id = @threadId AND steer.mutation_id = @operationId
+        AND steer.operation_kind = 'conversation_steer' AND steer.result_code = 'abandoned' AND steer.replayable = 0
+        AND json_type(steer.result_json, '$.version') = 'integer' AND json_extract(steer.result_json, '$.version') = 1
+        AND json_type(steer.result_json, '$.diagnostic') = 'text'
+        AND json_extract(steer.result_json, '$.forceResetMutationId') = @resetId
+        AND json_remove(steer.result_json, '$.version', '$.diagnostic', '$.forceResetMutationId') = '{}'
+        AND input.state = 'failed' AND input.failure_acknowledged_at = reset.reset_at
+        AND input.accepted_at IS NULL AND input.backend_correlation IS NULL
+        AND NOT EXISTS (SELECT 1 FROM submission_completion_observations AS observation
+          WHERE observation.tenant_id = steer.tenant_id AND observation.owner_principal_id = steer.principal_id
+            AND observation.application_thread_id = steer.thread_id
+            AND (observation.operation_id = steer.mutation_id OR observation.backend_correlation = steer.mutation_id))`)
+      .get({ tenantId: scope.tenantId, principalId: scope.principalId, threadId, operationId,
+        queuedInputId: marker.queuedInputId, resetId: marker.resetId, resetAt: marker.resetAt }) !== undefined;
+  }
+
+  #queuedInputAbandonment(scope: RequestScope, threadId: string, operationId: string) {
     // Queue failures and their diagnostic text are not abandonment authority.
     // Only the exact marker written atomically by Force Reset qualifies; its
     // authority survives later dismissal or deletion of the original queue row.
-    return prepareCached(this.database, `SELECT 1 FROM mutation_receipts AS marker
+    return prepareCached(this.database, `SELECT json_extract(marker.result_json, '$.queuedInputId') AS queuedInputId,
+        affected.reset_mutation_id AS resetId, marker.created_at AS resetAt, marker.request_fingerprint AS fingerprint
+      FROM mutation_receipts AS marker
       JOIN thread_force_reset_affected_threads AS affected
         ON affected.tenant_id = marker.tenant_id AND affected.principal_id = marker.principal_id
           AND affected.thread_id = marker.thread_id
@@ -977,10 +1019,12 @@ export class ConversationOperationRepository {
         AND json_type(marker.result_json, '$.version') = 'integer'
         AND json_extract(marker.result_json, '$.version') = 1
         AND json_extract(marker.result_json, '$.operationId') = ?
+        AND json_type(marker.result_json, '$.forceResetMutationId') = 'text'
         AND json_type(marker.result_json, '$.queuedInputId') = 'text'
         AND length(json_extract(marker.result_json, '$.queuedInputId')) BETWEEN 1 AND 128
         AND json_remove(marker.result_json, '$.version', '$.operationId', '$.queuedInputId', '$.forceResetMutationId') = '{}' LIMIT 1`)
-      .get(scope.tenantId, scope.principalId, threadId, queuedInputAbandonmentReceiptId(threadId, operationId), operationId) !== undefined;
+      .get(scope.tenantId, scope.principalId, threadId, queuedInputAbandonmentReceiptId(threadId, operationId), operationId) as
+        { queuedInputId: string; resetId: string; resetAt: number; fingerprint: string } | undefined;
   }
 
   prepareInterrupt(

@@ -523,6 +523,21 @@ For remote Codex, update the server and execution sidecars together to
 to check the selected thread even when another chat is open. A daemon with
 Goals disabled can still confirm that an idle thread can be archived.
 
+If **Force reset** already abandoned a message originally sent as **Steer**
+on an earlier remote Codex runtime, retry **Archive** with the replacement
+runtime connected. The server checks the saved reset and asks the registered
+runtime to confirm release of that conversation. You do not need to repeat
+the reset. Sedes keeps the original reservation for late replies and never
+resends the input.
+
+This recovery requires a reservation with no recorded outcome and one
+operation ID shared by the input and Steer. It does not cover a message
+first queued and later steered separately. A late result or conflicting
+acceptance still blocks recovery, and retrying Archive cannot clear that
+evidence. If the server still tracks a replaced sidecar as the owner,
+review outstanding work before restarting the backend to reconnect it.
+An offline host or other pending work can still block Archive.
+
 Archiving a Codex thread in Sedes also archives its native Codex conversation
 by default, including Codex-owned subagents. Ordinary Sedes forks are separate
 threads. Codex retains archived history; Sedes reads it by the saved native ID
