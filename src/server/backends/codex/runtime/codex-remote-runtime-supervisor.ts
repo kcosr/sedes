@@ -10,7 +10,7 @@ import { existingSidecarIsOffline, isSidecarRevisionChanged, type SidecarRuntime
 import type { ProviderTransportScope } from "../../../provider-protocol/transport/assured-framed-transport.js";
 import { CodexSharedClientFacade, type CodexReadyClientGeneration } from "../codex-client-facade.js";
 import type { CodexServerRequestRouter } from "../codex-server-request-router.js";
-import type { CodexRuntimeReceiptSink } from "./codex-runtime-receipt-store.js";
+import { CodexRegisteredArchiveRelease, type CodexRuntimeReceiptSink } from "./codex-runtime-receipt-store.js";
 import type { CodexRuntimeConfiguration } from "./codex-runtime-host-registry.js";
 import { CodexRuntimeClient, type CodexRuntimeAttachmentFailure } from "./codex-runtime-client.js";
 import { CodexSidecarRuntimeConnection } from "./codex-sidecar-runtime.js";
@@ -144,15 +144,20 @@ export class CodexRemoteRuntimeSupervisor {
             if (!targetIsCurrent()) outcome = "inconclusive";
             if (outcome === "busy" || outcome === "inconclusive") markObserved();
             signal.throwIfAborted();
-            if (!ownerIsCurrent() || this.#replacingParkedLaunch || (attachedConnection && this.#connection !== attachedConnection)) {
+            const releaseIsCurrent = () => !signal.aborted && targetIsCurrent() && ownerIsCurrent() &&
+              !this.#replacingParkedLaunch && (!attachedConnection || this.#connection === attachedConnection);
+            if (!releaseIsCurrent()) {
               return { outcome: "inconclusive" as const };
             }
             if (outcome === "released") {
               try { lease.channel.assertReady(); }
               catch { return { outcome: "inconclusive" as const }; }
-              if (!this.input.receipts.reconcileReleasedThread(this.#scope,
-                { applicationThreadId, nativeThreadId: threadId, connectionProfileId }, runtimeId)) {
+              const inspected = { applicationThreadId, nativeThreadId: threadId, connectionProfileId };
+              if (!this.input.receipts.reconcileReleasedThread(this.#scope, inspected, runtimeId)) {
                 return { outcome: "inconclusive" as const };
+              }
+              if (runtimeId) {
+                return { outcome, releaseEvidence: new CodexRegisteredArchiveRelease(this.#scope, inspected, runtimeId, releaseIsCurrent) };
               }
             }
             return { outcome };

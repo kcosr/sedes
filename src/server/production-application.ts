@@ -1580,11 +1580,12 @@ export async function startProductionApplication(
     }
     runtimes = new ThreadRuntimeCoordinator({
       archiveObligations,
-      hasDurableArchiveWork: (scope, threadId) => {
+      hasDurableArchiveWork: (scope, threadId, releaseEvidence) => {
         const binding = bindings.getBinding(scope, threadId);
-        if (!binding) return false;
+        if (!binding) return releaseEvidence !== undefined;
         const { kind } = backendConfiguration.getBackend(scope, binding.backendInstanceId);
-        return compiledBackendModuleCatalog.requireModule(kind).hasDurableArchiveWork?.(bindings.database, scope, threadId) === true;
+        return compiledBackendModuleCatalog.requireModule(kind).hasDurableArchiveWork?.(bindings.database, scope, threadId, releaseEvidence) ??
+          (releaseEvidence !== undefined);
       },
       settleArchiveSnapshot: async (scope, threadId, snapshot, turns) => applyArchiveSnapshot(scope, threadId, snapshot, turns),
       isAutomaticModelRetryPending: (eventScope, threadId) => automaticModelRetries?.isPending(eventScope, threadId) === true,

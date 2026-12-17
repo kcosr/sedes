@@ -723,6 +723,11 @@ User-facing changes are collected here before release. See the
 
 ### Fixed
 
+- [Archive](docs/operator/backends/codex.md#archiving-conversations) can now
+  succeed after Force reset abandoned a message originally sent as Steer
+  on an earlier remote Codex runtime. Retry Archive once the replacement
+  runtime can confirm release.
+
 - [Codex Agent tools](docs/operator/backends/codex.md#agent-tools) now refresh
   after an idle thread’s Native tool selection changes, without restarting the
   daemon. If Codex retains a failed turn, Sedes explains when to retry the edit.

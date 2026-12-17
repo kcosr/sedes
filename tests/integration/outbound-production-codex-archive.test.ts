@@ -1,3 +1,4 @@
+import { resetReservedSteer } from "../support/codex-reset-steer-fixture.js";
 import { productionOpenSshAvailable } from "../support/production-carrier-fixture.js";
 import Database from "better-sqlite3";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
@@ -185,6 +186,63 @@ describe.skipIf(process.platform !== "linux" && process.platform !== "darwin")("
       expect(obligations.read(scope, busyId)).toBeUndefined();
       expect(codex.errors).toEqual([]);
     } finally { database.close(); }
+  }, 120_000);
+
+  it("archives after Force reset abandoned an old reserved steer and a replacement runtime confirms release", async () => {
+    const fixture = await OutboundFixture.create();
+    cleanups.push(() => fixture.close());
+    await fixture.startBusyHost("outbound");
+    const target = await fixture.addCodexBackend();
+    const workspace = await fixture.json("/api/workspaces/open", "POST", { path: fixture.workspace, environmentId: fixture.environmentId,
+      project: { kind: "new", name: "Abandoned steer" } }) as { id: string };
+    const codex = fixture.codex!;
+    const complete = async (title: string) => {
+      const id = await fixture.submit(workspace.id, target, title);
+      codex.completeTurn();
+      await fixture.waitFor(async () => (await fixture.snapshot()).threads.some(thread => thread.id === id && thread.runState === "idle"));
+      return id;
+    };
+    const id = await complete("Archive after reset");
+    const lateId = await complete("Late outcome after reset");
+    await fixture.stopMain();
+    const database = new Database(path.join(fixture.stateDirectory, "overlay.sqlite"));
+    cleanups.push(async () => { database.close(); });
+    const scope = new SingleUserIdentityProvider(database).getScope();
+    const { store, authority, binding } = resetReservedSteer(database, scope, id);
+    const late = resetReservedSteer(database, scope, lateId);
+    const pending = store.pending(authority);
+    expect(pending).toMatchObject([{ state: "reserved", outcome: null }]);
+    await fixture.startMain();
+    await fixture.waitFor(async () => (await fixture.snapshot()).executionTargets.some(row => row.id === target && row.available));
+    const offset = codex.requests.length;
+    codex.activeGoalThreadId = binding.backendConversationId;
+    expect((await fixture.archiveFromSidebar(id)).status).toBe(400);
+    delete codex.activeGoalThreadId;
+    const response = await fixture.archiveFromSidebar(id);
+    expect(await response.json()).toEqual({ archivedThreadIds: [id] });
+    expect(response.status).toBe(200);
+    expect(store.pending(authority)).toEqual(pending);
+
+    // Deliver a real receipt from another connection after the final async
+    // check. The check inside SQLite must roll the inventory writes back.
+    const archiveThreads = InventoryRepository.prototype.archiveThreads;
+    const commit = vi.spyOn(InventoryRepository.prototype, "archiveThreads").mockImplementationOnce(function(this: InventoryRepository, owner, thread, input) {
+      const { operationId, method } = late.reservation;
+      store.recordOutcome(late.authority, { operationId, method, status: "completed",
+        receipt: { result: { turnId: "late-turn" }, generation: 1, inboundSequence: 1 } });
+      return archiveThreads.call(this, owner, thread, input);
+    });
+    try {
+      const refused = await fixture.archiveFromSidebar(lateId);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ error: { code: "invalid_transition", retryable: true } });
+      expect(commit).toHaveBeenCalledOnce();
+      const inventory = new InventoryRepository(database);
+      expect(inventory.getInventory(scope, lateId).inventoryState).toBe("active");
+      expect(inventory.findArchiveThreadsReplay(scope, lateId, commit.mock.calls[0]![2])).toBeUndefined();
+      expect(store.pending(late.authority)).toMatchObject([{ state: "recorded", outcome: { nativeTurnId: "late-turn" } }]);
+    } finally { commit.mockRestore(); }
+    expect(codex.requests.slice(offset).filter(request => ["turn/start", "turn/steer"].includes(request.method))).toEqual([]);
   }, 120_000);
 
   it("recovers an old Codex start only for the released thread with matching application evidence", async () => {

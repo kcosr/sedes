@@ -770,6 +770,17 @@ When several runtime incarnations can claim the same application operation,
 ordinary and archive reconciliation must establish a unique receipt owner
 before atomically transferring its replay proof. Provider release and receipt
 ownership are independently verified.
+
+When a durable-work check depends on a provider release, pass the backend's
+opaque evidence only within the current archive fence. Revalidate it with the
+durable rows before inventory commit so a late result during family or bulk
+preparation can still block Archive. Remote Codex uses this check for an
+earlier runtime's reserved Steer after exact, scoped Force reset abandonment.
+Preserve replay protection and late results. Never infer non-delivery from
+reset, a failed queue entry, or a missing runtime. Pi SDK, native Pi, Claude,
+Grok, OpenCode and Antigravity retain their own release and pending-work
+rules without this exception.
+
 OpenCode checks unresolved local input before probing the existing service.
 The dormant archive exception applies only to inventory.
 

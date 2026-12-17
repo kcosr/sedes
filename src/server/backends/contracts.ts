@@ -935,7 +935,12 @@ export interface PrepareConversationArchiveInput extends ReleaseConversationResi
 }
 
 export type ConversationArchivePreparation =
-  | { readonly outcome: "released" | "offline" }
+  | {
+      readonly outcome: "released";
+      /** Backend-private, valid only inside this archive fence. */
+      readonly releaseEvidence?: object;
+    }
+  | { readonly outcome: "offline" }
   | { readonly outcome: "busy" | "inconclusive"; readonly reason?: string };
 
 export interface BackendErrorShape {

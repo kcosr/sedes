@@ -1,3 +1,4 @@
+import type { ConversationArchivePreparation } from "../contracts.js";
 import { RetainedRuntimeLifecycle } from "../retained-runtime-lifecycle.js";
 import type { CodexThreadResumeResponse } from "./codex-c1-protocol.js";
 import type {
@@ -59,7 +60,7 @@ export type CodexLifecycleListener = (
 
 type ExistingArchiveInspection = (input: {
   applicationThreadId: string; connectionProfileId: string; threadId: string; workspace: string; signal: AbortSignal; markObserved(): void;
-}) => Promise<{ outcome: "released" | "busy" | "offline" | "inconclusive" }>;
+}) => Promise<ConversationArchivePreparation>;
 
 /**
  * Stable, profile-shared client identity over replaceable daemon generations.

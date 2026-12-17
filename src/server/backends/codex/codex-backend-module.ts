@@ -1398,9 +1398,9 @@ function externalDiscoveryNamespaceKey(
 }
 
 export class CodexBackendModule implements BackendModule {
-  readonly hasDurableArchiveWork: NonNullable<BackendModule["hasDurableArchiveWork"]> = (database, scope, threadId) =>
+  readonly hasDurableArchiveWork: NonNullable<BackendModule["hasDurableArchiveWork"]> = (database, scope, threadId, releaseEvidence) =>
     new ProviderFeatureMutationRepository(database).hasUnresolved(scope, threadId) ||
-    new CodexRuntimeReceiptStore(database).hasPendingForThread(scope, threadId);
+    new CodexRuntimeReceiptStore(database).hasPendingForThread(scope, threadId, releaseEvidence);
   readonly creationProvenanceRepair = codexCreationProvenanceRepair;
   readonly startupPolicy = "composition_only" as const;
   readonly remoteRuntimeCapabilities = Object.freeze([{ capabilityId: "codex_runtime", majorVersion: 2, operations: ["runtime.ensure", "runtime.lookup", "runtime.execute", "runtime.prepare_thread_archive", "runtime.inspect_external_archive"] }, codexManagedTuiCapability]);

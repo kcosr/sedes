@@ -21,13 +21,14 @@ export interface ArchivedThreadRuntimeRetirement {
    * Within the retired fence, release provider residency that outlives the
    * runtime, such as a remote query; throws ThreadRuntimeNotIdleError while
    * provider work is outstanding, and ThreadProviderOutputUndeliveredError
-   * when provider output that could not be applied holds it.
+   * when provider output that could not be applied holds it. Archive can return
+   * a synchronous check to repeat inside the inventory transaction.
    */
   releaseProviderResidency(
     scope: RequestScope,
     applicationThreadId: string,
     options?: { readonly purpose: "archive"; readonly signal?: AbortSignal; onStage?(stage: ArchivePreparationStage): void },
-  ): Promise<void>;
+  ): Promise<void | (() => void)>;
 }
 
 /**
@@ -97,8 +98,14 @@ export async function runWithArchivedThreadRuntimesRetired<Result>(input: {
     if (performance.now() >= expires) timeout();
     controller.signal.throwIfAborted();
   };
+  const releaseChecks: (() => void)[] = [];
   // Native synchronization and publication have their own post-commit policies.
-  const beginCommit = () => { check(); clearTimeout(aggregateTimer); };
+  const beginCommit = () => {
+    check();
+    for (const verify of releaseChecks) verify();
+    check();
+    clearTimeout(aggregateTimer);
+  };
   const retire = async (index: number): Promise<Result> => {
     const threadId = threadIds[index];
     check();
@@ -121,7 +128,8 @@ export async function runWithArchivedThreadRuntimesRetired<Result>(input: {
           check(expires);
           if (shouldPrepare(threadId)) {
             onStage?.("provider_check");
-            await input.runtimes.releaseProviderResidency(input.scope, threadId, options);
+            const verify = await input.runtimes.releaseProviderResidency(input.scope, threadId, options);
+            if (verify) releaseChecks.push(verify);
           }
           check(expires);
           clearTimeout(timer);
