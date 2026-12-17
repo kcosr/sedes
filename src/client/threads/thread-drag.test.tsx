@@ -33,7 +33,7 @@ function Surfaces() {
 }
 
 function setup(threads: NormalizedApplicationThreadSummary[] = [source, target]) {
-  const snapshot = { threads, groups: [{ id: "group-1", name: "Existing", revision: 0, memberCount: 1, activeMemberCount: 1 }] } as unknown as NormalizedApplicationSnapshot;
+  const snapshot = { threads, groups: [{ id: "group-1", name: "Existing", revision: 0, mainThreadId: "thread-1", memberCount: 1, activeMemberCount: 1 }] } as unknown as NormalizedApplicationSnapshot;
   const state = { snapshot, descendantPages: {} };
   const assignThreadGroup = vi.fn().mockResolvedValue(undefined);
   const createThreadGroup = vi.fn().mockResolvedValue(undefined);

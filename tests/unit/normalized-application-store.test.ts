@@ -545,7 +545,7 @@ describe("NormalizedApplicationStore", () => {
 
   it("installs new group memberships and counts atomically in database order, including on replay", () => {
     const store = new NormalizedApplicationStore();
-    const oldGroup = { id: hub, name: "😀", revision: 5, memberCount: 1, activeMemberCount: 1 };
+    const oldGroup = { id: hub, name: "😀", revision: 5, mainThreadId: "thread-1", memberCount: 1, activeMemberCount: 1 };
     const nextGroup = { ...oldGroup, id: "00000000-0000-4000-8000-000000000002", name: "\uE000", revision: 0, memberCount: 2, activeMemberCount: 2 };
     seedStore(store, {
       ...snapshot(), groups: [oldGroup],
@@ -561,7 +561,7 @@ describe("NormalizedApplicationStore", () => {
     store.subscribeAutomationChanges(unrelated);
     const moved = envelope(5, {
       type: "thread_groups_changed", generation: "application-1",
-      groups: [{ ...oldGroup, memberCount: 0, activeMemberCount: 0 }, nextGroup],
+      groups: [{ ...oldGroup, mainThreadId: null, revision: 6, memberCount: 0, activeMemberCount: 0 }, nextGroup],
       memberships: [
         { threadId: "thread-1", groupId: nextGroup.id, groupAssignmentRevision: 9 },
         { threadId: "thread-2", groupId: nextGroup.id, groupAssignmentRevision: 1 },
@@ -574,7 +574,7 @@ describe("NormalizedApplicationStore", () => {
     expect(summaries.mock.calls).toEqual([["thread-1"], ["thread-2"]]);
     expect(unrelated).not.toHaveBeenCalled();
     const after = store.state.snapshot!;
-    expect(after.groups).toEqual([nextGroup, { ...oldGroup, memberCount: 0, activeMemberCount: 0 }]);
+    expect(after.groups).toEqual([nextGroup, { ...oldGroup, mainThreadId: null, revision: 6, memberCount: 0, activeMemberCount: 0 }]);
     expect(after.threads.slice(0, 2)).toEqual([
       { ...before.threads[0], groupId: nextGroup.id, groupAssignmentRevision: 9 },
       { ...before.threads[1], groupId: nextGroup.id, groupAssignmentRevision: 1 },
@@ -584,7 +584,7 @@ describe("NormalizedApplicationStore", () => {
   });
 
   it("requires a replacement for a missing base or conflict without installing a partial group update", () => {
-    const group = { id: hub, name: "Group", revision: 5, memberCount: 3, activeMemberCount: 2 };
+    const group = { id: hub, name: "Group", revision: 5, mainThreadId: "thread-1", memberCount: 3, activeMemberCount: 2 };
     const membership = { threadId: "thread-1", groupId: group.id, groupAssignmentRevision: 3 };
     const base: ThreadGroupsChangedEvent = {
       type: "thread_groups_changed", generation: "application-1", groups: [group], memberships: [membership],
@@ -595,6 +595,7 @@ describe("NormalizedApplicationStore", () => {
       { ...base, memberships: [{ ...membership, groupAssignmentRevision: 2 }] },
       { ...base, groups: [{ ...group, revision: 4 }] },
       { ...base, groups: [{ ...group, name: "Different" }] },
+      { ...base, groups: [{ ...group, mainThreadId: "thread-2" }] },
       { ...base, memberships: [{ ...membership, groupId: "00000000-0000-4000-8000-000000000003" }] },
     ]) {
       const store = new NormalizedApplicationStore();
@@ -1067,14 +1068,14 @@ describe("normalized application store incremental events", () => {
 
     // The first group, another group separator, a count replacement, and
     // the thread's nullable group reference all contribute to the same ledger.
-    const group = { id: hub, name: "日本", revision: 0, memberCount: 1, activeMemberCount: 1 };
+    const group = { id: hub, name: "日本", revision: 0, mainThreadId: "thread-1", memberCount: 1, activeMemberCount: 1 };
     const membership = { threadId: "thread-1", groupId: group.id, groupAssignmentRevision: 1 };
     expect(apply({ type: "thread_groups_changed", generation: "application-1", groups: [group], memberships: [membership] }))
       .toEqual({ kind: "applied" });
     const nextGroup = { ...group, id: "00000000-0000-4000-8000-000000000002", name: "Other" };
     expect(apply({
       type: "thread_groups_changed", generation: "application-1",
-      groups: [nextGroup, { ...group, memberCount: 0, activeMemberCount: 0 }],
+      groups: [nextGroup, { ...group, mainThreadId: null, revision: 1, memberCount: 0, activeMemberCount: 0 }],
       memberships: [{ ...membership, groupId: nextGroup.id, groupAssignmentRevision: 2 }],
     })).toEqual({ kind: "applied" });
     const seededBytes = serializedUtf8Bytes(store.state.snapshot);

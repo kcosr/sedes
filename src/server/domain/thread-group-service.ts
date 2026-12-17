@@ -47,9 +47,11 @@ export class ThreadGroupService {
     now = Date.now(),
   ): Promise<ThreadGroupMutationResult> {
     const result =
-      input.action === "rename"
-        ? this.repository.rename(scope, groupId, { ...input, now })
-        : this.repository.delete(scope, groupId, { ...input, now });
+      input.action === "set_main"
+        ? this.repository.setMain(scope, groupId, { ...input, now })
+        : input.action === "rename"
+          ? this.repository.rename(scope, groupId, { ...input, now })
+          : this.repository.delete(scope, groupId, { ...input, now });
     await this.applicationSnapshots.publishAuthoritativeReplacement(scope);
     return { groupId: result.groupId };
   }

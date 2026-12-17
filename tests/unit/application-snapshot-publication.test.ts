@@ -1198,6 +1198,7 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
         id: groupId,
         name: "Group",
         revision: 1,
+        mainThreadId: "thread-1",
         memberCount: 1,
         activeMemberCount: 1,
       },
@@ -1391,7 +1392,7 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
     const events: string[] = [];
     hub.subscribe(({ event }) => events.push(event.type));
     await boundary.checkpoint(scope, hub);
-    groups.push({ id: groupId, name: "Review", revision: 0, memberCount: 2, activeMemberCount: 2 });
+    groups.push({ id: groupId, name: "Review", revision: 0, mainThreadId: "caller", memberCount: 2, activeMemberCount: 2 });
     summaries[0] = { ...summaries[0]!, groupId, groupAssignmentRevision: 1 };
     summaries.push({ ...durableSummary("draft", 1), backingState: "unbound", groupId, groupAssignmentRevision: 1 });
     boundary.handoffThreadChange(scope, "draft");
@@ -1414,6 +1415,7 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
         id: groupId,
         name: "Group",
         revision: 1,
+        mainThreadId: "thread-0",
         memberCount: 100,
         activeMemberCount: 100,
       },

@@ -96,6 +96,64 @@ const AUTOMATION_GLYPH_KINDS = {
   FlatRowGlyphKind
 >;
 
+function threadIsRunning(thread: NormalizedApplicationThreadSummary): boolean {
+  return (
+    thread.runState === "running" ||
+    thread.runState === "starting" ||
+    thread.runState === "stopping" ||
+    thread.runState === "reconciling" ||
+    thread.backingState === "creating"
+  );
+}
+
+export interface GroupActivity {
+  readonly members: readonly NormalizedApplicationThreadSummary[];
+  readonly rosterId: string;
+  readonly expanded: boolean;
+  readonly onOpen: (button: HTMLButtonElement) => void;
+}
+
+function GroupActivityBadge({
+  members, faceId, onOpen, rosterId, expanded,
+}: GroupActivity & { readonly faceId: string }) {
+  let running = 0;
+  let background = 0;
+  for (const member of members) {
+    if (member.id === faceId) continue;
+    // A member can have both a live turn and background work. Count it once,
+    // even if an attention glyph currently takes priority in its own row.
+    if (threadIsRunning(member)) {
+      running++;
+    } else {
+      const work = currentBackgroundWork(member, true);
+      if (work && (work.agents || work.commands || work.other)) background++;
+    }
+  }
+  const count = running + background;
+  if (!count) return null;
+  const label = [
+    `${count} other active thread${count === 1 ? "" : "s"}`,
+    running && `${running} running`,
+    background && `${background} with background work`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <button
+      type="button"
+      className="flat-row-group-activity"
+      data-activity={running ? "running" : "background"}
+      title={label}
+      aria-label={`Show group members, ${label}`}
+      aria-haspopup="dialog"
+      aria-expanded={expanded}
+      aria-controls={expanded ? rosterId : undefined}
+      onClick={event => onOpen(event.currentTarget)}
+    >
+      <span className="comet-spinner" aria-hidden="true" />
+      {count}
+    </button>
+  );
+}
+
 export function flatRowGlyphKind(
   thread: NormalizedApplicationThreadSummary,
   backgroundWorkCurrent = true,
@@ -112,15 +170,7 @@ export function flatRowGlyphKind(
   ) {
     return "waiting";
   }
-  if (
-    thread.runState === "running" ||
-    thread.runState === "starting" ||
-    thread.runState === "stopping" ||
-    thread.runState === "reconciling" ||
-    thread.backingState === "creating"
-  ) {
-    return "running";
-  }
+  if (threadIsRunning(thread)) return "running";
   if (thread.attention.unseenCompletion) return "unseen";
   const background = currentBackgroundWork(thread, backgroundWorkCurrent);
   if (background && background.agents > 0) return "background-agents";
@@ -387,6 +437,8 @@ export function FlatThreadRow({
   taskSummary,
   groupLabel,
   showCompactGroupLabel = false,
+  mainInGroup,
+  groupActivity,
   onGroupSelect,
   showCompactProjectLabel = false,
   onProjectSelect,
@@ -443,6 +495,8 @@ export function FlatThreadRow({
   readonly groupLabel?: string;
   /** Stack faces may identify their group without changing ordinary compact rows. */
   readonly showCompactGroupLabel?: boolean;
+  readonly mainInGroup?: boolean;
+  readonly groupActivity?: GroupActivity;
   readonly onGroupSelect?: () => void;
   /** Project-stack faces identify and may scope to their project. */
   readonly showCompactProjectLabel?: boolean;
@@ -807,6 +861,29 @@ export function FlatThreadRow({
     </>
   );
 
+  const groupBadge = groupLabel && (
+    <span className="flat-row-group-badges">
+      {groupActivity && backgroundWorkCurrent && (
+        <GroupActivityBadge {...groupActivity} faceId={thread.id} />
+      )}
+      <button
+        type="button"
+        className="flat-row-group"
+        title={`Filter by ${groupLabel}`}
+        aria-label={`Filter threads by group ${groupLabel}`}
+        onClick={onGroupSelect}
+      >
+        {groupLabel}
+      </button>
+    </span>
+  );
+  const rowTitle = (
+    <>
+      <span className="flat-row-title">{title}</span>
+      {mainInGroup && <span className="flat-row-main">Main</span>}
+    </>
+  );
+
   if (density === "compact") {
     return (
       <div
@@ -834,7 +911,7 @@ export function FlatThreadRow({
         >
           {glyph}
           {brandMark}
-          <span className="flat-row-title">{title}</span>
+          {rowTitle}
           {locationTag && (
             <span
               className="thread-row-location"
@@ -847,17 +924,7 @@ export function FlatThreadRow({
           {badgeCluster}
           {targetMeta}
         </button>
-        {groupLabel && showCompactGroupLabel && (
-          <button
-            type="button"
-            className="flat-row-group"
-            title={`Filter by ${groupLabel}`}
-            aria-label={`Filter threads by group ${groupLabel}`}
-            onClick={onGroupSelect}
-          >
-            {groupLabel}
-          </button>
-        )}
+        {showCompactGroupLabel && groupBadge}
         {projectLabel && showCompactProjectLabel && (
           <button
             type="button"
@@ -913,7 +980,7 @@ export function FlatThreadRow({
       <span className="flat-row-line1">
         {glyph}
         {brandMark}
-        <span className="flat-row-title">{title}</span>
+        {rowTitle}
       </span>
       {!separateLocationControls && cardMetadata}
     </button>
@@ -934,17 +1001,7 @@ export function FlatThreadRow({
       ) : (
         cardButton
       )}
-      {groupLabel && (
-        <button
-          type="button"
-          className="flat-row-group"
-          title={`Filter by ${groupLabel}`}
-          aria-label={`Filter threads by group ${groupLabel}`}
-          onClick={onGroupSelect}
-        >
-          {groupLabel}
-        </button>
-      )}
+      {groupBadge}
       {trailing}
     </div>
   );

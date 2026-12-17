@@ -358,6 +358,7 @@ export class ApplicationProjection {
         const old = prior.value as Values["groups"];
         assert(group.revision >= old.revision, "application_group_revision_regressed");
         assert(group.revision !== old.revision || group.name === old.name, "application_group_name_conflict");
+        assert(group.revision !== old.revision || group.mainThreadId === old.mainThreadId, "application_group_main_conflict");
       }
       const json = JSON.stringify(group);
       if (json !== prior?.json) {

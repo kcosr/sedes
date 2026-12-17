@@ -693,7 +693,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await assignExistingGroup(page, filteredId, groupId);
   await transitionInventory(page, filteredId, "snooze");
 
-  await page.goto(`/threads/${selectedId}`);
+  await page.goto(`/threads/${siblingId}`);
   const desktopSidebar = page.getByTestId("desktop-sidebar");
   await chooseThreadGroups(page, desktopSidebar);
   await desktopSidebar.getByTestId("view-options-trigger").click();
@@ -712,7 +712,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(groupStack).toHaveCount(1);
   await expect(groupStack).toHaveAttribute(
     "data-representative-thread-id",
-    siblingId,
+    selectedId,
   );
   await expect(groupStack).toHaveAttribute("data-density", "compact");
   await expect(
@@ -726,8 +726,8 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   await expect(groupStack).not.toContainText(/Focus cluster\s*[·(]\s*2/u);
 
   await groupStack.getByTestId("thread-row-link").click();
-  await expect(page).toHaveURL(new RegExp(`/threads/${siblingId}$`));
-  await page.goto(`/threads/${selectedId}`);
+  await expect(page).toHaveURL(new RegExp(`/threads/${selectedId}$`));
+  await page.reload();
   await expect(groupStack).toHaveCount(1);
 
   await groupStack.hover();
@@ -740,7 +740,19 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   const siblingMember = roster.locator(
     `[data-testid="thread-group-member"][data-thread-id="${siblingId}"]`,
   );
+  await expect(selectedMember).toHaveAttribute("data-representative", "true");
+  await expect(roster.getByTestId("thread-group-member").first()).toContainText("Main");
+  const makeMain = page.getByRole("menuitem", { name: "Make main in group" });
+  await siblingMember.click({ button: "right" });
+  await makeMain.click();
+  await expect(groupStack).toHaveAttribute("data-representative-thread-id", siblingId);
+  await groupStack.hover();
   await expect(siblingMember).toHaveAttribute("data-representative", "true");
+  await expect(siblingMember).toContainText("Main");
+  await selectedMember.click({ button: "right" });
+  await makeMain.click();
+  await expect(groupStack).toHaveAttribute("data-representative-thread-id", selectedId);
+  await groupStack.hover();
   await expect(selectedMember).toHaveAttribute("data-selected", "true");
   const peek = page.getByTestId("thread-peek");
   await siblingMember.hover();
@@ -953,10 +965,40 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   });
 
   await page.goto(`/threads/${siblingId}`);
+  const label = groupStack.getByRole("button", { name: "Filter threads by group Focus cluster" });
+  await expect(label).toBeVisible();
+  const idlePosition = await label.boundingBox();
   await fillAndPersistDraft(page, "Keep one visible stack member running");
   await sendCurrentDraft(page);
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect(groupStack).toHaveCount(1);
+  const activity = groupStack.getByRole("button", { name: /1 other active thread · 1 running/ });
+  await expect(activity).toHaveText("1");
+  await expect(groupStack).toHaveAttribute("data-representative-thread-id", selectedId);
+  expect((await label.boundingBox())?.x).toBe(idlePosition?.x);
+  await expect.poll(() => groupStack.locator(".flat-row-title").evaluate(node => node.clientWidth)).toBeGreaterThan(36);
+  await capture(page, testInfo, "sidebar-thread-group-running-desktop.png");
+  await viewOptions.click();
+  await page.getByRole("menuitemradio", { name: "Card" }).click();
+  await page.keyboard.press("Escape");
+  await expect(groupStack).toHaveAttribute("data-density", "card");
+  await expect(activity).toHaveText("1");
+  const cardPosition = await label.boundingBox();
+  await capture(page, testInfo, "sidebar-thread-group-running-card-desktop.png");
+  await activity.focus();
+  await page.keyboard.press("Enter");
+  await expect(roster).toBeVisible();
+  await expect(selectedMember).toContainText("Main");
+  await page.keyboard.press("Escape");
+  await expect(roster).toBeHidden();
+  await expect(activity).toBeFocused();
+  await activity.hover();
+  await expect(roster).toBeVisible();
+  const hoveredRoster = await roster.elementHandle();
+  await activity.click();
+  await expect(roster).toBeVisible();
+  expect(await hoveredRoster.evaluate(node => node.isConnected)).toBe(true);
+  await expect(activity).toHaveAttribute("aria-expanded", "true");
   await groupStack.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Archive", exact: true }).click();
   const blockedArchiveDialog = page.getByRole("dialog", {
@@ -979,6 +1021,12 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   });
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeHidden();
+  await expect(activity).toBeHidden();
+  expect((await label.boundingBox())?.x).toBe(cardPosition?.x);
+  await viewOptions.click();
+  await page.getByRole("menuitemradio", { name: "Compact" }).click();
+  await page.keyboard.press("Escape");
+  await expect(groupStack).toHaveAttribute("data-density", "compact");
   await transitionInventory(page, filteredId, "wake");
   await expectInventoryStates(page, {
     [selectedId]: "active",
@@ -987,6 +1035,10 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   });
   await expect(groupStack).toHaveCount(1);
 
+  // Project stacks still use the underlying sort order, independent of Group main.
+  await viewOptions.click();
+  await page.getByRole("group", { name: "Stack by" }).getByRole("menuitemradio", { name: "Off" }).click();
+  await expect(groupStack).toHaveCount(0);
   const projectAnchorId = await desktopSidebar
     .locator(".flat-list-item[data-thread-id]")
     .first()
@@ -1103,6 +1155,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   const sheet = page.getByTestId("thread-group-sheet");
   await expect(sheet).toBeVisible();
   await expect(sheet.getByTestId("thread-group-member")).toHaveCount(2);
+  await expect(sheet.getByTestId("thread-group-member").first()).toContainText("Main");
   const headerMore = sheet.getByRole("button", { name: "More actions for Focus cluster", exact: true });
   await expect(headerMore).toBeInViewport();
   await expect(sheet.getByRole("button", { name: "Filter by Focus cluster", exact: true })).toBeInViewport();
@@ -1160,6 +1213,7 @@ test("thread groups stack on desktop and open as a member sheet on mobile", asyn
   const threadContextSheet = page.getByTestId("thread-actions-sheet");
   await expect(threadContextSheet).toBeVisible();
   await expect(threadContextSheet).toContainText("Grouped recent sibling");
+  await expect(threadContextSheet).toContainText("Make main in group");
   await expect(page.getByTestId("thread-context-menu")).toHaveCount(0);
   await overlaySettled(threadContextSheet);
   const threadContextBox = await threadContextSheet.boundingBox();

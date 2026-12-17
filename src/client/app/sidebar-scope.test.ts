@@ -86,6 +86,7 @@ const catalog: SidebarScopeCatalog = {
       id: "00000000-0000-4000-8000-000000000001",
       name: "Design",
       revision: 0,
+      mainThreadId: "thread-1",
       memberCount: 1,
       activeMemberCount: 1,
     },

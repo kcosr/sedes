@@ -202,6 +202,7 @@ import {
   flatRowGlyphKind,
   flatRowGlyphLabel,
   type FlatThreadRowTaskSummary,
+  type GroupActivity,
   type FlatThreadRowForkInfo,
 } from "./thread/FlatThreadRow.js";
 import {
@@ -2556,6 +2557,7 @@ interface GroupModeRowOptions {
   readonly selected: boolean;
   readonly peekBindings?: ThreadPeekBindings;
   readonly showGroupLabel?: boolean;
+  readonly mainInGroup?: boolean;
   readonly beforeSelect?: () => void;
   readonly containerTag?: "li" | "div";
   readonly containerClassName?: string;
@@ -2572,6 +2574,7 @@ interface GroupModeRowOptions {
     readonly actions: React.ReactNode;
     readonly wrapContextMenu: (children: React.ReactNode) => React.ReactNode;
     readonly representativeSelected: boolean;
+    readonly groupActivity?: GroupActivity;
     readonly returnFocusRef: React.RefObject<HTMLElement | null>;
   };
 }
@@ -2636,6 +2639,7 @@ function ThreadStackItem({
   const [stackRequestLocked, setStackRequestLocked] = useState(false);
   const [stackActionError, setStackActionError] = useState("");
   const stackFaceLink = useRef<HTMLElement | null>(null);
+  const rosterTrigger = useRef<HTMLElement | null>(null);
   // Menu focus and pointer events can still reach the roster during the
   // same event that replaces it with the confirmation.
   const stackConfirmationOpen = useRef(false);
@@ -2729,10 +2733,11 @@ function ThreadStackItem({
     stackLongPressTimer.current = undefined;
     stackLongPressOrigin.current = undefined;
   };
-  const openMobileRoster = () => {
+  const openMobileRoster = (trigger = stackFaceLink.current) => {
     cancelStackLongPress();
     if (stackConfirmationOpen.current) return;
     setStackMenuOpen(false);
+    rosterTrigger.current = trigger;
     cancelClose();
     setAutoFocusMembers(false);
     setOpen(true);
@@ -2845,6 +2850,7 @@ function ThreadStackItem({
     }
   };
   const openRosterFromMenu = () => {
+    rosterTrigger.current = stackFaceLink.current;
     setAutoFocusMembers(true);
     window.setTimeout(() => {
       if (!stackConfirmationOpen.current) setOpen(true);
@@ -3092,6 +3098,20 @@ function ThreadStackItem({
     peekBindings: stackBindings,
     stackFace: {
       actions: stackActionButtons("face"),
+      groupActivity: stack.kind === "group"
+        ? {
+            members: entry.members,
+            rosterId,
+            expanded: open,
+            onOpen: button => {
+              if (mobile) return openMobileRoster(button);
+              rosterTrigger.current = button;
+              onDismissPeek();
+              setAutoFocusMembers(true);
+              openRoster();
+            },
+          }
+        : undefined,
       wrapContextMenu: wrapStackContextMenu,
       representativeSelected: entry.representative.id === selectedThreadId,
       returnFocusRef: stackFaceLink,
@@ -3110,6 +3130,8 @@ function ThreadStackItem({
         onOpenChange={handleOpenChange}
         contentId={rosterId}
         autoFocusMembers={autoFocusMembers}
+        returnFocusRef={rosterTrigger}
+        fallbackFocus={stackFaceLink}
         anchor={anchor as React.ReactElement}
         onPointerEnter={cancelClose}
         onPointerLeave={scheduleClose}
@@ -3139,6 +3161,7 @@ function ThreadStackItem({
             renameSurface: `stack-member:${stack.kind}:${stack.id}`,
             selected: isSelected,
             showGroupLabel: stack.kind !== "group",
+            mainInGroup: entry.stackBy === "group" && entry.group.mainThreadId === member.id,
             showProjectLabel: stack.kind !== "project",
             containerTag: "div",
             beforeSelect: () => {
@@ -3413,6 +3436,7 @@ function FlatGroupList({
               thread.workspaceId,
             )}
             showGroupLabel={options.showGroupLabel}
+            mainInGroup={options.mainInGroup}
             beforeSelect={options.beforeSelect}
             containerTag={options.containerTag}
             containerClassName={options.containerClassName}
@@ -3570,6 +3594,7 @@ function FlatRowItemContent(
     peekBindings,
     environmentTintStyle,
     showGroupLabel = true,
+    mainInGroup,
     beforeSelect,
     renameSurface,
     containerTag = "li",
@@ -3607,6 +3632,7 @@ function FlatRowItemContent(
     readonly peekBindings?: ThreadPeekBindings;
     readonly environmentTintStyle?: React.CSSProperties;
     readonly showGroupLabel?: boolean;
+    readonly mainInGroup?: boolean;
     readonly beforeSelect?: () => void;
     readonly containerTag?: "li" | "div";
     readonly containerClassName?: string;
@@ -3784,6 +3810,8 @@ function FlatRowItemContent(
       taskSummary={taskSummary}
       quickSwitchHint={quickSwitchHint}
       showCompactGroupLabel={Boolean(stackGroupId)}
+      mainInGroup={mainInGroup}
+      groupActivity={stackFace?.groupActivity}
       showCompactProjectLabel={Boolean(stackProjectId)}
       groupLabel={
         !showGroupLabel || thread.groupId === null

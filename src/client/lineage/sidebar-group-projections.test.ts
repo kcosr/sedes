@@ -16,7 +16,7 @@ const PROJECTS_BY_WORKSPACE = new Map([
 ]);
 
 function group(id: string, name: string): NormalizedThreadGroup {
-  return { id, name, revision: 1, memberCount: 20, activeMemberCount: 10 };
+  return { id, name, revision: 1, mainThreadId: "first", memberCount: 20, activeMemberCount: 10 };
 }
 
 function thread(
@@ -83,14 +83,14 @@ describe("projectSidebarStacks", () => {
     ]);
   });
 
-  it("anchors a thread-group stack at its first occurrence across buckets", () => {
+  it.each(["yesterday", "hidden"])("keeps the sorted anchor across buckets with main %s", (mainThreadId) => {
     const first = thread("today", { groupId: GROUP_A });
     const between = thread("between");
     const later = thread("yesterday", { groupId: GROUP_A });
     const groups = projectSidebarStacks({
       groups: [bucket("Today", [first, between]), bucket("Yesterday", [later])],
       stackBy: "group",
-      threadGroups: [group(GROUP_A, "Alpha")],
+      threadGroups: [{ ...group(GROUP_A, "Alpha"), mainThreadId }],
       projectsByWorkspace: PROJECTS_BY_WORKSPACE,
     });
 
@@ -101,8 +101,9 @@ describe("projectSidebarStacks", () => {
     ]);
     const entry = groups[0]?.entries[0];
     if (entry?.kind !== "stack") throw new Error("expected stack");
-    expect(entry.representative.id).toBe("today");
-    expect(entry.members.map(({ id }) => id)).toEqual(["today", "yesterday"]);
+    const order = mainThreadId === "hidden" ? ["today", "yesterday"] : ["yesterday", "today"];
+    expect(entry.representative.id).toBe(order[0]);
+    expect(entry.members.map(({ id }) => id)).toEqual(order);
     expect(entry).toMatchObject({ stackBy: "group", label: "Alpha" });
   });
 

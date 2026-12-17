@@ -4802,7 +4802,10 @@ scope. Principal Tool clients retain their independent environment allowlists.
 
 All seven backends use the same principal-owned thread creation records and
 Group memberships. Automatic grouping must check the initiating thread's
-grants and commit with the draft. Creator discovery must enforce visibility
+grants and commit with the draft. Use the initiating thread as main for a
+new Group and preserve the saved main for an existing Group. This is a
+principal-owned sidebar preference independent of provider parentage,
+delegation, and the default thread. Creator discovery must enforce visibility
 of the creator separately from visibility of the child, including when
 filtering before pagination. Group membership never grants access.
 

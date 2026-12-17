@@ -257,6 +257,81 @@ function operatorBackend<T extends { readonly protocolRelease: string }>(
 }
 
 describe("persistent thread groups", () => {
+  it.each(["creator", "departed", "unknown", "archived"])("migrates existing groups and replaces a deleted main (%s)", (seed) => {
+    const { database, scope, threadId, secondThreadId } = createFixture(200);
+    try {
+      const owner = [scope.tenantId, scope.principalId];
+      database.prepare(`INSERT INTO thread_groups(tenant_id, principal_id, id, name, name_key, created_at, updated_at)
+        VALUES (?, ?, 'alpha', 'Alpha', 'alpha', 1, 1)`).run(...owner);
+      const add = database.prepare(`INSERT INTO thread_group_memberships
+        (tenant_id, principal_id, thread_id, group_id, assigned_at) VALUES (?, ?, ?, 'alpha', ?)`);
+      add.run(...owner, threadId, 10);
+      add.run(...owner, secondThreadId, 20);
+      if (seed === "archived" || seed === "creator") {
+        database.prepare(`UPDATE thread_principal_state SET inventory_state = 'archived'
+          WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?`)
+          .run(...owner, seed === "creator" ? secondThreadId : threadId);
+      }
+      if (seed !== "unknown") {
+        database.prepare(`INSERT INTO thread_group_mutation_receipts
+          (tenant_id, principal_id, mutation_id, operation_kind, request_fingerprint, result_json, created_at)
+          VALUES (?, ?, 'create', 'create_thread_group', ?, ?, 1)`)
+          .run(...owner, "a".repeat(64), JSON.stringify({
+            groupId: "alpha", threadId: seed === "creator" ? secondThreadId : "former",
+          }));
+      }
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      const groups = new ThreadGroupRepository(database);
+      const main = seed === "creator" || seed === "archived" ? secondThreadId : threadId;
+      expect(groups.get(scope, "alpha")).toMatchObject({ mainThreadId: main, revision: 0 });
+      // Remove the fixture's dependent draft before deleting its owner state.
+      database.prepare(`DELETE FROM thread_drafts
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?`).run(...owner, main);
+      database.prepare(`DELETE FROM thread_principal_state
+        WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?`).run(...owner, main);
+      expect(groups.get(scope, "alpha")).toMatchObject({
+        mainThreadId: main === threadId ? secondThreadId : threadId, revision: 1,
+      });
+    } finally {
+      database.close();
+    }
+  });
+
+  it("changes main only for a current member with matching group and membership revisions", () => {
+    const { database, scope, threadId, secondThreadId } = createFixture();
+    try {
+      const groups = new ThreadGroupRepository(database);
+      const { groupId } = groups.createAndAssign(scope, threadId, {
+        name: "Main", members: [{ threadId, expectedRevision: 0 }], mutationId: "new", now: 400,
+      });
+      const input = {
+        threadId: secondThreadId, expectedRevision: 0, expectedAssignmentRevision: 1,
+        mutationId: "promote", now: 405,
+      };
+      expect(() => groups.setMain(scope, groupId!, { ...input, expectedAssignmentRevision: 0 }))
+        .toThrowError(expect.objectContaining({ code: "group_assignment_revision_conflict" }));
+      groups.assign(scope, secondThreadId, { groupId, expectedRevision: 0, mutationId: "join", now: 401 });
+      expect(groups.get(scope, groupId!)).toMatchObject({ mainThreadId: threadId, revision: 0 });
+      for (const other of [{ ...scope, principalId: "other" }, { ...scope, tenantId: "other" }]) {
+        expect(() => groups.setMain(other, groupId!, input)).toThrowError(expect.objectContaining({ code: "not_found" }));
+      }
+      expect(() => groups.setMain(scope, groupId!, { ...input, expectedAssignmentRevision: 0 }))
+        .toThrowError(expect.objectContaining({ code: "group_assignment_revision_conflict" }));
+      expect(groups.setMain(scope, groupId!, input)).toEqual({ groupId, replayed: false });
+      expect(groups.setMain(scope, groupId!, input)).toEqual({ groupId, replayed: true });
+      expect(groups.get(scope, groupId!)).toMatchObject({ mainThreadId: secondThreadId, revision: 1 });
+      expect(groups.getAssignment(scope, secondThreadId).revision).toBe(1);
+      expect(() => groups.setMain(scope, groupId!, { ...input, threadId }))
+        .toThrowError(expect.objectContaining({ code: "conflict" }));
+      expect(() => groups.setMain(scope, groupId!, { ...input, threadId, mutationId: "stale" }))
+        .toThrowError(expect.objectContaining({ code: "group_revision_conflict" }));
+      groups.assign(scope, secondThreadId, { groupId: null, expectedRevision: 1, mutationId: "leave", now: 410 });
+      expect(groups.get(scope, groupId!)).toMatchObject({ mainThreadId: threadId, revision: 2 });
+    } finally {
+      database.close();
+    }
+  });
+
   it("creates a group with all selected members atomically and replays the same receipt", () => {
     const fixture = createFixture();
     try {
@@ -276,7 +351,7 @@ describe("persistent thread groups", () => {
         memberships: expect.arrayContaining(input.members.map(({ threadId }) => ({
           threadId, previousGroupId: null, groupId: created.groupId, groupAssignmentRevision: 1, archived: false,
         }))),
-        groups: [{ id: created.groupId, name: "Together", revision: 0, memberCount: 2, activeMemberCount: 2 }],
+        groups: [{ id: created.groupId, name: "Together", revision: 0, mainThreadId: fixture.threadId, memberCount: 2, activeMemberCount: 2 }],
       });
       expect(created.change?.memberships).toHaveLength(2);
       expect(groups.list(fixture.scope)).toMatchObject([{ id: created.groupId, memberCount: 2 }]);
@@ -313,16 +388,16 @@ describe("persistent thread groups", () => {
         { threadId: secondThreadId, previousGroupId: null, groupId: newId, groupAssignmentRevision: 1, archived: false },
       ]));
       expect(change?.groups).toEqual([
-        { id: newId, name: "New", revision: 0, memberCount: 2, activeMemberCount: 1 },
-        { id: originalId, name: "Original", revision: 0, memberCount: 0, activeMemberCount: 0 },
+        { id: newId, name: "New", revision: 0, mainThreadId: threadId, memberCount: 2, activeMemberCount: 1 },
+        { id: originalId, name: "Original", revision: 1, mainThreadId: null, memberCount: 0, activeMemberCount: 0 },
       ]);
       const input = { groupId: originalId, expectedRevision: 2, mutationId: "return", now: 402 };
       expect(groups.assign(scope, threadId, input).change).toEqual({
         createdGroupId: null,
         memberships: [{ threadId, previousGroupId: newId, groupId: originalId, groupAssignmentRevision: 3, archived: true }],
         groups: [
-          { id: newId, name: "New", revision: 0, memberCount: 1, activeMemberCount: 1 },
-          { id: originalId, name: "Original", revision: 0, memberCount: 1, activeMemberCount: 0 },
+          { id: newId, name: "New", revision: 1, mainThreadId: secondThreadId, memberCount: 1, activeMemberCount: 1 },
+          { id: originalId, name: "Original", revision: 2, mainThreadId: threadId, memberCount: 1, activeMemberCount: 0 },
         ],
       });
       expect(groups.assign(scope, threadId, input)).toEqual({ threadId, groupId: originalId, replayed: true });
@@ -397,7 +472,7 @@ describe("persistent thread groups", () => {
         memberships: [{
           threadId: fixture.threadId, previousGroupId: created.groupId, groupId: null, groupAssignmentRevision: 2, archived: false,
         }],
-        groups: [{ id: created.groupId, name: "Design", revision: 0, memberCount: 0, activeMemberCount: 0 }],
+        groups: [{ id: created.groupId, name: "Design", revision: 1, mainThreadId: null, memberCount: 0, activeMemberCount: 0 }],
       });
       expect(groups.list(fixture.scope)).toMatchObject([
         { id: created.groupId, memberCount: 0, activeMemberCount: 0 },
@@ -432,7 +507,7 @@ describe("persistent thread groups", () => {
       ]);
 
       groups.delete(fixture.scope, created.groupId!, {
-        expectedRevision: 0,
+        expectedRevision: 2,
         expectedMemberCount: 1,
         mutationId: "group-delete",
         now: 440,
@@ -574,6 +649,7 @@ describe("persistent thread groups", () => {
         );
       expect(groups.get(fixture.scope, created.groupId!)).toMatchObject({
         memberCount: 0,
+        mainThreadId: null,
         activeMemberCount: 0,
       });
     } finally {

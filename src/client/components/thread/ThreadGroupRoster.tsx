@@ -5,6 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type PointerEventHandler,
   type ReactElement,
+  type RefObject,
   type ReactNode,
   useCallback,
   useEffect,
@@ -60,6 +61,8 @@ export interface ThreadGroupRosterProps<
   /** Group-scoped controls supplied by the inventory owner (filter/manage). */
   readonly headerActions?: ReactNode;
   readonly onEscape?: () => void;
+  readonly returnFocusRef?: RefObject<HTMLElement | null>;
+  readonly fallbackFocus?: RefObject<HTMLElement | null>;
   readonly onPointerEnter?: PointerEventHandler<HTMLDivElement>;
   readonly onPointerLeave?: PointerEventHandler<HTMLDivElement>;
   readonly onFocusCapture?: FocusEventHandler<HTMLDivElement>;
@@ -244,13 +247,17 @@ export function ThreadGroupRoster<Member extends ThreadGroupRosterMember>(
     [initialMemberId, props.autoFocusMembers, props.presentation],
   );
 
+  const restoreAfterEscape = useRef(false);
   const handleEscape = useCallback(
     (event: KeyboardEvent) => {
       event.preventDefault();
+      restoreAfterEscape.current = Boolean(
+        props.autoFocusMembers || document.getElementById(contentId)?.contains(document.activeElement),
+      );
       props.onEscape?.();
       props.onOpenChange(false);
     },
-    [props],
+    [contentId, props],
   );
 
   const [sheetDragOffset, setSheetDragOffset] = useState(0);
@@ -330,6 +337,8 @@ export function ThreadGroupRoster<Member extends ThreadGroupRosterMember>(
             aria-describedby={undefined}
             aria-modal="true"
             onOpenAutoFocus={focusInitialMember}
+            returnFocusRef={props.returnFocusRef}
+            fallbackFocus={props.fallbackFocus}
             onEscapeKeyDown={handleEscape}
           >
             <DialogTitle className="sr-only">{props.label}</DialogTitle>
@@ -378,6 +387,26 @@ export function ThreadGroupRoster<Member extends ThreadGroupRosterMember>(
         onDragOver={props.onDragOver}
         onDragLeave={props.onDragLeave}
         onOpenAutoFocus={focusInitialMember}
+        onCloseAutoFocus={event => {
+          if (!restoreAfterEscape.current) return;
+          restoreAfterEscape.current = false;
+          const trigger = props.returnFocusRef?.current;
+          const target = trigger?.isConnected ? trigger : props.fallbackFocus?.current;
+          if (!target?.isConnected) return;
+          const active = document.activeElement;
+          const closing = event.currentTarget as HTMLElement;
+          if (active && active !== document.body && !closing.contains(active)) return;
+          event.preventDefault();
+          target.focus({ preventScroll: true });
+        }}
+        onInteractOutside={event => {
+          // A click on the activity button can follow a hover that already
+          // opened this roster. Keep the same popover mounted throughout.
+          if (event.target instanceof Element &&
+              event.target.closest("[aria-controls]")?.getAttribute("aria-controls") === contentId) {
+            event.preventDefault();
+          }
+        }}
         onEscapeKeyDown={handleEscape}
       >
         {body}

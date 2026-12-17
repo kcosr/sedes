@@ -14,6 +14,7 @@ export interface ThreadGroupRecord {
   readonly id: string;
   readonly name: string;
   readonly revision: number;
+  readonly mainThreadId: string | null;
   readonly memberCount: number;
   readonly activeMemberCount: number;
   readonly createdAt: number;
@@ -165,6 +166,7 @@ export class ThreadGroupRepository {
             groups.id,
             groups.name,
             groups.revision,
+            max(CASE WHEN membership.is_main = 1 THEN membership.thread_id END) AS mainThreadId,
             count(membership.thread_id) AS memberCount,
             coalesce(sum(CASE
               WHEN state.inventory_state <> 'archived' THEN 1 ELSE 0
@@ -316,7 +318,7 @@ export class ThreadGroupRepository {
         throw error;
       }
       for (const member of members) {
-        this.#writeAssignment(scope, member.threadId, groupId, input.now);
+        this.#writeAssignment(scope, member.threadId, groupId, member.threadId === threadId, input.now);
         this.#bumpAssignmentRevision(scope, member.threadId, member.expectedRevision);
       }
       this.#bumpGeneration(scope);
@@ -371,16 +373,14 @@ export class ThreadGroupRepository {
       const changed = current.groupId !== input.groupId;
       if (changed) {
         if (input.groupId === null) {
-          this.database
-            .prepare(
-              `
-                DELETE FROM thread_group_memberships
-                WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
-              `,
-            )
-            .run(scope.tenantId, scope.principalId, threadId);
+          this.#removeMembership(scope, threadId);
         } else {
-          this.#writeAssignment(scope, threadId, input.groupId, input.now);
+          const first = !this.database.prepare(`
+            SELECT 1 FROM thread_group_memberships
+            WHERE tenant_id = ? AND principal_id = ? AND group_id = ? LIMIT 1
+          `).get(scope.tenantId, scope.principalId, input.groupId);
+          this.#writeAssignment(scope, threadId, input.groupId, first, input.now);
+          if (first) this.#bumpGroupRevision(scope, input.groupId, input.now);
         }
         this.#bumpAssignmentRevision(scope, threadId, input.expectedRevision);
         this.#bumpGeneration(scope);
@@ -400,6 +400,55 @@ export class ThreadGroupRepository {
         ...(changed ? { change: this.#assignmentChange(scope, [current], input.groupId, null) } : {}),
       };
     })();
+  }
+
+  setMain(
+    scope: RequestScope,
+    groupId: string,
+    input: {
+      readonly threadId: string;
+      readonly expectedRevision: number;
+      readonly expectedAssignmentRevision: number;
+      readonly mutationId: string;
+      readonly now: number;
+    },
+  ): MutationResult {
+    const operation = "set_main_thread";
+    const requestFingerprint = fingerprint([
+      operation, groupId, input.threadId, input.expectedRevision, input.expectedAssignmentRevision,
+    ]);
+    return this.database.transaction(() => {
+      const replay = this.#replay(scope, input.mutationId, operation, requestFingerprint);
+      if (replay) return replay;
+      const group = this.get(scope, groupId);
+      if (group.revision !== input.expectedRevision) {
+        throw new DomainError("group_revision_conflict", "The group changed in another client.");
+      }
+      const member = this.#assertAssignmentRevision(scope, input.threadId, input.expectedAssignmentRevision);
+      if (member.groupId !== groupId) {
+        throw new DomainError("group_assignment_revision_conflict", "The thread is no longer in this group.");
+      }
+      if (group.mainThreadId !== input.threadId) {
+        const setMain = this.database.prepare(`
+          UPDATE thread_group_memberships SET is_main = ?
+          WHERE tenant_id = ? AND principal_id = ? AND group_id = ? AND thread_id = ?
+        `);
+        setMain.run(0, scope.tenantId, scope.principalId, groupId, group.mainThreadId);
+        setMain.run(1, scope.tenantId, scope.principalId, groupId, input.threadId);
+        this.#bumpGroupRevision(scope, groupId, input.now);
+        this.#bumpGeneration(scope);
+      }
+      const result = { groupId };
+      this.#insertReceipt(scope, input.mutationId, operation, requestFingerprint, result, input.now);
+      return { ...result, replayed: false };
+    })();
+  }
+
+  #bumpGroupRevision(scope: RequestScope, groupId: string, now: number): void {
+    this.database.prepare(`
+      UPDATE thread_groups SET revision = revision + 1, updated_at = ?
+      WHERE tenant_id = ? AND principal_id = ? AND id = ?
+    `).run(now, scope.tenantId, scope.principalId, groupId);
   }
 
   rename(
@@ -609,33 +658,39 @@ export class ThreadGroupRepository {
       };
     });
     const groups = this.#readGroups(scope, [...affectedGroupIds]).map(
-      ({ id, name, revision, memberCount, activeMemberCount }) =>
-        ({ id, name, revision, memberCount, activeMemberCount }),
+      ({ id, name, revision, mainThreadId, memberCount, activeMemberCount }) =>
+        ({ id, name, revision, mainThreadId, memberCount, activeMemberCount }),
     );
     return { memberships, groups, createdGroupId };
+  }
+
+  #removeMembership(scope: RequestScope, threadId: string): void {
+    this.database.prepare(`
+      DELETE FROM thread_group_memberships
+      WHERE tenant_id = ? AND principal_id = ? AND thread_id = ?
+    `).run(scope.tenantId, scope.principalId, threadId);
   }
 
   #writeAssignment(
     scope: RequestScope,
     threadId: string,
     groupId: string,
+    isMain: boolean,
     now: number,
   ): void {
+    this.#removeMembership(scope, threadId);
     const assigned = this.database
       .prepare(
         `
           INSERT INTO thread_group_memberships(
-            tenant_id, principal_id, thread_id, group_id, assigned_at
+            tenant_id, principal_id, thread_id, group_id, assigned_at, is_main
           )
-          SELECT tenant_id, principal_id, ?, id, ?
+          SELECT tenant_id, principal_id, ?, id, ?, ?
           FROM thread_groups
           WHERE tenant_id = ? AND principal_id = ? AND id = ?
-          ON CONFLICT(tenant_id, principal_id, thread_id) DO UPDATE SET
-            group_id = excluded.group_id,
-            assigned_at = excluded.assigned_at
         `,
       )
-      .run(threadId, now, scope.tenantId, scope.principalId, groupId);
+      .run(threadId, now, Number(isMain), scope.tenantId, scope.principalId, groupId);
     if (assigned.changes !== 1) throw new DomainError("not_found", "Thread group not found.");
   }
 

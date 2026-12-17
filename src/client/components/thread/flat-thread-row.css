@@ -108,12 +108,83 @@
   padding-bottom: 27px;
 }
 
-.flat-row-group {
+.flat-row-group-badges {
+  display: contents;
+}
+
+.flat-row-card .flat-row-group-badges {
   position: absolute;
   right: 8px;
   bottom: 7px;
   z-index: calc(var(--z-sticky) + 1);
-  max-width: calc(100% - 86px);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  left: 24px;
+  pointer-events: none;
+}
+
+/* Preserve the label's original width and right edge even for long names.
+   The count uses the space to its left on the existing badge line. */
+.flat-row-card .flat-row-group {
+  max-width: calc(100% - 54px);
+}
+
+.flat-row-group-activity {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  margin-right: 4px;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-inline);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: var(--info);
+  cursor: pointer;
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  --comet-spinner-size: 11px;
+  --comet-spinner-thickness: 1.8px;
+  --comet-spinner-speed: 1s;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .flat-row-group-activity {
+    position: relative;
+    margin-right: 8px;
+  }
+
+  /* Expand the hit area without adding height to the badge line. */
+  .flat-row-group-activity::before {
+    position: absolute;
+    inset: -6px -3px;
+    content: "";
+  }
+}
+
+.flat-row-group-activity[data-activity="background"] {
+  color: var(--muted-foreground);
+  --comet-spinner-speed: 1.8s;
+}
+
+.flat-row-group-activity:hover {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.flat-row-main {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: var(--text-label);
+  font-weight: var(--weight-semibold);
+}
+
+.flat-row-group {
+  pointer-events: auto;
+  min-width: 0;
   overflow: hidden;
   padding: 2px 5px;
   border: 1px solid var(--border);

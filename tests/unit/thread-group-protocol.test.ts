@@ -29,7 +29,7 @@ describe("group publication contract", () => {
   it("bounds the directory and memberships and rejects duplicates and impossible counts", () => {
     const groups = Array.from({ length: 101 }, (_, index) => ({
       id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, name: `Group ${index}`,
-      memberCount: 0, activeMemberCount: 0, revision: 0,
+      mainThreadId: null, memberCount: 0, activeMemberCount: 0, revision: 0,
     }));
     const memberships = groups.slice(1).map(({ id }) => ({
       threadId: id, groupId: groups[0]!.id, groupAssignmentRevision: 1,
@@ -38,9 +38,11 @@ describe("group publication contract", () => {
     expect(threadGroupsChangedEventSchema.parse(event)).toEqual(event);
     for (const patch of [
       { groups: [] },
+      { groups: [{ ...groups[0], mainThreadId: threadId }] },
+      { groups: [{ ...groups[0], memberCount: 1 }] },
       { memberships: [] },
       { groups: [groups[0], groups[0]] },
-      { groups: [{ ...groups[0], memberCount: 1, activeMemberCount: 2 }] },
+      { groups: [{ ...groups[0], mainThreadId: threadId, memberCount: 1, activeMemberCount: 2 }] },
       { groups: [...groups, { ...groups[0], id: mutationId }] },
       { memberships: [memberships[0], memberships[0]] },
       { memberships: [...memberships, { ...memberships[0], threadId }] },
