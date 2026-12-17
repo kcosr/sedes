@@ -236,7 +236,8 @@ settings and the caller receives no automatic report.
 
 By default a thread agent with `thread.set_group` adds its draft to the
 caller's Group. If the caller has no Group, it also needs `thread_group.create`
-to group both threads under the caller's title. A matching name gets a numeric
+to group both threads under the caller's title with the caller as main. Adding
+a draft to an existing Group preserves its main thread. A matching name gets a numeric
 suffix. These are ordinary [Groups](organize-work.md#create-and-use-groups)
 whose names can be visible across projects. Set `groupWithCaller: false` to
 leave the draft separate. Set it to `true` to require grouping or fail the

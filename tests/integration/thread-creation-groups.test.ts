@@ -168,7 +168,7 @@ describe("thread.create defaults", () => {
       }, f.caller()),
     ]);
     const [group] = f.groups.list(f.scope);
-    expect(group).toMatchObject({ name: "Thread 0", memberCount: 3, activeMemberCount: 3 });
+    expect(group).toMatchObject({ name: "Thread 0", mainThreadId: f.sourceThreadId, memberCount: 3, activeMemberCount: 3 });
     for (const id of [f.sourceThreadId, first.threadId, second.threadId]) {
       expect(f.groups.getAssignment(f.scope, id)).toMatchObject({ groupId: group!.id, revision: 1 });
     }
@@ -211,7 +211,14 @@ describe("thread.create defaults", () => {
     });
     const child = await f.create(true);
     expect(f.groups.getAssignment(f.scope, child.threadId).groupId).toBe(grouped.groupId);
-    expect(f.groups.get(f.scope, grouped.groupId!).memberCount).toBe(2);
+    f.groups.setMain(f.scope, grouped.groupId!, {
+      threadId: child.threadId, expectedRevision: 0, expectedAssignmentRevision: 1,
+      mutationId: randomUUID(), now: Date.now(),
+    });
+    await f.create(true);
+    expect(f.groups.get(f.scope, grouped.groupId!)).toMatchObject({
+      mainThreadId: child.threadId, memberCount: 3,
+    });
   });
 
   it("disambiguates normalized titles without joining an unrelated group or splitting an emoji", async () => {

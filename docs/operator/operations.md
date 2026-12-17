@@ -688,6 +688,12 @@ Client protocol 212 reports whether a voice input destination is ready, starting
 or unavailable. Upgrade the server and clients together. Existing data and
 backend sidecars need no changes.
 
+Client protocol 213 adds the saved main thread for [Group stacks](../user/organize-work.md#stack-related-rows).
+Upgrade server and clients together. Migration 201 selects the original
+grouping thread when its creation record is available and it still belongs to
+the Group. Otherwise it prefers non-archived members, then the earliest
+assignment, breaking ties by thread ID. Empty Groups stay empty. No sidecar change is required.
+
 Before an upgrade:
 
 1. Settle active work and resolve or explicitly review uncertain creation,

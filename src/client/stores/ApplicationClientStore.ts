@@ -604,6 +604,19 @@ export class ApplicationClientStore {
     });
   }
 
+  setGroupMainThread(
+    group: NormalizedThreadGroup,
+    thread: NormalizedApplicationThreadSummary,
+  ): Promise<unknown> {
+    return this.api.mutateGroup(group.id, {
+      action: "set_main",
+      threadId: thread.id,
+      expectedRevision: group.revision,
+      expectedAssignmentRevision: thread.groupAssignmentRevision,
+      mutationId: crypto.randomUUID(),
+    });
+  }
+
   renameThreadGroup(
     group: NormalizedThreadGroup,
     name: string,

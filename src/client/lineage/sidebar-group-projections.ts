@@ -70,9 +70,9 @@ type StackDefinition =
 
 /**
  * Collapses an already-filtered, grouped, and sorted stream without changing
- * its order. The first occurrence of an eligible stack becomes its stable
- * representative and anchors the stack in that occurrence's bucket. Later
- * members disappear from their original buckets but remain in roster order.
+ * its order. The first occurrence anchors each stack in its original bucket.
+ * A visible Group main leads its roster and opens from the face, independently
+ * of that anchor. Other members retain their relative order.
  */
 export function projectSidebarStacks({
   groups,
@@ -118,6 +118,7 @@ export function projectSidebarStacks({
       if (emitted.has(definition.key)) continue;
       emitted.add(definition.key);
       if (definition.stackBy === "group") {
+        const main = members.find(member => member.id === definition.group.mainThreadId);
         entries.push({
           kind: "stack",
           key: definition.key,
@@ -125,8 +126,10 @@ export function projectSidebarStacks({
           stackId: definition.stackId,
           label: definition.label,
           group: definition.group,
-          representative: thread,
-          members,
+          representative: main ?? thread,
+          members: main && main !== thread
+            ? [main, ...members.filter(member => member !== main)]
+            : members,
         });
       } else {
         entries.push({

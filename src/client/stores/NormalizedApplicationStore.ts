@@ -142,7 +142,8 @@ function applyThreadGroupChanges(
     if (prior) {
       if (
         group.revision < prior.revision ||
-        (group.revision === prior.revision && group.name !== prior.name)
+        (group.revision === prior.revision &&
+          (group.name !== prior.name || group.mainThreadId !== prior.mainThreadId))
       ) return undefined;
       byteDelta -= serializedUtf8Bytes(prior);
     } else if (groupsById.size > 0) {

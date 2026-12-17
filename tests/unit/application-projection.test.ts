@@ -142,14 +142,14 @@ afterEach(() => vi.restoreAllMocks());
 describe("indexed application projection", () => {
   it("publishes group creation and reassignment as one replayable, client-equivalent update", () => {
     const seed = snapshot();
-    const oldGroup = { id: uuid(5), name: "Zürich", revision: 2, memberCount: 1, activeMemberCount: 1 };
-    const newGroup = { id: uuid(6), name: "Amsterdam 😀", revision: 0, memberCount: 2, activeMemberCount: 1 };
+    const oldGroup = { id: uuid(5), name: "Zürich", revision: 2, mainThreadId: threadId, memberCount: 1, activeMemberCount: 1 };
+    const newGroup = { id: uuid(6), name: "Amsterdam 😀", revision: 0, mainThreadId: threadId, memberCount: 2, activeMemberCount: 1 };
     const secondThread = thread({ id: uuid(7), inventoryState: "archived" });
     seed.threads = [thread({ groupId: oldGroup.id, groupAssignmentRevision: 2, runState: "running" }), secondThread];
     seed.groups = [oldGroup];
     const hub = new ApplicationEventHub();
     const baseline = hub.publish({ type: "snapshot", generation: hub.generation, snapshot: seed });
-    const groups = [{ ...oldGroup, memberCount: 0, activeMemberCount: 0 }, newGroup];
+    const groups = [{ ...oldGroup, mainThreadId: null, revision: 3, memberCount: 0, activeMemberCount: 0 }, newGroup];
     const memberships = [
       { threadId, groupId: newGroup.id, groupAssignmentRevision: 3 },
       { threadId: secondThread.id, groupId: newGroup.id, groupAssignmentRevision: 1 },
@@ -182,7 +182,7 @@ describe("indexed application projection", () => {
 
   it("rejects an entire group update if any membership or group conflicts with its base", () => {
     const seed = snapshot();
-    const original = { id: uuid(5), name: "Original", revision: 2, memberCount: 1, activeMemberCount: 1 };
+    const original = { id: uuid(5), name: "Original", revision: 2, mainThreadId: threadId, memberCount: 1, activeMemberCount: 1 };
     seed.groups = [original];
     seed.threads = [thread({ groupId: original.id, groupAssignmentRevision: 3 })];
     const projection = new ApplicationProjection(seed);
@@ -197,6 +197,7 @@ describe("indexed application projection", () => {
       { ...event, memberships: [{ ...membership, groupAssignmentRevision: 3 }] },
       { ...event, groups: [group, { ...original, revision: 1 }] },
       { ...event, groups: [group, { ...original, name: "Unexpected rename" }] },
+      { ...event, groups: [group, { ...original, mainThreadId: uuid(8) }] },
     ]) {
       expect(() => projection.prepare(invalid)).toThrow();
       expect(projection.materialize()).toEqual(seed);
@@ -768,7 +769,7 @@ describe("indexed application projection", () => {
     update(projection, thread({ id: uuid(500), threadRevision: 1 }));
     projection.prepare({
       type: "thread_groups_changed", generation,
-      groups: [{ id: uuid(55), name: "Planning", revision: 0, memberCount: 1, activeMemberCount: 1 }],
+      groups: [{ id: uuid(55), name: "Planning", revision: 0, mainThreadId: uuid(500), memberCount: 1, activeMemberCount: 1 }],
       memberships: [{ threadId: uuid(500), groupId: uuid(55), groupAssignmentRevision: 1 }],
     })();
     expect(projection.get("threads", uuid(500))!.groupId).toBe(uuid(55));

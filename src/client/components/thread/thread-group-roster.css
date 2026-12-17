@@ -220,6 +220,19 @@
   margin-right: 5px;
 }
 
+/* Leave room for the title, status, count and controls even in a narrow
+   sidebar. The label keeps the same width when other threads go idle. */
+.thread-stack-item .flat-row-compact .flat-row-group-badges .flat-row-group {
+  max-width: clamp(40px, 100% - 184px, 34%);
+  flex: none;
+  letter-spacing: 0.04em;
+}
+
+.thread-stack-item .flat-row-compact:has(.flat-row-group-badges) .flat-row-link {
+  gap: 4px;
+  padding-inline: 6px;
+}
+
 .thread-group-roster-member .flat-list-item {
   min-width: 0;
 }

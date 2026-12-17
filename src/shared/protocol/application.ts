@@ -14,7 +14,7 @@ import {
   MAXIMUM_NORMALIZED_SNAPSHOT_OR_PAGE_BYTES,
   requireSerializedByteLimit,
 } from "./payload.js";
-import { projectNameSchema } from "./domain.js";
+import { applicationEntityIdSchema, projectNameSchema } from "./domain.js";
 import { associatedTaskSchema } from "./tasks.js";
 import {
   MAXIMUM_NEW_THREAD_GROUP_MEMBERS,
@@ -24,7 +24,6 @@ import {
 import { workspaceFileLinkedWorktreeRootIdSchema } from "./workspace-files.js";
 
 const applicationGenerationSchema = z.string().min(1).max(160);
-const applicationEntityIdSchema = z.string().min(1).max(160);
 const safeInventoryCountSchema = z
   .number()
   .int()
@@ -839,7 +838,7 @@ export type ApplicationEventEnvelope = z.infer<
   typeof applicationEventEnvelopeSchema
 >;
 
-export const SEDES_CLIENT_PROTOCOL_VERSION = 212 as const;
+export const SEDES_CLIENT_PROTOCOL_VERSION = 213 as const;
 
 export const normalizedApplicationSessionSchema = z.strictObject({
   clientProtocolVersion: z.literal(SEDES_CLIENT_PROTOCOL_VERSION),

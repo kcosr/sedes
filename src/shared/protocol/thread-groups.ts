@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { mutationIdSchema, threadIdSchema } from "./domain.js";
+import { applicationEntityIdSchema, mutationIdSchema, threadIdSchema } from "./domain.js";
 
 export const threadGroupIdSchema = z.uuid();
 export const threadGroupNameSchema = z
@@ -19,6 +19,7 @@ export const threadGroupCreationMembersSchema = z.array(z.strictObject({
 export const normalizedThreadGroupSchema = z.strictObject({
   id: threadGroupIdSchema,
   name: threadGroupNameSchema,
+  mainThreadId: applicationEntityIdSchema.nullable(),
   revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   memberCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   activeMemberCount: z
@@ -26,7 +27,10 @@ export const normalizedThreadGroupSchema = z.strictObject({
     .int()
     .nonnegative()
     .max(Number.MAX_SAFE_INTEGER),
-});
+}).refine(
+  (group) => (group.mainThreadId === null) === (group.memberCount === 0),
+  { message: "Only empty groups may have no main thread." },
+);
 export type NormalizedThreadGroup = z.infer<
   typeof normalizedThreadGroupSchema
 >;
@@ -85,6 +89,13 @@ export type UpdateThreadGroupAssignmentRequest = z.infer<
 >;
 
 export const updateThreadGroupRequestSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("set_main"),
+    threadId: threadIdSchema,
+    expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    expectedAssignmentRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    mutationId: mutationIdSchema,
+  }),
   z.strictObject({
     action: z.literal("rename"),
     name: threadGroupNameSchema,

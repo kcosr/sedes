@@ -161,6 +161,7 @@ function snapshot(
         id: "group-1",
         name: "Launch",
         revision: 1,
+        mainThreadId: "thread-1",
         memberCount: 1,
         activeMemberCount: 0,
       },

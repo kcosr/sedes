@@ -460,13 +460,13 @@ describe("backend-normalized application adapters", () => {
       const created = await service.updateAssignment(scope, threadId, {
         action: "create", name: "Alpha", mutationId: "create-stack",
         members: [{ threadId, expectedRevision: 0 }, { threadId: archived, expectedRevision: 1 }],
-      });
+      }, 702);
       const groupId = created.groupId!;
       // Both commits precede the next publication turn. Each event must carry the
       // count from its own transaction even though the repository already has both.
-      await Promise.all([first, second].map(id => service.updateAssignment(scope, id, {
+      await Promise.all([first, second].map((id, index) => service.updateAssignment(scope, id, {
         action: "assign", groupId, expectedRevision: 0, mutationId: `assign-${id}`,
-      })));
+      }, 703 + index)));
       await service.updateAssignment(scope, threadId, { action: "remove", expectedRevision: 1, mutationId: "remove-member" });
       await boundary.flush();
       expect(live.map(({ event }) => event.type)).toEqual(["snapshot", ...Array(4).fill("thread_groups_changed")]);
@@ -481,10 +481,10 @@ describe("backend-normalized application adapters", () => {
         id: previous.groupId, memberCount: 0, activeMemberCount: 0,
       }));
       expect(changes.map(change => change.groups.find(group => group.id === groupId))).toMatchObject([
-        { name: "Alpha", memberCount: 2, activeMemberCount: 1 },
-        { memberCount: 3, activeMemberCount: 2 },
-        { memberCount: 4, activeMemberCount: 3 },
-        { memberCount: 3, activeMemberCount: 2 },
+        { name: "Alpha", mainThreadId: threadId, memberCount: 2, activeMemberCount: 1 },
+        { mainThreadId: threadId, memberCount: 3, activeMemberCount: 2 },
+        { mainThreadId: threadId, memberCount: 4, activeMemberCount: 3 },
+        { mainThreadId: first, memberCount: 3, activeMemberCount: 2 },
       ]);
       expect(changes.slice(1).map(change => change.memberships)).toEqual([
         [{ threadId: first, groupId, groupAssignmentRevision: 1 }],

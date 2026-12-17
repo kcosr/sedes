@@ -599,6 +599,7 @@ describe("InventorySidebar view modes", () => {
     id: groupId,
     name: "Design review",
     revision: 1,
+    mainThreadId: "thread-newer",
     memberCount: 2,
     activeMemberCount: 2,
   };
@@ -1024,6 +1025,38 @@ describe("InventorySidebar view modes", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("counts activity relative to the visible fallback until the saved main returns", async () => {
+    seedViewPreferences({ groupBy: "time", stackBy: "group" });
+    const main = makeThread("main", "Saved main", { groupId, lastActivityAt: isoAtNoon(-3) });
+    const current = makeThread("current", "Running fallback", { groupId, runState: "running" });
+    const background = makeThread("background", "Background work", {
+      groupId, lastActivityAt: isoAtNoon(-1), backgroundWork: { agents: 0, commands: 2, other: 0 },
+    });
+    const options = { groups: [{ ...group, mainThreadId: main.id, memberCount: 3, activeMemberCount: 3 }] };
+    const { rerenderSidebar } = renderSidebar([current, background], options);
+    const stack = () => screen.getByTestId("thread-group-stack");
+    expect(stack()).toHaveAttribute("data-representative-thread-id", current.id);
+    const badge = within(stack()).getByRole("button", { name: /1 other active thread/ });
+    expect(badge).toHaveAttribute("data-activity", "background");
+    fireEvent.click(badge);
+    const roster = await screen.findByTestId("thread-group-roster");
+    expect(within(roster).queryByText("Main")).toBeNull();
+
+    rerenderSidebar(makeState([current, background, main], options));
+    expect(stack()).toHaveAttribute("data-representative-thread-id", main.id);
+    expect(within(stack()).getByRole("button", { name: /2 other active threads/ }))
+      .toHaveAttribute("data-activity", "running");
+    expect(within(screen.getByTestId("thread-group-roster")).getByText("Main")).toBeVisible();
+
+    // Work can finish while the keyboard user is still in the roster.
+    rerenderSidebar(makeState([
+      { ...current, runState: "idle" }, { ...background, backgroundWork: undefined }, main,
+    ], options));
+    expect(within(stack()).queryByRole("button", { name: /other active/ })).toBeNull();
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(within(stack()).getByTestId("thread-row-link")).toHaveFocus());
   });
 
   it("bypasses group stacks while searching or filtering to one group", () => {
@@ -3484,7 +3517,7 @@ describe("InventorySidebar view modes", () => {
       ];
       const options: StateOptions = {
         search: "Match",
-        groups: [{ id: "group-1", name: "Selected group", revision: 0, memberCount: 7, activeMemberCount: 5 }],
+        groups: [{ id: "group-1", name: "Selected group", revision: 0, mainThreadId: "thread-1", memberCount: 7, activeMemberCount: 5 }],
         tasks: threads.map((thread) => makeTask(
           `task-${thread.id}`,
           { kind: "thread", threadId: thread.id },
@@ -3590,7 +3623,7 @@ describe("InventorySidebar view modes", () => {
       seedViewPreferences({ groupBy, hasOpenTasks: true, groupFilterId: "group-1" });
       const root = makeThread("root", "Scoped task source", { groupId: "group-1" });
       renderSidebar([root], {
-        groups: [{ id: "group-1", name: "Scoped group", revision: 0, memberCount: 1, activeMemberCount: 1 }],
+        groups: [{ id: "group-1", name: "Scoped group", revision: 0, mainThreadId: "thread-1", memberCount: 1, activeMemberCount: 1 }],
         tasks: [makeTask("root-task", { kind: "thread", threadId: root.id })],
         lineageFamilies: [{ sourceThreadId: root.id, descendantCount: 2 }],
         descendantPages: { root: { descendants: [], loaded: false, loading: false, nextCursor: "next-page" } },

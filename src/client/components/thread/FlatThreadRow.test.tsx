@@ -1009,6 +1009,35 @@ describe("card context slot priority", () => {
 });
 
 describe("compact vs card structure", () => {
+  it.each(["card", "compact"] as const)("counts each other active member once in %s", (density) => {
+    const work = { agents: 2, commands: 1, other: 0 };
+    const face = makeThread({ runState: "running", backgroundWork: work });
+    const busy = makeThread({ id: "busy", runState: "starting", backgroundWork: work });
+    const quiet = makeThread({
+      id: "quiet", backgroundWork: work, attention: { ...face.attention, unseenCompletion: true },
+    });
+    const stale = makeThread({ id: "offline", runState: "disconnected", backgroundWork: work });
+    const onOpen = vi.fn();
+    const row = (members: NormalizedApplicationThreadSummary[], current = true) => (
+      <FlatThreadRow thread={face} density={density} showBackendBrand={false}
+        groupLabel="Focus" showCompactGroupLabel groupActivity={{ members, onOpen, rosterId: "members", expanded: false }}
+        backgroundWorkCurrent={current} />
+    );
+    const view = render(row([face, busy, quiet, stale]));
+    const badge = screen.getByRole("button", { name: /2 other active threads · 1 running · 1 with background work/ });
+    expect(badge).toHaveAttribute("data-activity", "running");
+    fireEvent.click(badge);
+    expect(onOpen).toHaveBeenCalledOnce();
+    view.rerender(row([face, quiet, stale]));
+    expect(screen.getByRole("button", { name: /1 other active thread · 1 with background work/ }))
+      .toHaveAttribute("data-activity", "background");
+    view.rerender(row([face, busy, quiet], false));
+    expect(screen.queryByRole("button", { name: /other active/ })).toBeNull();
+    view.rerender(row([face, stale]));
+    expect(screen.queryByRole("button", { name: /other active/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Filter threads by group Focus" })).toBeVisible();
+  });
+
   it("shows a clickable group badge only in card density", () => {
     const onGroupSelect = vi.fn();
     const { rerender } = render(

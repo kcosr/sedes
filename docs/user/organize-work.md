@@ -320,8 +320,17 @@ delete the selected Group. Deleting a populated Group requires confirmation
 and leaves its threads ungrouped; it does not delete or archive them. Empty
 Groups remain available until explicitly deleted.
 
-Group membership survives snooze, park, settle, and archive. Card-density rows show
-the Group as a quick-filter badge; compact rows omit the badge.
+The first thread added to an empty Group becomes its main thread. When you
+drop one thread onto another to create a Group, the drop target becomes main.
+When an agent starts a new Group for delegated work, the calling thread is main.
+Choose **Make main in group** from another member's menu to change it across
+your devices. This choice is independent of your default thread.
+
+Membership and the main designation survive snooze, park, settle, and archive.
+If the main thread leaves the Group or is deleted, the longest-standing
+non-archived member becomes main. If only archived members remain, the
+longest-standing one becomes main. An empty Group has no main thread.
+Card rows show a Group quick filter. Compact rows show it only on stacks.
 
 An agent with `thread_group.list` can look up your Groups by name, including
 empty Groups. Grant `thread.set_group` to let it move a thread into an
@@ -340,10 +349,20 @@ The independent **Stack** setting can be:
 - **Projects**, using each thread's existing project.
 
 Stacking is presentation only. It creates no provider relationship and no new
-server-side hierarchy. Single threads remain ordinary rows. A stack face
-shows the first visible member after the current organization and sort have
-been applied. Clicking or keyboard-activating the face opens that thread. On
-desktop, hover opens the complete member roster; **View threads** in the stack
+server-side hierarchy. Single threads remain ordinary rows. The first visible
+member in the current sort sets the stack's position. Project stacks also
+open that member. Group stacks open the **Main** thread and list it first.
+If the main thread is hidden, the first visible member temporarily takes
+its place without changing the saved main thread.
+
+The status icon on the stack belongs to the thread it opens. In Card and
+Compact views, a small spinner beside the Group name counts other visible
+threads with a running turn or background work. Each thread counts once.
+The spinner is blue if any turn is running and slow gray for background
+work alone. It disappears when the other threads are idle. Select the
+spinner to see the members, or select the Group name to filter to the Group.
+
+On desktop, hover opens the complete member roster. **View threads** in the stack
 context menu provides the keyboard-accessible route. On mobile, open the stack
 with a long press or context click to show one bottom sheet containing both the
 visible member cards and the stack actions. Select a roster member to open that
@@ -375,9 +394,8 @@ of the stack is changed. Archive retains isolated execution workspaces.
 Restore remains a per-thread action in **Archived**; there is no bulk stack
 restore because archived threads are not part of a visible working stack.
 
-The visible parent is the first member after Scope, visibility, organization,
-and sort have already been applied. Selecting another member highlights the
-stack but does not reorder it. Exact Group Scope and active search bypass
+Selecting another member highlights the stack and preserves the saved main
+thread. Exact Group Scope and active search bypass
 thread-group stacking.
 
 ## Snooze work until later

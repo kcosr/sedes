@@ -255,8 +255,8 @@ export class ApplicationSnapshotService {
       .map(presentAssociatedTask);
     // Memberships and group counts must describe the same database state,
     // even if a move or deletion commits while target health is pending.
-    const groups = this.groups.list(scope).map(({ id, name, revision, memberCount, activeMemberCount }) => ({
-      id, name, revision, memberCount, activeMemberCount,
+    const groups = this.groups.list(scope).map(({ id, name, revision, mainThreadId, memberCount, activeMemberCount }) => ({
+      id, name, revision, mainThreadId, memberCount, activeMemberCount,
     }));
     const targetCatalog = await this.executionTargets.read(scope);
     const environmentIds = new Set(environments.map(({ id }) => id));
@@ -556,8 +556,18 @@ export class ApplicationSnapshotPublicationBoundary {
       const prior = projection.get("groups", group.id);
       if (group.id === change.createdGroupId) {
         if (prior) return false;
-      } else if (!prior || prior.revision !== group.revision || prior.name !== group.name) {
-        return false;
+      } else {
+        if (!prior || prior.name !== group.name) return false;
+        // A move can elect a successor or fill an empty group. A separate
+        // group edit (including Make main) needs its own snapshot instead.
+        const changedMain = prior.mainThreadId !== group.mainThreadId;
+        if (changedMain) {
+          if (group.revision <= prior.revision || !change.memberships.some(member =>
+            prior.mainThreadId === null
+              ? member.threadId === group.mainThreadId && member.groupId === group.id
+              : member.threadId === prior.mainThreadId && member.previousGroupId === group.id
+          )) return false;
+        } else if (group.revision !== prior.revision) return false;
       }
       counts.set(group.id, { members: prior?.memberCount ?? 0, active: prior?.activeMemberCount ?? 0 });
     }

@@ -59,6 +59,7 @@ const catalog: SidebarScopeCatalog = {
       id: "group-1",
       name: "Launch",
       revision: 1,
+      mainThreadId: null,
       memberCount: 0,
       activeMemberCount: 0,
     },

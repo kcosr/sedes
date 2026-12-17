@@ -37,6 +37,7 @@ import {
   ArchiveRestore,
   ArrowDownToDot,
   ArrowUpFromDot,
+  ArrowUpToLine,
   CircleCheck,
   Copy,
   CopyPlus,
@@ -528,6 +529,9 @@ export function ThreadContextMenu({
     }).finally(() => setConfigurationCopyPending(false));
   };
   const groupCatalog = application?.snapshot?.groups ?? [];
+  const currentGroup = thread.groupId === null
+    ? undefined
+    : groupCatalog.find(group => group.id === thread.groupId);
   const mutateGroup = (operation: () => Promise<unknown>) => {
     if (groupPending) return;
     setGroupPending(true);
@@ -629,6 +633,15 @@ export function ThreadContextMenu({
         }}>
           <House aria-hidden="true" />
           {defaultThread.threadId === thread.id ? "Clear default thread" : "Make default thread"}
+        </ContextMenuItem>
+      )}
+      {!archived && currentGroup && currentGroup.mainThreadId !== thread.id && (
+        <ContextMenuItem
+          disabled={groupPending}
+          onSelect={() => mutateGroup(() => store.setGroupMainThread(currentGroup, thread))}
+        >
+          <ArrowUpToLine aria-hidden="true" />
+          Make main in group
         </ContextMenuItem>
       )}
       <MoveToGroupSubmenu

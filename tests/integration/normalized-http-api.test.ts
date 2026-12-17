@@ -999,6 +999,7 @@ async function fixture(
           id: group.id,
           name: group.name,
           revision: group.revision,
+          mainThreadId: group.mainThreadId,
           memberCount: group.memberCount,
           activeMemberCount: group.activeMemberCount,
         })),
@@ -2689,6 +2690,7 @@ describe("normalized HTTP application contract", () => {
         expect.objectContaining({
           id: groupId,
           name: "Design",
+          mainThreadId: threadId,
           memberCount: 1,
           activeMemberCount: 1,
         }),
@@ -2711,7 +2713,7 @@ describe("normalized HTTP application contract", () => {
         .withHost(request(current.app).get("/api/application/snapshot"))
         .expect(200);
       expect(empty.body.groups).toEqual([
-        expect.objectContaining({ id: groupId, memberCount: 0 }),
+        expect.objectContaining({ id: groupId, mainThreadId: null, memberCount: 0 }),
       ]);
 
       await current
@@ -2719,7 +2721,7 @@ describe("normalized HTTP application contract", () => {
         .send({
           action: "rename",
           name: "Persistent design",
-          expectedRevision: 0,
+          expectedRevision: 1,
           mutationId: randomUUID(),
         })
         .expect(200);
@@ -2727,7 +2729,7 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).patch(`/api/thread-groups/${groupId}`))
         .send({
           action: "delete",
-          expectedRevision: 1,
+          expectedRevision: 2,
           expectedMemberCount: 0,
           mutationId: randomUUID(),
         })
