@@ -434,15 +434,15 @@ function fixture(
   };
 }
 
-it("publishes sidebar park availability on owner transitions and skips streaming updates", async () => {
+it("publishes the sidebar inventory turn on owner transitions and skips streaming updates", async () => {
   const { driver, handle, managerOptions } = fixture();
   const updates = vi.fn();
-  const manager = new ConversationActorManager({ ...managerOptions, onParkAvailabilityChanged: updates });
+  const manager = new ConversationActorManager({ ...managerOptions, onInventoryTurnChanged: updates });
   handle.establishmentSnapshots[0] = snapshot("running");
   const owner = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver }, { idleRelease: "retain" });
   try {
     expect(updates.mock.calls).toEqual([[scope, binding.applicationThreadId]]);
-    expect(manager.currentTurnForParking(scope, binding.applicationThreadId)).toBe(projectedTurnId);
+    expect(manager.currentInventoryTurn(scope, binding.applicationThreadId)).toBe(projectedTurnId);
     for (let sequence = 0; sequence < 3; sequence++) {
       handle.emit(0, { type: "item_updated", item: {
         backendItemId: "item-1", backendTurnId: "turn-1", sourceOrder: 0, semanticKind: "assistant_message",
@@ -454,7 +454,7 @@ it("publishes sidebar park availability on owner transitions and skips streaming
     handle.emit(0, { type: "run_state_changed", state: "running" }, 3);
     await owner.actor.captureSnapshotState();
     expect(owner.actor.timeline.runState).toBe("running");
-    expect(manager.currentTurnForParking(scope, binding.applicationThreadId)).toBeUndefined();
+    expect(manager.currentInventoryTurn(scope, binding.applicationThreadId)).toBeUndefined();
     expect(updates.mock.calls).toEqual([[scope, binding.applicationThreadId], [scope, binding.applicationThreadId]]);
   } finally {
     owner.release();
@@ -462,7 +462,7 @@ it("publishes sidebar park availability on owner transitions and skips streaming
   }
 });
 
-describe("parked turn settlement", () => {
+describe("deferred inventory actions", () => {
   it.each([
     ["turn_updated", "completed"], ["turn_completed", "completed"],
     ["turn_completed", "failed"], ["turn_updated", "interrupted"],
@@ -657,7 +657,7 @@ describe("passive archived history", () => {
     try {
       expect(acquired.actor.timeline.runState).toBe("running");
       expect(blocked()).toBe(false);
-      expect(actorManager.currentTurnForParking(scope, binding.applicationThreadId)).toBeUndefined();
+      expect(actorManager.currentInventoryTurn(scope, binding.applicationThreadId)).toBeUndefined();
       acquired.release();
       const retiring = manager.runWithRuntimeRetired({
         scope, applicationThreadId: binding.applicationThreadId,
@@ -1328,6 +1328,62 @@ describe("ConversationActorManager", () => {
     } finally { acquired.release(); await manager.close(); }
   });
 
+  it("rejects an earlier successful turn when a replacement baseline contains newer work", async () => {
+    const { handle, driver, managerOptions } = fixture();
+    const initial = snapshot();
+    handle.establishmentSnapshots[0] = {
+      ...initial,
+      orderedBackendTurnIds: ["turn-1", "turn-2"],
+      turnsById: { ...initial.turnsById, "turn-2": {
+        backendTurnId: "turn-2", status: "completed", endedBy: "agent_settled", orderedBackendItemIds: [],
+      } },
+    };
+    const observed: string[] = [];
+    const manager = new ConversationActorManager({
+      ...managerOptions,
+      observeTurnSettlement(_scope, _id, lookup) {
+        const outcome = lookup(projectedTurnId);
+        if (outcome) observed.push(outcome);
+      },
+    });
+    const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver }, { idleRelease: "retain" });
+    try { expect(observed).toEqual(["superseded"]); }
+    finally { acquired.release(); await manager.close(); }
+  });
+
+  it("waits through a provider's result and normalized idle until its native session releases", async () => {
+    const { handle, driver, managerOptions } = fixture();
+    const initial = snapshot("running");
+    handle.establishmentSnapshots[0] = initial;
+    let selected: string | undefined;
+    const observed: string[] = [];
+    const manager = new ConversationActorManager({
+      ...managerOptions,
+      observeTurnSettlement(_scope, _id, lookup) {
+        const outcome = selected && lookup(selected);
+        if (outcome) observed.push(outcome);
+      },
+    });
+    const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver }, { idleRelease: "retain" });
+    try {
+      selected = manager.currentInventoryTurn(scope, binding.applicationThreadId);
+      expect(selected).toBeTruthy();
+      handle.retirementBlocked = true;
+      handle.emit(0, { type: "turn_completed", turn: { ...initial.turnsById["turn-1"]!, status: "completed", endedBy: "agent_settled" } }, 0);
+      handle.emit(0, { type: "run_state_changed", state: "idle" }, 1);
+      await acquired.actor.captureSnapshotState();
+      expect(manager.ownsInventoryTurn(scope, binding.applicationThreadId, selected!)).toBe(true);
+      expect(observed).toEqual([]);
+      // Claude publishes a background-activity event when its independent session idle arrives.
+      handle.retirementBlocked = false;
+      handle.emit(0, { type: "background_activity_changed", activity: { state: "known", agents: 0, commands: 0, other: 0 } }, 2);
+      await acquired.actor.captureSnapshotState();
+      expect(observed).toEqual(["completed"]);
+      expect(manager.ownsInventoryTurn(scope, binding.applicationThreadId, selected!)).toBe(false);
+      expect(manager.hasWorkPreventingSettle(scope, binding.applicationThreadId)).toBe(false);
+    } finally { acquired.release(); await manager.close(); }
+  });
+
   it("keeps idle-input conversations alive until authoritative background work clears", async () => {
     const { manager, actorManager, handle, driver } = fixture();
     const settlementBlocked = () => actorManager.hasWorkPreventingSettle(scope, binding.applicationThreadId);
@@ -1346,6 +1402,7 @@ describe("ConversationActorManager", () => {
     handle.emit(0, { type: "background_activity_changed", activity: { ...activity, agents: 0, state: "unknown" } }, 1);
     await acquired.actor.captureSnapshotState();
     expect(acquired.actor.canEvict).toBe(false);
+    expect(settlementBlocked()).toBe(true);
     handle.emit(0, { type: "background_activity_changed", activity: { ...activity, agents: 0 } }, 2);
     await acquired.actor.captureSnapshotState();
     handle.retirementBlocked = true;
@@ -8735,7 +8792,7 @@ describe("actor-owned input observation", () => {
     const acquired = await manager.acquire({ scope, binding, workspace, opaqueBindingDetail: "opaque", driver });
     const observed: Array<boolean | undefined> = [];
     const parkChanges: Array<string | undefined> = [];
-    const parkTarget = () => actorManager.currentTurnForParking(scope, binding.applicationThreadId);
+    const parkTarget = () => actorManager.currentInventoryTurn(scope, binding.applicationThreadId);
     const unsubscribePark = acquired.actor.subscribe(event => {
       if (event.type === "backend_event" && event.event.type === "capabilities_changed") parkChanges.push(parkTarget());
     });

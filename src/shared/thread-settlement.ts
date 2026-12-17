@@ -4,15 +4,17 @@ export const threadSettlementUnavailableReason = "Finish or resolve the threadâ€
 
 type SettlementSummary = Pick<NormalizedApplicationThreadSummary,
   "inventoryState" | "backingState" | "runState" | "queuedInputCount" |
-  "pendingQuestionCount" | "parkUntilTurnEnd" | "backgroundWork" | "settlementBlockedByAutomation">;
+  "pendingQuestionCount" | "inventoryTurnId" | "pendingAction" | "backgroundWork" | "settlementBlockedByAutomation">;
 
 /** Facts available on a sidebar row. The server also checks scoped runtime and durable work at commit. */
 export function canSettleThread(thread: SettlementSummary): boolean {
+  if (thread.inventoryTurnId) return thread.inventoryState === "active";
+  if (thread.pendingAction) return false;
   const background = thread.backgroundWork;
   return (thread.inventoryState === "active" || thread.inventoryState === "parked") &&
     (thread.backingState === "bound" || thread.backingState === "unbound") &&
     (thread.runState === "idle" || thread.runState === "failed") &&
-    !thread.parkUntilTurnEnd && !thread.settlementBlockedByAutomation &&
+    !thread.settlementBlockedByAutomation &&
     thread.pendingQuestionCount === 0 && thread.queuedInputCount === 0 &&
     (!background || background.agents + background.commands + background.other === 0);
 }

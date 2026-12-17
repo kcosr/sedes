@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/server/db/migrate.js";
-import { InventoryRepository, type InventoryTransition } from "../../src/server/db/repositories/inventory-repository.js";
+import type { InventoryTransition } from "../../src/server/db/repositories/inventory-repository.js";
 import { InventoryService } from "../../src/server/domain/inventory-service.js";
 import { applicationSummaryFixture } from "../support/application-summary-fixture.js";
 
@@ -11,7 +11,7 @@ describe("Settled thread inventory", () => {
     const [parked, snoozed, archived] = ids as [string, string, string];
     const park = { expectedRevision: 0, mutationId: randomUUID(), now: 400, change: { action: "park" } } as const;
     try {
-      new InventoryRepository(database, () => "foreground").transitionInventory(scope, parked, park);
+      inventory.transitionInventory(scope, parked, park);
       inventory.transitionInventory(scope, snoozed, { ...park, mutationId: randomUUID(),
         change: { action: "snooze", snoozedUntil: 5_000, wakeReminderText: "Run tests" } });
       inventory.transitionInventory(scope, archived, { ...park, mutationId: randomUUID(), change: { action: "archive" } });
@@ -23,15 +23,14 @@ describe("Settled thread inventory", () => {
         WHERE tbl_name = 'thread_principal_state' AND type IN ('index','trigger') ORDER BY name`).all();
       const oldRows = rows();
       const oldSchema = schema();
-      applyDatabaseMigrations(database, backendNormalizedMigrations);
+      applyDatabaseMigrations(database, backendNormalizedMigrations.filter(({ version }) => version <= 200));
       expect(rows()).toEqual(oldRows);
       expect(schema()).toEqual(oldSchema);
+      applyDatabaseMigrations(database, backendNormalizedMigrations);
       expect(inventory.transitionInventory(scope, parked, park)).toMatchObject({ replayed: true, state: { inventoryState: "parked" } });
       expect(() => inventory.transitionInventory(scope, parked, { ...park, change: { action: "settle" } }))
         .toThrow(/mutation ID/i);
-      expect(() => inventory.transitionInventory(scope, parked, {
-        ...park, mutationId: randomUUID(), expectedRevision: 1, change: { action: "settle" },
-      })).toThrow(/outstanding work/);
+      expect(inventory.getInventory(scope, parked).inventoryState).toBe("parked");
       expect(database.pragma("foreign_key_check")).toEqual([]);
     } finally {
       database.close();

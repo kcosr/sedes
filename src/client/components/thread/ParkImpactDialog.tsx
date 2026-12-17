@@ -23,14 +23,14 @@ export function parkNeedsConfirmation(impact: ThreadArchiveImpact): boolean {
 export function ParkImpactDialog({
   open,
   onOpenChange,
-  parkUntilTurnEnd,
+  whenDone,
   impact,
   loadImpact,
   onPark,
   returnFocusRef,
 }: {
   readonly open: boolean;
-  readonly parkUntilTurnEnd: boolean;
+  readonly whenDone: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly impact: ThreadArchiveImpact | undefined;
   readonly loadImpact: () => Promise<ThreadArchiveImpact>;
@@ -51,8 +51,8 @@ export function ParkImpactDialog({
     setError("");
   }, [impact, open]);
 
-  const parkAction = threadParkAction(parkUntilTurnEnd);
-  const parkDescription = useThreadParkDescription(parkAction.untilDone);
+  const parkAction = threadParkAction(whenDone);
+  const parkDescription = useThreadParkDescription(parkAction.whenDone);
   const stashedPromptCount = currentImpact?.stashedPrompts.root ?? 0;
 
   const park = () => {
@@ -88,7 +88,7 @@ export function ParkImpactDialog({
         returnFocusRef={returnFocusRef}
       >
         <DialogHeader>
-          <DialogTitle>{parkAction.untilDone ? "Park this thread until done" : "Park this thread"}</DialogTitle>
+          <DialogTitle>{parkAction.whenDone ? "Park this thread when done" : "Park this thread"}</DialogTitle>
           <DialogDescription>
             {parkDescription && `${parkDescription} `}Review stashed prompts before parking this thread.
           </DialogDescription>

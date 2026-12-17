@@ -626,7 +626,7 @@ describe("thread family archive service", () => {
       const setState = (input: ThreadSetStateToolInput) => service.setState(scope, {
         ...input,
         ...mutation("thread.set_state", input),
-        ...(input.lifecycle === "parked" ? { selfParkTurnId: "running-turn" } : {}),
+        ...(input.lifecycle === "parked" ? { expectedTurnId: "running-turn" } : {}),
       });
       const inventory = () => current.inventory.getInventory(scope, threadId);
       const task = current.tasks.create(scope, {
@@ -639,12 +639,8 @@ describe("thread family archive service", () => {
       current.runtimeStates.set(threadId, "running");
 
       await expect(setState({ lifecycle: "parked" }))
-        .resolves.toEqual({ threadId, lifecycle: "parked" });
-      await expect(setState({ lifecycle: "parked" }))
-        .resolves.toEqual({ threadId, lifecycle: "parked" });
-      expect(current.inventory.unparkIfTurnEnded(scope, threadId, id => id === "running-turn" ? "completed" : undefined, Date.now()))
-        .toBeUndefined();
-      expect(inventory()).toMatchObject({ inventoryState: "parked", inventoryRevision: 1 });
+        .resolves.toEqual({ threadId, lifecycle: "active", pendingAction: "park" });
+      expect(inventory()).toMatchObject({ inventoryState: "active", pendingAction: "park", inventoryRevision: 1 });
       expect(current.tasks.get(scope, task.id)).toMatchObject({
         scopeKind: "thread", threadId, revision: task.revision,
       });
@@ -653,11 +649,10 @@ describe("thread family archive service", () => {
       expect(current.runWithRuntimeRetired).not.toHaveBeenCalled();
 
       const until = new Date(Date.now() + 3_600_000).toISOString();
-      await expect(setState({ lifecycle: "snoozed", until }))
-        .rejects.toMatchObject({ code: "invalid_transition" });
       await expect(setState({ lifecycle: "active" }))
         .resolves.toEqual({ threadId, lifecycle: "active" });
 
+      current.runtimeStates.delete(threadId);
       for (const input of [
         { lifecycle: "snoozed" },
         { lifecycle: "snoozed", until: "2000-01-01T00:00:00.000Z" },

@@ -40,7 +40,7 @@ import {
 
 export type ApplicationThreadDurableSummary = Omit<
   NormalizedApplicationThreadSummary,
-  "runState" | "terminalSummary" | "backgroundWork" | "parkUntilTurnEnd"
+  "runState" | "terminalSummary" | "backgroundWork" | "inventoryTurnId"
 >;
 
 export interface ApplicationTerminalSummaryReader {
@@ -133,13 +133,13 @@ function presentApplicationThread(
   thread: ApplicationThreadDurableSummary,
   terminalSummary: NormalizedApplicationThreadSummary["terminalSummary"],
   loaded: Awaited<ReturnType<ThreadRuntimeCoordinator["captureLoadedState"]>>,
-  parkTurn: string | undefined,
+  inventoryTurnId: string | undefined,
 ): NormalizedApplicationThreadSummary {
   return {
     ...thread,
     ...(thread.available && thread.backingState === "bound" && loaded?.backgroundWork
       ? { backgroundWork: loaded.backgroundWork } : {}),
-    ...(parkTurn !== undefined ? { parkUntilTurnEnd: true } : {}),
+    ...(inventoryTurnId !== undefined ? { inventoryTurnId } : {}),
     terminalSummary,
     runState: runState(thread.backingState, thread.available, loaded?.runState),
   };
@@ -212,9 +212,9 @@ export class ApplicationSnapshotService {
     const ordered = ids.map(id => byId.get(id)).filter(thread => thread !== undefined);
     return Promise.all(ordered.map(async durable => {
       const terminal = terminals.get(durable.id) ?? { runningCount: 0, retainedCount: 0 };
-      const parkTurn = this.inventory.currentParkTurn?.(scope, durable.id);
+      const inventoryTurnId = this.inventory.currentInventoryTurn?.(scope, durable.id);
       const loaded = await this.runtimes.captureLoadedState(scope, durable.id, { presentation: true });
-      return normalizedApplicationThreadSummarySchema.parse(presentApplicationThread(durable, terminal, loaded, parkTurn));
+      return normalizedApplicationThreadSummarySchema.parse(presentApplicationThread(durable, terminal, loaded, inventoryTurnId));
     }));
   }
 
@@ -299,7 +299,7 @@ export class ApplicationSnapshotService {
         const loaded = await this.runtimes.captureLoadedState(scope, thread.id, { presentation: true });
         return presentApplicationThread(
           thread, terminalSummaries.get(thread.id) ?? { runningCount: 0, retainedCount: 0 },
-          loaded, this.inventory.currentParkTurn?.(scope, thread.id),
+          loaded, this.inventory.currentInventoryTurn?.(scope, thread.id),
         );
       }),
     );
@@ -723,7 +723,7 @@ export class ApplicationSnapshotPublicationBoundary {
         { presentation: true },
       );
       if (!this.#readyToPublish(scope, hub)) return "retry";
-      thread = presentApplicationThread(durable, terminals, loaded, this.snapshots.inventory.currentParkTurn?.(scope, id));
+      thread = presentApplicationThread(durable, terminals, loaded, this.snapshots.inventory.currentInventoryTurn?.(scope, id));
     }
     if (this.#structuralChange(scope, hub, id, thread)) {
       hub.requestedEpoch++;

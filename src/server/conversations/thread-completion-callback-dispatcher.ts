@@ -19,6 +19,8 @@ import type {
 } from "./queued-input-dispatcher.js";
 import type { QueuedInputConversationGateway } from "./queued-input-conversation-gateway.js";
 
+type DeliveredResult = (scope: RequestScope, result: ReadyThreadCompletionCallback) => void;
+
 type CallbackQueue = Pick<QueuedInputDispatcher, "enqueue">;
 
 const retryScheduler: QueueDispatchScheduler = {
@@ -54,6 +56,7 @@ export class ThreadCompletionCallbackDispatcher {
   readonly #now: () => number;
   readonly #retryScheduler: QueueDispatchScheduler;
   readonly #retryDelayMilliseconds: number;
+  readonly #onResultDelivered?: DeliveredResult;
   readonly #scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
   readonly #onRetryError: (error: unknown) => void;
   readonly #scopeTails = new Map<string, Promise<void>>();
@@ -69,6 +72,7 @@ export class ThreadCompletionCallbackDispatcher {
     readonly now?: () => number;
     readonly retryScheduler?: QueueDispatchScheduler;
     readonly retryDelayMilliseconds?: number;
+    readonly onResultDelivered?: DeliveredResult;
     readonly scheduleSettleRefresh?: (scope: RequestScope, threadId: string) => void;
     readonly onRetryError?: (error: unknown) => void;
   }) {
@@ -86,6 +90,7 @@ export class ThreadCompletionCallbackDispatcher {
     this.#now = input.now ?? Date.now;
     this.#retryScheduler = input.retryScheduler ?? retryScheduler;
     this.#retryDelayMilliseconds = input.retryDelayMilliseconds ?? 1_000;
+    this.#onResultDelivered = input.onResultDelivered;
     this.#scheduleSettleRefresh = input.scheduleSettleRefresh;
     this.#onRetryError = input.onRetryError ?? (() => undefined);
     if (
@@ -165,9 +170,11 @@ export class ThreadCompletionCallbackDispatcher {
       } finally {
         // Queue admission can commit before a publication or dispatch fails.
         // A rolled-back admission retains the registered callback and its blockers.
-        if (this.#scheduleSettleRefresh && this.#callbacks.find(scope, ready.callback.id)?.state === "materialized") {
-          this.#scheduleSettleRefresh(scope, ready.callback.callerThreadId);
-          this.#scheduleSettleRefresh(scope, ready.callback.targetThreadId);
+        if ((this.#scheduleSettleRefresh || this.#onResultDelivered) &&
+            this.#callbacks.find(scope, ready.callback.id)?.state === "materialized") {
+          this.#scheduleSettleRefresh?.(scope, ready.callback.callerThreadId);
+          this.#scheduleSettleRefresh?.(scope, ready.callback.targetThreadId);
+          this.#onResultDelivered?.(scope, ready);
         }
       }
     }

@@ -111,12 +111,12 @@ describe("snooze while a blocking interaction is open", () => {
 });
 
 describe("new blocking requests", () => {
-  it("keeps a second Park across reconnect and wakes a self-park only for a fresh request", () => {
+  it("keeps Park when done across reconnect and cancels only for a fresh request", () => {
     const { database, scope, ids } = applicationSummaryFixture(2);
     const [threadId, otherThread] = ids as [string, string];
     const inventory = new InventoryRepository(database, () => "turn");
     const park = (id: string, revision: number) => inventory.parkThread(scope, id, {
-      expectedRevision: revision, selfParkTurnId: "turn", mutationId: randomUUID(), now: 400 + revision,
+      expectedRevision: revision, expectedTurnId: "turn", mutationId: randomUUID(), now: 400 + revision,
     });
     const first = "a".repeat(43);
     const next = "b".repeat(43);
@@ -126,13 +126,13 @@ describe("new blocking requests", () => {
       const replacement = new InventoryRepository(database);
       expect(replacement.observeBlockingRequest(scope, threadId, first, 500)).toBeUndefined();
       expect(() => replacement.observeBlockingRequest({ ...scope, principalId: "other" }, threadId, next, 500)).toThrow();
-      expect(replacement.getInventory(scope, threadId)).toMatchObject({ inventoryState: "parked", inventoryRevision: 1 });
+      expect(replacement.getInventory(scope, threadId)).toMatchObject({ inventoryState: "active", pendingAction: "park", inventoryRevision: 1 });
       expect(replacement.observeBlockingRequest(scope, threadId, next, 510)).toMatchObject({
         inventoryState: "active", inventoryRevision: 2, wokeAt: null, wakeReason: null,
       });
-      expect(database.prepare(`SELECT parked_until_turn_id, park_keep_on_success, progress_park_revision
+      expect(database.prepare(`SELECT inventory_turn_id, turn_action, progress_park_revision
         FROM thread_principal_state WHERE thread_id = ?`).get(threadId)).toEqual({
-        parked_until_turn_id: null, park_keep_on_success: 0, progress_park_revision: 1,
+        inventory_turn_id: null, turn_action: null, progress_park_revision: 0,
       });
       park(threadId, 2);
       expect(replacement.observeBlockingRequest(scope, threadId, next, 520)).toBeUndefined();

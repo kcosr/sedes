@@ -1,13 +1,15 @@
 import { Archive, ArrowDownToDot, ArrowUpFromDot, CircleCheck, Undo2, type LucideIcon } from "lucide-react";
-import { threadParkAction } from "../../../shared/thread-parking.js";
+import { threadParkAction, settleWhenDone } from "../../../shared/thread-parking.js";
 import type { BulkInventoryAction } from "../../../shared/index.js";
 import { useNativeVoice } from "../../voice/VoiceProvider.js";
 
-export function useThreadParkDescription(parkUntilTurnEnd: boolean): string | undefined {
+export const settleWhenDoneDescription = "Moves to Settled if this turn succeeds and no work remains.";
+
+export function useThreadParkDescription(whenDone: boolean): string | undefined {
   const voice = useNativeVoice();
-  if (!parkUntilTurnEnd) return undefined;
-  const description = "Returns to Active when this turn ends.";
-  return voice ? `${description} Mutes progress speech.` : description;
+  if (!whenDone) return undefined;
+  const description = "Moves to Parked if this turn succeeds.";
+  return voice ? `${description} Speech continues as usual.` : description;
 }
 
 const stackActionIcons = {
@@ -25,11 +27,11 @@ export function inventoryActionIcon(action: BulkInventoryAction): LucideIcon {
 /** Labels for the inventory actions a row or stack offers. */
 export function inventoryActionLabel(
   action: BulkInventoryAction | "wake",
-  parkUntilTurnEnd = false,
+  whenDone = false,
 ): string {
   switch (action) {
     case "park":
-      return threadParkAction(parkUntilTurnEnd).label;
+      return threadParkAction(whenDone).label;
     case "unpark":
       return "Unpark";
     case "archive":
@@ -37,7 +39,7 @@ export function inventoryActionLabel(
     case "wake":
       return "Wake";
     case "settle":
-      return "Settle";
+      return whenDone ? settleWhenDone : "Settle";
     case "unsettle":
       return "Unsettle";
   }

@@ -656,12 +656,9 @@ rename when its record in `overlay.sqlite` contains the title. This can
 replace a newer name set in Claude Code. To change a restored name, rename
 the thread in Sedes. The migration works while Claude is offline.
 
-Migration 174 records the in-progress turn, if any, when a thread is parked
-from the UI, a tool, or the CLI. It also records the thread’s progress speech
-revision and whether a verified agent self-park should persist on success.
-New root submissions retain the speech revision for playback checks after
-reconnect. Previously parked threads keep their manual Park. Rebuild packaged
-clients for the updated voice notification and input-context wire contracts.
+Migration 174 introduced temporary parking and progress speech revisions.
+Migration 202 replaces temporary parking. Root submissions retain the speech
+revision for playback checks after reconnect.
 
 Migration 175 records which first sends, queued inputs and delivery snapshots
 contain a structured composer body. This preserves inline mention positions
@@ -693,6 +690,14 @@ Upgrade server and clients together. Migration 201 selects the original
 grouping thread when its creation record is available and it still belongs to
 the Group. Otherwise it prefers non-archived members, then the earliest
 assignment, breaking ties by thread ID. Empty Groups stay empty. No sidecar change is required.
+
+Client protocol 214 adds [Park when done and Settle when done](../user/organize-work.md#park-quiet-work).
+Upgrade server and clients together. Migration 202 returns in-flight **Park
+until done** requests to Active and preserves ordinary Parked threads. New
+choices are saved against a single turn and can resolve after a restart.
+Refresh tool discovery for `thread.set_state@3`, `thread.status@11` and
+`thread.list@15`. A running target returns Active with a pending action.
+The provider wire protocol is unchanged.
 
 Before an upgrade:
 

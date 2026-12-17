@@ -593,11 +593,12 @@ describe("built Sedes agent-tool CLI", () => {
           "tool", "invoke", "thread.set_state", "--input-json",
           JSON.stringify({ lifecycle: "parked", threadId: target }), "--json",
         ], caller);
-        expect(JSON.parse(stdout)).toEqual({ threadId: target ?? source.thread.id, lifecycle: "parked" });
+        expect(JSON.parse(stdout)).toEqual({ threadId: target ?? source.thread.id, lifecycle: "active", pendingAction: "park" });
       };
       const ended = (threadId: string, outcome: "completed" | "failed" | "interrupted") => {
         const expectedTurn = runningTurns.get(threadId);
-        inventory.unparkIfTurnEnded(scope, threadId, turnId => turnId === expectedTurn ? outcome : undefined, Date.now());
+        runningTurns.delete(threadId);
+        inventory.finishTurnAction(scope, threadId, turnId => turnId === expectedTurn ? outcome : undefined, Date.now(), () => false);
         return inventory.getInventory(scope, threadId).inventoryState;
       };
       runningTurns.set(source.thread.id, "cli-caller-turn");
@@ -606,22 +607,27 @@ describe("built Sedes agent-tool CLI", () => {
         JSON.stringify({ lifecycle: "settled", threadId }), "--json",
       ], caller);
       for (const threadId of [undefined, source.thread.id]) {
-        await expect(settle(baseEnvironment, threadId)).rejects.toMatchObject({
-          stderr: expect.stringContaining("Finish your reply so the user can settle it after your turn"),
-        });
+        expect(JSON.parse((await settle(baseEnvironment, threadId)).stdout))
+          .toEqual({ threadId: source.thread.id, lifecycle: "active", pendingAction: "settle" });
+        await run(["tool", "invoke", "thread.set_state", "--input-json", '{"lifecycle":"active"}', "--json"], baseEnvironment);
+        expect(inventory.getInventory(scope, source.thread.id).pendingAction).toBeUndefined();
       }
       expect(inventory.getInventory(scope, source.thread.id).inventoryState).toBe("active");
       expect(JSON.parse((await settle(baseEnvironment, otherSource.thread.id)).stdout))
         .toEqual({ threadId: otherSource.thread.id, lifecycle: "settled" });
+      await run(["tool", "invoke", "thread.set_state", "--input-json",
+        JSON.stringify({ lifecycle: "active", threadId: otherSource.thread.id }), "--json"], baseEnvironment);
       runningTurns.set(otherSource.thread.id, "cli-target-turn");
       await expect(run([
         "tool", "invoke", "thread.set_state", "--input-json",
-        JSON.stringify({ lifecycle: "parked", selfParkTurnId: "cli-caller-turn" }), "--json",
+        JSON.stringify({ lifecycle: "parked", expectedTurnId: "cli-caller-turn" }), "--json",
       ], principalEnvironment)).rejects.toMatchObject({ code: 2, stderr: expect.stringContaining("canonical schema") });
       await park(undefined, principalEnvironment);
-      expect(ended(source.thread.id, "completed")).toBe("active");
+      expect(ended(source.thread.id, "completed")).toBe("parked");
       await park(otherSource.thread.id, baseEnvironment);
-      expect(ended(otherSource.thread.id, "completed")).toBe("active");
+      expect(ended(otherSource.thread.id, "completed")).toBe("parked");
+      await run(["tool", "invoke", "thread.set_state", "--input-json", '{"lifecycle":"active"}', "--json"], baseEnvironment);
+      runningTurns.set(source.thread.id, "cli-self-turn");
       await park(undefined, baseEnvironment);
       expect(ended(source.thread.id, "completed")).toBe("parked");
       await run(["tool", "invoke", "thread.set_state", "--input-json", '{"lifecycle":"active"}', "--json"], baseEnvironment);
@@ -635,10 +641,11 @@ describe("built Sedes agent-tool CLI", () => {
       // An invocation waiting for execution authority belongs to its original turn.
       runningTurns.set(source.thread.id, "turn-at-admission");
       onAcquire = () => runningTurns.set(source.thread.id, "replacement-turn");
-      await park(undefined, baseEnvironment);
+      await expect(park(undefined, baseEnvironment)).rejects.toMatchObject({ stderr: expect.stringContaining("conflict:") });
       onAcquire = undefined;
       expect(ended(source.thread.id, "completed")).toBe("active");
       runningTurns.clear();
+      await expect(park(undefined, baseEnvironment)).rejects.toMatchObject({ stderr: expect.stringContaining("conflict:") });
       expect(JSON.parse((await settle(principalEnvironment)).stdout))
         .toEqual({ threadId: source.thread.id, lifecycle: "settled" });
       await run(["tool", "invoke", "thread.set_state", "--input-json", '{"lifecycle":"active"}', "--json"], principalEnvironment);

@@ -120,19 +120,17 @@ export class SourceScopedAgentToolService implements BackendAgentToolFacade {
     try {
       const source = this.#resolveSource(input.source, input.signal);
       let admitted = this.#admit(input, source);
-      // A tool may wait for execution authority while its original turn ends.
-      // Check the caller’s turn at admission. Plain tool clients never enter here.
-      let selfParkTurnId: string | undefined;
-      if (input.request.toolId === "thread.set_state") {
+      // Bind the target before waiting for execution authority. A later turn
+      // cannot inherit this request, even for an agent acting on another thread.
+      let inventoryTurnId: string | null | undefined;
+      if (input.request.toolId === "thread.set_state" && this.currentSourceTurn) {
         const request = input.request.input as ThreadSetStateToolInput;
-        const targetThreadId = request.threadId ?? source.sourceThreadId;
-        if (targetThreadId === source.sourceThreadId && (request.lifecycle === "parked" || request.lifecycle === "settled")) {
-          const sourceTurnId = this.currentSourceTurn?.(source.scope, source.sourceThreadId);
-          if (sourceTurnId && request.lifecycle === "settled") {
-            throw new CanonicalAgentToolRequestError("conflict",
-              "You are running in this thread. Finish your reply so the user can settle it after your turn, or use lifecycle parked to set it aside yourself.");
+        if (request.lifecycle === "parked" || request.lifecycle === "settled") {
+          const target = request.threadId ?? source.sourceThreadId;
+          inventoryTurnId = this.currentSourceTurn(source.scope, target) ?? null;
+          if (target === source.sourceThreadId && inventoryTurnId === null) {
+            throw new CanonicalAgentToolRequestError("conflict", "The current turn is unavailable. Retry after reconnecting.", true);
           }
-          selfParkTurnId = sourceTurnId;
         }
       }
       let clientTurn: TrustedClientTurn | undefined;
@@ -162,7 +160,7 @@ export class SourceScopedAgentToolService implements BackendAgentToolFacade {
         admitted.policy.resourceScope,
         sourceAuthority ? AbortSignal.any([executionSignal, sourceAuthority.signal]) : executionSignal,
         clientTurn,
-        selfParkTurnId,
+        inventoryTurnId,
       );
     } catch (error) {
       if (
@@ -297,7 +295,7 @@ export class SourceScopedAgentToolService implements BackendAgentToolFacade {
     resourceScope: BackendAgentToolPolicy["resourceScope"],
     signal: AbortSignal,
     clientTurn?: TrustedClientTurn,
-    selfParkTurnId?: string,
+    inventoryTurnId?: string | null,
   ) {
     const environmentAuthority = createTrustedEnvironmentAuthorityGrant({
       ...resolved,
@@ -319,7 +317,7 @@ export class SourceScopedAgentToolService implements BackendAgentToolFacade {
     });
     return this.canonical.invoke<Output>(input.request, {
       scope: source.scope,
-      ...(selfParkTurnId ? { selfParkTurnId } : {}),
+      ...(inventoryTurnId !== undefined ? { inventoryTurnId } : {}),
       ...(clientTurn ? { clientTurn } : {}),
       environmentAuthority,
       adapter: input.adapter,

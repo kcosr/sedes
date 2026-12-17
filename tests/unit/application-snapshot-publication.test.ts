@@ -162,7 +162,7 @@ function associatedThreadTask(
 
 function incrementalSnapshots(input: {
   readonly summaries: readonly ApplicationThreadDurableSummary[];
-  readonly currentParkTurn?: (scope: RequestScope, threadId: string) => string | undefined;
+  readonly currentInventoryTurn?: (scope: RequestScope, threadId: string) => string | undefined;
   readonly tasks?: readonly AssociatedTaskRecord[];
   readonly runState?: NormalizedApplicationThreadSummary["runState"];
   readonly terminalSummary?: NormalizedApplicationThreadSummary["terminalSummary"];
@@ -205,7 +205,7 @@ function incrementalSnapshots(input: {
   const service = capturedService(capture, {
     inventory: {
       isWorkspaceRemoved: () => false,
-      currentParkTurn: input.currentParkTurn,
+      currentInventoryTurn: input.currentInventoryTurn,
     },
     summaries: {
       listByIds: vi.fn((_scope, ids: readonly string[]) =>
@@ -462,7 +462,7 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
     const service = incrementalSnapshots({
       summaries: [durableSummary(id, 6)],
       runState: "running",
-      currentParkTurn: (requested, requestedId) =>
+      currentInventoryTurn: (requested, requestedId) =>
         requested.tenantId === scope.tenantId && requested.principalId === scope.principalId && requestedId === id
           ? foregroundTurn : undefined,
     });
@@ -472,18 +472,18 @@ describe("ApplicationSnapshotPublicationBoundary", () => {
     hub.subscribe(({ event }) => { if (event.type === "thread_upsert") updates.push(event.thread); });
     try {
       await boundary.checkpoint(scope, hub);
-      expect(hub.currentCheckpoint()?.event.snapshot.threads[0]).not.toHaveProperty("parkUntilTurnEnd");
+      expect(hub.currentCheckpoint()?.event.snapshot.threads[0]).not.toHaveProperty("inventoryTurnId");
       foregroundTurn = "turn-1";
       await boundary.publishThreadChange(scope, id);
       await boundary.flush();
       expect(updates).toHaveLength(1);
-      expect(updates[0]).toMatchObject({ id, runState: "running", parkUntilTurnEnd: true });
+      expect(updates[0]).toMatchObject({ id, runState: "running", inventoryTurnId: "turn-1" });
       foregroundTurn = undefined;
       await boundary.publishThreadChange(scope, id);
       await boundary.flush();
       const cleared = hub.currentCheckpoint()?.event.snapshot.threads[0];
       expect(cleared).toMatchObject({ id, runState: "running" });
-      expect(cleared).not.toHaveProperty("parkUntilTurnEnd");
+      expect(cleared).not.toHaveProperty("inventoryTurnId");
       expect(updates).toHaveLength(2);
       expect(updates[1]).toEqual(cleared);
       await boundary.publishThreadChange(scope, id);

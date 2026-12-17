@@ -1679,12 +1679,24 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         operationId: "callback-operation-unavailable",
         callbackId,
       });
+      const turnId = "turn-callback-operation-unavailable";
+      const inventory = new InventoryRepository(fixture.database);
+      new InventoryRepository(fixture.database, () => turnId).transitionInventory(fixture.scope, targetThreadId, {
+        change: { action: "settle" }, mutationId: randomUUID(),
+        expectedRevision: inventory.getInventory(fixture.scope, targetThreadId).inventoryRevision, now: 615,
+      });
+      expect(inventory.finishTurnAction(fixture.scope, targetThreadId, () => "completed", 630, () => false)).toBeUndefined();
+      expect(inventory.getInventory(fixture.scope, targetThreadId).pendingAction).toBe("settle");
       const scheduleSettleRefresh = vi.fn((scope: typeof fixture.scope, threadId: string) =>
         callbacks.countRegisteredForThread(scope, threadId));
       const dispatcher = new ThreadCompletionCallbackDispatcher({
         callbacks,
         scheduleSettleRefresh,
-        inventory: new InventoryRepository(fixture.database),
+        onResultDelivered(scope, ready) {
+          inventory.finishTurnAction(scope, ready.callback.targetThreadId,
+            id => id === ready.applicationTurnId ? ready.outcome : undefined, 710, () => false);
+        },
+        inventory,
         repository,
         gateway,
         queue,
@@ -1709,6 +1721,7 @@ describe("ThreadCompletionCallbackDispatcher", () => {
         [fixture.scope, callerThreadId], [fixture.scope, targetThreadId],
       ]);
       expect(scheduleSettleRefresh.mock.results.map(result => result.value)).toEqual([0, 0]);
+      expect(inventory.getInventory(fixture.scope, targetThreadId).inventoryState).toBe("settled");
       await dispatcher.close();
       await queue.close();
     } finally {
@@ -3676,6 +3689,9 @@ describe("QueuedInputDispatcher", () => {
         resolvedDeliveryMode: "steer", resolvedSteerTarget: { kind: "turn", turnId: "previous-turn" },
         expectedThreadRevision: revision(fixture, threadId) }, now: 800,
     });
+    const inventory = new InventoryRepository(fixture.database, () => "later-turn");
+    inventory.parkThread(fixture.scope, threadId, { mutationId: randomUUID(),
+      expectedRevision: inventory.getInventory(fixture.scope, threadId).inventoryRevision, now: 805 });
     const fallback = vi.spyOn(repository, "demotePendingRequestedSteer");
     if (failFallback) fallback.mockImplementation(() => { throw new Error("durable fallback failed"); });
     try {
@@ -3686,6 +3702,7 @@ describe("QueuedInputDispatcher", () => {
         expect(repository.get(fixture.scope, threadId, "stale-question")).toMatchObject({
           state: "pending", resolvedDeliveryMode: "steer",
         });
+        expect(inventory.getInventory(fixture.scope, threadId).pendingAction).toBe("park");
         fallback.mockRestore();
         scheduler.runLatest();
       }
@@ -3693,6 +3710,7 @@ describe("QueuedInputDispatcher", () => {
         state: "pending", resolvedDeliveryMode: "queue", resolvedSteerTarget: null,
         requestedDeliveryMode: null, steerFallbackAt: null, inputOrigin,
       }));
+      expect(inventory.getInventory(fixture.scope, threadId).turnActionNotice).toBe("Park canceled · new input queued");
       expect(gateway.steered).toEqual([]);
       expect(gateway.submitted).toEqual([]);
     } finally {

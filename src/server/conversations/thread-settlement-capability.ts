@@ -1,3 +1,4 @@
+import { settleWhenDone } from "../../shared/thread-parking.js";
 import type { ThreadCapabilityDocument } from "../../shared/protocol/conversation.js";
 import { threadSettlementUnavailableReason } from "../../shared/thread-settlement.js";
 
@@ -7,9 +8,9 @@ export function settlementCapabilityRevision(authorityRevision: string, availabl
   return `${authorityRevision.split(".", 1)[0]}.${available ? "1" : "0"}`;
 }
 
-export function settleOperation(available: boolean): ThreadCapabilityDocument["operations"][number] {
+export function settleOperation(available: boolean, whenDone = false): ThreadCapabilityDocument["operations"][number] {
   return {
-    id: "settle", label: { text: "Settle" }, destructive: false, available,
+    id: "settle", label: { text: whenDone ? settleWhenDone : "Settle" }, destructive: false, available,
     ...(available ? {} : { unavailableReason: { text: threadSettlementUnavailableReason } }),
     parameters: { kind: "none" },
   };

@@ -166,7 +166,7 @@ describe("thread control tool definitions", () => {
       ["thread.fork", 1],
       ["thread.archive", 2],
       ["thread.restore", 1],
-      ["thread.set_state", 2],
+      ["thread.set_state", 3],
     ]);
     expect(definitions.map(({ effects }) => effects)).toEqual([
       { application: "read", modelUsage: "none", external: "none" },
@@ -419,16 +419,16 @@ describe("thread control tool definitions", () => {
       }),
     ).toBe(false);
     expect(
-      registry.validatesInput("thread.set_state", 2, { lifecycle: "active" }),
+      registry.validatesInput("thread.set_state", 3, { lifecycle: "active" }),
     ).toBe(true);
     expect(
-      registry.validatesInput("thread.set_state", 2, {
+      registry.validatesInput("thread.set_state", 3, {
         lifecycle: "snoozed",
         until: "2099-01-01T00:00:00.000Z",
         reminder: "x".repeat(1_000),
       }),
     ).toBe(true);
-    expect(registry.validatesInput("thread.set_state", 2, { lifecycle: "settled" })).toBe(true);
+    expect(registry.validatesInput("thread.set_state", 3, { lifecycle: "settled" })).toBe(true);
     for (const input of [
       { lifecycle: "archived" },
       { lifecycle: "parked", expectedRevision: 4 },
@@ -439,7 +439,7 @@ describe("thread control tool definitions", () => {
         reminder: "x".repeat(1_001),
       },
     ]) {
-      expect(registry.validatesInput("thread.set_state", 2, input)).toBe(false);
+      expect(registry.validatesInput("thread.set_state", 3, input)).toBe(false);
     }
     expect(
       registry.validatesInput("thread.fork", 1, {

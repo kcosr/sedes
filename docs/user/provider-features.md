@@ -183,12 +183,13 @@ and upgrade behavior.
 
 Grant `thread.set_state` to let an agent park, unpark, settle, unsettle, snooze, or wake a thread
 within its tool scope. With no target, the tool uses the agent's own thread.
-An agent can settle another quiet thread. To settle its own thread, wait for
-the agent’s turn to finish and choose **Settle**.
-An agent can park its own thread from the current turn to keep it Parked on
-success. Failure or interruption returns it to Active. Parking another running
-thread brings it back when that turn ends. A snooze takes a future wake time
-and an optional reminder. The `thread.status` and `thread.list` reads show the
+For example, ask “After the merge and cleanup succeed, settle the review threads
+you created, then settle this thread. If anything needs my attention, leave it active.”
+The agent should verify the outcome before acting on linked threads, since a quiet
+thread moves immediately. A running thread uses [Park or Settle when done](organize-work.md#park-quiet-work).
+The agent can cancel by setting the state to Active. A snooze takes a future wake
+time and an optional reminder. The `thread.status` and `thread.list` reads show
+the pending action for a running thread and the
 scheduled wake time and reminder of snoozed threads.
 
 Ask an agent with `thread.list` for snoozed threads to see when they are due

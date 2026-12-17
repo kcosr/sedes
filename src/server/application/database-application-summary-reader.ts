@@ -43,6 +43,8 @@ type SummaryRow = ThreadAutomationSummaryRow & {
   readonly backingState: "unbound" | "creating" | "bound" | "creation_unknown";
   readonly inventoryState: InventoryState;
   readonly inventoryRevision: number;
+  readonly pendingAction: "park" | "settle" | null;
+  readonly turnActionNotice: string | null;
   readonly deliveryMode: "steer" | "queue";
   readonly deliveryModeRevision: number;
   readonly replyView: ThreadReplyViewPreference["view"];
@@ -469,6 +471,8 @@ export class DatabaseApplicationThreadSummaryReader
             thread.backing_state AS backingState,
             principal.inventory_state AS inventoryState,
             principal.inventory_revision AS inventoryRevision,
+            principal.turn_action AS pendingAction,
+            principal.turn_action_notice AS turnActionNotice,
             principal.delivery_mode AS deliveryMode,
             principal.delivery_mode_revision AS deliveryModeRevision,
             principal.reply_view AS replyView,
@@ -594,6 +598,8 @@ export class DatabaseApplicationThreadSummaryReader
       backingState: row.backingState,
       inventoryState: row.inventoryState,
       inventoryRevision: row.inventoryRevision,
+      ...(row.pendingAction && { pendingAction: row.pendingAction }),
+      ...(row.turnActionNotice && { turnActionNotice: row.turnActionNotice }),
       ...(row.deliveryModeRevision > 0 ? { deliveryPreference: { mode: row.deliveryMode, revision: row.deliveryModeRevision } } : {}),
       ...(row.replyViewRevision > 0 ? { replyViewPreference: { view: row.replyView, revision: row.replyViewRevision } } : {}),
       pinned: row.pinned === 1,

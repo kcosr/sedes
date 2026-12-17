@@ -77,6 +77,7 @@ type ThreadMutationContext = {
 export interface AgentThreadSetStateResult extends AgentThreadSnoozeFields {
   readonly threadId: string;
   readonly lifecycle: ThreadSetStateToolInput["lifecycle"];
+  readonly pendingAction?: "park" | "settle";
 }
 
 const snoozeDeadlineSchema = z.iso.datetime({ offset: true });
@@ -195,7 +196,7 @@ export class AgentThreadInventoryControlService {
 
   async setState(
     scope: RequestScope,
-    input: ThreadSetStateToolInput & ThreadMutationContext & { readonly selfParkTurnId?: string },
+    input: ThreadSetStateToolInput & ThreadMutationContext & { readonly expectedTurnId?: string | null },
   ): Promise<AgentThreadSetStateResult> {
     const { lifecycle } = input;
     const threadId = requireAdmittedThread(this.input.threads, scope, input.threadId, input.environmentAuthority);
@@ -209,26 +210,31 @@ export class AgentThreadInventoryControlService {
 
     const now = Date.now();
     const snooze = parseSnoozeChange(input, now);
-    if (current.inventoryState === lifecycle) {
+    if (current.inventoryState === lifecycle && !current.pendingAction) {
       return { threadId, lifecycle, ...projectAgentThreadSnooze(current) };
     }
 
     const mutation = {
       expectedRevision: current.inventoryRevision,
       mutationId: input.mutationId,
+      expectedTurnId: input.expectedTurnId,
     };
     if (lifecycle === "parked") {
-      await this.input.archives.park(scope, threadId, { ...mutation, selfParkTurnId: input.selfParkTurnId });
-      return { threadId, lifecycle };
+      await this.input.archives.park(scope, threadId, mutation);
+    } else {
+      let change: InventoryTransition;
+      if (snooze) change = snooze;
+      else if (lifecycle === "settled") change = { action: "settle" };
+      else if (current.pendingAction) change = { action: "cancel_when_done" };
+      else if (current.inventoryState === "settled") change = { action: "unsettle" };
+      else change = { action: current.inventoryState === "snoozed" ? "wake" : "unpark" };
+      await this.input.transitions.transition(scope, threadId, { ...mutation, change }, now);
     }
-    let change: InventoryTransition;
-    if (snooze) change = snooze;
-    else if (lifecycle === "settled") change = { action: "settle" };
-    else if (current.inventoryState === "settled") change = { action: "unsettle" };
-    else change = { action: current.inventoryState === "snoozed" ? "wake" : "unpark" };
-
-    const state = await this.input.transitions.transition(scope, threadId, { ...mutation, change }, now);
-    return { threadId, lifecycle, ...projectAgentThreadSnooze(state) };
+    // The turn or another inventory decision may have won during publication.
+    const state = this.input.inventory.getInventory(scope, threadId);
+    if (state.inventoryState === "archived") throw new CanonicalAgentToolRequestError("conflict", "The thread was archived.");
+    return { threadId, lifecycle: state.inventoryState, ...(state.pendingAction && { pendingAction: state.pendingAction }),
+      ...projectAgentThreadSnooze(state) };
   }
 
   async setPinned(scope: RequestScope, input: ThreadSetPinnedToolInput & ThreadMutationContext) {

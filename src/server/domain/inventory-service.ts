@@ -42,6 +42,7 @@ interface PendingApplicationThreadPublication {
 }
 
 export interface InventoryChangePublisher {
+  onTurnActionPending?(scope: RequestScope, threadId: string): void;
   onParked?(scope: RequestScope, threadId: string): void;
   publishMany(
     scope: RequestScope,
@@ -235,6 +236,7 @@ export class InventoryService {
       readonly expectedRevision: number;
       readonly mutationId: string;
       readonly change: InventoryTransition;
+      readonly expectedTurnId?: string | null;
     },
     now = Date.now(),
   ): Promise<InventoryPrincipalStateRecord> {
@@ -438,6 +440,7 @@ export class InventoryService {
     if (states.length === 0) return;
     // Stop speech before asynchronous sidebar publication or its retry queue.
     for (const state of states) {
+      if (state.pendingAction) this.#publisher.onTurnActionPending?.(scope, state.threadId);
       if (state.inventoryState === "parked") this.#publisher.onParked?.(scope, state.threadId);
     }
     const entries = states.map((state) =>

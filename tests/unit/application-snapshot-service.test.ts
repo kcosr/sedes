@@ -58,14 +58,14 @@ describe("ApplicationSnapshotService", () => {
     const durable = thread(id, "workspace-local", "2026-08-04T00:00:00.000Z");
     const listByIds = vi.fn((requestedScope: RequestScope, ids: readonly string[]) => requestedScope === scope && ids[0] === id ? [durable] : []);
     const loaded = vi.fn(async () => ({ runState: "reconciling" as const }));
-    const currentParkTurn = vi.fn(() => "turn-1");
+    const currentInventoryTurn = vi.fn(() => "turn-1");
     const capture = vi.fn();
-    const service = new ApplicationSnapshotService({ currentParkTurn } as unknown as InventoryRepository,
+    const service = new ApplicationSnapshotService({ currentInventoryTurn } as unknown as InventoryRepository,
       { list: capture, listByIds, forkSelectionSaturated: () => false, structure: () => undefined },
       { captureLoadedState: loaded }, {} as never, {} as never, {} as never, {} as never, () => "available",
       { summariesByThread: () => new Map([[id, { runningCount: 1, retainedCount: 0 }]]) });
-    expect(await service.readThreadSummary(scope, id)).toMatchObject({ id, runState: "reconciling", parkUntilTurnEnd: true, terminalSummary: { runningCount: 1 } });
-    expect(currentParkTurn).toHaveBeenCalledWith(scope, id);
+    expect(await service.readThreadSummary(scope, id)).toMatchObject({ id, runState: "reconciling", inventoryTurnId: "turn-1", terminalSummary: { runningCount: 1 } });
+    expect(currentInventoryTurn).toHaveBeenCalledWith(scope, id);
     expect(listByIds).toHaveBeenCalledWith(scope, [id]);
     expect(capture).not.toHaveBeenCalled();
     expect(await service.readThreadSummary({ ...scope, principalId: "different" }, id)).toBeUndefined();
@@ -93,7 +93,7 @@ describe("ApplicationSnapshotService", () => {
           ],
     );
     const inventory = {
-      currentParkTurn: (requestedScope: RequestScope, id: string) => requestedScope === scope && id === "thread-local" ? "turn-1" : undefined,
+      currentInventoryTurn: (requestedScope: RequestScope, id: string) => requestedScope === scope && id === "thread-local" ? "turn-1" : undefined,
       listEnvironments: () => [
         {
           id: "environment-local",
@@ -228,8 +228,8 @@ describe("ApplicationSnapshotService", () => {
       "thread-remote",
       "thread-local",
     ]);
-    expect(snapshot.threads[0]).not.toHaveProperty("parkUntilTurnEnd");
-    expect(snapshot.threads[1]).toMatchObject({ runState: "running", parkUntilTurnEnd: true });
+    expect(snapshot.threads[0]).not.toHaveProperty("inventoryTurnId");
+    expect(snapshot.threads[1]).toMatchObject({ runState: "running", inventoryTurnId: "turn-1" });
     expect(snapshot.threads[0]?.terminalSummary).toEqual({
       runningCount: 1,
       retainedCount: 2,

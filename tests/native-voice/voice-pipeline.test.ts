@@ -736,7 +736,7 @@ describe("native voice production pipeline with loopback providers", () => {
         return context.sourceTurnId && context.steer.availability === "available";
       }, 180_000);
 
-      const waitForStage = async (stage: "voicePreamble" | "voiceOpening" | "voiceProgressSettled" | "voiceSkipped" | "voiceProgressAudible" | "voiceParked") => {
+      const waitForStage = async (stage: "voicePreamble" | "voiceOpening" | "voiceProgressSettled" | "voiceSkipped" | "voiceProgressAudible") => {
         const marker = new RegExp(`^INSTRUMENTATION_STATUS: ${stage}=(.+)$`, "mu");
         return JSON.parse(await waitForSpeech(() => {
           requireRunningDevice();
@@ -771,30 +771,18 @@ describe("native voice production pipeline with loopback providers", () => {
         expect(playing.interactionId).toBe(announced.interactionId);
         expect(playing.playedFrames).toBeGreaterThan(0);
         const parked = await app.request(`/api/threads/${threadId}/inventory`, "PATCH", {
-          action: "park", expectedRevision: beforePark.thread.inventoryRevision,
+          action: "park", expectedTurnId: beforePark.activeTurnId, expectedRevision: beforePark.thread.inventoryRevision,
           expectedStashedPromptCount: beforePark.stashes.length, mutationId: randomUUID(),
         });
         expect(parked.status).toBe(204);
-        expect(await waitForStage("voiceParked")).toEqual({ interactionId: playing.interactionId, physicalDrains: 1 });
-        expect((await app.thread(threadId)).thread).toMatchObject({ inventoryState: "parked", runState: "running" });
-
-        await speech.configure({ ttsDurationSeconds: 1 });
-        const interruptedSuffix = " remaining progress for this item should stay silent.";
-        answer.append(interruptedSuffix);
-        answer.complete();
-        const hiddenText = "A separate progress update started while the thread was parked and the remaining files are currently being checked.";
-        const hidden = codex.startAnswer("commentary");
-        hidden.append(hiddenText + " More");
-        // Hold the new eligible progress open, just as the audible item was,
-        // and wait for the same turn to project both messages in order.
-        await waitForSpeech(async () => {
-          const items = Object.values((await app.thread(threadId)).itemsById).filter(item => item.turnId === beforePark.activeTurnId);
-          return items.some(item => item.kind === "assistant_message" && item.status === "completed" && item.markdown.text.endsWith(interruptedSuffix)) &&
-            items.some(item => item.kind === "assistant_message" && item.status === "streaming" && item.markdown.text.includes(hiddenText));
+        expect((await app.thread(threadId)).thread).toMatchObject({
+          inventoryState: "active", pendingAction: "park", runState: "running",
         });
-        expect(await spoken()).toEqual([preamble, opening]);
-        hidden.append(" files remain.");
-        hidden.complete();
+        await speech.configure({ ttsDurationSeconds: 1 });
+        answer.append(suffix.slice(3));
+        answer.complete();
+        expect((await waitForStage("voiceProgressSettled")).interactionId).toBe(playing.interactionId);
+        expect(await spoken()).toEqual([preamble, opening, suffix]);
         const final = codex.startAnswer(null);
         final.append(finalText);
         final.complete("final_answer");
@@ -832,9 +820,9 @@ describe("native voice production pipeline with loopback providers", () => {
       expect(result.captureChunks).toBe(0);
       const finalSpeech = `Agent finished\n\n${title}\n\n${finalText}`;
       if (parkProgress) {
-        expect(result.physicalDrains).toBe(2);
-        expect(await spoken()).toEqual([preamble, opening, finalSpeech]);
-        expect((await app.thread(threadId)).thread).toMatchObject({ inventoryState: "active", runState: "idle" });
+        expect(result.physicalDrains).toBe(4);
+        expect(await spoken()).toEqual([preamble, opening, suffix, finalSpeech]);
+        expect((await app.thread(threadId)).thread).toMatchObject({ inventoryState: "parked", runState: "idle" });
       } else {
         expect(result.physicalDrains).toBe(shortHandoff ? 2 : progress ? 6 : 3);
         expect(await spoken()).toEqual(progress

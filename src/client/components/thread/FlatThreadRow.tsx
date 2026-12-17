@@ -1,3 +1,4 @@
+import { TurnActionBadge } from "./TurnActionStatus.js";
 import {
   AlarmClock,
   ArchiveRestore,
@@ -880,6 +881,7 @@ export function FlatThreadRow({
   const rowTitle = (
     <>
       <span className="flat-row-title">{title}</span>
+      <TurnActionBadge thread={thread} />
       {mainInGroup && <span className="flat-row-main">Main</span>}
     </>
   );

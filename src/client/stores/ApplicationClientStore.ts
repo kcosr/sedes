@@ -327,7 +327,7 @@ export class ApplicationClientStore {
   }
 
   async mutateInventory(
-    thread: Pick<NormalizedApplicationThreadSummary, "id" | "inventoryRevision">,
+    thread: Pick<NormalizedApplicationThreadSummary, "id" | "inventoryRevision" | "inventoryTurnId">,
     action: ThreadInventoryAction,
     options?: {
       readonly snoozedUntil?: string;
@@ -350,6 +350,8 @@ export class ApplicationClientStore {
     }
     await this.api.mutateInventory(thread.id, {
       action,
+      ...((action === "park" || action === "settle") && thread.inventoryTurnId
+        ? { expectedTurnId: thread.inventoryTurnId } : {}),
       expectedRevision: thread.inventoryRevision,
       mutationId: crypto.randomUUID(),
       ...(action === "snooze"

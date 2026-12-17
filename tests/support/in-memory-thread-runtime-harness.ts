@@ -361,7 +361,7 @@ export async function createInMemoryThreadRuntimeHarness(options: {
   };
 
   const inventoryRepository: InventoryRepository = new InventoryRepository(database,
-    (eventScope, threadId) => actors.currentTurnForParking(eventScope, threadId));
+    (eventScope, threadId) => actors.currentInventoryTurn(eventScope, threadId));
   const bindings = new ConversationBindingRepository(database);
   const creation = new ConversationCreationRepository(database);
   const drafts = new ConversationDraftRepository(database);
@@ -397,7 +397,8 @@ export async function createInMemoryThreadRuntimeHarness(options: {
   const actors = new ConversationActorManager({
     observeTurnSettlement(eventScope, threadId, outcomeForTurn) {
       const now = Date.now();
-      const state = inventoryRepository.unparkIfTurnEnded(eventScope, threadId, outcomeForTurn, now);
+      const state = inventoryRepository.finishTurnAction(eventScope, threadId, outcomeForTurn, now,
+          () => inventory.hasRuntimeWorkPreventingSettle(eventScope, threadId));
       if (state) completionFollowUps.push(new Promise<void>(resolve => setImmediate(resolve))
         .then(() => inventory.publishCommitted(eventScope, [state], now)));
     },

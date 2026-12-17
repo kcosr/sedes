@@ -1,3 +1,4 @@
+import { settleWhenDone } from "../../shared/thread-parking.js";
 import { settleOperation, settlementCapabilityRevision } from "../conversations/thread-settlement-capability.js";
 import { threadPayloadTooLarge } from "../domain/errors.js";
 import { randomUUID } from "node:crypto";
@@ -199,7 +200,9 @@ export class ThreadEventHub {
     const generation = this.#projectionGeneration;
     if (!snapshot || !generation || this.subscriberCount === 0) return;
     const settle = snapshot.capabilities.operations.find(operation => operation.id === "settle");
-    if (!settle) return;
+    // Only a fresh foreground snapshot can authorize replacing a pending
+    // action. A callback or background-work refresh can arrive during release.
+    if (!settle || snapshot.thread.pendingAction || settle.label.text === settleWhenDone) return;
     const available = readAvailable();
     if (settle.available === available) return;
     this.publish({

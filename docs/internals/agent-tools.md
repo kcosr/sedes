@@ -434,21 +434,21 @@ Manual creation and Tool clients keep device defaults.
 - The draft and any Group changes commit together. The server rechecks the
   caller's policy and reads membership inside the creation transaction.
 
-`thread.list@14` accepts `createdByMe: true` for a thread agent or
+`thread.list@15` accepts `createdByMe: true` for a thread agent or
 `createdByThreadId` for one accessible creator. These alternatives match
 direct thread creation, independent of later messages and Group changes.
 The list scope still selects the returned threads and defaults to the current
 environment. Creator filters apply before pagination. An inaccessible creator
 and an unknown creator both yield no matches.
 
-`thread.status@10` and `thread.list@14` expose optional creation details.
+`thread.status@11` and `thread.list@15` expose optional creation details.
 `createdBy` contains `kind: "thread"`, `threadId` and the creator's current
 `title` when the caller can access it. Tool client origins carry only
 `kind: "principal_client"`. Omit the field for missing or inaccessible origins.
 `savedAgent` independently carries `id` and the original `name` from creation,
 even after preset edits or deletion. These records confer no access.
 
-`thread.status@10` and each `thread.list@14` item include the current
+`thread.status@11` and each `thread.list@15` item include the current
 principal's `pinned` flag and `group`. The latter is either `{ id, name }`
 or `null` for an ungrouped thread. On `thread.list`, omit `groupId` to search
 across Groups, pass `null` to find only ungrouped threads, or pass a Group
@@ -541,29 +541,33 @@ target, and title to reconcile the original request. A replay of an accepted
 rename preserves subsequent edits. See [thread renaming](../user/conversations.md#rename-a-thread)
 for backend title behavior.
 
-`thread.set_state@2` (`sedes_thread_set_state`) changes an admitted thread's
+`thread.set_state@3` (`sedes_thread_set_state`) changes an admitted thread's
 lifecycle to `parked`, `settled`, `snoozed`, or `active`. Omit `threadId` to target the
 calling thread or a Tool client's configured default. Snoozing requires a
 future ISO `until` and accepts an optional `reminder` up to 1,000 characters.
-Settle marks a quiet Active or Parked thread as finished. A running agent can
-settle another quiet thread. If it tries to settle its own thread, Sedes returns
-a conflict. The agent can park its thread during the turn, or the user can
-settle it once the turn ends. A Settled thread can go directly to Parked. Reading a Settled thread preserves its state, and new
-accepted input returns it to Active. Set a Parked or Settled thread to
-`active` before snoozing it. The active transition unparks, unsettles, or
-wakes the thread according to its current lifecycle. A thread
-already in the requested state keeps its current state and
-snooze details. Parking through the tool or its CLI command, `sedes thread
-set-state`, mutes automatic progress speech. A target with a turn in progress returns to
-Active on confirmed completion, failure, or interruption of that turn, including an outcome
-learned during recovery. When Sedes verifies that the calling agent is
-parking its own thread from that exact turn, success keeps the thread Parked.
-Failure or interruption still returns it to Active. New approval or input
-requests, including nonblocking questions, wake parked, settled, and snoozed threads
-even when the agent parked its own thread. Tool clients follow the ordinary
-running-thread behavior even when targeting their default thread.
-Running and queued work, Tasks, and stashes stay attached. Use `thread.restore`
-for an archived thread.
+Park and Settle apply immediately to quiet targets. A running Active target,
+including the caller, stays `active` and returns `pendingAction` (`park` or
+`settle`). Check `thread.status` or `thread.list` for that choice or the
+`turnActionNotice` explaining an automatic cancellation. Requesting the other
+action replaces the choice. Setting `active` cancels it. This also applies to
+Tool clients and `sedes thread set-state`. Wake a running Snoozed target first.
+If Sedes cannot identify the calling agent's turn, self-Park and self-Settle
+return a retryable conflict.
+
+Speech continues. A Steer keeps the choice, including an incoming callback
+delivered as a Steer. A new submission, Queue fallback, new question or approval,
+failure or interruption cancels it. Applying the move requires success on the
+captured turn. Settle also rechecks outstanding work, including callbacks and
+background tasks. A reviewer finishing its own turn can wait for its result
+to be delivered to the caller before settling. A clean turn can describe a failed task. Verify results
+before requesting the move and cancel if a later step fails. Handle each
+requested linked thread individually after the main task succeeds, then
+request the change on the caller. Report any targets that could not move.
+
+Set a Parked or Settled thread to `active` before snoozing. The active transition
+also wakes a snoozed thread. Repeating a snooze keeps the existing deadline and
+reminder. Tasks and stashes stay attached. Use `thread.restore` for an archived
+thread.
 
 The tool uses the shared principal-scoped inventory mutation and the same
 presentations as archive and restore. Pi SDK and native Pi use their supported

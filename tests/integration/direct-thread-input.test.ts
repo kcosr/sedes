@@ -3,6 +3,7 @@ import { largeDirectInputText, largeDirectInputWithPrefix } from "../support/lar
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { directInputRequestSchema, type DirectInputRequest } from "../../src/shared/protocol/thread-input.js";
+import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
 import { DirectInputRepository } from "../../src/server/db/repositories/direct-input-repository.js";
 import { ConversationOperationRepository } from "../../src/server/db/repositories/conversation-operation-repository.js";
 import { BackendError } from "../../src/server/backends/contracts.js";
@@ -422,11 +423,17 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       const before = h.inventoryRepository.getDraft(h.scope, id);
       await expect(h.mutations.admitInput(h.scope, id, { ...request(), runningPolicy: { mode: "steer", target: { kind: "conversation" }, onUnavailable: "queue" } })).rejects.toMatchObject({ code: "invalid_transition" });
       vi.spyOn(h.queueDispatcher, "dispatchAdmitted").mockResolvedValue();
+      const inventoryState = () => h.inventoryRepository.getInventory(h.scope, id);
+      await h.inventory.transition(h.scope, id, { mutationId: randomUUID(),
+        expectedRevision: inventoryState().inventoryRevision, change: { action: "settle" } });
       const exact = { ...request(largeDirectInputText), runningPolicy: { mode: "steer" as const, target: active.steer.target, onUnavailable: "queue" as const } };
       await expect(h.mutations.admitInput(h.scope, id, exact)).resolves.toMatchObject({ admittedMode: "steer" });
+      expect(inventoryState().pendingAction).toBe("settle");
       const queue = request(largeDirectInputText);
       const queued = await h.mutations.admitInput(h.scope, id, queue);
       expect(queued).toMatchObject({ admittedMode: "queue", currentMode: "queue" });
+      expect(inventoryState().pendingAction).toBeUndefined();
+      expect(inventoryState().turnActionNotice).toBe("Settle canceled · new input");
       for (const admitted of [exact, queue]) {
         expect(h.database.prepare("SELECT text FROM queued_inputs WHERE mutation_id = ?").get(admitted.mutationId))
           .toEqual({ text: largeDirectInputText });
@@ -435,6 +442,12 @@ describe("direct thread input admission", { timeout: 30_000 }, () => {
       await expect(h.mutations.admitInput(h.scope, id, stale)).resolves.toMatchObject({ admittedMode: "queue" });
       expect(h.inventoryRepository.getDraft(h.scope, id)).toEqual(before);
       const firstTurn = active.sourceTurnId!;
+      await h.inventory.transition(h.scope, id, { mutationId: randomUUID(),
+        expectedRevision: inventoryState().inventoryRevision, change: { action: "park" } });
+      // The foreground ends before dispatch of the next message.
+      const idle = new InventoryRepository(h.database);
+      expect(idle.finishTurnAction(h.scope, id, turn => turn === firstTurn ? "completed" : undefined, Date.now(), () => false))
+        .toMatchObject({ inventoryState: "active", turnActionNotice: "Park canceled · input is still pending" });
       expect(h.mutations.activity.originForTurn(h.scope, id, firstTurn)).toEqual(initial.origin);
       expect((await h.mutations.inputContext(h.scope, id)).automaticListenEligible).toBe(false);
       const receipts = new DirectInputRepository(h.database);

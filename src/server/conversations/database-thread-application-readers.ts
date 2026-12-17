@@ -207,6 +207,8 @@ export class DatabaseThreadApplicationInventoryReader implements ThreadApplicati
       backingState: aggregate.thread.backingState,
       inventoryState: aggregate.inventory.inventoryState,
       inventoryRevision: aggregate.inventory.inventoryRevision,
+      ...(aggregate.inventory.pendingAction && { pendingAction: aggregate.inventory.pendingAction }),
+      ...(aggregate.inventory.turnActionNotice && { turnActionNotice: aggregate.inventory.turnActionNotice }),
       threadRevision: aggregate.thread.revision,
       available,
       lastActivityAt: iso(aggregate.thread.lastActivityAt),

@@ -51,6 +51,8 @@ export const threadStatusToolContract = {
           enum: threadInventoryStateSchema.options,
           description: "Thread inventory state.",
         }),
+        pendingAction: Type.Optional(Type.String({ enum: ["park", "settle"], maxLength: 6 })),
+        turnActionNotice: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
         ...threadSnoozeOutputProperties,
         ...threadAttentionOutputProperties,
         ...threadCreationOutputProperties,
@@ -64,7 +66,7 @@ export const threadStatusToolContract = {
       {
         $schema: AGENT_TOOL_JSON_SCHEMA_DIALECT,
         additionalProperties: false,
-        maxProperties: 12,
+        maxProperties: 14,
       },
     ),
   ),

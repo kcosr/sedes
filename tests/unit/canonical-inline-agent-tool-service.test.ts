@@ -313,7 +313,7 @@ describe("CanonicalInlineAgentToolService", () => {
       service.invoke(
         {
           toolId: "thread.status",
-          schemaVersion: 10,
+          schemaVersion: 11,
           requestId: "request-3",
           input: { threadId: "target-thread" },
         },
@@ -348,7 +348,7 @@ describe("CanonicalInlineAgentToolService", () => {
       service.invoke(
         {
           toolId: "thread.status",
-          schemaVersion: 10,
+          schemaVersion: 11,
           requestId: "missing",
           input: { threadId: "missing-thread" },
         },
@@ -390,7 +390,7 @@ describe("CanonicalInlineAgentToolService", () => {
     const invocation = service.invoke(
       {
         toolId: "thread.status",
-        schemaVersion: 10,
+        schemaVersion: 11,
         requestId: "in-flight-cancel",
         input: { threadId: "target-thread" },
       },
@@ -474,7 +474,7 @@ describe("CanonicalInlineAgentToolService", () => {
       const invocation = service.invoke(
         {
           toolId: "thread.status",
-          schemaVersion: 10,
+          schemaVersion: 11,
           requestId: "deadline",
           input: { threadId: "target-thread" },
         },

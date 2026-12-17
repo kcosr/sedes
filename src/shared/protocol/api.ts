@@ -448,6 +448,7 @@ const executionWorkspaceArchiveDispositionSchema = z.discriminatedUnion(
 export const inventoryTransitionSchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("park"),
+    expectedTurnId: z.string().min(1).max(160).optional(),
     expectedRevision: z.number().int().nonnegative(),
     expectedStashedPromptCount: z
       .number()
@@ -459,7 +460,13 @@ export const inventoryTransitionSchema = z.discriminatedUnion("action", [
     expectedOpenTaskSnapshot: openTaskSnapshotSchema.optional(),
   }),
   z.strictObject({
-    action: z.enum(["unpark", "settle", "unsettle"]),
+    action: z.literal("settle"),
+    expectedTurnId: z.string().min(1).max(160).optional(),
+    expectedRevision: z.number().int().nonnegative(),
+    mutationId: mutationIdSchema,
+  }),
+  z.strictObject({
+    action: z.enum(["unpark", "unsettle", "cancel_when_done"]),
     expectedRevision: z.number().int().nonnegative(),
     mutationId: mutationIdSchema,
   }),

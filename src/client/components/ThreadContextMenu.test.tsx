@@ -1865,10 +1865,10 @@ describe("ThreadContextMenu actions", () => {
   it.each([
     ["idle", false, "Park"],
     ["running", false, "Park"],
-    ["running", true, "Park until done"],
-    ["reconciling", true, "Park until done"],
+    ["running", true, "Park when done"],
+    ["reconciling", true, "Park when done"],
   ] as const)("offers the %s sidebar row with until-done %s its compact %s action", async (runState, untilDone, label) => {
-    const thread = makeThread({ runState, ...(untilDone ? { parkUntilTurnEnd: true } : {}) });
+    const thread = makeThread({ runState, ...(untilDone ? { inventoryTurnId: "turn-1" } : {}) });
     const { state, store } = sidebarFixture(thread);
     render(
       <InventorySidebar
@@ -1890,22 +1890,22 @@ describe("ThreadContextMenu actions", () => {
   });
 
   it.each([
-    [false, "Returns to Active when this turn ends."],
-    [true, "Returns to Active when this turn ends. Mutes progress speech."],
+    [false, "Moves to Parked if this turn succeeds."],
+    [true, "Moves to Parked if this turn succeeds. Speech continues as usual."],
   ] as const)("explains parking a reconciling turn with voice supported: %s", async (speechCapable, description) => {
     if (speechCapable) await testThreadPlaybackVoice("off");
     const store = makeStore();
-    const thread = makeThread({ runState: "reconciling", parkUntilTurnEnd: true });
+    const thread = makeThread({ runState: "reconciling", inventoryTurnId: "turn-1" });
     store.getThreadArchiveImpact.mockResolvedValueOnce({
       stashedPrompts: { root: 1, descendants: 0 },
     });
     const menu = await openMenu(renderMenu(thread, store));
-    const park = within(menu).getByRole("menuitem", { name: "Park until done" });
+    const park = within(menu).getByRole("menuitem", { name: "Park when done" });
     expect(park).toHaveAccessibleDescription(description);
     await userEvent.click(park);
-    const dialog = await screen.findByRole("dialog", { name: "Park this thread until done" });
+    const dialog = await screen.findByRole("dialog", { name: "Park this thread when done" });
     expect(dialog).toHaveAccessibleDescription(`${description} Review stashed prompts before parking this thread.`);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Park until done" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Park when done" }));
     await waitFor(() => expect(store.mutateInventory).toHaveBeenCalledWith(thread, "park", {
       expectedStashedPromptCount: 1,
     }));

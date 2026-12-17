@@ -171,8 +171,8 @@ export type NormalizedSidebarAttention = z.infer<
 >;
 
 export const normalizedApplicationThreadSummarySchema = z.strictObject({
-  /** The current foreground turn can be captured by Park until done. */
-  parkUntilTurnEnd: z.literal(true).optional(),
+  /** Normalized foreground turn to which a new Park or Settle request must be bound. */
+  inventoryTurnId: z.string().min(1).max(160).optional(),
   /** A source automation is actively delivering or has an unresolved delivery. */
   settlementBlockedByAutomation: z.literal(true).optional(),
   ...normalizedThreadSummarySchema.shape,
@@ -838,7 +838,7 @@ export type ApplicationEventEnvelope = z.infer<
   typeof applicationEventEnvelopeSchema
 >;
 
-export const SEDES_CLIENT_PROTOCOL_VERSION = 213 as const;
+export const SEDES_CLIENT_PROTOCOL_VERSION = 214 as const;
 
 export const normalizedApplicationSessionSchema = z.strictObject({
   clientProtocolVersion: z.literal(SEDES_CLIENT_PROTOCOL_VERSION),

@@ -7,6 +7,10 @@ User-facing changes are collected here before release. See the
 
 ### Breaking Changes
 
+- Migration 202 returns in-flight **Park until done** threads to Active. Refresh
+  tool discovery for `thread.set_state@3`, `thread.status@11` and `thread.list@15`.
+  Running threads report Active with a pending action. See [upgrade notes](docs/operator/operations.md).
+
 - Stop older sidecars and OpenCode runtimes cleanly before upgrading the
   server, sidecars and workers together. Upgrade installations sharing one
   account before restarting OpenCode. Earlier locks and crash records need
@@ -14,7 +18,7 @@ User-facing changes are collected here before release. See the
   [runtime recovery](docs/operator/operations.md#opencode-runtime-recovery).
   ([#243](https://github.com/kcosr/sedes/pull/243))
 
-- Upgrade server and clients together for client protocol **213**, native voice bridge **30** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
+- Upgrade server and clients together for client protocol **214**, native voice bridge **30** and notification payload **6**. Update notification scripts to accept v6. Steer/Queue is now saved per thread and shared across devices. Existing threads start with Steer. Agent sends use the recipient’s preference when it is busy. See [conversation controls](docs/user/conversations.md#send-steer-queue-and-stop).
   ([#179](https://github.com/kcosr/sedes/pull/179), [#181](https://github.com/kcosr/sedes/pull/181), [#195](https://github.com/kcosr/sedes/pull/195), [#216](https://github.com/kcosr/sedes/pull/216), [#217](https://github.com/kcosr/sedes/pull/217), [#220](https://github.com/kcosr/sedes/pull/220), [#221](https://github.com/kcosr/sedes/pull/221), [#226](https://github.com/kcosr/sedes/pull/226), [#230](https://github.com/kcosr/sedes/pull/230), [#231](https://github.com/kcosr/sedes/pull/231))
 
 - Update the server, sidecars, and Sedes tool executables together for
@@ -303,11 +307,11 @@ User-facing changes are collected here before release. See the
   [Sedes tools](docs/user/provider-features.md#let-an-agent-use-sedes-tools).
   ([#166](https://github.com/kcosr/sedes/pull/166))
 
-- Choose **Park until done** in the thread header or sidebar to silence a running
-  thread’s progress immediately. The thread returns to Active when that turn
-  ends, and final replies follow your voice settings. When an agent parks its
-  own thread from the running turn, success keeps it Parked and failure or
-  interruption brings it back to Active.
+- Choose **Park when done** or **Settle when done** to move a running thread
+  after a successful turn. A Steer keeps the choice. Cancel or switch actions
+  in the thread menu. Agents can also settle their own thread. This replaces
+  **Park until done**, which hid the thread and silenced progress immediately.
+  Use **Voice playback** to mute a running thread.
   See [Park quiet work](docs/user/organize-work.md#park-quiet-work).
   ([#170](https://github.com/kcosr/sedes/pull/170))
 
@@ -557,8 +561,7 @@ User-facing changes are collected here before release. See the
 
 - The **Reply view** and **Voice playback** submenus appear at the end of each
   thread menu’s settings group, with the current choices beneath their labels.
-  **Park until done** leads with when the thread returns to Active and shows
-  speech guidance on voice-capable clients. See [voice settings](docs/user/settings.md#voice).
+  See [voice settings](docs/user/settings.md#voice).
   ([#195](https://github.com/kcosr/sedes/pull/195))
 
 - The Android and Electron voice target pickers use the composer’s compact

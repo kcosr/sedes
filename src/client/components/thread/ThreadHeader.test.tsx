@@ -70,7 +70,7 @@ afterEach(() => {
 });
 
 interface HeaderParkCapability {
-  readonly label: "Park" | "Park until done";
+  readonly label: "Park" | "Park when done";
   readonly available: boolean;
 }
 
@@ -1443,8 +1443,8 @@ describe("ThreadHeader action menu", () => {
 
   it.each([
     ["running", "Park", false, ""],
-    ["running", "Park until done", false, "Returns to Active when this turn ends."],
-    ["reconciling", "Park until done", true, "Returns to Active when this turn ends. Mutes progress speech."],
+    ["running", "Park when done", false, "Moves to Parked if this turn succeeds."],
+    ["reconciling", "Park when done", true, "Moves to Parked if this turn succeeds. Speech continues as usual."],
   ] as const)("uses the server's park action while %s (%s, voice supported: %s)", async (runState, label, speechCapable, description) => {
     if (speechCapable) await testThreadPlaybackVoice("off");
     const { applicationStore } = renderHeader({ runState, park: { label, available: true } });

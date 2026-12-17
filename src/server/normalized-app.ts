@@ -3123,6 +3123,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
         return;
       } else if (body.action === "park") {
         await dependencies.threadArchives.park(requestScope, threadId, {
+          expectedTurnId: body.expectedTurnId ?? null,
           expectedRevision: body.expectedRevision,
           mutationId: body.mutationId,
           expectedStashedPromptCount: body.expectedStashedPromptCount,
@@ -3131,6 +3132,7 @@ export function createNormalizedApp(dependencies: NormalizedAppDependencies) {
         });
       } else {
         await dependencies.inventory.transition(requestScope, threadId, {
+          ...(body.action === "settle" && { expectedTurnId: body.expectedTurnId ?? null }),
           expectedRevision: body.expectedRevision,
           mutationId: body.mutationId,
           change:

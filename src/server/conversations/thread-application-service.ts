@@ -113,7 +113,7 @@ export type ThreadConversationCapture =
     };
 
 export interface ThreadApplicationConversationReader {
-  currentTurnForParking(scope: RequestScope, applicationThreadId: string): string | undefined;
+  currentInventoryTurn(scope: RequestScope, applicationThreadId: string): string | undefined;
   capture(
     scope: RequestScope,
     applicationThreadId: string,
@@ -132,19 +132,19 @@ export interface ThreadApplicationActorTargetResolver {
  * single-writer actor only for the duration of a snapshot capture.
  */
 export class ActorBackedThreadApplicationConversationReader implements ThreadApplicationConversationReader {
-  readonly #actors: Pick<ConversationActorManager, "acquire" | "currentTurnForParking">;
+  readonly #actors: Pick<ConversationActorManager, "acquire" | "currentInventoryTurn">;
   readonly #targets: ThreadApplicationActorTargetResolver;
 
   constructor(input: {
-    readonly actors: Pick<ConversationActorManager, "acquire" | "currentTurnForParking">;
+    readonly actors: Pick<ConversationActorManager, "acquire" | "currentInventoryTurn">;
     readonly targets: ThreadApplicationActorTargetResolver;
   }) {
     this.#actors = input.actors;
     this.#targets = input.targets;
   }
 
-  currentTurnForParking(scope: RequestScope, applicationThreadId: string): string | undefined {
-    return this.#actors.currentTurnForParking(scope, applicationThreadId);
+  currentInventoryTurn(scope: RequestScope, applicationThreadId: string): string | undefined {
+    return this.#actors.currentInventoryTurn(scope, applicationThreadId);
   }
 
   async capture(
@@ -683,7 +683,8 @@ export class ThreadApplicationService {
     }
     const localRename = actionPersistence.persistLocalRename !== undefined;
     const historyOperational = this.#history?.operational(actor) === true;
-    const parkUntilTurnEnd = actor !== undefined && this.#conversations.currentTurnForParking(scope, applicationThreadId) !== undefined;
+    const whenDone = actor !== undefined && inventory.thread.inventoryState === "active" &&
+      this.#conversations.currentInventoryTurn(scope, applicationThreadId) !== undefined;
     const capabilities = composeCapabilities({
       inventory,
       queue,
@@ -691,8 +692,9 @@ export class ThreadApplicationService {
       actualRunState,
       archiveBackgroundWork: actor?.timeline.backgroundActivity?.state === "known" &&
         hasOutstandingBackgroundActivity(actor.timeline.backgroundActivity),
-      parkUntilTurnEnd,
-      settleAvailable: this.#settleAvailability(scope, applicationThreadId, inventory.thread.inventoryState),
+      whenDone,
+      settleAvailable: whenDone || (!inventory.thread.pendingAction
+        ? this.#settleAvailability(scope, applicationThreadId, inventory.thread.inventoryState) : false),
       retryPending,
       ...(actor?.timeline.activeTurnId
         ? { activeTurnId: actor.timeline.activeTurnId }
@@ -1035,7 +1037,7 @@ function composeCapabilities(input: {
   /** Presentation may show a retry delay while the provider is already settled. */
   readonly actualRunState: ThreadRunState;
   readonly archiveBackgroundWork: boolean;
-  readonly parkUntilTurnEnd: boolean;
+  readonly whenDone: boolean;
   readonly settleAvailable?: boolean;
   readonly retryPending?: boolean;
   readonly activeTurnId?: string;
@@ -1069,7 +1071,7 @@ function composeCapabilities(input: {
     inFlight ||
     input.actualRunState === "disconnected" ||
     input.actualRunState === "reconciling";
-  const parkAction = threadParkAction(input.parkUntilTurnEnd);
+  const parkAction = threadParkAction(input.whenDone);
   const canSnooze =
     available &&
     input.inventory.thread.inventoryState === "active" &&
@@ -1256,13 +1258,17 @@ function composeCapabilities(input: {
     operation(
       "park",
       parkAction.label,
-      !archived && (!mutationBlocked || input.actualRunState === "running" || input.parkUntilTurnEnd),
-      "Park requires an unarchived thread that is idle, running, or has a current turn.",
+      !archived && (!input.inventory.thread.pendingAction || input.whenDone) &&
+        !(input.inventory.thread.inventoryState === "snoozed" && input.activeTurnId) &&
+        (!mutationBlocked || input.actualRunState === "running" || input.whenDone),
+      input.inventory.thread.inventoryState === "snoozed" ? "Wake this thread before scheduling Park."
+        : input.inventory.thread.pendingAction ? "Wait for the pending action or cancel it."
+        : "Park requires an unarchived thread that is idle, running, or has a current turn.",
     ),
     ...(input.inventory.thread.inventoryState === "settled"
       ? [operation("unsettle", "Unsettle", true, "")]
       : input.settleAvailable !== undefined
-        ? [settleOperation(input.settleAvailable)]
+        ? [settleOperation(input.settleAvailable, input.whenDone)]
         : []),
     {
       id: "snooze",
@@ -1458,6 +1464,7 @@ function composeCapabilities(input: {
         runState: input.runState,
         actualRunState: input.actualRunState,
         hasActiveTurn: input.activeTurnId !== undefined,
+        whenDone: input.whenDone,
         retryPending: input.retryPending === true,
         inventoryRevision: input.inventory.thread.inventoryRevision,
         threadRevision: input.inventory.thread.threadRevision,

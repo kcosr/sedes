@@ -24,6 +24,7 @@ import { ConversationProjector, confirmedTurnOutcome } from "./conversation-proj
 import { historyConversationHandle } from "./history-conversation-handle.js";
 import { assertConversationRetentionMilliseconds } from "./conversation-retention-policy.js";
 import { assertConversationRuntimeBudget } from "./conversation-runtime-budget-policy.js";
+import type { TurnActionOutcome } from "../db/repositories/inventory-repository.js";
 import type { DeliveryInputSnapshotRepository } from "../db/repositories/delivery-input-snapshot-repository.js";
 import type { BoundedText } from "../../shared/protocol/payload.js";
 import type { BackendCapabilityDocument, DriverInteraction } from "../../shared/protocol/backend.js";
@@ -196,6 +197,8 @@ type InputActivityListener = (
 ) => void;
 
 interface ActorEntry {
+  /** A sequenced terminal success may precede the independent idle event. */
+  awaitingInventoryIdle?: string;
   readonly applicationThreadId: string;
   readonly access: "execution" | "history";
   readonly nativeEffects: ConversationNativeEffectFence;
@@ -346,7 +349,7 @@ type NonblockingQuestionObserver = (
 type TurnSettlementObserver = (
   scope: ExecutionScope,
   threadId: string,
-  outcomeForTurn: (turnId: string) => ReturnType<typeof confirmedTurnOutcome>,
+  outcomeForTurn: (turnId: string) => TurnActionOutcome | undefined,
 ) => void;
 
 type LiveProgressSkippedObserver = (scope: ExecutionScope, threadId: string, turnId: string, itemId: string) => void;
@@ -378,8 +381,8 @@ export class ConversationActorManager {
   readonly #onModelFeedback?: ModelFeedbackObserver;
   readonly #entries = new Map<string, ActorEntry>();
   readonly #inputActivityListeners = new Set<InputActivityListener>();
-  readonly #onParkAvailabilityChanged?: InputActivityListener;
-  readonly #parkableThreads = new Set<string>();
+  readonly #onInventoryTurnChanged?: InputActivityListener;
+  readonly #inventoryTurns = new Map<string, string>();
   readonly #maintenance = new Map<string, ActorMaintenance>();
   #pressureReclaimer?: ConversationRuntimePressureReclaimer;
   #closing = false;
@@ -397,7 +400,7 @@ export class ConversationActorManager {
     readonly onAuthoritativeCompletion?: AuthoritativeCompletionObserver;
     readonly captureResponseVoiceContext?: (scope: ExecutionScope, threadId: string, backendCorrelations: readonly string[]) => CapturedResponseVoiceContext;
     readonly observeTurnSettlement?: TurnSettlementObserver;
-    readonly onParkAvailabilityChanged?: InputActivityListener;
+    readonly onInventoryTurnChanged?: InputActivityListener;
     readonly onControlChanged?: (backendInstanceId: string, threadId: string) => void;
     readonly onAuthoritativeSubmission?: SubmissionCorrelationObserver;
     readonly onSteerStatusChanged?: SubmissionCorrelationObserver;
@@ -431,7 +434,7 @@ export class ConversationActorManager {
     this.#onNonblockingQuestions = input.onNonblockingQuestions;
     this.#onHistoricalQuestion = input.onHistoricalQuestion;
     assertConversationRetentionMilliseconds(input.retentionMilliseconds);
-    this.#onParkAvailabilityChanged = input.onParkAvailabilityChanged;
+    this.#onInventoryTurnChanged = input.onInventoryTurnChanged;
     this.#retentionMilliseconds = input.retentionMilliseconds;
     assertConversationRuntimeBudget(input.runtimeBudget);
     this.#runtimeBudget = input.runtimeBudget;
@@ -501,8 +504,13 @@ export class ConversationActorManager {
   }
 
   /** The normalized turn ID survives projection replacement and process restart. */
-  currentTurnForParking(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string): string | undefined {
-    return this.#observableExecutionEntry(scope, threadId)?.actor?.currentTurnForParking();
+  currentInventoryTurn(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string): string | undefined {
+    return this.#observableExecutionEntry(scope, threadId)?.actor?.currentInventoryTurn();
+  }
+
+  ownsInventoryTurn(scope: Pick<ExecutionScope, "tenantId" | "principalId">, threadId: string, turnId: string): boolean {
+    const entry = this.#observableExecutionEntry(scope, threadId);
+    return entry?.awaitingInventoryIdle === turnId || entry?.actor?.currentInventoryTurn() === turnId;
   }
 
   #observableExecutionEntry(scope: Pick<ExecutionScope, "tenantId" | "principalId">, applicationThreadId: string): ActorEntry | undefined {
@@ -615,15 +623,14 @@ export class ConversationActorManager {
   }
 
   #publishThreadInputActivity(scope: Pick<ExecutionScope, "tenantId" | "principalId">, applicationThreadId: string): void {
-    if (this.#onParkAvailabilityChanged) {
-      // The sidebar only consumes availability. Streaming updates and switching
-      // between two parkable turn identities need no additional publication.
+    if (this.#onInventoryTurnChanged) {
+      // Even a direct handoff to another foreground changes the menu's target.
       const key = scopedActorKey(scope, applicationThreadId);
-      const parkable = this.currentTurnForParking(scope, applicationThreadId) !== undefined;
-      if (this.#parkableThreads.has(key) !== parkable) {
-        if (parkable) this.#parkableThreads.add(key);
-        else this.#parkableThreads.delete(key);
-        try { this.#onParkAvailabilityChanged(scope, applicationThreadId); }
+      const turnId = this.currentInventoryTurn(scope, applicationThreadId);
+      if (this.#inventoryTurns.get(key) !== turnId) {
+        if (turnId) this.#inventoryTurns.set(key, turnId);
+        else this.#inventoryTurns.delete(key);
+        try { this.#onInventoryTurnChanged(scope, applicationThreadId); }
         catch { /* Sidebar publication cannot affect the conversation owner. */ }
       }
     }
@@ -1616,6 +1623,21 @@ export class ConversationActorManager {
       }),
     );
     let actor: ConversationActor | undefined;
+    // Wait for the same foreground to release input before checking for
+    // remaining work. The repository asks only about its exact pending turn.
+    const settleInventory = (lookup: Parameters<TurnSettlementObserver>[2]) => {
+      if (signal.aborted) return;
+      this.#observeTurnSettlement?.(input.scope, input.binding.applicationThreadId, id => {
+        const terminal = lookup(id);
+        const outcome = terminal === "completed" && actor?.hasPendingInteraction ? "needs_input" : terminal;
+        if (outcome === "completed" && entry.access === "execution" && actor?.inventoryTurnFinishing) {
+          entry.awaitingInventoryIdle = id;
+          return undefined;
+        }
+        if (outcome && entry.awaitingInventoryIdle === id) delete entry.awaitingInventoryIdle;
+        return outcome;
+      });
+    };
     let observationChain = Promise.resolve();
     const completionVoiceContexts = new Map<string, CapturedResponseVoiceContext | undefined>();
     const observedModelFeedback = new Set<string>();
@@ -1657,8 +1679,8 @@ export class ConversationActorManager {
         opaqueBindingDetail: input.opaqueBindingDetail,
         onControlReady: control => {
           if (signal.aborted || control.lifetime.aborted || !control.generation) return;
-          const restoresParkTarget = (entry.controlEnded || entry.control?.lifetime.aborted) &&
-            actor?.currentTurnForParking() !== undefined;
+          const restoresInventoryTurn = (entry.controlEnded || entry.control?.lifetime.aborted) &&
+            actor?.currentInventoryTurn() !== undefined;
           if (entry.control !== control && !entry.controlEnded) {
             // An earlier abort listener can install the new control synchronously.
             if (entry.control?.lifetime.aborted) actor?.noteEarlyReplyObservationGap();
@@ -1667,7 +1689,7 @@ export class ConversationActorManager {
           entry.control = control;
           entry.controlEnded = false;
           this.#onControlChanged?.(input.binding.backendInstanceId, input.binding.applicationThreadId);
-          if (restoresParkTarget) actor?.publishOperationAvailabilityChanged();
+          if (restoresInventoryTurn) actor?.publishOperationAvailabilityChanged();
           this.#publishInputActivity(entry);
           control.lifetime.addEventListener("abort", () => {
             if (entry.control === control) {
@@ -1675,7 +1697,7 @@ export class ConversationActorManager {
               entry.controlEnded = true;
               this.#onControlChanged?.(input.binding.backendInstanceId, input.binding.applicationThreadId);
               actor?.noteEarlyReplyObservationGap();
-              if (actor?.currentTurnForParking() !== undefined) actor.publishOperationAvailabilityChanged();
+              if (actor?.currentInventoryTurn() !== undefined) actor.publishOperationAvailabilityChanged();
               this.#publishInputActivity(entry);
             }
           }, { once: true });
@@ -1731,8 +1753,7 @@ export class ConversationActorManager {
           return sink && afterSubmissionAdmission(sink, observationChain, isCurrent);
         } } : {}),
         onTerminalTurn: (applicationTurnId, outcome) => {
-          if (!signal.aborted) this.#observeTurnSettlement?.(input.scope, input.binding.applicationThreadId, id =>
-            id === applicationTurnId ? outcome : undefined);
+          settleInventory(id => id === applicationTurnId ? outcome : undefined);
         },
         onEarlyProgressSkipped: source => this.#onLiveProgressSkipped?.(input.scope, input.binding.applicationThreadId,
           source.applicationTurnId, source.applicationItemId),
@@ -1780,9 +1801,21 @@ export class ConversationActorManager {
           const timeline = actor?.peekSnapshotState()?.timeline;
           const receivedHistory = event.type === "projection_replaced" ||
             (event.type === "projection_events" && event.events.some(update => update.type === "history_prepend"));
-          if (receivedHistory && timeline && !signal.aborted) {
-            this.#observeTurnSettlement?.(input.scope, input.binding.applicationThreadId, id =>
-              confirmedTurnOutcome(timeline.turnsById[id]));
+          const waiting = entry.awaitingInventoryIdle;
+          const release = waiting && actor && !actor.inventoryTurnFinishing;
+          if (release) delete entry.awaitingInventoryIdle;
+          if (timeline && (receivedHistory || release)) {
+            settleInventory(id => {
+              const outcome = confirmedTurnOutcome(timeline.turnsById[id]) ??
+                (release && id === waiting ? "completed" : undefined);
+              if (outcome !== "completed") return outcome;
+              // A replacement baseline can reveal work missed while disconnected.
+              if (timeline.orderedTurnIds.at(-1) !== id) return "superseded";
+              if (historyItems.some(item => item.turnId === id && item.kind === "assistant_message" && item.nonblockingQuestions)) {
+                return "needs_input";
+              }
+              return outcome;
+            });
           }
           if (this.#onModelFeedback && !signal.aborted && timeline?.runState === "running") {
             if (event.type === "live_progress" && timeline.activeTurnId === event.applicationTurnId) {

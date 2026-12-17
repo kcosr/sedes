@@ -5,7 +5,6 @@ import { prepareCached } from "../prepared-statements.js";
 
 /**
  * Returns a Parked or Settled thread to Active on fresh work or attention.
- * A confirmed end of a turn captured by Park can also reactivate that Park.
  * Callers verify the triggering fact inside the same transaction so replay
  * cannot undo a later manual state change.
  */
@@ -33,6 +32,25 @@ export function activateParkedOrSettledThread(
       "Thread activation matched more than one scoped inventory record.",
     );
   }
+  bumpGeneration(database, scope);
+  return true;
+}
+
+/** Only a new submission (including a Steer demoted to Queue) supersedes
+ * the decision. An accepted Steer still belongs to the selected turn. */
+export function supersedeTurnAction(database: Database.Database, scope: RequestScope, threadId: string, reason: string): void {
+  const changed = prepareCached(database, `
+    UPDATE thread_principal_state SET inventory_turn_id = NULL, turn_action_stash_count = NULL,
+      turn_action_notice = CASE turn_action WHEN 'park' THEN 'Park canceled · ' || @reason
+        WHEN 'settle' THEN 'Settle canceled · ' || @reason END,
+      turn_action = NULL, inventory_revision = inventory_revision + 1
+    WHERE tenant_id = @tenant AND principal_id = @principal AND thread_id = @thread
+      AND (turn_action IS NOT NULL OR turn_action_notice IS NOT NULL)
+  `).run({tenant: scope.tenantId, principal: scope.principalId, thread: threadId, reason});
+  if (changed.changes) bumpGeneration(database, scope);
+}
+
+function bumpGeneration(database: Database.Database, scope: RequestScope): void {
   const generation = prepareCached(
     database,
     `
@@ -47,5 +65,4 @@ export function activateParkedOrSettledThread(
       "The principal inventory generation is missing.",
     );
   }
-  return true;
 }
