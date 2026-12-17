@@ -10,6 +10,7 @@ User-facing changes are collected here before release. See the
 - Migration 202 returns in-flight **Park until done** threads to Active. Refresh
   tool discovery for `thread.set_state@3`, `thread.status@11` and `thread.list@15`.
   Running threads report Active with a pending action. See [upgrade notes](docs/operator/operations.md).
+  ([#254](https://github.com/kcosr/sedes/pull/254))
 
 - Stop older sidecars and OpenCode runtimes cleanly before upgrading the
   server, sidecars and workers together. Upgrade installations sharing one
@@ -313,7 +314,7 @@ User-facing changes are collected here before release. See the
   **Park until done**, which hid the thread and silenced progress immediately.
   Use **Voice playback** to mute a running thread.
   See [Park quiet work](docs/user/organize-work.md#park-quiet-work).
-  ([#170](https://github.com/kcosr/sedes/pull/170))
+  ([#170](https://github.com/kcosr/sedes/pull/170), [#254](https://github.com/kcosr/sedes/pull/254))
 
 - Android and Electron can read Codex final answers and enabled progress updates
   while the agent writes. Responsive groups ready sentences starting at six
