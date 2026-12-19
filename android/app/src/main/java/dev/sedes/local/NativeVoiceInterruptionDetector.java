@@ -67,6 +67,11 @@ final class NativeVoiceInterruptionDetector {
         pending.addAll(history);
         history.clear();
     }
+    /** Keep the sample clock intact while excluding residual copies of the reply. */
+    void suppressPlaybackEcho(byte[] frame) {
+        updateVoice(frame);
+        if (level > 0 && echo()) java.util.Arrays.fill(frame, (byte) 0);
+    }
     private void updateVoice(byte[] pcm) {
         System.arraycopy(voice, SAMPLES, voice, 0, PREVIOUS);
         previousLevel = 0;

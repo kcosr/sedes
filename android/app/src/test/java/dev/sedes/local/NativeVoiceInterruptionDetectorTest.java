@@ -51,6 +51,16 @@ public class NativeVoiceInterruptionDetectorTest {
         for (int i = 0; i < 20; i++) assertEquals(NONE, detector.accept(tone(200, 2600, 24000)));
         for (int i = 0; i < 11; i++) assertEquals(i == 2 ? LOWER : i == 10 ? CONFIRM : NONE, detector.accept(tone(350, 3100, 24000)));
     }
+    @Test public void silencesOnlyMatchingPlaybackInTheFirstFramesAfterDrain() {
+        byte[] output = tone(200, 12000, 24000);
+        for (int i = 0; i < 50; i++) detector.played(output, 0, output.length, 24000);
+        byte[] echo = tone(200, 2000, 24000);
+        detector.suppressPlaybackEcho(echo);
+        assertArrayEquals(new byte[echo.length], echo);
+        byte[] reply = tone(350, 2700, 24000);
+        detector.suppressPlaybackEcho(reply);
+        assertArrayEquals(tone(350, 2700, 24000), reply);
+    }
     @Test public void rejectsChangingPlaybackDelayedByBluetoothBufferingAndKeepsIndependentSpeech() {
         // Feed the output in real time and return a quieter copy 420 ms later.
         for (int i = 0; i < 110; i++) {

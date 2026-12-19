@@ -212,7 +212,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
     : failed ? latest?.message ?? (missingRecovery && !needsStorageRetry ? "Voice storage needs attention. Open voice settings to retry." : cardReadiness(native.readiness)) : undefined);
   const kind = speaking && active?.eventKind ? eventLabels.get(active.eventKind) : undefined;
   const phaseWord: Part = actionMessage && !recording ? { alert: actionMessage, tone: "warning" }
-    : { phase: voicePhaseLabel(phase), tone: phaseTone };
+    : { phase: voicePhaseLabel(phase, interruption?.armed), tone: phaseTone };
   let tile: ReactNode, tone: string | undefined, line1: Line, line2: Line;
   const errorLook = (!off || needsStorageRetry || state.uncertainInputWarning !== undefined) && (failed || (!busy && message !== undefined));
   // The card's thread: the idle start target, the spoken notice's thread, or the recording target; Off and an error have none.
@@ -262,9 +262,8 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
       if (interruption?.armed) {
         tile = <><span className="voice-card-interrupt" aria-hidden="true"><Mic strokeWidth={1.8} />
           {playing && <span className="voice-card-wave"><i /><i /><i /></span>}</span>{speechDot}</>;
-        status = [phaseWord, "Mic on", ...queued ? [{ queued }] : []];
+        status = [phaseWord, ...queued ? [{ queued }] : []];
       }
-      if (handsFree) status.push({ optional: "Hands-free" });
       if (recording && capture?.reconnecting) status.push({ reconnecting: true });
     }
     if (cardTitle != null) { line1 = { thread: cardTitle, reconnecting: recording && capture?.reconnecting }; line2 = { parts: status }; }
@@ -411,7 +410,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
   const text = <span className="voice-card-text">
     {!closeDrawer && openButton}
     <span className="voice-card-heading">
-      {handsFree && <Repeat2 className="voice-card-loop" aria-hidden="true" />}
+      {handsFree && <Repeat2 className="voice-card-loop" role="img" aria-label="Hands-free" />}
       {renderLine(line1, "voice-card-title")}{targetControl}
     </span>
     {renderLine(line2, "voice-card-sub")}

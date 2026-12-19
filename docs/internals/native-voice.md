@@ -1042,7 +1042,8 @@ transcript response-phase classification alone does not authorize them.
 ## Interrupt by voice
 
 Native voice bridge v30 exposes Android's device-only `interruptByVoice`
-preference and `active.interruption`. Its `armed` flag drives **Mic on**.
+preference and `active.interruption`. When armed, the bar shows
+**Speaking · Listening** during playback and **Listening** during handoff.
 The `speechDetected` flag tracks the local detector's volume reduction,
 clears on a false alarm and stays set during a confirmed handoff.
 The agent settings allowlist
@@ -1092,7 +1093,7 @@ A failed handoff releases the mic and advances the playback queue. No extra
 server event or remote microphone control is involved.
 
 Once monitoring starts, `actions.canRetarget` keeps the playback shortcut
-available between chunks without showing **Mic on** during gaps.
+available between chunks without showing **Listening** during gaps.
 `retargetInterruption` requires the current connection, interaction ID
 and visible thread. The voice owner orders this command with
 confirmation. It changes the reply destination shown in the bar and notification
@@ -1123,8 +1124,8 @@ admission closes that window. The snapshot carries `active.continuous` set
 to true throughout the session. This intent lives on the device in the active
 interaction and never enters saved settings or admission recovery.
 
-The Android notification adds **Mic on** to the phase only while
-`active.interruption.armed` is true. It appends **Hands-free** and hides
+The Android notification uses the same **Speaking · Listening** and
+**Listening** labels as the bar. It hides
 the Auto-listen **Rearm** action for the duration of the session.
 During Hands-free playback, the app's `stopCurrentInteraction` and the
 notification's `stop` action end the session and preserve queued replies.
@@ -1183,6 +1184,16 @@ interruption records for the spoken thread unless explicitly retargeted. After a
 blank automatic interruption, the session returns to its reserved destination
 or a newer navigation. Natural playback completion revalidates the destination
 and suppresses the start cue. Stop or a disconnected client ends the reservation.
+
+On Android, an armed mic can continue into the next recording when the last
+reply drains and the reserved destination matches the reply target. The audio
+worker retains the recorder and focus while the runtime checks the destination,
+opens recognition and verifies readiness. It buffers up to five seconds locally
+and discards the buffer on cancellation or failed validation. A confirmed
+interruption takes priority. Otherwise only frames read after drain enter the
+buffer, with a residual echo check for the first 300 ms. The ordinary capture
+policy sees the buffered samples before the queue can preempt a silent mic.
+Another destination or an already queued reply releases the monitor.
 
 The device preference `waitForFirstUpdate` defaults to false. A recording can
 span other input on the same thread, so the client refreshes the input revision
@@ -1550,8 +1561,8 @@ The voice bar uses `active.recognitionThreadId` for recording and
 Each native update supplies the current item as the queue advances or
 Auto-listen begins.
 
-On Android and Electron, `active.continuous` keeps a purple repeat icon
-visible through every Hands-free phase. The card edge, tile and phase
+On Android and Electron, `active.continuous` keeps a repeat icon
+visible through every Hands-free phase. The icon, card edge, tile and phase
 label are purple while the target Chat is visible and red elsewhere,
 including when the thread drawer covers Chat. Outside Hands-free, Android
 uses blue for recording and playback in the visible target Chat and red

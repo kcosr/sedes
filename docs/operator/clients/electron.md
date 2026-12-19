@@ -459,7 +459,7 @@ Keep listening controls. In **Input** or **Speak**, hold **Record** or choose
 listens again after each successful send. While recording, hold **Send**
 or use the switch in the sheet to turn Hands-free on or off without sending.
 
-During Hands-free, the purple repeat icon stays visible. The bar is purple
+During Hands-free, the repeat icon stays visible. The icon and bar are purple
 when the target chat is visible and red elsewhere. Switching threads before
 speech starts changes the current destination. Once
 speech begins, the switch applies to the next recording. Wait for **Listening**

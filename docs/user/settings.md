@@ -748,9 +748,10 @@ app does not wait for voice.
   the Voice sheet, check the destination and tap **Start hands-free**.
   Choose a thread if prompted. While recording, hold **Send** or use the
   **Hands-free** switch in the sheet to turn it on or off without sending.
-- The purple repeat icon marks the session, even during playback. The bar
-  is purple when the target chat is visible and red elsewhere. Wait for
-  **Listening** to speak. On Android, **Mic on** means you can interrupt.
+- The repeat icon marks the session, even during playback. The icon and bar
+  are purple when the target chat is visible and red elsewhere. Wait for
+  **Listening** to speak. On Android, **Speaking · Listening** means you can interrupt.
+  If you let the reply finish, the mic can stay open for the same thread.
   Your words go to the thread shown in the bar. **Listen now** skips playback
   and starts the next recording. **Stop** ends the session.
 - **Keep listening** (∞) lets you pause within one message. **Auto-listen**

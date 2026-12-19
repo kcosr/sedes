@@ -365,7 +365,7 @@ describe("voice quick sheet", () => {
       .mockResolvedValueOnce({ ...native, stateRevision: 3 });
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
-    expect(within(sheet).getByRole("status")).toHaveTextContent("Hands-free · Listening");
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Listening");
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(within(sheet).getByRole("status")).toHaveTextContent(/^Listening$/u);
@@ -386,10 +386,10 @@ describe("voice quick sheet", () => {
     expect(toggle).toBeChecked();
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     expect(toggle).toHaveAccessibleDescription(/Change this while recording.*tap Stop/u);
-    expect(within(sheet).getByRole("status")).toHaveTextContent(/^Hands-free · Speaking$/u);
+    expect(within(sheet).getByRole("status")).toHaveTextContent(/^Speaking$/u);
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, active: { ...active,
       interruption: { threadId: "standup", threadTitle: "Daily standup notes", armed: true, speechDetected: false } } }));
-    expect(within(sheet).getByRole("status")).toHaveTextContent("Hands-free · Speaking · Mic on");
+    expect(within(sheet).getByRole("status")).toHaveTextContent("Speaking · Listening");
     fireEvent.click(toggle);
     expect(fake.plugin.setContinuousDictation).not.toHaveBeenCalled();
     store.dispose();
@@ -404,7 +404,7 @@ describe("voice quick sheet", () => {
     await waitFor(() => expect(toggle).toBeChecked());
     expect(wait).toBeChecked();
     expect(wait).toHaveAccessibleDescription(/Interrupt by voice takes priority/);
-    expect(within(sheet).getByRole("button", { name: "Start hands-free" })).toHaveAccessibleDescription(/between messages.*Mic on/);
+    expect(within(sheet).getByRole("button", { name: "Start hands-free" })).toHaveAccessibleDescription(/between messages.*Speaking · Listening/);
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(wait).toBeChecked();

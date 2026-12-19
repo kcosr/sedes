@@ -46,7 +46,7 @@ const earlyReplyOptions = [
 const toggles = [
   ["pinDefaultVoiceThread", "Pin default thread", "Use this as the initial recording target while viewing other threads."],
   ["autoListen", "Auto-listen", "Open the mic for one follow-up after an eligible notification. Hands-free reopens it after each successful send, even with Auto-listen off."],
-  ["interruptByVoice", "Interrupt by voice", "In Speak, talk over replies only when you see “Mic on”, even when locked. A pause sends unless Keep listening is on. Bluetooth speakers without a mic use the phone mic. Headsets may use call audio. Choose the built-in mic under Microphone input to keep Bluetooth media audio."],
+  ["interruptByVoice", "Interrupt by voice", "In Speak, talk over replies only when you see “Speaking · Listening”, even when locked. A pause sends unless Keep listening is on. Bluetooth speakers without a mic use the phone mic. Headsets may use call audio. Choose the built-in mic under Microphone input to keep Bluetooth media audio."],
   ["waitForFirstUpdate", "Wait for first update", "In Hands-free, wait up to 8 seconds for a new turn’s first spoken update to start. Listening resumes after playback. Requires Speak, Messages and spoken turn progress."],
   ["keepListeningByDefault", "Keep listening by default", "Record through pauses as one message. Applies to new manual and automatic recordings. Use ∞ to change just the current recording."],
   ["ignoreOtherDevices", "Ignore voice started on other devices", "Automations are still included."],

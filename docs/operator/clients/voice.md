@@ -499,7 +499,7 @@ device across connections. Start Voice from the visible app with microphone
 permission. The active voice service can also listen during replies when you
 put the phone down or lock it.
 
-When the bar and Android notification show **Mic on**, talk over the reply.
+When the bar and Android notification show **Speaking · Listening**, you can talk over the reply.
 The volume drops briefly and a dot appears on the microphone. If the sound
 stops, the volume returns and the dot disappears. If speech continues,
 playback stops and the dot stays on as recording begins. There is
@@ -509,7 +509,7 @@ Other queued replies keep their order. Interrupting a progress update stops
 its audio while the agent keeps working.
 
 Your interruption goes to the thread you hear by default. To reply in a
-different chat, open it and tap **Target this thread** while **Mic on** is
+different chat, open it and tap **Target this thread** while **Speaking · Listening** is
 visible. Playback continues. Wait for the bar to show the new thread before
 you speak. The choice survives pauses in the same streamed reply and
 also applies to **Record reply** during that playback.
@@ -547,8 +547,8 @@ redirects an interruption.
 | Bluetooth headphones with the phone mic | Choose the **Built-in** input to keep Bluetooth media playback and speak into the phone. |
 
 Android must confirm the selected devices. With several connected devices
-or an unclear headset identity, choose the microphone explicitly. If **Mic on**
-stays off, use **Record reply** or, in Hands-free, **Listen now**.
+or an unclear headset identity, choose the microphone explicitly. If the bar
+only says **Speaking**, use **Record reply** or, in Hands-free, **Listen now**.
 Sedes waits up to 30 seconds before retrying a failed route. Losing the
 route or microphone access ends monitoring.
 
@@ -916,10 +916,10 @@ unavailable target and Stop actions so the text can use their space.
 Record/Send stays at the right edge, and microphone preparation shows progress
 there.
 
-In **Hands-free**, the outline, status icon and phase stay purple while
+In **Hands-free**, the outline, repeat icon, status icon and phase stay purple while
 the chat named in the bar is visible. They turn red when that chat is
 elsewhere, the thread drawer or another panel covers it, or a notice has
-no thread. The purple repeat icon stays visible throughout the session.
+no thread. The repeat icon stays visible throughout the session.
 Outside Hands-free, Android uses blue for recording or playback in the
 visible chat and red elsewhere. Electron uses red for recording and blue
 for playback in every view. A queued reply affects the color only when
@@ -939,9 +939,9 @@ can start recording on its own thread again.
 ### Hands-free
 
 **Hands-free** is a temporary session for sending several messages in a row.
-After each successful send, Sedes listens again. The purple repeat icon stays
+After each successful send, Sedes listens again. The repeat icon stays
 on while Sedes is sending or speaking. Wait for **Listening** to speak. On
-Android, **Speaking · Mic on** means you can also talk over the reply.
+Android, **Speaking · Listening** means you can also talk over the reply.
 
 On Android or Electron, choose **Input** or **Speak**. Hold **Record** for
 about half a second, or open the **Voice** sheet and tap **Start hands-free**.
@@ -999,13 +999,19 @@ even with **Auto-listen** off. Your saved settings stay the same.
   recording. Once the dot appears, replies wait through pauses. Recordings
   you start yourself and recordings you put on **Keep listening** stay open
   even if a reply arrives before you speak.
-- Replies play in queue order across threads. When you see **Mic on**,
+- Replies play in queue order across threads. When you see **Speaking · Listening**,
   your interruption goes to the thread shown in the bar. If you sent to A
   and the bar now shows B, talking over the reply sends to B. Listening then
   returns to A or the thread you opened in the meantime. **Listen now**
   skips B and goes straight to that next recording destination.
 - Listening resumes without another start tone after the queued replies
   or while an early reply waits for more text.
+  When the last reply finishes with the mic ready and the next message
+  goes to that same thread, Android keeps the mic open. You can start speaking
+  as the reply ends. Sedes holds up to five seconds of new audio on the phone
+  while it checks the destination and starts recognition. If the checks fail,
+  Sedes discards those words. When the destination changes, wait for
+  **Listening** on the new thread.
   **Listen now** takes priority over queued replies. **Stop** ends the
   session and leaves the remaining replies queued.
 
@@ -1119,8 +1125,8 @@ from explicit choice to pinned default, retained destination, visible thread
 or saved default. **Start** is available when recording can begin there.
 The **Input** or **Speak** button switches modes.
 
-During Hands-free, the notification adds **Hands-free** after the phase
-and hides **Rearm**. **Speaking · Mic on · Hands-free** means you can
+During Hands-free, the notification hides **Rearm**.
+**Speaking · Listening** means you can
 interrupt the reply. Use **Send** or **Cancel** while recording and
 **Listen now** or **Stop** while waiting or hearing a reply.
 

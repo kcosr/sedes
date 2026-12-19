@@ -467,7 +467,7 @@
 }
 
 @container voice-card-text (width < 205px) {
-  .voice-card[data-interrupt-armed] .voice-card-sub:has(.voice-card-queued) {
+  .voice-card[data-interrupt-armed] .voice-card-sub {
     font-size: var(--text-label);
     letter-spacing: -0.025em;
   }
@@ -476,7 +476,7 @@
   }
 }
 
-@container voice-card-text (width < 152px) {
+@container voice-card-text (width < 171px) {
   .voice-card[data-interrupt-armed] .voice-card-queued {
     display: none;
   }
@@ -531,14 +531,13 @@
   gap: 2px;
 }
 
-/* The session marker stays visible even if narrow screens hide the label,
-   the reply has no thread, or the title is showing an action error. */
+/* The shape identifies the session. The color follows the current destination. */
 .voice-card-loop {
   width: var(--icon-md);
   height: var(--icon-md);
   margin-right: var(--space-1);
   flex: none;
-  color: var(--purple-text);
+  color: var(--voice-active-label, var(--voice-active-color));
 }
 
 .voice-card-heading > .voice-card-title {

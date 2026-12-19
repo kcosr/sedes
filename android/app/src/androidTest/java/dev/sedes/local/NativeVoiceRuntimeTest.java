@@ -375,6 +375,92 @@ public class NativeVoiceRuntimeTest {
         }
     }
 
+    private static NativeVoiceHttp.Result drainHandsFreeReply(Fixture f, InterruptMic mic) throws Exception {
+        String handoff = f.conversationalHandoff();
+        f.settings(NativeVoiceJson.object("recognitionEndSilenceMs", 200));
+        f.settleContinuous(handoff, "submit");
+        f.openContinuousMic(f.target);
+        f.receiveReply("Answer", false);
+        SpeechJob spoken = mic.play(f);
+        Object audio = field(f.runtime, "audio"), monitor = field(audio, "interruption");
+        assertNotNull(monitor);
+        spoken.listener.completed(spoken.id);
+        NativeVoiceHttp.Result gate = f.takeClientTarget(f.target);
+        assertEquals("validating", f.runtime.snapshot().getString("phase"));
+        assertSame("The same monitor must survive physical playback drain", monitor, field(audio, "interruption"));
+        JSONObject active = f.runtime.snapshot().getJSONObject("active");
+        assertTrue(active.getBoolean("continuous"));
+        assertTrue(active.getJSONObject("interruption").getBoolean("armed"));
+        assertFalse(active.getJSONObject("interruption").getBoolean("speechDetected"));
+        assertTrue(f.cues.isEmpty());
+        return gate;
+    }
+
+    @Test public void handsFreeNaturalDrainKeepsFirstWordsLocalUntilReadyAndAheadOfQueuedSpeech() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            NativeVoiceHttp.Result gate = drainHandsFreeReply(f, mic);
+            mic.speaking = true;
+            long deadline = android.os.SystemClock.elapsedRealtime() + 2000;
+            while (mic.frames.get() < mic.voicedFrames && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10);
+            assertTrue("Speech must be captured before validation", mic.frames.get() >= mic.voicedFrames);
+            assertTrue(f.speech.transcriptions.isEmpty());
+            f.holdReadyValidation = true;
+            gate.done(200, Fixture.inputContext(f.target), null);
+            RecognitionJob recognition = f.nextRecognition();
+            recognition.ready();
+            NativeVoiceHttp.Result ready = f.takeClientTarget(f.target);
+            f.receiveReply("Next answer", false);
+            assertFalse(recognition.cancelled);
+            assertEquals(0, recognition.bytes);
+            assertTrue(f.runtime.snapshot().getJSONObject("active").getJSONObject("interruption").getBoolean("armed"));
+            ready.done(200, Fixture.inputContext(f.target), null);
+            awaitCommit(f, recognition);
+            assertTrue(recognition.bytes >= mic.voicedFrames * NativeVoiceInterruptionDetector.FRAME_BYTES);
+            assertTrue(f.speech.speechRequests.isEmpty());
+            assertTrue(f.cues.isEmpty());
+        }
+    }
+
+    @Test public void handsFreeNaturalDrainDropsUnvalidatedAudioOnRevocation() throws Exception {
+        for (String reason : new String[]{"stop", "lost", "disable", "superseded", "navigate"}) try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            NativeVoiceHttp.Result gate = drainHandsFreeReply(f, mic);
+            mic.speaking = true;
+            if (reason.equals("stop")) assertNull(f.command("stopCurrentInteraction", new JSONObject()));
+            if (reason.equals("disable")) f.settings(NativeVoiceJson.object("interruptByVoice", false));
+            if (reason.equals("lost")) {
+                mic.lost = true;
+                mic.awaitArmed(f, false);
+            }
+            if (reason.equals("navigate")) f.foreground(UUID.randomUUID().toString());
+            JSONObject current = Fixture.inputContext(f.target);
+            if (reason.equals("superseded")) NativeVoiceJson.put(current, "userInputRevision", 1);
+            gate.done(200, current, null); f.flush();
+            assertNull(reason, field(field(f.runtime, "audio"), "interruption"));
+            assertTrue(reason, f.speech.transcriptions.isEmpty());
+            assertTrue(reason, f.inputs.isEmpty());
+        }
+    }
+
+    @Test public void handsFreeNaturalDrainKeepsSilentCaptureInterruptibleByTheNextReply() throws Exception {
+        try (Fixture f = new Fixture(false, false)) {
+            InterruptMic mic = new InterruptMic();
+            drainHandsFreeReply(f, mic).done(200, Fixture.inputContext(f.target), null);
+            RecognitionJob recognition = f.nextRecognition();
+            recognition.ready();
+            long deadline = android.os.SystemClock.elapsedRealtime() + 3000;
+            while (!"listening".equals(f.runtime.snapshot().getString("phase")) && android.os.SystemClock.elapsedRealtime() < deadline)
+                Thread.sleep(10);
+            assertEquals("listening", f.runtime.snapshot().getString("phase"));
+            assertFalse(f.runtime.snapshot().getJSONObject("active").getJSONObject("recording").optBoolean("speechDetected"));
+            f.receiveReply("Another answer", false);
+            f.nextSpoken("Another answer");
+            assertTrue(recognition.cancelled);
+            assertEquals(0, recognition.commits);
+        }
+    }
+
     @Test public void conversationYieldsSilentMicToAudibleFifoAndResumesWithoutCue() throws Exception {
         try (Fixture f = new Fixture(false, false)) {
             f.settleContinuous(f.conversationalHandoff(), "submit");
@@ -2366,7 +2452,7 @@ public class NativeVoiceRuntimeTest {
                     assertNotNull(notification.actions[0].actionIntent);
                     assertEquals("Speak", notification.actions[1].title.toString());
                     if (!handsFree) assertEquals("Rearm on", notification.actions[2].title.toString());
-                    assertEquals(handsFree, notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("Hands-free"));
+                    assertEquals(NativeVoiceRuntimeService.voiceLabel(phase[0], null), notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString());
                 } finally {
                     notification.contentIntent.cancel();
                     for (android.app.Notification.Action action : notification.actions) action.actionIntent.cancel();
@@ -2420,8 +2506,8 @@ public class NativeVoiceRuntimeTest {
                     InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                         android.view.View controls = notification.bigContentView.apply(context, null);
                         android.widget.TextView status = controls.findViewById(R.id.voice_notification_status);
-                        String expected = phase.equals("speaking") ? "Speaking · Mic on" : "Preparing speech";
-                        assertEquals(expected + (handsFree ? " · Hands-free" : ""), status.getText().toString());
+                        String expected = phase.equals("speaking") ? "Speaking · Listening" : "Preparing speech";
+                        assertEquals(expected, status.getText().toString());
                         assertEquals(handsFree ? android.view.View.GONE : android.view.View.VISIBLE,
                             controls.findViewById(R.id.voice_notification_rearm).getVisibility());
                         android.widget.TextView next = controls.findViewById(R.id.voice_notification_next);

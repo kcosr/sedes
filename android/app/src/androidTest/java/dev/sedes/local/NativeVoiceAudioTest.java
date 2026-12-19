@@ -44,15 +44,24 @@ public class NativeVoiceAudioTest {
         } finally { InstrumentationRegistry.getInstrumentation().runOnMainSync(activity::finish); }
     }
     @Test public void pairedSpeakerCanArmDuringRealPlaybackAndDisarmsAtDrain() throws Exception {
+        runPairedSpeaker(false);
+    }
+    @Test public void handsFreeKeepsTheSameRecorderAfterNaturalDrain() throws Exception {
+        runPairedSpeaker(true);
+    }
+    private void runPairedSpeaker(boolean handsFree) throws Exception {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 31);
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         grant(context, "android.permission.RECORD_AUDIO");
         MainActivity activity = (MainActivity) InstrumentationRegistry.getInstrumentation().startActivitySync(
             new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         CountDownLatch armed = new CountDownLatch(1), drained = new CountDownLatch(1);
+        CountDownLatch captured = new CountDownLatch(1), ended = new CountDownLatch(1);
         AtomicReference<String> failure = new AtomicReference<>();
         NativeVoiceAudio audio = new NativeVoiceAudio(context, new Listener() {
             @Override public void interruptionChanged(String id) { armed.countDown(); }
+            @Override public void captured(String id, byte[] pcm) { if ("capture".equals(id) && pcm.length > 0) captured.countDown(); }
+            @Override public void captureEnded(String id) { if ("capture".equals(id)) ended.countDown(); }
             @Override public void drained(String id) { drained.countDown(); }
             @Override public void failed(String id, String reason) { failure.set(reason); drained.countDown(); }
         });
@@ -61,14 +70,27 @@ public class NativeVoiceAudioTest {
                 NativeVoiceJson.object("audioMode", "speak", "interruptByVoice", true));
             audio.configure(settings);
             String id = "duplex";
-            audio.begin(id, settings);
+            audio.begin(id, settings, handsFree);
             audio.pcm(id, 24000, new byte[96000]);
             assertTrue("Mic did not arm", armed.await(10, TimeUnit.SECONDS));
             assertTrue("Cannot verify paired speaker and mic", audio.armed(id));
+            NativeVoiceDuplex.Mic mic = audio.monitorMicForTest();
+            assertNotNull(mic);
             audio.end(id);
             assertTrue(drained.await(10, TimeUnit.SECONDS));
             assertNull(failure.get());
             assertFalse(audio.armed(id));
+            if (handsFree) {
+                assertEquals(id, audio.finishPlayback(id, true));
+                assertSame(mic, audio.monitorMicForTest());
+                assertTrue(audio.attachMonitor(id, "capture"));
+                assertTrue("No post-playback audio", captured.await(5, TimeUnit.SECONDS));
+                assertSame(mic, audio.monitorMicForTest());
+                audio.finishRecord("capture");
+                assertTrue("Capture did not finish", ended.await(5, TimeUnit.SECONDS));
+                assertNull(failure.get());
+            } else assertNull(audio.finishPlayback(id, false));
+            assertNull(audio.monitorMicForTest());
             audio.stop();
             // Full teardown must not leave a delayed communication-route owner.
             AudioManager manager = context.getSystemService(AudioManager.class);

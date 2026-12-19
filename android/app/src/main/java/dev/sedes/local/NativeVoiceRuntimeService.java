@@ -263,7 +263,8 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
     static String voiceLabel(String phase, JSONObject active) {
         JSONObject interruption = active == null ? null : active.optJSONObject("interruption");
         boolean armed = interruption != null && interruption.optBoolean("armed");
-        return label(phase) + (armed ? " · Mic on" : "") + (handsFree(active) ? " · Hands-free" : "");
+        if (armed) return phase.equals("speaking") ? "Speaking · Listening" : "Listening";
+        return label(phase);
     }
     private Notification build(JSONObject state) {
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL);
@@ -397,7 +398,7 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
             case "arming": return "Preparing microphone";
             case "listening": return "Listening";
             case "recognizing": return "Recognizing speech";
-            case "submitting": return "Sending recognized text";
+            case "submitting": return "Sending";
             case "recovering": return "Checking input delivery";
             case "recordingRecovery": return "Saved dictation";
             case "cancelling": return "Stopping audio";

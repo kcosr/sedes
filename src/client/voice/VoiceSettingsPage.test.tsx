@@ -61,7 +61,7 @@ describe("voice settings page", () => {
       stateRevision: 2, settingsRevision: 1, settings: { ...native.settings, interruptByVoice: false } }));
     const toggle = screen.getByRole("switch", { name: "Interrupt by voice" });
     expect(toggle).toBeChecked();
-    expect(toggle).toHaveAccessibleDescription(/talk over replies only when you see “Mic on”/);
+    expect(toggle).toHaveAccessibleDescription(/talk over replies only when you see “Speaking · Listening”/);
     const wait = screen.getByRole("switch", { name: "Wait for first update" });
     expect(wait).toHaveAccessibleDescription("Interrupt by voice takes priority. In Hands-free, replies can play between messages.");
     fireEvent.click(toggle);

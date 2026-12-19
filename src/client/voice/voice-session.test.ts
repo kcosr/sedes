@@ -12,7 +12,7 @@ describe("Hands-free hints", () => {
   });
 
   it("explains when talking over a reply is safe, even with Auto-listen off", () => {
-    expect(handsFreeHint(interrupt)).toBe("The mic reopens after each successful send. Replies can play between messages. Talk over them only when you see “Mic on”.");
+    expect(handsFreeHint(interrupt)).toBe("The mic reopens after each successful send. Replies can play between messages. You can interrupt when the bar says “Speaking · Listening”.");
     expect(firstUpdateOverride(interrupt)).toContain("Interrupt by voice takes priority");
   });
 

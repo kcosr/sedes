@@ -28,7 +28,8 @@ export function isSpeechMode(mode: NativeVoiceSettings["audioMode"]): boolean {
   return mode === "input" || mode === "speak";
 }
 
-export function voicePhaseLabel(phase: string): string {
+export function voicePhaseLabel(phase: string, micArmed = false): string {
+  if (micArmed) return phase === "speaking" ? "Speaking · Listening" : "Listening";
   return ({ starting: "Starting…", synthesizing: "Preparing speech…", speaking: "Speaking", waiting_for_reply_text: "Waiting for reply text…", waiting_for_update: "Waiting for update…", validating: "Checking thread…", announcing: "Announcing thread…", arming: "Preparing microphone…", listening: "Listening", recognizing: "Recognizing…", submitting: "Sending…", cancelling: "Stopping…", recovering: "Checking submission…", recordingRecovery: "Needs attention", error: "Needs attention" } as Record<string, string>)[phase] ?? phase;
 }
 
@@ -41,7 +42,7 @@ export function handsFreeHint(settings: NativeVoiceSettings): string {
   const reopens = "The mic reopens after each successful send";
   const pauses = settings.keepListeningByDefault ? " A pause won’t send your next recording." : "";
   if (settings.audioMode === "input") return `${reopens}. Replies stay silent.${pauses}`;
-  if (playsBetweenMessages(settings)) return `${reopens}. Replies can play between messages. Talk over them only when you see “Mic on”.`;
+  if (playsBetweenMessages(settings)) return `${reopens}. Replies can play between messages. You can interrupt when the bar says “Speaking · Listening”.`;
   if (settings.readAloud === "messages" && settings.waitForFirstUpdate) {
     return `${reopens}, sometimes waiting for the first spoken update.${pauses}`;
   }

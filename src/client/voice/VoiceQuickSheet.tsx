@@ -69,7 +69,7 @@ export function VoiceQuickSheet({ store, threads, open, onOpenChange, closeDrawe
     ? `${realtime.status} · ${realtime.title}` : realtime?.status;
   const handsFree = native?.active?.continuous === true;
   const recording = native?.phase === "listening" ? native.active?.recording : null;
-  const activity = native?.active && `${handsFree ? "Hands-free · " : ""}${voicePhaseLabel(native.phase)}${native.active.interruption?.armed ? " · Mic on" : ""}`;
+  const activity = native?.active && voicePhaseLabel(native.phase, native.active.interruption?.armed);
   const [status, tone] = message ? [message, "warning"] : !native ? [state.loading ? "Connecting voice to this server…" : "Voice could not connect to this server.", "warning"]
     : realtime ? [realtimeStatus, realtime.tone] : native.readiness === "storageUnavailable" ? [voiceReadiness(native.readiness), "warning"]
       : native.settings.audioMode === "off" ? ["Voice off", "muted"] : !native.ready ? [voiceReadiness(native.readiness), "warning"]

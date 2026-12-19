@@ -5,19 +5,21 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public class NativeVoiceNotificationTargetTest {
-    @Test public void handsFreeKeepsTheCurrentPhaseAndOnlyShowsMicOnForArmedInterruptions() {
+    @Test public void listeningMeansTheMicrophoneIsReadyDuringAndAfterPlayback() {
         JSONObject active = NativeVoiceJson.object("continuous", true);
         for (String phase : new String[] { "validating", "announcing", "arming", "listening", "recognizing",
             "submitting", "recovering", "synthesizing", "speaking", "waiting_for_update", "waiting_for_reply_text", "cancelling" }) {
-            assertEquals(phase, NativeVoiceRuntimeService.voiceLabel(phase, null) + " · Hands-free",
+            assertEquals(phase, NativeVoiceRuntimeService.voiceLabel(phase, null),
                 NativeVoiceRuntimeService.voiceLabel(phase, active));
         }
         NativeVoiceJson.put(active, "interruption", NativeVoiceJson.object("armed", false));
-        assertEquals("Speaking · Hands-free", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        assertEquals("Speaking", NativeVoiceRuntimeService.voiceLabel("speaking", active));
         NativeVoiceJson.put(active.optJSONObject("interruption"), "armed", true);
-        assertEquals("Speaking · Mic on · Hands-free", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        assertEquals("Speaking · Listening", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        assertEquals("Listening", NativeVoiceRuntimeService.voiceLabel("validating", active));
+        assertEquals("Listening", NativeVoiceRuntimeService.voiceLabel("arming", active));
         active.remove("continuous");
-        assertEquals("Speaking · Mic on", NativeVoiceRuntimeService.voiceLabel("speaking", active));
+        assertEquals("Speaking · Listening", NativeVoiceRuntimeService.voiceLabel("speaking", active));
         assertEquals("Ready", NativeVoiceRuntimeService.voiceLabel("idle", null));
     }
 
