@@ -117,7 +117,9 @@ tier, sandbox, network, approval policy, and reviewer through
 generation-fenced `thread/resume` readback without overrides. A queued change
 must produce a matching settings observation before another readback; an
 unchanged tuple needs no notification. A failed, stale, or mismatched
-confirmation prevents the PTY from opening. This preserves an active turn.
+confirmation prevents the PTY from opening. If Codex replays `item/started`
+after readback during an active turn, the [Codex runtime](backends/codex.md#runtime-and-transport-generations)
+preserves the text already streamed to chat.
 
 Codex remote resume restores the daemon's saved permissions and rejects
 CLI permission overrides. Sedes therefore passes only model, reasoning,

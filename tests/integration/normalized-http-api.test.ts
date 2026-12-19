@@ -3861,6 +3861,8 @@ describe("normalized HTTP application contract", () => {
       realtimeResponsesModel: "gpt-6-luna",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
     };
     const selected = {
@@ -3873,9 +3875,14 @@ describe("normalized HTTP application contract", () => {
       realtimeResponsesModel: "gpt-6.2-sol",
       realtimeResponsesReasoningEffort: "xhigh",
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "low",
+      realtimeCallVoice: "cedar",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
     };
-    const otherSelected = { ...selected, realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none" };
+    const otherSelected = {
+      ...selected, realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none", realtimeSpeechEagerness: "high",
+      realtimeCallVoice: "halo",
+    };
     try {
       await current
         .withHost(request(current.app).get("/api/application/preferences"))
@@ -3925,6 +3932,18 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ ...selected, realtimeInactivityMinutes: 0, expectedRevision: 0 })
         .expect(400);
+      for (const realtimeSpeechEagerness of [undefined, null, "default", "xhigh"]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeSpeechEagerness, expectedRevision: 0 })
+          .expect(400);
+      }
+      for (const realtimeCallVoice of [undefined, null, "unknown", "Marin", { id: "custom" }]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeCallVoice, expectedRevision: 0 })
+          .expect(400);
+      }
       for (const realtimeStandbySeconds of [0, 4, 5.5, 61]) {
         await current
           .mutate(request(current.app).put("/api/application/preferences"))

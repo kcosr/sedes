@@ -11,6 +11,24 @@ status on a provider pause event. A resume event or a nonempty input or output
 transcript clears it. The server reads these events on its sideband and returns
 the latest standby state with each heartbeat.
 The connected phase continues to authorize microphone, mute and hangup.
+
+Native voice bridge v31 carries `realtime.timing` only as elapsed active and
+standby milliseconds for a connected local call. In every other phase it is
+`null`. Android and Electron start a monotonic clock on media authorization,
+record transitions on existing heartbeats, and sample the current phase for
+the WebView or renderer. Muting leaves the clock running. Android resamples
+on foreground reads and WebView reattachment without publishing timer events.
+
+The Voice bar anchors each new sample to its own monotonic clock. It rounds
+the combined [audio estimate](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
+to the nearest cent. After the first half cent the amount changes every
+12 active or 30 standby seconds. A rate change preserves fractional cents.
+Only the visible breakdown updates durations every second. Returning to the
+foreground refreshes the display. **Show call cost** defaults on and uses
+the device's Voice bar preferences across connections. Hiding the amount
+removes the display timer. The call controller retains elapsed time in
+memory until the call ends. The client makes no extra requests.
+
 Client protocol 202 adds the account's Standby switch and delay to application
 preferences. The server snapshots both at call reservation and omits
 `idle_timeout_s` when Standby is off. Speech remains the initial wake policy.
@@ -24,11 +42,28 @@ delegation events on an authenticated sideband. It retains only the transcript
 fragments needed to identify the current thread request. Inputs delegated to
 the default thread and its replies appear in the ordinary thread transcript.
 
+Client protocol 216 adds **Call voice** to the principal's application
+preferences. Migration 204 preserves Marin for existing accounts. Both
+destinations snapshot the built-in voice at reservation and send it as
+`session.audio.output.voice` only at
+[Live session creation](https://developers.openai.com/api/reference/resources/live/methods/create).
+The native bridge and device speech synthesis settings are unchanged.
+
+Client protocol 215 adds **Speech eagerness** to the principal's application
+preferences. The server snapshots it at call reservation for both destinations
+and sends `session.speech_eagerness` (`low`, `medium` by default, or `high`)
+when creating the audio-only `gpt-live-1.2` session. Changes apply to new calls.
+This sets provider reply timing. It leaves the handoff acknowledgment delay
+and Sedes transcript selection rules in effect.
+
 The server reads the authenticated principal's **Speech sent to thread**
 preference when reserving a Realtime call. Client protocol 200 carries it on
-the revisioned application preferences API. **Latest utterance** uses the
-existing pause and assistant-turn boundaries. **All speech since last
-delegation** selects new user fragments by the delegation's audio offset and
+the revisioned application preferences API. **Latest utterance** starts a
+new group after a gap over one second or an intervening assistant turn.
+The final group must end within 1.5 seconds before the delegation offset or
+continue through it. These limits apply at every eagerness level.
+**All speech since last delegation** selects new user fragments by the
+delegation's audio offset and
 includes a fragment crossing its end once. It can also include a continuation
 that starts within one second of both the delegation and the collected speech.
 The mode retains up to 8,000 UTF-16 code units of transcript and accepts up to

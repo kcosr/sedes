@@ -3,6 +3,7 @@ import { applyDatabaseMigrations, backendNormalizedMigrations } from "../../src/
 import { automaticModelRetryMigration } from "../../src/server/db/migrations/155-automatic-model-retry.js";
 import { PrincipalApplicationPreferenceRepository } from "../../src/server/db/repositories/principal-application-preference-repository.js";
 import { PrincipalApplicationPreferenceService } from "../../src/server/domain/principal-application-preference-service.js";
+import { realtimeCallVoiceSchema } from "../../src/shared/protocol/application-preferences.js";
 import { savedAgentDatabase } from "../support/saved-agent-fixture.js";
 
 describe("principal application preferences", () => {
@@ -58,6 +59,8 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
+        realtimeSpeechEagerness: "medium",
+        realtimeCallVoice: "marin",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
         revision: 7,
       });
@@ -88,6 +91,8 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
+        realtimeSpeechEagerness: "medium",
+        realtimeCallVoice: "marin",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_inactivity_minutes = 61")
@@ -120,6 +125,8 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 5,
+        realtimeSpeechEagerness: "medium",
+        realtimeCallVoice: "marin",
         realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       } as const;
       const selected = {
@@ -132,6 +139,8 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-sol",
         realtimeResponsesReasoningEffort: null,
         realtimeInactivityMinutes: 12,
+        realtimeSpeechEagerness: "low",
+        realtimeCallVoice: "cedar",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25,
       } as const;
       expect(service.read(current.scope)).toEqual({ ...defaults, revision: 0 });
@@ -155,6 +164,8 @@ describe("principal application preferences", () => {
       const updated = {
         ...selected,
         autoRetryModelFailures: true,
+        realtimeSpeechEagerness: "high",
+        realtimeCallVoice: "halo",
         realtimeStandbyEnabled: true,
         realtimeReplyMode: "automatic",
         realtimeResponsesModel: "gpt-6-luna",
@@ -186,6 +197,8 @@ describe("principal application preferences", () => {
         realtimeHandoffAcknowledgment: false,
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
+        realtimeSpeechEagerness: "medium",
+        realtimeCallVoice: "marin",
         realtimeInactivityMinutes: 12, realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_standby_seconds = 61")
@@ -214,6 +227,8 @@ describe("principal application preferences", () => {
         realtimeResponsesModel: "gpt-6-luna",
         realtimeResponsesReasoningEffort: null,
         realtimeReplyMode: "automatic", realtimeHandoffAcknowledgment: false, realtimeInactivityMinutes: 12,
+        realtimeSpeechEagerness: "medium",
+        realtimeCallVoice: "marin",
         realtimeStandbyEnabled: false, realtimeStandbySeconds: 25, revision: 3,
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_reply_mode = 'unsupported'")
@@ -285,6 +300,52 @@ describe("principal application preferences", () => {
       });
       expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_responses_model = ?")
         .run("unsupported")).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("defaults existing calls to medium speech eagerness without changing saved settings or revisions", () => {
+    const current = savedAgentDatabase(202);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_responses_reasoning_effort,
+          realtime_delegation_speech, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'high', 'all_since_last_delegation', 6, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      expect(new PrincipalApplicationPreferenceRepository(current.database).read(current.scope)).toMatchObject({
+        realtimeSpeechEagerness: "medium", realtimeResponsesReasoningEffort: "high",
+        realtimeDelegationSpeech: "all_since_last_delegation", revision: 6,
+      });
+      expect(() => current.database.prepare("UPDATE principal_application_preferences SET realtime_speech_eagerness = ?")
+        .run("invalid")).toThrow(/CHECK constraint failed/);
+    } finally {
+      current.database.close();
+    }
+  });
+
+  it("keeps existing accounts on Marin and accepts every built-in call voice after migration", () => {
+    const current = savedAgentDatabase(203);
+    try {
+      current.database.prepare(`
+        INSERT INTO principal_application_preferences (
+          tenant_id, owner_principal_id, show_openai_composer_skills, realtime_speech_eagerness,
+          realtime_responses_model, revision, created_at, updated_at
+        ) VALUES (?, ?, 1, 'low', 'gpt-6-sol', 8, 100, 110)
+      `).run(current.scope.tenantId, current.scope.principalId);
+      applyDatabaseMigrations(current.database, backendNormalizedMigrations);
+      const repository = new PrincipalApplicationPreferenceRepository(current.database);
+      expect(repository.read(current.scope)).toMatchObject({
+        realtimeCallVoice: "marin", realtimeSpeechEagerness: "low", realtimeResponsesModel: "gpt-6-sol", revision: 8,
+      });
+      const setVoice = current.database.prepare("UPDATE principal_application_preferences SET realtime_call_voice = ?");
+      for (const voice of realtimeCallVoiceSchema.options) {
+        setVoice.run(voice);
+        expect(repository.read(current.scope).realtimeCallVoice).toBe(voice);
+      }
+      expect(() => setVoice.run("unknown")).toThrow(/CHECK constraint failed/);
     } finally {
       current.database.close();
     }

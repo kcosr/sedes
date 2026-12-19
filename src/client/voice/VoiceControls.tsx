@@ -7,6 +7,7 @@ import { navigate, parseRoute, settingsPath, useRoute } from "../app/router.js";
 import { openThreadRoute, requestThreadChatPanel } from "../workspace-panels/thread-panel-navigation.js";
 import { useNativeVoice, useVoiceState } from "./VoiceProvider.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
+import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { VoiceQuickSheet } from "./VoiceQuickSheet.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { isAndroidClient } from "../app/client-platform.js";
@@ -14,13 +15,14 @@ import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js
 import { useVoiceDestinationThreads } from "./use-voice-destination-threads.js";
 import type { ThreadReferenceLocation } from "../app/thread-picker-locations.js";
 import { voiceDestinationChoices } from "./voice-destination-choices.js";
-import { useLargeVoiceControls, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useLargeVoiceControls, useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { nativeThreadTitle, type NativeRecordingCommandContext, type NativeVoiceInteractionCommandContext, type NativeVoiceState } from "./native-voice-plugin.js";
 import { DiscardSavedDictationDialog, recordingRecoveryContext, recordingRecoveryLabel, recordingRecoveryStatus, recordingRecoveryTitle, savedRecording } from "./VoiceRecordingRecovery.js";
 import { voiceRecordingTarget } from "./voice-recording-target.js";
 import { recordVoiceSendDiagnostic } from "./voice-send-diagnostics.js";
 import { RealtimeVoiceActions, useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { RealtimeVoiceCost } from "./RealtimeVoiceCost.js";
 import { VoicePressButton } from "./VoicePressButton.js";
 import "./voice.css";
 
@@ -34,6 +36,7 @@ export const VOICE_TARGET_PICKER_ID = "voice-recording-target-picker";
 interface VoiceControlsProps {
   threads: readonly NormalizedApplicationThreadSummary[];
   applicationStore?: ApplicationClientStore;
+  applicationPreferences?: ApplicationPreferenceControls;
   locations?: ReadonlyMap<string, ThreadReferenceLocation>;
   backgroundWorkCurrent?: boolean;
   /** Available when the mobile thread drawer covers the current view. */
@@ -44,11 +47,12 @@ export function VoiceControls(props: VoiceControlsProps) {
   const store = useNativeVoice();
   return store ? <NativeVoiceControls store={store} {...props} /> : null;
 }
-function NativeVoiceControls({ store, threads: inventory, applicationStore, locations, backgroundWorkCurrent, closeDrawer }: VoiceControlsProps & { store: NativeVoiceStore }) {
+function NativeVoiceControls({ store, threads: inventory, applicationStore, applicationPreferences, locations, backgroundWorkCurrent, closeDrawer }: VoiceControlsProps & { store: NativeVoiceStore }) {
   const state = useVoiceState(store);
   const route = useRoute();
   const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, () => document.visibilityState !== "hidden");
   const [showWhenOff] = useShowVoiceBarWhenOff();
+  const [showCallCost] = useShowCallCost();
   const [largeControls, setLargeControls] = useLargeVoiceControls();
   const [picker, setPicker] = useState<"start" | "retarget" | "next" | null>(null);
   const pickerAnchor = useRef<HTMLDivElement>(null);
@@ -418,6 +422,9 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         {closeDrawer && openButton}
         <div className="voice-card-body">
           {text}
+          {showCallCost && realtime && native.realtime.phase === "active" && state.realtimeClock &&
+            <RealtimeVoiceCost key={`${native.connectionGeneration}:${native.realtime.generation}`}
+              clock={state.realtimeClock} standby={native.realtime.standby} visible={documentVisible} fallbackFocus={tileButton} />}
         </div>
         {canExpand && <button type="button" className="voice-card-button voice-card-size" role="switch"
           aria-label="Large voice controls" aria-checked={largeControls} title={largeControls ? "Hide large voice controls" : "Show large voice controls"}
@@ -497,7 +504,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, loca
         }
       }} />
     {/* Beside the card, so choosing Off in the sheet keeps it open even when Off hides the card. */}
-    <VoiceQuickSheet store={store} threads={threads} open={sheet} onOpenChange={setSheet} closeDrawer={closeDrawer} />
+    <VoiceQuickSheet store={store} applicationPreferences={applicationPreferences} threads={threads} open={sheet} onOpenChange={setSheet} closeDrawer={closeDrawer} />
     <DiscardSavedDictationDialog store={store} recordingId={discarding} onClose={closeDiscard} layer={closeDrawer ? "over-dialog" : "dialog"} />
   </>;
 }

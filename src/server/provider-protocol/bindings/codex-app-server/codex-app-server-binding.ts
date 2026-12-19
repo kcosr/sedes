@@ -15,7 +15,7 @@ import {
   type CodexServerNotificationMethod,
   type CodexServerRequestMap,
   type CodexServerRequestMethod,
-} from "./generated/0.177.1/route-registry.js";
+} from "./generated/0.179.0/route-registry.js";
 import {
   BoundedJsonSnapshotError,
   snapshotBoundedJson,
@@ -618,7 +618,7 @@ export const CODEX_NOTIFICATION_THREAD_ROUTE_REGISTRY: Readonly<
   warning: STABLE_THREAD_ID_ROUTE,
 });
 
-function extractReviewedNotificationThreadRoute(
+export function extractReviewedNotificationThreadRoute(
   method: CodexServerNotificationMethod,
   params: unknown,
 ): string | undefined {

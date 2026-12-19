@@ -5,8 +5,8 @@ import type { RealtimeVoiceProvider, RealtimeVoiceProviderConnection } from "../
 import { RealtimeVoiceService } from "../../src/server/domain/realtime-voice-service.js";
 import type { RealtimeVoiceThread, RealtimeVoiceToolThread, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
 import {
-  defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
-  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesReasoningEffort,
+  defaultRealtimeCallVoice, defaultRealtimeResponsesModel, realtimeInactivityMinutes, realtimeStandbySeconds,
+  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesReasoningEffort, type RealtimeSpeechEagerness,
 } from "../../src/shared/protocol/application-preferences.js";
 
 const scope = { tenantId: "tenant", principalId: "person" };
@@ -25,6 +25,8 @@ const preferences = (minutes: number = realtimeInactivityMinutes.default, speech
   realtimeAnswerCasualQuestions: false, realtimeHandoffAcknowledgment: false,
   realtimeResponsesModel: defaultRealtimeResponsesModel,
   realtimeResponsesReasoningEffort: null as RealtimeResponsesReasoningEffort | null,
+  realtimeSpeechEagerness: "medium" as RealtimeSpeechEagerness,
+  realtimeCallVoice: defaultRealtimeCallVoice,
   realtimeStandbyEnabled: true, realtimeStandbySeconds: realtimeStandbySeconds.default,
 });
 function deferred<Value>() {
@@ -127,10 +129,12 @@ describe("Realtime voice call authority", () => {
       agentReplies: { unavailableReason, thread: { admit, readDelivery: vi.fn() } },
     });
     const starting = f.service.start(scope, responsesRequest);
-    saved = { ...saved, realtimeResponsesModel: "gpt-6-sol", realtimeResponsesReasoningEffort: "high" };
+    saved = { ...saved, realtimeResponsesModel: "gpt-6-sol", realtimeResponsesReasoningEffort: "high",
+      realtimeSpeechEagerness: "low", realtimeCallVoice: "willow" };
     await expect(starting).resolves.toEqual({ answerSdp: "answer", leaseMilliseconds: 15_000 });
     expect(f.readPreferences).toHaveBeenCalledWith(scope);
     expect(f.start.mock.calls[0]![0].delegation).toEqual({ type: "responses", model: "gpt-6-luna", reasoningEffort: null });
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin" });
     const otherScope = { ...scope, principalId: "other" };
     expect(f.service.status(otherScope, "phone").call).toBeNull();
     expect(() => f.service.heartbeat(otherScope, "phone", responsesRequest.callId, true)).toThrowError(DomainError);
@@ -157,6 +161,7 @@ describe("Realtime voice call authority", () => {
     const next = { ...responsesRequest, clientId: "tablet", callId: "next" };
     await f.service.start(scope, next);
     expect(f.start.mock.calls[1]![0].delegation).toEqual({ type: "responses", model: "gpt-6-sol", reasoningEffort: "high" });
+    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "low", callVoice: "willow" });
     await f.service.close();
   });
 
@@ -661,21 +666,21 @@ describe("Realtime voice inactivity", () => {
     expect(f.service.end(scope, "phone", responsesRequest.callId)).toEqual({ reason: "inactivity" });
   });
 
-  it("uses the standby settings from call reservation and leaves the separate disconnect timeout on when standby is off", async () => {
+  it("snapshots call voice, speech eagerness and standby at reservation and keeps the separate disconnect timeout", async () => {
     const target = deferred<void>();
     let saved = { ...preferences(1), realtimeStandbySeconds: 20 };
     const f = fixture({ readPreferences: () => saved, validate: () => target.promise });
     const starting = f.service.start(scope, request);
-    saved = { ...saved, realtimeStandbyEnabled: false };
+    saved = { ...saved, realtimeStandbyEnabled: false, realtimeSpeechEagerness: "high", realtimeCallVoice: "aabha" };
     target.resolve();
     await starting;
-    expect(f.start.mock.calls[0]![0].standbySeconds).toBe(20);
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ speechEagerness: "medium", callVoice: "marin", standbySeconds: 20 });
     expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ reason: null });
     await settle();
 
     const next = { ...request, callId: "next" };
     await f.service.start(scope, next);
-    expect(f.start.mock.calls[1]![0].standbySeconds).toBeNull();
+    expect(f.start.mock.calls[1]![0]).toMatchObject({ speechEagerness: "high", callVoice: "aabha", standbySeconds: null });
     await f.elapseConnected(60_000, next);
     expect(f.service.end(scope, next.clientId, next.callId)).toEqual({ reason: "inactivity" });
     await f.service.close();
@@ -820,6 +825,38 @@ describe("Realtime voice inactivity", () => {
 });
 
 describe("Realtime voice delegation", () => {
+  describe.each(["automatic", "agent_tool"] as const)("Low speech eagerness with %s replies", replyMode => {
+    it.each([
+      ["latest_utterance", 2_000, "run the tests."],
+      ["all_since_last_delegation", 2_000, "Check the build and run the tests."],
+      ["latest_utterance", 4_300, null],
+      ["all_since_last_delegation", 4_300, "Check the build and run the tests."],
+    ] as const)("uses %s across a pause with a handoff at %i ms", async (speech, offset, expected) => {
+      const admit = vi.fn<RealtimeVoiceToolThread["admit"]>().mockResolvedValue({ status: "admitted", mode: "submit" });
+      const f = fixture({
+        readPreferences: () => ({ ...preferences(5, speech, replyMode), realtimeSpeechEagerness: "low" }),
+        agentReplies: { unavailableReason: () => null, thread: { admit, readDelivery: () => "delivered" } },
+      });
+      await f.service.start(scope, request);
+      expect(f.start.mock.calls[0]![0].speechEagerness).toBe("low");
+      f.service.heartbeat(scope, request.clientId, request.callId, true);
+      f.event(transcript("opening", "Check the build and ", 100, 400));
+      f.event(transcript("ending", "run the tests.", 1_600, 1_900));
+      f.event(delegate("request", offset));
+      await vi.advanceTimersByTimeAsync(2_000);
+      if (expected === null) {
+        expect(f.submit).not.toHaveBeenCalled();
+        expect(admit).not.toHaveBeenCalled();
+        expect(f.send).toHaveBeenLastCalledWith(expect.objectContaining({
+          type: "session.commentary.append", content: expect.stringContaining("repeat"),
+        }));
+      } else {
+        expect(replyMode === "automatic" ? f.submit : admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: expected }));
+      }
+      await f.service.close();
+    });
+  });
+
   it("uses the signed-in user's settings at call start and applies edits to the next device call", async () => {
     const target = deferred<void>();
     let saved = preferences();

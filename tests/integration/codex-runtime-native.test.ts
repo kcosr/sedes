@@ -1,9 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeAll, expect, it } from "vitest";
+import { verifyCodexTestRuntime } from "../helpers/verified-codex-test-runtime.js";
 import model from "../../scripts/codex-probes/speed-fixture-model.json";
 import { startMockResponsesServer, type MockResponseEvent } from "../../scripts/codex-probes/mock-responses-server.mjs";
 import { RawCodexAppServerClient, probeEnvironment } from "../../scripts/codex-probes/raw-app-server-client.mjs";
@@ -14,29 +13,12 @@ import { releaseCodexThreadResidency } from "../../src/server/backends/codex/cod
 import type { CodexSharedClientFacade } from "../../src/server/backends/codex/codex-client-facade.js";
 import { CodexRpcRemoteError } from "../../src/server/backends/codex/rpc/errors.js";
 
-// An explicitly selected, digest-verified stock 0.177.1 binary, disposable
+// An explicitly selected, digest-verified stock binary, disposable
 // native stores, and loopback inference only. No credentials or shell tools.
 const candidate = process.env.SEDES_SPEED_NATIVE_EXECUTABLE;
 const native = candidate ? it : it.skip;
 if (candidate) beforeAll(async () => {
-  expect(path.isAbsolute(candidate)).toBe(true);
-  const versionHome = await mkdtemp(path.join(tmpdir(), "codex-runtime-version-"));
-  try {
-    expect(execFileSync(candidate, ["--version"], {
-      env: probeEnvironment(versionHome), encoding: "utf8", timeout: 10_000,
-    }).trim()).toBe("codex-cli 0.177.1");
-  } finally { await rm(versionHome, { recursive: true, force: true }); }
-  const metadata = JSON.parse(await readFile(path.resolve(
-    "protocol/codex-app-server/0.177.1/runtime-compatibility/0.177.1.json"), "utf8")) as {
-      platforms: { nodePlatform: string; nodeArch: string; executableSha256: string }[];
-    };
-  const platform = metadata.platforms.find(value => value.nodePlatform === process.platform && value.nodeArch === process.arch);
-  expect(platform).toBeDefined();
-  const sha256 = createHash("sha256").update(await readFile(candidate)).digest("hex");
-  expect(sha256).toBe(platform!.executableSha256);
-  process.stdout.write(`Offline Codex lifecycle qualification: ${JSON.stringify({
-    version: "0.177.1", sha256, platform: process.platform, arch: process.arch, authenticatedProvider: false,
-  })}\n`);
+  await verifyCodexTestRuntime(candidate);
 });
 
 function completedResponse(id: string): MockResponseEvent[] {

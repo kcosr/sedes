@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { CodexRuntimeEventOrder } from "../../src/server/backends/codex/runtime/codex-runtime-event-order.js";
-import type { CodexRuntimeCommand } from "../../src/server/backends/codex/runtime/codex-runtime-wire.js";
+import { codexRuntimeEventSchema, type CodexRuntimeCommand } from "../../src/server/backends/codex/runtime/codex-runtime-wire.js";
 import type { CodexRuntimePendingRequest } from "../../src/server/backends/codex/runtime/codex-runtime-protocol.js";
 
 const authority = { scope: { tenantId: "tenant", principalId: "principal", executionEnvironmentId: "remote", backendInstanceId: "backend" }, runtimeId: "runtime", controllerId: "1" };
@@ -13,6 +13,23 @@ const question = (id: string): CodexRuntimePendingRequest => ({
 });
 const outcome = (operationId: string): CodexRuntimeCommand => ({ action: "outcome", authority, operationId });
 const reply = (requestId: string): CodexRuntimeCommand => ({ action: "respond", authority, input: { generation: 1, requestId, result: { answers: {} } } });
+
+it("accepts only earlier resume boundaries on decoded item starts", () => {
+  const start = {
+    kind: "decoded_notification", method: "item/started", generation: 2, sequence: 4,
+    params: { threadId: "a", turnId: "turn", startedAtMs: 1, item: { type: "plan", id: "item", text: "" } },
+  };
+  const event = (resumeResponseSequence: number, notification = {}) => ({
+    type: "notification", notification: { ...start, ...notification, resumeResponseSequence },
+  });
+  expect(codexRuntimeEventSchema.parse(event(3))).toEqual(event(3));
+  for (const sequence of [0, 4, 5]) {
+    expect(codexRuntimeEventSchema.safeParse(event(sequence)).success).toBe(false);
+  }
+  expect(codexRuntimeEventSchema.safeParse(event(3, {
+    method: "warning", params: { message: "unrelated" },
+  })).success).toBe(false);
+});
 
 it("fences native archive globally because it can affect spawned descendants", () => {
   const order = new CodexRuntimeEventOrder();

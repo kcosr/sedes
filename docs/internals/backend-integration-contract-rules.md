@@ -191,10 +191,12 @@ Pi SDK, native Pi, Codex, Claude, OpenCode, and Antigravity share this applicati
 path without provider-specific changes. Grok intentionally does not advertise
 Steer; the lookup grants no new delivery capability.
 
-The Codex 0.177.1 compatibility update is provider-private. Its single generated
-profile validates caller turn IDs, paginated turn metadata, and current account
-plan types alongside moderation, MCP registration scope, completion-token,
-executor-environment, and audio-reference metadata. Codex keeps the newer active
+The Codex 0.179.0 compatibility update is provider-private. Its single generated
+profile validates caller turn IDs, item revisions, paginated turn metadata and
+current account plan types alongside moderation, MCP registration scope,
+completion-token, executor-environment and audio-reference metadata. A replayed
+item start after a managed TUI settings readback must preserve streamed text
+on both local and remote runtimes. Codex keeps the newer active
 turn's residency and control authority when an older turn completes, and records
 the older terminal turn in the transcript. This change adds no browser capability.
 Pi SDK, native Pi, Claude, Grok, OpenCode, and Antigravity preserve their own
@@ -931,6 +933,15 @@ Client protocol 207 adds the account's reasoning effort for delegated GPT
 call work. The server snapshots it alongside the Responses model at call
 reservation. The preference API rejects unsupported model and effort pairs.
 Default-thread calls use the existing per-thread agent settings.
+
+Client protocol 215 adds the principal's Realtime speech eagerness to the
+same revisioned preferences. Both call targets use the value saved at call
+reservation. Reply timing belongs to the Live session. Thread delivery and
+transcript selection are unchanged across all compiled backends.
+
+Client protocol 216 adds the principal's Realtime call voice. Both call
+targets snapshot it at reservation and set it when creating the Live session.
+Voice selection leaves thread delivery unchanged across all compiled backends.
 
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this

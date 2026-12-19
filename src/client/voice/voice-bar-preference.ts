@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
-// Both preferences belong to this device across Sedes connections. Native
+// These preferences belong to this device across Sedes connections. Native
 // voice settings are shared with Android and do not own the web layout.
-function deviceToggle(storageKey: string) {
+function deviceToggle(storageKey: string, defaultValue = false) {
   /** The value this device shows until a write or a storage event; a write storage refuses still holds for this session. */
   let cachedValue: boolean | undefined;
   const listeners = new Set<() => void>();
@@ -15,13 +15,19 @@ function deviceToggle(storageKey: string) {
 
   function read(): boolean {
     if (cachedValue === undefined) {
-      try { cachedValue = localStorage.getItem(storageKey) === "true"; } catch { cachedValue = false; }
+      try {
+        const stored = localStorage.getItem(storageKey);
+        cachedValue = stored === "true" || stored === "false" ? stored === "true" : defaultValue;
+      } catch { cachedValue = defaultValue; }
     }
     return cachedValue;
   }
   function write(value: boolean): void {
     cachedValue = value;
-    try { if (value) localStorage.setItem(storageKey, "true"); else localStorage.removeItem(storageKey); } catch { /* The choice still applies in this session. */ }
+    try {
+      if (value === defaultValue) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, String(value));
+    } catch { /* The choice still applies in this session. */ }
     notify();
   }
   function subscribe(listener: () => void): () => void {
@@ -30,10 +36,11 @@ function deviceToggle(storageKey: string) {
   }
 
   return function useDeviceToggle(): readonly [boolean, (value: boolean) => void] {
-    const value = useSyncExternalStore(subscribe, read, () => false);
+    const value = useSyncExternalStore(subscribe, read, () => defaultValue);
     return [value, write] as const;
   };
 }
 
 export const useShowVoiceBarWhenOff = deviceToggle("sedes-device-voice-bar-when-off");
 export const useLargeVoiceControls = deviceToggle("sedes-device-large-voice-controls");
+export const useShowCallCost = deviceToggle("sedes-device-show-call-cost", true);

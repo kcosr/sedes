@@ -16,7 +16,7 @@ Model setup and server operation are documented in that repository.
 ## GPT-Live calls on Android and Electron
 
 Set `SEDES_OPENAI_LIVE_API_KEY_FILE` on the Sedes server to the absolute path
-of a private file containing an OpenAI project key with GPT-Live access. Make
+of a private file containing an OpenAI project key with GPT-Live-1.2 access. Make
 the file readable by the account running Sedes and restart the server. The
 server uses the key to create and control calls. The Android and Electron apps
 send microphone audio and receive spoken replies directly over WebRTC with
@@ -27,6 +27,26 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 **Default thread**, which must be available and able to accept user turns.
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
+
+Open the caret on the Voice bar to change **Speech eagerness**, **Call voice**, **Standby**,
+GPT **Model & reasoning**, and default thread call settings, including
+**Spoken replies**. These choices apply to new calls on all of your devices
+connected to this server. The **This device** section includes the default
+thread and either Android call tones or the Electron microphone. **All voice
+settings** opens the [full Voice page](../../user/settings.md#voice), including
+the standby delay and inactivity timeout.
+
+Choose **Call voice** in either place to select a
+[built-in GPT-Live voice](https://developers.openai.com/api/docs/guides/live-conversations#voice-options).
+New and existing accounts start with Marin. The server uses your saved voice
+when starting a GPT or default thread call. Changing it during a call leaves
+that call and your device’s **Speak** voice unchanged.
+
+Choose **Speech eagerness** in either place to
+control when GPT-Live starts replying during a pause. **Low** gives you more
+time to finish, **Medium** is the default, and **High** encourages earlier
+replies. This account setting applies to new GPT and default-thread calls
+on Android and Electron. It leaves playback speed unchanged.
 
 A GPT call uses OpenAI's Responses backend and can search the web for current
 information. You can start it with no default thread. Under **Settings → Voice
@@ -64,6 +84,17 @@ speak. The call device updates its label on the next heartbeat, and other
 devices update on their next status check. Standby keeps the mute and hangup
 controls available.
 
+The calling device shows an estimated US dollar amount while connected.
+**Show call cost** is on by default. Change it on the Voice sheet under
+**This device** or in **Settings → Voice**. Hiding the amount stops display
+updates. Turning it back on shows the estimate for the entire call.
+Tap the amount to see active and standby time at the [GPT-Live-1.2 audio rates](https://developers.openai.com/api/docs/models/gpt-live-1.2)
+of 5¢ and 2¢ per minute respectively. Muting alone keeps the active rate.
+The device uses local connected time and switches rates when a heartbeat
+reports a change. Billing can differ, especially for short calls. OpenAI
+[credits the initial 15 seconds against running time](https://developers.openai.com/api/docs/guides/voice-latency-cost).
+The estimate excludes initialization and separate backend model and tool charges.
+
 In **Settings → Voice → Voice session**, use **Standby** to allow GPT-Live to
 pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults
 to 60. Turning Standby off keeps the saved interval and GPT-Live continues
@@ -83,12 +114,15 @@ follow-ups to delegated work go to the default thread. The setting defaults
 off, works with both **Spoken replies** modes, and applies to new default-thread
 calls on Android and Electron for your account on this server.
 
-Under **Settings → Voice → Voice session**, choose **Speech sent to thread**
-next to **Default thread**. **Latest utterance** uses the most recent group of
-words and is the default. **All speech since last delegation** includes new
-user speech from the start of the call or after the last handoff, including
-words before pauses and asides. It can include casual questions GPT-Live
-already answered. The setting belongs to your signed-in account on this Sedes
+Under **Settings → Voice → Voice session**, choose **Speech sent to thread**.
+**Latest utterance** is the default. A pause longer than one second starts a
+new group of words, even with **Speech eagerness** set to **Low**. Only the
+last group goes to the thread. If the handoff comes more than 1.5 seconds
+after that group ends, Sedes may ask you to repeat the request.
+To keep words across longer pauses, choose **All speech since last delegation**.
+This sends your words since the start of the call or the last handoff,
+including asides and casual questions GPT-Live already answered.
+The setting belongs to your signed-in account on this Sedes
 server and applies to new Android and Electron calls.
 
 Set **Disconnect after inactivity** in the same section to 1–60 minutes. The
@@ -305,7 +339,7 @@ of them.
 | Input | Silent, may listen if this thread is on screen | Silent, no follow-up | Available |
 | Speak | Reads the selected content; may listen afterward | Reads the selected content | Available |
 
-The quick sheet and Voice settings both offer **Off**, **Input**, and **Speak**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
+The quick sheet and Voice settings both offer **Off**, **Input**, **Speak**, and **Realtime**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
 
 For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it reads the text the summarizer selects. If the summarizer explicitly chooses the original, the device reads up to 16 KiB of UTF-8 from the source reply. Replies with many escaped characters can reach the 32 KiB JSON-string limit sooner. A shortened reading ends in an ellipsis. The transcript keeps the original without adding a Summary toggle. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
@@ -937,7 +971,8 @@ At the limit, capture stops and recognition finishes into **Ready to send**;
 it does not send automatically. There is no on-screen timer or live transcript.
 
 The left status icon, marked with a small caret, opens the **Voice** sheet in
-every state. The sheet has **Audio mode**, **Recognition cues**, **Auto-listen**, **Keep listening by
+every state. In **Realtime**, it shows the [call settings](#gpt-live-calls-on-android-and-electron).
+In other modes the sheet has **Audio mode**, **Recognition cues**, **Auto-listen**, **Keep listening by
 default**, **Follow composer mode**, **Pin default
 thread**, **Only play from default thread**, **Default thread**, and
 **All voice settings**, which opens

@@ -6,7 +6,7 @@ const modulePath = path.resolve(
 );
 const binding = await import(pathToFileURL(modulePath).href);
 
-if (binding.CODEX_APP_SERVER_RELEASE !== "0.177.1") {
+if (binding.CODEX_APP_SERVER_RELEASE !== "0.179.0") {
   throw new Error("Built Codex binding selected the wrong release.");
 }
 if (binding.CODEX_CLIENT_REQUEST_METHODS.length !== 28) {
@@ -142,5 +142,5 @@ if (!rejected) {
 }
 
 console.log(
-  "Built Codex 0.177.1 production binding executes stable and experimental profiles as ESM.",
+  "Built Codex 0.179.0 production binding executes stable and experimental profiles as ESM.",
 );

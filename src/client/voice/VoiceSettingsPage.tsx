@@ -1,16 +1,19 @@
 import { ResetThreadPlayback } from "./ResetThreadPlayback.js";
-import type { PluginListenerHandle } from "@capacitor/core";
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeResponsesReasoningEfforts, realtimeStandbySeconds,
-  type RealtimeDelegationSpeech, type RealtimeReplyMode, type RealtimeResponsesModel, type RealtimeResponsesReasoningEffort,
+  realtimeInactivityMinutes, realtimeResponsesModelSchema, realtimeDelegationSpeechSchema, realtimeReplyModeSchema,
+  realtimeSpeechEagernessSchema, realtimeStandbySeconds,
 } from "../../shared/protocol/application-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { useApplicationStore } from "../stores/ApplicationClientStore.js";
 import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
-import { useAccountPreferences, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
+import {
+  CallVoiceOptions, delegationSpeechLabels, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
+  ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
+} from "./RealtimePreferenceFields.js";
+import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import { Button } from "../components/ui/button.js";
 import { Callout } from "../components/ui/callout.js";
 import { useFieldControl } from "../components/ui/control.js";
@@ -22,11 +25,12 @@ import { useTouchDensity } from "../app/use-touch-density.js";
 import { isAndroidClient, isElectronClient } from "../app/client-platform.js";
 import { useVoiceState } from "./VoiceProvider.js";
 import { recentVoiceErrors, type NativeVoiceStore } from "./NativeVoiceStore.js";
-import { nativeThreadTitle, type NativeEarlyReplyPlaybackMode, type NativeVoiceInputDevice, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
-import { inputPreference, selectedInputDevice } from "./native-voice-input.js";
+import { nativeThreadTitle, type NativeEarlyReplyPlaybackMode, type NativeVoiceSettings, type NativeVoiceState } from "./native-voice-plugin.js";
+import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
+import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
@@ -62,20 +66,6 @@ const numbers = [
   ["cueGain", "Cue gain (%)", 0, 200, "Volume of recognition cues."],
   ["ttsGain", "Speech gain (%)", 0, 200, "Volume of spoken notifications and responses."],
 ] as const;
-const realtimeResponsesModelLabels = {
-  "gpt-6-luna": "GPT-6 Luna",
-  "gpt-6-sol": "GPT-6 Sol",
-  "gpt-6.1-terra": "GPT-6.1 Terra",
-  "gpt-6.2-sol": "GPT-6.2 Sol",
-} satisfies Record<RealtimeResponsesModel, string>;
-const realtimeResponsesReasoningEffortLabels = {
-  none: "None",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-} satisfies Record<RealtimeResponsesReasoningEffort, string>;
-
 export function VoiceSettingsPage({ store, applicationStore, applicationPreferences }: {
   store: NativeVoiceStore;
   applicationStore: ApplicationClientStore;
@@ -90,27 +80,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const heading = useRef<HTMLHeadingElement>(null);
   const [picker, setPicker] = useState(false);
   const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
-  const [devices, setDevices] = useState<NativeVoiceInputDevice[]>([]);
-  useEffect(() => {
-    let disposed = false, revision = 0;
-    let handle: PluginListenerHandle | undefined;
-    const refresh = async () => {
-      const request = ++revision;
-      try {
-        const result = await store.plugin.listInputDevices();
-        if (!disposed && request === revision) setDevices(result.devices);
-      } catch { /* Keep the last inventory until a native callback or foreground refresh succeeds. */ }
-    };
-    void store.plugin.addListener("inputDevicesChanged", result => {
-      if (!disposed) { revision++; setDevices(result.devices); }
-    }).then(registered => {
-      handle = registered;
-      if (disposed) void registered.remove(); else void refresh();
-    }).catch(() => { if (!disposed) void refresh(); });
-    const foreground = () => { if (document.visibilityState === "visible") void refresh(); };
-    document.addEventListener("visibilitychange", foreground);
-    return () => { disposed = true; document.removeEventListener("visibilitychange", foreground); void handle?.remove(); };
-  }, [store]);
+  const [showCallCost, setShowCallCost] = useShowCallCost();
   const native = state.native;
   const realtime = useRealtimeVoiceView(native, threads);
   const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
@@ -122,15 +92,11 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
     {resetOverrides}
   </SettingsPage>;
   const settings = native.settings;
-  const androidRealtime = realtime !== null && isAndroidClient();
-  const recordingWork = (native.active?.recording != null && ["arming", "listening", "recognizing"].includes(native.phase)) ||
-    native.recordingRecovery?.stage === "recognizing" || native.realtime.phase !== "idle";
+  const recordingWork = hasRecordingWork(native);
   const speechBlocked = !isSpeechMode(settings.audioMode) && !canEnableVoice(settings, native.speech.credentialConfigured);
   const setupHelp = !settings.speechEndpoint ? "Add a speech endpoint below." : !native.speech.credentialConfigured ? "Add a speech credential below." : "Choose speech models and a voice below.";
   const update = (patch: Partial<NativeVoiceSettings>) => { void store.update(patch).catch(() => undefined); };
   const errors = recentVoiceErrors(state);
-  const deviceLabels = inputDeviceLabels(devices);
-  const selectedDevice = selectedInputDevice(settings.inputDevice, devices);
   const voiceThreadLabel = settings.voiceThreadTitle ?? (settings.voiceThreadId
     ? threads.find(thread => thread.id === settings.voiceThreadId)?.title.text.trim() || "Untitled thread" : "Choose thread");
   const defaultThreadHelp = realtime ? "Receives requests from default thread calls."
@@ -160,6 +126,8 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
       </> : null}
       {realtime ? <>
         {defaultThreadField}
+        <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
+          description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
         {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"
@@ -202,23 +170,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         onCheckedChange={value => update({ [key]: value })} />)}
     </SettingsSection>
     <SettingsSection title="Audio and timing" card>
-      <SettingsField label={androidRealtime ? "Dictation microphone" : "Microphone input"} description={androidRealtime
-        ? "Realtime calls use Android’s communication audio route."
-        : settings.inputDevice && !selectedDevice ? "Recording requires this microphone. Reconnect it or choose another input."
-        : desktop ? "Uses the selected microphone while it is available."
-        : "Remembers this microphone when it reconnects. Indistinguishable inputs cannot be selected individually."}>
-        <NativeSelect value={settings.inputDevice ? selectedDevice?.id ?? "unavailable" : ""} disabled={state.pending || recordingWork} onChange={event => {
-          if (!event.target.value) update({ inputDevice: null });
-          else {
-            const selected = devices.find(device => device.id === event.target.value);
-            if (selected) update({ inputDevice: inputPreference(selected) });
-          }
-        }}>
-          <option value="">System default</option>
-          {devices.map(device => <option key={device.id} value={device.id} disabled={selectedInputDevice(inputPreference(device), devices)?.id !== device.id}>{deviceLabels.get(device.id)}</option>)}
-          {settings.inputDevice && !selectedDevice ? <option value="unavailable">{settings.inputDevice.name} (unavailable)</option> : null}
-        </NativeSelect>
-      </SettingsField>
+      <VoiceMicrophone store={store} native={native} pending={state.pending} />
       <VoiceTextSetting label="Long dictation timeout (minutes)" description={desktop
         ? "Maximum time before Keep listening finishes and sends. Toggling it does not restart this limit."
         : "Maximum time after Keep listening is first enabled. Pauses and toggling it do not restart this limit."}
@@ -252,43 +204,44 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
 }
 
 function RealtimeAccountSettings({ controls }: { controls: ApplicationPreferenceControls }): React.JSX.Element {
-  const account = useAccountPreferences(controls);
-  const selectedModel = account.preferences?.realtimeResponsesModel;
-  const selectedEffort = account.preferences?.realtimeResponsesReasoningEffort ?? null;
-  const availableEfforts = selectedModel ? realtimeResponsesReasoningEfforts(selectedModel) : [];
+  const account = useRealtimePreferences(controls);
   return <>
+    <SettingsField label="Speech eagerness"
+      description="Low gives you more time to finish. High lets GPT-Live reply sooner. Applies to new calls on all your devices connected to this server.">
+      <NativeSelect value={account.preferences?.realtimeSpeechEagerness ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => void account.update({ realtimeSpeechEagerness: realtimeSpeechEagernessSchema.parse(event.currentTarget.value) })}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        {realtimeSpeechEagernessSchema.options.map(value => (
+          <option key={value} value={value}>{realtimeSpeechEagernessLabels[value]}{value === "medium" ? " (default)" : ""}</option>
+        ))}
+      </NativeSelect>
+    </SettingsField>
+    <SettingsField label="Call voice" description="The voice you hear on new GPT and default thread calls across your devices on this server.">
+      <NativeSelect value={account.preferences?.realtimeCallVoice ?? ""} disabled={!account.preferences}
+        className={account.preferences && account.saving ? "pointer-events-none opacity-(--disabled-opacity)" : undefined}
+        {...pendingPickerProps(account.saving)}
+        onChange={event => { if (!account.saving) account.selectCallVoice(event.currentTarget.value); }}>
+        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
+        <CallVoiceOptions />
+      </NativeSelect>
+    </SettingsField>
     <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">
-      <NativeSelect value={selectedModel ?? ""} disabled={!account.preferences || account.saving}
-        onChange={event => {
-          const model = event.currentTarget.value as RealtimeResponsesModel;
-          const effort = selectedEffort !== null && realtimeResponsesReasoningEfforts(model).includes(selectedEffort)
-            ? selectedEffort : null;
-          void account.update({ realtimeResponsesModel: model, realtimeResponsesReasoningEffort: effort });
-        }}>
+      <NativeSelect value={account.preferences?.realtimeResponsesModel ?? ""} disabled={!account.preferences || account.saving}
+        onChange={event => account.selectModel(realtimeResponsesModelSchema.parse(event.currentTarget.value))}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
         {realtimeResponsesModelSchema.options.map(model => <option key={model} value={model}>{realtimeResponsesModelLabels[model]}</option>)}
       </NativeSelect>
     </SettingsField>
     <SettingsField label="GPT call reasoning effort" description="Applies to delegated work in new GPT calls.">
-      <NativeSelect value={account.preferences ? selectedEffort ?? "default" : ""}
-        disabled={!account.preferences || account.saving} onChange={event => {
-          const effort = event.currentTarget.value;
-          void account.update({ realtimeResponsesReasoningEffort: effort === "default" ? null : effort as RealtimeResponsesReasoningEffort });
-        }}>
-        {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
-        <option value="default">Model default</option>
-        {availableEfforts.map(effort => (
-          <option key={effort} value={effort}>{realtimeResponsesReasoningEffortLabels[effort]}</option>
-        ))}
-      </NativeSelect>
+      <ReasoningEffortSelect account={account} />
     </SettingsField>
-    <SettingsField label="Speech sent to thread" description="Applies to new default thread calls on this server.">
+    <SettingsField label="Speech sent to thread"
+      description="In new default thread calls, Latest utterance starts over after pauses longer than one second, even on Low. Choose All speech since last delegation to include earlier words.">
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
-        onChange={event => void account.update({ realtimeDelegationSpeech: event.currentTarget.value as RealtimeDelegationSpeech })}>
+        onChange={event => void account.update({ realtimeDelegationSpeech: realtimeDelegationSpeechSchema.parse(event.currentTarget.value) })}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
-        <option value="latest_utterance">Latest utterance</option>
-        <option value="all_since_last_delegation">All speech since last delegation</option>
+        {realtimeDelegationSpeechSchema.options.map(value => <option key={value} value={value}>{delegationSpeechLabels[value]}</option>)}
       </NativeSelect>
     </SettingsField>
     <SwitchField label="Answer casual questions in the call"
@@ -299,10 +252,9 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
     <SettingsField label="Spoken replies" description="Applies to new default thread calls. Enable both voice tools on the thread to use Agent tool replies.">
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeReplyMode ?? ""} disabled={!account.preferences || account.saving}
-        onChange={event => void account.update({ realtimeReplyMode: event.currentTarget.value as RealtimeReplyMode })}>
+        onChange={event => void account.update({ realtimeReplyMode: realtimeReplyModeSchema.parse(event.currentTarget.value) })}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
-        <option value="automatic">Automatic replies</option>
-        <option value="agent_tool">Agent tool replies</option>
+        {realtimeReplyModeSchema.options.map(value => <option key={value} value={value}>{replyModeLabels[value]}</option>)}
       </NativeSelect>
     </SettingsField>
     {account.preferences?.realtimeReplyMode === "agent_tool" && (
@@ -325,10 +277,7 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
       value={account.preferences ? String(account.preferences.realtimeInactivityMinutes) : ""}
       disabled={!account.preferences || account.saving} min={realtimeInactivityMinutes.minimum} max={realtimeInactivityMinutes.maximum}
       onSave={value => account.update({ realtimeInactivityMinutes: Number(value) })} />
-    {account.error ? <Callout tone="danger" role="alert"
-      action={<Button variant="outline" size="sm" onClick={() => void account.load()}>Retry</Button>}>
-      {account.error}
-    </Callout> : null}
+    <RealtimePreferenceError account={account} />
   </>;
 }
 
@@ -470,21 +419,4 @@ function VoiceThreadButton({ disabled, onClick, children }: { disabled: boolean;
   return <Button variant="outline" className="min-w-0 max-w-full" id={control.id} aria-describedby={control["aria-describedby"]}
     aria-labelledby={valueId && control["aria-labelledby"] ? `${control["aria-labelledby"]} ${valueId}` : undefined} disabled={disabled} onClick={onClick}>
     <span id={valueId} className="truncate">{children}</span></Button>;
-}
-const inputTypes: Record<number, string> = { 3: "Wired headset", 5: "Line in", 6: "Digital line in", 7: "Bluetooth", 9: "HDMI", 11: "USB", 12: "USB accessory",
-  13: "Dock", 15: "Built-in", 16: "FM tuner", 17: "TV tuner", 18: "Telephony", 19: "Aux line", 20: "IP", 21: "Bus", 22: "USB headset", 23: "Hearing aid",
-  25: "Remote submix", 26: "Bluetooth LE", 31: "Dock" };
-/** Android often reports several inputs under one product name; add the input type, then a number, until each label is distinct. */
-export function inputDeviceLabels(devices: readonly ({ id: string; label: string; type: number } | { platform: "electron"; id: string; label: string })[]): Map<string, string> {
-  const count = (values: readonly string[], value: string) => values.filter(entry => entry === value).length;
-  const names = devices.map(device => device.label.trim() || "Microphone");
-  const typed = devices.map((device, index) => count(names, names[index]!) > 1 && "type" in device && inputTypes[device.type] ? `${names[index]} (${inputTypes[device.type]})` : names[index]!);
-  const seen = new Map<string, number>();
-  return new Map(devices.map((device, index) => {
-    const label = typed[index]!;
-    if (count(typed, label) === 1) return [device.id, label];
-    const number = (seen.get(label) ?? 0) + 1;
-    seen.set(label, number);
-    return [device.id, `${label} #${number}`];
-  }));
 }

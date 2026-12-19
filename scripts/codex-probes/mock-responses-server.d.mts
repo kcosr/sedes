@@ -8,6 +8,6 @@ export function startMockResponsesServer(): Promise<{
   readonly requestBodies: string[];
   setResponder(responder: ((body: string) => Promise<readonly MockResponseEvent[]>) | undefined): void;
   enqueue(events: readonly MockResponseEvent[]): void;
-  hold(events: readonly MockResponseEvent[]): () => void;
+  hold(events: readonly MockResponseEvent[], afterEvents?: number): () => void;
   close(): Promise<void>;
 }>;

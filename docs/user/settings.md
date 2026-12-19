@@ -434,7 +434,7 @@ Open **Quick settings** using the sliders in the navigation bar. Changes apply i
 - **Notifications → Enabled** pauses or resumes automatic script, voice and recipient-thread delivery across your clients. First turn on **Enable notifications** in the full settings. Resuming applies only to new events. A script already running can finish, and explicit recording remains available.
 - **Send completed turns to thread** changes **Turn completed → Send to thread** for the configured recipient. You can still use **Notify** on an individual turn.
 - **Replies → Show summaries by default** switches the account’s **Default reply view** between **Full** and **Summary when available**. Threads set to **Use default** follow this setting. See [Reply view](conversations.md#notify-a-thread-or-read-a-turn-summary).
-- On Android and Electron, **Voice → Enabled** turns voice off on this device or restores its last **Input**, **Speak**, or **Realtime** mode. The first enable uses **Speak**. Set up Input and Speak in **Settings → Voice**. In Realtime, use the microphone on the Voice bar to start a call.
+- On Android and Electron, **Voice → Enabled** turns voice off on this device or restores its last **Input**, **Speak**, or **Realtime** mode. The first enable uses **Speak**. Set up Input and Speak in **Settings → Voice**. In Realtime, use the waveform on the Voice bar for a GPT call or the handset for a default thread call.
 
 **Send test notification** invokes the script using the fields currently in the
 form, including unsaved edits. It works while disabled or silenced and displays
@@ -648,11 +648,27 @@ terminal**.
 
 On Android and Electron, **Settings → Voice** is available even when voice is Off.
 It configures [voice](../operator/clients/voice.md) for the selected server
-connection. Most voice preferences are saved on the device. Realtime speech
-selection, standby, inactivity timeout, and thread playback overrides belong to your
-account on the Sedes server. The caret on the voice card opens a **Voice**
-sheet with Audio mode, behavior toggles, and the shared Default thread picker
-below them; its **All voice settings** row opens this page.
+connection. The caret on the voice card opens the **Voice** sheet. Choose
+**Realtime** to adjust settings for new calls on all your devices on this server.
+
+- **All calls** includes **Speech eagerness**, **Call voice** and a **Standby** switch that shows
+  the saved delay when enabled. Open **All voice settings** to change that delay
+  or the inactivity timeout.
+- **GPT calls → Model & reasoning** lets you choose the model and reasoning
+  effort for delegated work. If the new model does not support your effort
+  setting, the selection returns to **Model default**.
+- **Default thread calls** lets you choose **Speech sent to thread** and
+  **Answer casual questions in the call**. Open **Spoken replies** to choose
+  **Automatic replies** or **Agent tool replies**. With agent tools, you can
+  also toggle **Acknowledge handoffs**.
+- **This device** includes **Show call cost**, on by default. You can hide
+  the amount during a call and turn it back on to see the estimate for the
+  whole call. This section also lets you choose or clear the **Default thread**. Android
+  offers **Recognition cues** for call tones. Both choices apply to new calls.
+  Electron lets you choose the **Microphone input** while idle.
+
+Changes to account settings apply to the next call. The **All voice settings**
+row opens this page. Thread playback overrides also belong to your account.
 
 While voice connects, the page shows **Connecting voice to this server…**. If
 voice cannot connect, it shows the error and **Retry voice connection**; the app
@@ -665,13 +681,24 @@ app does not wait for voice.
   speech configuration and a key, or the Sedes notification connection. When
   notifications are unavailable, explicit recording still works.
 - **Realtime** uses GPT-Live. Use the waveform in the Voice bar to start a
-  **GPT call** with web search. Set its model and reasoning effort under
-  **Voice session**. Use the handset to call your default thread. While
+  **GPT call** with web search. Set its model and reasoning effort in the sheet or
+  under **Voice session**. Use the handset to call your default thread. While
   connected, use the microphone button to mute or unmute and the red handset
-  to hang up.
+  to hang up. Tap the dollar amount to see estimated GPT-Live audio cost,
+  time connected and the active and standby rates. Muting alone keeps the
+  active rate. The estimate excludes separate model and tool charges and
+  disappears when you hang up.
+  **Call voice** chooses the voice you hear on GPT and default thread calls.
+  Marin is the default. You can change it during a call. The new voice starts
+  with your next call and leaves the voice in **Speak** mode unchanged.
+  **Speech eagerness** controls how soon GPT-Live starts replying during a
+  pause. Choose **Low** for more time to finish or **High** for earlier
+  replies. **Medium** is the default. New calls to either destination use
+  this setting across your Android and Electron devices on this server.
   A default-thread call follows the thread's saved Steer or Queue preference
   when it is busy. **Spoken replies** controls how it delivers its answers.
-  **Speech sent to thread** defaults to **Latest utterance**. Select **All speech
+  **Speech sent to thread** defaults to **Latest utterance**. A pause longer
+  than a second starts a new utterance even on **Low**. Select **All speech
   since last delegation** to include words before pauses and other new speech
   in the handoff. This choice applies to new calls across your Android and
   Electron devices connected to this server.

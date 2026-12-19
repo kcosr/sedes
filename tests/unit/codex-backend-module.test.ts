@@ -310,7 +310,7 @@ function resolvedConfiguration(
         },
         executable: {
           path: "/usr/bin/false",
-          version: "0.177.1",
+          version: "0.179.0",
           newerThanTested: false,
         },
         workingDirectory: input.connection.channel.workingDirectory,
@@ -549,13 +549,13 @@ describe("CodexBackendModule", () => {
     expect(fakes.createTransportFactory).toHaveBeenCalledOnce();
     expect(fakes.starts[0]).toHaveBeenCalledOnce();
     expect(fakes.supervisorInputs[0]!.expectedRuntimeVersion?.()).toBe(
-      "0.177.1",
+      "0.179.0",
     );
     expect(runtime.installationAdvisories.active()).toEqual([]);
     const advisoryListener = vi.fn();
     runtime.installationAdvisories.subscribe(advisoryListener);
     fakes.supervisorInputs[0]!.onRuntimeVersionAssessment({
-      version: "0.152.0",
+      version: "0.180.0",
       newerThanTested: true,
     });
     expect(runtime.installationAdvisories.active()).toEqual([
@@ -569,7 +569,7 @@ describe("CodexBackendModule", () => {
     expect(runtime.installationAdvisories.active()).toEqual([]);
     expect(advisoryListener).toHaveBeenCalledTimes(2);
     fakes.supervisorInputs[0]!.onRuntimeVersionAssessment({
-      version: "0.152.0",
+      version: "0.180.0",
       newerThanTested: true,
     });
     expect(runtime.installationAdvisories.active()).toHaveLength(1);
@@ -828,6 +828,26 @@ describe("CodexBackendModule", () => {
       await runtime.close();
       invalidations.mockRestore();
     }
+  });
+
+  it("rejects a persisted 0.177.1 profile before resolving or launching a runtime", async () => {
+    const fakes = fakeDependencies();
+    const prepared = new CodexBackendModule(fakes.dependencies).prepare(
+      configuration({
+        codexHome: await temporaryDirectory(),
+        workingDirectory: await temporaryDirectory(),
+      }),
+    );
+    const current = context();
+    expect(() =>
+      prepared.createRuntime({
+        ...current,
+        instance: { ...current.instance, protocolRelease: "0.177.1" },
+      }),
+    ).toThrow("codex_backend_runtime_context_invalid");
+    expect(fakes.resolveRuntimeConfiguration).not.toHaveBeenCalled();
+    expect(fakes.createTransportFactory).not.toHaveBeenCalled();
+    expect(fakes.createSupervisor).not.toHaveBeenCalled();
   });
 
   it("rejects incomplete, duplicate, or cross-principal materialized profile mappings", async () => {

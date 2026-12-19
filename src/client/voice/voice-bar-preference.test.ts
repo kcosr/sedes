@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useLargeVoiceControls, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useLargeVoiceControls, useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 
 const key = "sedes-device-voice-bar-when-off";
 afterEach(() => {
@@ -40,6 +40,21 @@ describe("show voice bar when off", () => {
     act(() => result.current[1](true));
     expect(result.current[0]).toBe(true);
   });
+});
+
+it("shows cost by default and restores a saved opt-out across readers and reloads", () => {
+  const costKey = "sedes-device-show-call-cost";
+  const sheet = renderHook(() => useShowCallCost());
+  const bar = renderHook(() => useShowCallCost());
+  expect(sheet.result.current[0]).toBe(true);
+  act(() => sheet.result.current[1](false));
+  expect(bar.result.current[0]).toBe(false);
+  expect(localStorage.getItem(costKey)).toBe("false");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: costKey })));
+  expect(bar.result.current[0]).toBe(false);
+  act(() => bar.result.current[1](true));
+  expect(sheet.result.current[0]).toBe(true);
+  expect(localStorage.getItem(costKey)).toBeNull();
 });
 
 it("stores the large controls separately and refreshes only the changed preference", () => {

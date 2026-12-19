@@ -68,27 +68,35 @@ const nativeRealtimeVoiceTargetSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("responses") }),
 ]);
 export type NativeRealtimeVoiceTarget = z.infer<typeof nativeRealtimeVoiceTargetSchema>;
+const realtimeTimingSchema = z.strictObject({
+  activeMilliseconds: z.number().int().nonnegative(),
+  standbyMilliseconds: z.number().int().nonnegative(),
+});
+export type RealtimeTiming = z.infer<typeof realtimeTimingSchema>;
 export const nativeRealtimeVoiceStateSchema = z.strictObject({
   availability: z.enum(["unknown", "available", "unavailable"]),
   phase: z.enum(["idle", "connecting", "active", "ending"]),
   generation: z.number().int().nonnegative(),
   standby: z.boolean(),
+  timing: realtimeTimingSchema.nullable(),
   muted: z.boolean(),
   target: nativeRealtimeVoiceTargetSchema.nullable(),
   otherCall: realtimeVoiceCallOwnerSchema.nullable(),
   error: z.string().nullable(),
   endedForInactivity: z.boolean(),
+}).refine(state => (state.phase === "active") === (state.timing !== null), {
+  message: "Only a connected local call carries elapsed time.",
 });
 export type NativeRealtimeVoiceState = z.infer<typeof nativeRealtimeVoiceStateSchema>;
 export function emptyRealtimeVoiceState(): NativeRealtimeVoiceState {
   return {
-    availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
+    availability: "unknown", phase: "idle", generation: 0, standby: false, timing: null, muted: false,
     target: null, otherCall: null, error: null, endedForInactivity: false,
   };
 }
 const nativeDictationEnvironmentSchema = z.enum(["quiet", "everyday", "loud"]);
 export type NativeDictationEnvironment = z.infer<typeof nativeDictationEnvironmentSchema>;
-export const NATIVE_VOICE_BRIDGE_VERSION = 30;
+export const NATIVE_VOICE_BRIDGE_VERSION = 31;
 export const nativeVoiceStateSchema = z.strictObject({
   version: z.literal(NATIVE_VOICE_BRIDGE_VERSION), stateRevision: z.number().int().nonnegative(), connectionGeneration: z.number().int().nonnegative(),
   profileId: z.string().nullable(), serverOrigin: z.string().nullable(), identity: z.string().nullable(), originClientId: z.uuid().nullable(), clientConnectionToken: z.string().nullable(),

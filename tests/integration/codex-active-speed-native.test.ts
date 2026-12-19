@@ -1,7 +1,8 @@
+import { verifyCodexTestRuntime } from "../helpers/verified-codex-test-runtime.js";
 import model from "../../scripts/codex-probes/speed-fixture-model.json";
 import { CODEX_SPEED_REF, speedArgumentsValue, speedResultWireSchema, type SpeedSelection } from "../../src/shared/provider-features/codex-speed.js";
 import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type Database from "better-sqlite3";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
@@ -31,7 +32,7 @@ import { CodexSidecarRuntimeConnection } from "../../src/server/backends/codex/r
 import { CodexRuntimeReceiptStore } from "../../src/server/backends/codex/runtime/codex-runtime-receipt-store.js";
 
 import { mkdtemp, mkdir, writeFile, readFile, rm, access, stat, chmod } from "node:fs/promises";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
@@ -55,7 +56,8 @@ import { speedStateWireSchema } from "../../src/shared/provider-features/codex-s
 import { startMockResponsesServer, type MockResponseEvent } from "../../scripts/codex-probes/mock-responses-server.mjs";
 import { probeEnvironment } from "../../scripts/codex-probes/raw-app-server-client.mjs";
 import { codexThreadReadMethod, codexThreadResumeMethod, codexThreadUnsubscribeMethod } from "../../src/server/backends/codex/codex-c1-protocol.js";
-import { codexExperimentalFeatureListMethod, codexThreadStartMethod, codexTurnStartMethod, codexThreadSettingsUpdateMethod } from "../../src/server/backends/codex/codex-c2-protocol.js";
+import { prepareCodexManagedTuiThreadSettings } from "../../src/server/backends/codex/codex-managed-tui-settings.js";
+import { codexC2NotificationSchemas, codexExperimentalFeatureListMethod, codexThreadStartMethod, codexTurnStartMethod, codexThreadSettingsUpdateMethod } from "../../src/server/backends/codex/codex-c2-protocol.js";
 import { codexTurnSettingsUpdateMethod } from "../../src/server/backends/codex/codex-active-speed-protocol.js";
 import type { FramedTransportFactory } from "../../src/server/provider-protocol/transport/assured-framed-transport.js";
 
@@ -65,18 +67,9 @@ import type { FramedTransportFactory } from "../../src/server/provider-protocol/
 const candidate = process.env.SEDES_SPEED_NATIVE_EXECUTABLE;
 const native = candidate ? it : it.skip;
 const nativeTimeout = 120_000;
+let replaysInProgressItems: boolean;
 if (candidate) beforeAll(async () => {
-  expect(path.isAbsolute(candidate)).toBe(true);
-  const versionHome = await mkdtemp(path.join(homedir(), ".sedes-speed-version-"));
-  let version: string;
-  try {
-    version = execFileSync(candidate, ["--version"], { env: probeEnvironment(versionHome), encoding: "utf8", timeout: 10_000 }).trim().replace(/^codex-cli /, "");
-  } finally { await rm(versionHome, { recursive: true, force: true }); }
-  expect(version).toBe("0.177.1");
-  const metadata = JSON.parse(await readFile(path.resolve(`protocol/codex-app-server/0.177.1/runtime-compatibility/${version}.json`), "utf8"));
-  const sha256 = createHash("sha256").update(await readFile(candidate)).digest("hex");
-  expect(sha256).toBe(metadata.platforms.find((platform: { nodePlatform: string; nodeArch: string }) => platform.nodePlatform === process.platform && platform.nodeArch === process.arch).executableSha256);
-  process.stdout.write(`Offline Speed qualification: ${JSON.stringify({ version, sha256, platform: process.platform, arch: process.arch, authenticatedProvider: false })}\n`);
+  replaysInProgressItems = (await verifyCodexTestRuntime(candidate)).replaysInProgressItems;
 });
 
 function toolResponse(id: string) {
@@ -94,6 +87,7 @@ async function until<T>(read: () => T | undefined | null | false, label: string)
 }
 
 const nativeScenarios = [
+  ...(["external", "sidecar"] as const).map(topology => ({ topology, scenario: "active-resume" as const })),
   ...(["local", "external", "sidecar"] as const).map(topology => ({ topology, scenario: "full" as const })),
   ...(["no-fast", "no-ultrafast", "no-tiers", "fallback-only", "non-advertising", "stale-gate"] as const)
     .map(scenario => ({ topology: "local" as const, scenario })),
@@ -321,9 +315,13 @@ child.on('exit', code => process.exit(code ?? 1));
     const binding = { ...runtimeScope, ownerPrincipalId: f.scope.principalId, connectionProfileId: connection.id,
       applicationThreadId: f.codexThreadId, backendConversationId: created.backendConversationId, createdAt: new Date().toISOString() };
     const opened: Array<Extract<import("../../src/shared/protocol/backend.js").BackendConversationEvent, { type: "interaction_opened" }>> = [];
+    const resnapshots: string[] = [];
     const openActor = async () => {
       const handle = await driver!.attach({ scope: f.scope, binding, workspace, opaqueBindingDetail: created.opaqueBindingDetail });
-      handle.subscribe(event => { if (event.type === "interaction_opened") opened.push(event); });
+      handle.subscribe(event => {
+        if (event.type === "interaction_opened") opened.push(event);
+        if (event.type === "resnapshot_required") resnapshots.push(event.reason);
+      });
       const next = new ConversationActor({ handle, environmentLease: { scope: f.scope, environment: { id: connection.executionEnvironmentId,
         label: "Local", availability: "available", diagnosticCode: null, revision: 1 }, workspace, release: async () => {} },
         attachmentDelivery: {} as never, projector: new ConversationProjector({ backendInstanceId: instance.id, bindingIdentity: f.codexThreadId }),
@@ -359,6 +357,86 @@ child.on('exit', code => process.exit(code ?? 1));
       creations.markAcceptedUnpersisted(f.scope, f.codexThreadId, "native-create", { expected: "first_submission_started", acceptedAt: Date.now() });
       bindings.completeProviderAssignedFirstSend(f.scope, f.codexThreadId, { attemptId: "native-create", backendConversationId: created.backendConversationId, acceptedAt: Date.now() });
     };
+    if (scenario === "active-resume") {
+      // A managed TUI verifies the authoritative settings on the live connection.
+      // Only the newer runtime replays in-progress items on resume.
+      const id = "streaming-message";
+      const prefix = "Native text so far";
+      const suffix = " and after.";
+      const responseId = "active-resume-response";
+      const release = provider.hold([
+        { type: "response.created", response: { id: responseId } },
+        { type: "response.output_item.added", output_index: 0, item: { type: "message", role: "assistant", id, content: [] } },
+        { type: "response.output_text.delta", output_index: 0, content_index: 0, item_id: id, delta: prefix },
+        { type: "response.output_text.delta", output_index: 0, content_index: 0, item_id: id, delta: suffix },
+        { type: "response.output_item.done", output_index: 0, item: { type: "message", role: "assistant", id, content: [{ type: "output_text", text: prefix + suffix }] } },
+        { type: "response.completed", response: { id: responseId, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } },
+      ], 3);
+      releases.push(release);
+      const starts: { id: string; text: string }[] = [];
+      supervisor.client.subscribeNotifications(notification => {
+        if (notification.kind !== "decoded_notification" || notification.method !== "item/started") return;
+        const { item } = codexC2NotificationSchemas["item/started"].parse(notification.params);
+        if (item.type === "agentMessage") {
+          starts.push({ id: item.id, text: item.text });
+        }
+      });
+      const assistantText = () => Object.values(actor!.timeline.itemsById)
+        .flatMap(item => item.kind === "assistant_message" ? [item.markdown.text] : []);
+      const generation = supervisor.client.lifecycleSnapshot().generation;
+      await firstSubmit("stream-in-progress");
+      await until(() => assistantText()[0] === prefix, "first assistant delta");
+      const before = resnapshots.length;
+      const confirmSettings = () => prepareCodexManagedTuiThreadSettings({
+        client: supervisor!.client,
+        authority: { ...binding, scope: f.scope, workspaceId: f.workspace.id, canonicalWorkspacePath: workspacePath,
+          opaqueBindingDetail: created.opaqueBindingDetail, runtimeLeaseId: "native-lease", appServerGeneration: generation },
+        settings: f.settings.find(f.scope, f.codexThreadId)!.desired!,
+        signal: AbortSignal.timeout(10_000),
+      });
+      await confirmSettings();
+      if (replaysInProgressItems) await until(() => starts.length >= 2, "replayed item start");
+      const original = { id: starts[0]!.id, text: "" };
+      const replay = { id: original.id, text: prefix };
+      expect(starts).toEqual(replaysInProgressItems ? [original, replay] : [original]);
+      expect(assistantText()).toEqual([prefix]);
+      expect(resnapshots).toHaveLength(before);
+      // The older runtime only exposes persisted text on reattach. Both
+      // versions must converge to the same complete message after release.
+      await actor.close();
+      actor = await openActor();
+      if (replaysInProgressItems) await until(() => assistantText()[0] === prefix, "rejoined unfinished message");
+      expect(starts).toEqual(replaysInProgressItems ? [original, replay, replay] : [original]);
+      expect(assistantText()).toEqual(replaysInProgressItems ? [prefix] : []);
+      expect(resnapshots).toHaveLength(before);
+      release();
+      await until(() => actor!.timeline.runState === "idle", "resumed stream completion");
+      expect(assistantText()).toEqual([prefix + suffix]);
+      // Without a replay the single trailing delta has no matching start.
+      // Sedes must recover the stored message without issuing another turn.
+      const recovery = replaysInProgressItems ? [] : ["contradictory_state"];
+      expect(resnapshots.slice(before)).toEqual(recovery);
+      expect(supervisor.client.lifecycleSnapshot()).toMatchObject({ state: "ready", generation });
+      expect(provider.requestCount).toBe(1);
+
+      // A second resume can also replay the pending approval on this client.
+      // Stop must still address the original request without executing it.
+      provider.enqueue(toolResponse("resume-at-approval"));
+      await submit("resume-at-approval");
+      const approval = await until(() => opened.at(-1), "approval before resume");
+      expect(approval.interaction.kind).toBe("decision");
+      await confirmSettings();
+      await actor.interrupt({ applicationOperationId: "stop-after-resume", deadlineAt: Date.now() + 10_000 });
+      await until(() => actor!.timeline.runState === "idle", "stopped after resume");
+      expect(opened).toHaveLength(1);
+      expect(resnapshots.slice(before)).toEqual(recovery);
+      expect(provider.requestCount).toBe(2);
+      await expect(access(path.join(workspacePath, "command-must-not-run"))).rejects.toMatchObject({ code: "ENOENT" });
+      process.stdout.write(`Offline Speed scenario: ${JSON.stringify({ topology, scenario, status: "passed",
+        modelRequests: provider.requestCount, replayedAssistantStarts: starts.length - 1,
+        approvals: opened.length, resnapshots: resnapshots.length - before })}\n`);
+      return;
+    }
     if (scenario !== "full" && scenario !== "restart" && scenario !== "recovery-link") {
       const events = toolResponse("gate-next-step"); (events[1]!.item as { name: string }).name = "offline_nonexistent_tool";
       const held = provider.hold(events); releases.push(held);

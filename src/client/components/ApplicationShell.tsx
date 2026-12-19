@@ -76,6 +76,7 @@ import {
 import type { ToolClientSettingsResources } from "./tool-clients/ToolClientsSettingsPage.js";
 import { describeProjectLocations } from "../app/project-locations.js";
 import { useThreadPickerLocations } from "../app/thread-picker-locations.js";
+import { createApplicationPreferenceControls } from "./settings/use-account-preferences.js";
 import { VoiceControls, VOICE_TARGET_PICKER_ID } from "../voice/VoiceControls.js";
 import { useNativeVoice } from "../voice/VoiceProvider.js";
 import { shownAutomationUp } from "./automation/automation-navigation.js";
@@ -215,13 +216,9 @@ function ApplicationShellContent({
       : { name: "home" }
     : route;
   const applicationPreferences = useMemo(
-    () => ({
+    () => createApplicationPreferenceControls({
       read: () => applicationStore.api.readApplicationPreferences(),
-      update: (
-        request: Parameters<
-          typeof applicationStore.api.updateApplicationPreferences
-        >[0],
-      ) => applicationStore.api.updateApplicationPreferences(request),
+      update: request => applicationStore.api.updateApplicationPreferences(request),
     }),
     [applicationStore],
   );
@@ -627,7 +624,7 @@ function ApplicationShellContent({
           ) : null}
           </div>
           <VoiceControls threads={defaultThreadChoices(state.snapshot?.threads ?? [], defaultThread?.thread)} applicationStore={applicationStore}
-            locations={voiceLocations} backgroundWorkCurrent={state.authoritative && state.connection === "connected"}
+            applicationPreferences={applicationPreferences} locations={voiceLocations} backgroundWorkCurrent={state.authoritative && state.connection === "connected"}
             closeDrawer={drawerOpen && mobileLayout ? () => setDrawerOpen(false) : undefined} />
         </div>
         <DiscardChangesDialog

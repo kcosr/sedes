@@ -64,16 +64,16 @@ Claude also contributes [subscription quota](claude.md#account-quota). Antigravi
 
 ## Protocol and release admission
 
-Sedes pins `@openai/codex` 0.177.1 as its development-time generated protocol
+Sedes pins `@openai/codex` 0.179.0 as its development-time generated protocol
 baseline. Generated TypeScript, JSON Schema, the method
 inventory, hashes, and release evidence live under
-`protocol/codex-app-server/0.177.1`.
+`protocol/codex-app-server/0.179.0`.
 
 Owned Codex processes support Linux x64 and macOS arm64/x64. External
 topologies retain their separate transport and execution-environment
 requirements.
 
-The compiled Codex backend supplies exactly one `0.177.1` generated parser
+The compiled Codex backend supplies exactly one `0.179.0` generated parser
 profile and persists that value for diagnostics and runtime-generation
 integrity. It is not operator configuration and remains separate from
 executable admission. Owned and external runtimes admit stable releases at or
@@ -81,9 +81,9 @@ above 0.177.1. Build metadata is allowed. Prereleases, malformed versions,
 versions below the floor, and explicitly excluded known-bad releases are
 rejected.
 
-Releases newer than the 0.177.1 tested-through threshold receive a
+Releases newer than the 0.179.0 tested-through threshold receive a
 provider-private `newerThanTested` assessment for the installation advisory.
-They still use only the pinned 0.177.1 stable and experimental validators and
+They still use only the pinned 0.179.0 stable and experimental validators and
 gain no capabilities from their version. Managed TUI uses the same
 operator-installed command policy in every deployment: an optional canonical
 `tuiExecutablePath` override, otherwise the first `codex` on `PATH`, with the
@@ -135,12 +135,22 @@ provider-private.
 [Generated-image metadata](https://github.com/openai/codex/pull/62871)
 
 Turn replies, events, and saved history carry a nullable `clientTurnId`.
-Paginated turn entries can also carry nullable `metadata` when `experimentalApi`
-is enabled, including on lightweight `itemsView: "notLoaded"` reads. Sedes
-validates these provider-private fields. The provider turn ID continues to
-identify the turn for delivery, recovery, and transcript projection.
+The provider turn ID continues to identify the turn for delivery, recovery,
+and transcript projection. Sedes bounds the nullable `itemsRevision` on
+`thread/resume` and `thread/turns/list` responses and discards it. The
+revision belongs to the response, outside the initial resume page.
+
+Sedes requests only `itemsView: "notLoaded"` from `thread/turns/list` and
+requires an empty item array on every returned turn. Experimental turn
+`metadata` can still accompany these headers. Sedes validates and discards
+the bounded records, including command, reasoning, commentary, file edit,
+agent, tool card, MCP and generated-image summaries. Provider-supplied
+identifiers such as resource URLs use the metadata string limits. Native
+Codex identifiers retain their stricter bounds. Only the underlying turns
+and items supply transcript and delivery evidence.
 [Caller turn IDs](https://github.com/openai/codex/pull/66236) ·
-[Turn metadata](https://github.com/openai/codex/pull/66420)
+[Turn metadata](https://github.com/openai/codex/pull/66420) ·
+[Item revisions](https://github.com/openai/codex/pull/66798)
 
 Provider-specific `model/list.modelProvider` selection resolves the model catalog
 for the thread's saved native provider. Thread catalog validation keeps that
@@ -148,8 +158,13 @@ identity within the Codex backend. The browser's provider identifier names the
 Sedes connection. Operators install app-servers and managed TUI commands
 separately from Sedes.
 
-The [runtime qualification](../../../protocol/codex-app-server/0.177.1/runtime-compatibility/README.md)
-records release artifacts, isolated runtime checks, and verification limits.
+The [runtime qualification](../../../protocol/codex-app-server/0.179.0/runtime-compatibility/README.md)
+records release artifacts, isolated runtime checks, and verification limits
+for both 0.177.1 and 0.179.0. The same parser handles the absent
+`itemsRevision` on 0.177.1 and validates the value when sent on 0.179.0.
+The [offline MCP history probe](../../../protocol/codex-app-server/0.179.0/runtime-compatibility/0.179.0-mcp-history-linux-x64.json)
+also verified that the 0.179.0 runtime and parser could read legacy and
+paginated MCP histories created with Codex 0.177.1.
 
 Sedes opts into the contracted experimental `thread/settings/update` and
 `turn/settings/update` methods. Unknown experimental methods are rejected.
@@ -260,6 +275,19 @@ turn-scoped lifecycle evidence. A snapshot that identifies an active turn
 retains that identity through active or idle hints and unrelated completions.
 Its matching completion can settle the turn without granting new Stop authority.
 
+Codex can [repeat an in-flight item's start](https://github.com/openai/codex/pull/67320)
+when attaching to an active thread or reading back managed TUI settings.
+Codex runtime protocol 6 carries the resume response sequence on the following
+`item/started` notifications for that thread. Independent updates such as
+read receipts can arrive between those starts. A validated response that
+arrives after cancellation or timeout still identifies the replay for other
+subscribers. The original caller stays canceled or timed out.
+
+Local and remote runtimes match each unfinished item's identity and start
+time against the live projection, including parallel tools and messages
+already present in the initial history. Each item can replay once per
+response. Sedes keeps its streamed text and applies subsequent deltas.
+
 Only reads with an explicit safe-retry contract are replayed after connection
 loss. A sent mutation stays governed by its method-specific delivery
 classification and durable recovery evidence. Reconnection never makes it
@@ -301,8 +329,10 @@ Transport implementations also own their generation boundaries:
   paginated session can reject history reads before
   its first message; only the existing exact unmaterialized-thread classification
   permits an empty idle projection after same-generation metadata confirmation.
-  Other read failures remain errors, and reattachment never creates a mutation
-  receipt or resumes the session with replacement settings.
+  Other read failures remain errors. The retained read creates no mutation
+  receipt. If it reports an active thread, the conversation then uses the
+  ordinary tracked native resume to recover unfinished items that stored
+  history can omit. Codex keeps the settings of the subscribed session.
   A successor service that no longer holds the retained runtime proves that
   runtime retired with its predecessor. The supervisor stops retrying, never
   ensures a replacement under the old identity, and reports
@@ -875,7 +905,7 @@ Sedes-created native threads receive the per-session experimental
 `step_model_switching` flag on start/fork and provenance-qualified cold resume.
 A known Sedes start owns an exact activation token; `model/rerouted` withdraws
 its model authority. The adopted `turn/settings/update` accepts only thread ID,
-turn ID, and explicit service tier. Codex runtime protocol 5 enforces that
+turn ID, and explicit service tier. The persistent runtime enforces that
 subset at the execution host and durably correlates publication outcomes.
 Saved state and native publication have separate receipts and revisions. These
 support internal recovery; the composer icon and menu checkmark show only the

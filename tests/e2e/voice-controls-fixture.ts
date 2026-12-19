@@ -1,10 +1,31 @@
 import type { Page } from "@playwright/test";
 import type { NativeVoiceComposerHandoff, NativeVoiceInputSubmitted, NativeVoiceState } from "../../src/client/voice/native-voice-plugin.js";
+import { normalizedApplicationSessionSchema } from "../../src/shared/protocol/application.js";
+import { applicationPreferencesSchema } from "../../src/shared/protocol/application-preferences.js";
+import { expect, test } from "./fixtures.js";
+
+/** Account changes outlive the browser context when Realtime specs run on one server. */
+export const realtimePreferencesTest = test.extend({
+  page: async ({ page }, use) => {
+    const path = "/api/application/preferences";
+    const read = async () => applicationPreferencesSchema.parse(await (await page.request.get(path)).json());
+    const { revision, ...original } = await read();
+    await use(page);
+    const current = await read();
+    if (current.revision === revision) return;
+    const session = normalizedApplicationSessionSchema.parse(await (await page.request.get("/api/application/session")).json());
+    const restored = await page.request.put(path, {
+      headers: { "X-CSRF-Token": session.csrfToken },
+      data: { ...original, expectedRevision: current.revision },
+    });
+    expect(restored.ok()).toBe(true);
+  },
+});
 
 const profileId = "c61b5d8b-4a77-43c6-bd72-12e23fe42e38";
 export function voiceFixtureState(): NativeVoiceState {
   return {
-    version: 30, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
+    version: 31, stateRevision: 1, connectionGeneration: 1, profileId, serverOrigin: null, identity: null,
     originClientId: "34612c41-0bbb-455f-a5af-725bfc7ae768", clientConnectionToken: null, settingsRevision: 0,
     settings: { audioMode: "speak", autoListen: true, waitForFirstUpdate: false, interruptByVoice: false, keepListeningByDefault: false, announceRecordingThread: false, ignoreOtherDevices: true, announceEvents: true, readAloud: "messages", cleanSpeechText: true,
       speechProvider: "openai", speechEndpoint: "https://api.openai.com/v1", sttModel: "gpt-live-transcribe", ttsModel: "gpt-4o-mini-tts",
@@ -12,7 +33,7 @@ export function voiceFixtureState(): NativeVoiceState {
       onlyVoiceThread: false, followComposerMode: false, inputDevice: null, recognitionStartTimeoutMs: 30000, recognitionCompletionTimeoutMs: 60000,
       recognitionResultTimeoutMs: 60000, longDictationTimeoutMs: 3_600_000, recognitionEndSilenceMs: 1200, recognizeStopCommand: true,
       recognitionCues: true, cueGain: 100, startupPreRollMs: 512, ttsGain: 100, headsetControls: true },
-    realtime: { availability: "unknown", phase: "idle", generation: 0, standby: false, muted: false,
+    realtime: { availability: "unknown", phase: "idle", generation: 0, standby: false, timing: null, muted: false,
       target: null, otherCall: null, error: null, endedForInactivity: false },
     speech: { earlyReplyPlayback: "off", earlyReplyRevision: 0, audioQuality: "original", audioQualityRevision: 0, dictationEnvironment: { preset: "quiet", revision: 0 }, credentialConfigured: true, catalogStatus: "idle", catalog: null, error: null }, phase: "idle", ready: true, readiness: "ready",
     foreground: { visible: false, threadId: null, threadTitle: null, composerAvailable: false }, nextRecordingTarget: null, retainedVoiceTarget: null, idleTargetRevision: 0, active: null,
@@ -314,7 +335,7 @@ export async function installVoiceFixture(page: Page): Promise<void> {
             if (args.expectedConnectionGeneration !== current.connectionGeneration || args.expectedRealtimeGeneration !== current.realtime.generation ||
                 !["connecting", "active"].includes(current.realtime.phase)) throw new Error("The Realtime call changed.");
             if (method === "endRealtimeCall") {
-              fixture.publish({ realtime: { ...current.realtime, phase: "idle", standby: false, muted: false, target: null } });
+              fixture.publish({ realtime: { ...current.realtime, phase: "idle", standby: false, timing: null, muted: false, target: null } });
             } else if (current.realtime.phase === "active" && typeof args.muted === "boolean") {
               fixture.publish({ realtime: { ...current.realtime, muted: args.muted } });
             } else throw new Error("The Realtime microphone is unavailable.");

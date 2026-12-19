@@ -5,12 +5,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { ApplicationPreferences, UpdateApplicationPreferencesRequest } from "../../shared/protocol/application-preferences.js";
-import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
+import { createApplicationPreferenceControls, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
-import { inputDeviceLabels, VoiceSettingsPage } from "./VoiceSettingsPage.js";
+import { inputDeviceLabels } from "./VoiceMicrophone.js";
+import { VoiceSettingsPage } from "./VoiceSettingsPage.js";
 
 const platform = vi.hoisted(() => ({ electron: false }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => !platform.electron, isElectronClient: () => platform.electron }));
@@ -312,10 +313,12 @@ describe("voice settings page", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Ready · Realtime");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, realtime: { ...native.realtime,
-      phase: "active", generation: 6, muted: true, target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } }));
+      phase: "active", generation: 6, muted: true, timing: { activeMilliseconds: 3_000, standbyMilliseconds: 0 },
+      target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call active · Muted · Release review");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 3, realtime: { ...native.realtime,
-      phase: "active", generation: 7, standby: true, target: { kind: "responses" } } }));
+      phase: "active", generation: 7, standby: true, timing: { activeMilliseconds: 0, standbyMilliseconds: 0 },
+      target: { kind: "responses" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call standby · GPT call");
     store.dispose();
   });
@@ -337,16 +340,18 @@ describe("voice settings page", () => {
       realtimeResponsesModel: savedModel,
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 7,
     }));
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
       ...preferences, revision: expectedRevision + 1,
     }));
-    const { fake, store } = await renderPage(native, undefined, { read, update });
+    const { fake, store } = await renderPage(native, undefined, createApplicationPreferenceControls({ read, update }));
     const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
     await waitFor(() => expect(select).toBeEnabled());
     expect(select).toHaveValue(saved);
-    expect(select).toHaveAccessibleDescription("Applies to new default thread calls on this server.");
+    expect(select).toHaveAccessibleDescription(/Latest utterance starts over after pauses longer than one second/);
     expect(screen.getByRole("option", { name: "Latest utterance" })).toHaveValue("latest_utterance");
     expect(screen.getByRole("option", { name: "All speech since last delegation" })).toHaveValue("all_since_last_delegation");
     const casualQuestions = screen.getByRole("switch", { name: "Answer casual questions in the call" });
@@ -364,6 +369,15 @@ describe("voice settings page", () => {
     expect(screen.getByRole("option", { name: "GPT-6.2 Sol" })).toHaveValue("gpt-6.2-sol");
     const reasoningEffort = screen.getByRole("combobox", { name: "GPT call reasoning effort" });
     expect(reasoningEffort).toHaveValue("default");
+    const eagerness = screen.getByRole("combobox", { name: "Speech eagerness" });
+    expect(eagerness).toHaveValue("medium");
+    expect(within(eagerness).getAllByRole("option").map(option => option.textContent)).toEqual(["Low", "Medium (default)", "High"]);
+    const voice = screen.getByRole("combobox", { name: "Call voice" });
+    expect(voice).toHaveValue("marin");
+    expect(within(voice).getByRole("option", { name: "Marin (default)" })).toHaveValue("marin");
+    expect(within(voice).getAllByRole("option")).toHaveLength(48);
+    const mexican = within(voice).getByRole("group", { name: "Spanish · Mexican" });
+    expect(within(mexican).getByRole("option", { name: "Luciérnaga" })).toHaveValue("luciernaga");
 
     fireEvent.change(select, { target: { value: next } });
     await waitFor(() => expect(select).toBeEnabled());
@@ -376,6 +390,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: savedModel,
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 7,
     });
     const timeout = screen.getByRole("spinbutton", { name: "Disconnect after inactivity (minutes)" });
@@ -392,6 +408,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: savedModel,
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 8,
     });
 
@@ -410,6 +428,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: savedModel,
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 20, expectedRevision: 9,
     });
     fireEvent.click(standby);
@@ -426,6 +446,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: savedModel,
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 10,
     });
     fireEvent.change(replies, { target: { value: nextReply } });
@@ -444,6 +466,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: savedModel,
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 11,
     });
     fireEvent.click(casualQuestions);
@@ -475,6 +499,8 @@ describe("voice settings page", () => {
       showOpenAIComposerSkills: true, autoRetryModelFailures: false, realtimeDelegationSpeech: next,
       realtimeAnswerCasualQuestions: true, realtimeReplyMode: nextReply, realtimeHandoffAcknowledgment: false,
       realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: nextEffort, realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: false, realtimeStandbySeconds: 20, expectedRevision: 14,
     });
     fireEvent.change(reasoningEffort, { target: { value: "default" } });
@@ -483,11 +509,26 @@ describe("voice settings page", () => {
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
       realtimeResponsesModel: nextModel, realtimeResponsesReasoningEffort: null,
     }));
+    const timing = client === "Android" ? "low" : "high";
+    fireEvent.change(eagerness, { target: { value: timing } });
+    await waitFor(() => expect(eagerness).toBeEnabled());
+    expect(eagerness).toHaveValue(timing);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeSpeechEagerness: timing, realtimeResponsesReasoningEffort: null, realtimeDelegationSpeech: next, expectedRevision: 16,
+    }));
+    fireEvent.change(voice, { target: { value: "luciernaga" } });
+    await waitFor(() => expect(voice).not.toHaveAttribute("aria-disabled"));
+    expect(voice).toHaveValue("luciernaga");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      realtimeCallVoice: "luciernaga", realtimeSpeechEagerness: timing, realtimeResponsesModel: nextModel, expectedRevision: 17,
+    }));
     expect(fake.plugin.updateSettings).not.toHaveBeenCalled();
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, settings: { ...native.settings, audioMode: "input" } }));
     expect(screen.queryByRole("combobox", { name: "Speech sent to thread" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Spoken replies" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "GPT call model" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Speech eagerness" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Call voice" })).toBeNull();
     store.dispose();
   });
   it("keeps a save from the previous server from replacing the current speech preference", async () => {
@@ -500,14 +541,16 @@ describe("voice settings page", () => {
       realtimeResponsesModel: "gpt-6-luna",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 5,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 8,
     };
     let finishOldSave!: (preferences: ApplicationPreferences) => void;
     const oldSave = new Promise<ApplicationPreferences>(resolve => { finishOldSave = resolve; });
-    const { store, view } = await renderPage(native, undefined, {
+    const { store, view } = await renderPage(native, undefined, createApplicationPreferenceControls({
       read: async () => oldPreferences,
       update: () => oldSave,
-    });
+    }));
     const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
     await waitFor(() => expect(select).toBeEnabled());
     fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
@@ -521,6 +564,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, revision: 4,
     };
     let finishCurrentRead!: (preferences: ApplicationPreferences) => void;
@@ -528,9 +573,9 @@ describe("voice settings page", () => {
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
       ...preferences, revision: expectedRevision + 1,
     }));
-    view.rerender(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={{
+    view.rerender(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={createApplicationPreferenceControls({
       read: () => currentRead, update,
-    }} />);
+    })} />);
     expect(select).toBeDisabled();
     expect(select).toHaveValue("");
     await act(async () => finishCurrentRead(currentPreferences));
@@ -549,6 +594,8 @@ describe("voice settings page", () => {
       realtimeResponsesModel: "gpt-6-sol",
       realtimeResponsesReasoningEffort: null,
       realtimeInactivityMinutes: 12,
+      realtimeSpeechEagerness: "medium",
+      realtimeCallVoice: "marin",
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60, expectedRevision: 4,
     });
     store.dispose();

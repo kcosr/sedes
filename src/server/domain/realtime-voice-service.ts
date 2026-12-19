@@ -1,5 +1,6 @@
 import type {
-  ApplicationPreferences, RealtimeDelegationSpeech, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort,
+  ApplicationPreferences, RealtimeCallVoice, RealtimeDelegationSpeech, RealtimeReplyMode, RealtimeResponsesModel, RealtimeResponsesReasoningEffort,
+  RealtimeSpeechEagerness,
 } from "../../shared/protocol/application-preferences.js";
 import type { RealtimeVoiceEndReason, RealtimeVoiceEndResponse, RealtimeVoiceHeartbeatResponse, RealtimeVoiceStatus, RealtimeVoiceTarget } from "../../shared/protocol/realtime-voice.js";
 import type { RequestScope } from "../identity/identity-provider.js";
@@ -55,6 +56,8 @@ type Call = {
   readonly deviceName: string;
   readonly id: string;
   readonly target: ThreadTarget | ResponsesTarget;
+  readonly speechEagerness: RealtimeSpeechEagerness;
+  readonly callVoice: RealtimeCallVoice;
   readonly standbySeconds: number | null;
   readonly inactivityMilliseconds: number;
   readonly transcriptEnds: Partial<Record<TranscriptType, number>>;
@@ -114,7 +117,7 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
     readonly readPreferences: (scope: RequestScope) => Pick<ApplicationPreferences,
       "realtimeDelegationSpeech" | "realtimeReplyMode" | "realtimeAnswerCasualQuestions" | "realtimeHandoffAcknowledgment" |
       "realtimeResponsesModel" | "realtimeResponsesReasoningEffort" | "realtimeInactivityMinutes" |
-      "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
+      "realtimeSpeechEagerness" | "realtimeCallVoice" | "realtimeStandbyEnabled" | "realtimeStandbySeconds">;
     readonly trackOwner?: (clientId: string, onRevoked: () => void) => () => void;
   }) {}
 
@@ -154,6 +157,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         model: preferences.realtimeResponsesModel,
         reasoningEffort: preferences.realtimeResponsesReasoningEffort,
       },
+      speechEagerness: preferences.realtimeSpeechEagerness,
+      callVoice: preferences.realtimeCallVoice,
       standbySeconds: preferences.realtimeStandbyEnabled ? preferences.realtimeStandbySeconds : null,
       inactivityMilliseconds: preferences.realtimeInactivityMinutes * 60_000, transcriptEnds: {},
       phase: "connecting", standby: false, inference: "waiting_for_speech", deadline: performance.now() + SETUP_MILLISECONDS,
@@ -304,6 +309,8 @@ export class RealtimeVoiceService implements RealtimeVoiceReplyTools {
         type: "client", replyMode: target.replyMode, answerCasualQuestions: target.answerCasualQuestions,
         acknowledgeHandoffs: target.acknowledgeHandoffs,
       } : { type: "responses", model: target.model, reasoningEffort: target.reasoningEffort },
+      speechEagerness: call.speechEagerness,
+      callVoice: call.callVoice,
       standbySeconds: call.standbySeconds, signal,
       onEvent: event => {
         if (this.#expire(call)) return;

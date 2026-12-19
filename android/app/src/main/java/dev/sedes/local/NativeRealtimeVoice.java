@@ -69,6 +69,19 @@ final class NativeRealtimeVoice {
     private JSONObject otherCall;
     private final Runnable statusTimer = this::readStatus;
 
+    /** Fold the previous phase on transitions. Read the running phase without a timer or a wall clock. */
+    record CallTime(long activeMilliseconds, long standbyMilliseconds, long sampledAt) {
+        CallTime at(long now, boolean standby) {
+            long elapsed = Math.max(0, now - sampledAt);
+            return new CallTime(activeMilliseconds + (standby ? 0 : elapsed),
+                standbyMilliseconds + (standby ? elapsed : 0), now);
+        }
+
+        JSONObject snapshot() {
+            return NativeVoiceJson.object("activeMilliseconds", activeMilliseconds, "standbyMilliseconds", standbyMilliseconds);
+        }
+    }
+
     private final class Session {
         final long connectionGeneration;
         final String clientId;
@@ -79,6 +92,7 @@ final class NativeRealtimeVoice {
         final Runnable leaseTimer = () -> checkLease(this);
         final Runnable heartbeatTimer = () -> heartbeat(this);
         boolean hasOffer, mediaConnected, standby, muted;
+        CallTime timing;
         long leaseDeadline;
         String phase = "connecting";
         Call startCall, heartbeatCall;
@@ -106,6 +120,10 @@ final class NativeRealtimeVoice {
             "standby", current != null && current.phase.equals("active") && current.standby,
             "target", current == null ? null : current.target.snapshot(),
             "otherCall", otherCall, "error", error, "endedForInactivity", endedForInactivity);
+    }
+
+    JSONObject timing() {
+        return active() ? session.timing.at(SystemClock.elapsedRealtime(), session.standby).snapshot() : null;
     }
 
     boolean running() { return session != null; }
@@ -222,9 +240,12 @@ final class NativeRealtimeVoice {
             if (now >= deadline) { fail(candidate, "realtime_lease_expired"); return; }
             startLease(candidate, deadline);
             boolean standbyChanged = candidate.standby != lease.standby();
+            if (standbyChanged && candidate.phase.equals("active"))
+                candidate.timing = candidate.timing.at(now, candidate.standby);
             candidate.standby = lease.standby();
             if (mediaConnected && candidate.phase.equals("connecting")) {
                 handler.removeCallbacks(candidate.setupTimeout);
+                candidate.timing = new CallTime(0, 0, now);
                 candidate.phase = "active";
                 candidate.media.authorize(candidate.muted);
                 owner.changed();

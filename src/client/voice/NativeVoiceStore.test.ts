@@ -1221,6 +1221,32 @@ describe("native voice state authority", () => {
     expect(plugin.setConnection).toHaveBeenCalledTimes(calls);
     store.dispose();
   });
+  it("keeps the call clock across repeated snapshots and resamples on foreground without polling", async () => {
+    vi.useFakeTimers();
+    const { store, plugin, listeners } = fixture();
+    const call = snapshot({ settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { phase: "active", generation: 3, target: { kind: "responses" } } });
+    plugin.setConnection.mockResolvedValue(call);
+    await store.initialize();
+    const clock = store.getSnapshot().realtimeClock;
+    expect(clock).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0, sampledAt: 0 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(plugin.getState).not.toHaveBeenCalled();
+    listeners.get("stateChanged")!(call);
+    expect(store.getSnapshot().realtimeClock).toBe(clock);
+    const timing = { activeMilliseconds: 90_000, standbyMilliseconds: 0 };
+    plugin.getState.mockResolvedValue({ ...call, realtime: { ...call.realtime, timing } });
+    store.foreground();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().realtimeClock).toEqual({ ...timing, sampledAt: 60_000 });
+    listeners.get("stateChanged")!(call);
+    expect(store.getSnapshot().realtimeClock).toMatchObject(timing);
+    listeners.get("stateChanged")!({ ...call, stateRevision: 2, realtime: { ...call.realtime, generation: 4 } });
+    expect(store.getSnapshot().realtimeClock).toEqual({ activeMilliseconds: 0, standbyMilliseconds: 0, sampledAt: 60_000 });
+    listeners.get("stateChanged")!(snapshot({ stateRevision: 3 }));
+    expect(store.getSnapshot().realtimeClock).toBeUndefined();
+    store.dispose();
+  });
   it("reconnects at once on foreground, rehydrates a live connection, and retries after native drops this binding", async () => {
     vi.useFakeTimers();
     const { store, plugin, listeners } = fixture();

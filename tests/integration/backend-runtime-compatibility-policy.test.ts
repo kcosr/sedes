@@ -33,7 +33,7 @@ const fixtures: readonly CompatibilityPolicyFixture[] = [
     minimum: CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE,
     belowMinimum: "0.177.0",
     testedThrough: CODEX_RUNTIME_TESTED_THROUGH_RELEASE,
-    compatibleNewer: "0.178.0",
+    compatibleNewer: "0.180.0",
     assess(version) {
       const verified = verifyCodexRuntimeVersion(version);
       return {

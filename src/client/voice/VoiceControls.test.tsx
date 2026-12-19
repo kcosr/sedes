@@ -450,6 +450,7 @@ describe("voice controls card", () => {
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 2, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
       realtime: { availability: "available", otherCall: { phase: "active", standby: true, deviceName: "Pixel" } } })));
     expect(lines()).toEqual(["Release review", "Call standby on Pixel"]);
+    expect(within(bar).queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
     expect(start).toBeDisabled();
     expect(startGpt).toBeDisabled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
@@ -462,7 +463,8 @@ describe("voice controls card", () => {
       realtime: { availability: "available" } });
     const connecting: NativeVoiceState = { ...idle, stateRevision: 2,
       realtime: { ...idle.realtime, phase: "connecting", generation: 2, target: { kind: "responses" } } };
-    const active: NativeVoiceState = { ...connecting, stateRevision: 3, realtime: { ...connecting.realtime, phase: "active" } };
+    const active: NativeVoiceState = { ...connecting, stateRevision: 3, realtime: { ...connecting.realtime, phase: "active",
+      timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000 } } };
     voice.fake.plugin.setConnection.mockResolvedValue(idle);
     voice.fake.plugin.startRealtimeCall.mockResolvedValue(connecting);
     voice.fake.plugin.setRealtimeMuted.mockResolvedValue({ ...active, stateRevision: 4, realtime: { ...active.realtime, muted: true } });
@@ -492,6 +494,29 @@ describe("voice controls card", () => {
     fireEvent.click(hangup);
     await waitFor(() => expect(bar.getByRole("button", { name: "Start GPT call" })).toBeEnabled());
     expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2 });
+  });
+  it("hides cost while switched off on Electron and restores the full current estimate on demand", async () => {
+    voice.android = false;
+    const active = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime" }),
+      realtime: { phase: "active", generation: 1, target: { kind: "responses" }, availability: "available",
+        timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000 } } });
+    voice.fake.plugin.setConnection.mockResolvedValue(active);
+    renderControls();
+    const bar = within(await findCard());
+    const cost = () => bar.queryByRole("button", { name: /^Estimated voice cost/ });
+    expect(cost()).toHaveTextContent("$0.14");
+    fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
+    const toggle = screen.getByRole("switch", { name: "Show call cost" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByText("$0.14")).toBeNull();
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 2, realtime: { ...active.realtime, standby: true,
+      timing: { activeMilliseconds: 180_000, standbyMilliseconds: 120_000 } } }));
+    expect(screen.queryByText("$0.19")).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText("$0.19")).toBeInTheDocument();
+    expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
   });
   it("blocks both Realtime starts when the server cannot start a call", async () => {
     const settings = voiceSettings({ audioMode: "realtime", voiceThreadId: "named" });
@@ -562,7 +587,7 @@ describe("voice controls card", () => {
     voice.fake.plugin.setConnection.mockResolvedValue(native);
     voice.fake.plugin.setRealtimeMuted.mockResolvedValue(muted);
     voice.fake.plugin.endRealtimeCall.mockResolvedValue({ ...native, stateRevision: 5,
-      realtime: { ...native.realtime, phase: "idle", standby: false, muted: false, target: null } });
+      realtime: { ...native.realtime, phase: "idle", standby: false, timing: null, muted: false, target: null } });
     navigate(threadPath("long"), { replace: true });
     renderControls();
     const bar = within(await findCard());

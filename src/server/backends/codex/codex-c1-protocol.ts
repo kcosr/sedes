@@ -87,7 +87,7 @@ export interface CodexThreadResumeResponse {
   readonly itemsBackwardsCursor: OfficialThreadResumeResponse["itemsBackwardsCursor"];
 }
 export type CodexThreadTurnsListParams = OfficialThreadTurnsListParams;
-export type CodexThreadTurnsListResponse = Omit<OfficialThreadTurnsListResponse, "data"> & {
+export type CodexThreadTurnsListResponse = Omit<OfficialThreadTurnsListResponse, "data" | "itemsRevision"> & {
   readonly data: readonly CodexTurn[];
 };
 export type CodexThreadItemsListParams = OfficialThreadItemsListParams;
@@ -919,7 +919,7 @@ function projectThreadReadResponse(
   return { thread: projectCodexThread(value.thread) };
 }
 
-function projectThreadTurnsPage<Entry extends OfficialTurn>(
+function projectThreadTurnsPage<Entry extends OfficialTurn | OfficialThreadTurnsListResponse["data"][number]>(
   value: Omit<CodexThreadTurnsListResponse, "data"> & { readonly data: readonly Entry[] },
   projectTurn: (entry: Entry) => OfficialTurn,
 ): CodexThreadTurnsListResponse {
@@ -938,16 +938,130 @@ function projectThreadTurnsPage<Entry extends OfficialTurn>(
   }
   const turnIds = new Set<string>();
   const data = value.data.map((entry) => {
-    const turn = projectTurn(entry);
-    refineCodexTurn(turn);
-    if (turn.itemsView !== "notLoaded" || turn.items.length !== 0) {
+    // The experimental list type includes deferred images. Prove the wire
+    // entry has no items before projecting it to a plain turn header.
+    if (entry.itemsView !== "notLoaded" || entry.items.length !== 0) {
       throw new Error("thread_turns_items_not_loaded_invalid");
     }
+    const turn = projectTurn(entry);
+    refineCodexTurn(turn);
     if (turnIds.has(turn.id)) throw new Error("thread_turns_duplicate_turn");
     turnIds.add(turn.id);
     return turn;
   });
   return { data, nextCursor: value.nextCursor, backwardsCursor: value.backwardsCursor };
+}
+
+type TurnMetadataRecord = OfficialTurnMetadataPage["data"][number]["record"];
+type TurnToolCard = Extract<TurnMetadataRecord, { type: "toolCard" }>["card"];
+
+/** The official schema owns field types. Keep opaque provider metadata closed
+ * and bounded even though none of it is used for delivery or presentation. */
+function assertMetadataKeys<T extends object>(value: T, keys: Record<keyof NoInfer<T>, true>): void {
+  assertExactKeys(value, Object.keys(keys), "thread_turn_metadata");
+}
+
+// The metadata page already bounds all strings. Some provider IDs must be
+// nonempty but can contain full URLs, beyond the native Codex ID limit.
+function assertNonemptyMetadataId(value: string, label: string): void {
+  if (value.length === 0) throw new Error(`${label}_invalid`);
+}
+
+function assertTurnToolCard(card: TurnToolCard): void {
+  switch (card.type) {
+    case "page":
+      assertMetadataKeys(card, { type: true, pageId: true, title: true, activity: true });
+      assertNonemptyMetadataId(card.pageId, "metadata_page_id");
+      break;
+    case "drive":
+      assertMetadataKeys(card, { type: true, urls: true, title: true, mimeType: true });
+      break;
+    case "siteSchedule":
+      assertMetadataKeys(card, { type: true, automation: true });
+      assertMetadataKeys(card.automation, {
+        id: true, title: true, is_enabled: true, schedule: true, display_schedule: true, next_run_times: true,
+      });
+      assertNonemptyMetadataId(card.automation.id, "metadata_automation_id");
+      break;
+    case "site": {
+      assertMetadataKeys(card, { type: true, receipt: true, projectId: true });
+      const publicationKeys = {
+        project_id: true, id: true, version_id: true, type: true, updated_at: true, kind: true,
+        status: true, slug: true, title: true, is_current: true, is_async_publication: true,
+        has_mcp: true, current_live_url: true, current_preview_url: true, deployment_url: true,
+        url: true, error: true, mcp_connection: true,
+      } as const;
+      const receipt = card.receipt;
+      assertMetadataKeys(receipt, { ...publicationKeys, deployment: true, schedule_suggestion: true });
+      if (receipt.schedule_suggestion != null) {
+        assertMetadataKeys(receipt.schedule_suggestion, { title: true, schedule: true });
+      }
+      if (receipt.deployment != null) assertMetadataKeys(receipt.deployment, publicationKeys);
+      for (const publication of [receipt, receipt.deployment]) {
+        if (publication == null) continue;
+        if (publication.mcp_connection != null) assertExactKeys(publication.mcp_connection, [], "metadata_site_mcp");
+      }
+      break;
+    }
+    case "browserTool": {
+      assertMetadataKeys(card, { type: true, surface: true, pageUrl: true, title: true, computerUseChrome: true });
+      const surface = card.surface;
+      if (surface?.kind === "browserUse") {
+        assertMetadataKeys(surface, {
+          kind: true, backend: true, browserFamily: true, extensionInstanceId: true, browserId: true,
+          history: true, sessionEnded: true, openTabs: true, webMcpCalls: true,
+        });
+        if (surface.history != null) assertMetadataKeys(surface.history, { provider: true, browser_id: true });
+        for (const id of [surface.browserId, surface.history?.browser_id]) {
+          if (id != null) assertNonemptyMetadataId(id, "metadata_browser_id");
+        }
+        for (const tab of surface.openTabs ?? []) {
+          assertMetadataKeys(tab, { id: true, title: true, url: true, faviconUrl: true });
+          assertSafeCount(tab.id, "metadata_tab_id");
+        }
+        for (const call of surface.webMcpCalls ?? []) {
+          assertMetadataKeys(call, { kind: true, name: true, title: true, sourceHostname: true, hasDetails: true });
+        }
+      } else if (surface?.kind === "computerUse") {
+        assertMetadataKeys(surface, { kind: true, app: true });
+        if (surface.app?.kind === "appId") {
+          assertMetadataKeys(surface.app, { kind: true, appId: true });
+        } else if (surface.app?.kind === "displayName") {
+          assertMetadataKeys(surface.app, { kind: true, displayName: true });
+        }
+      }
+      break;
+    }
+    case "environmentReview":
+      assertMetadataKeys(card, { type: true });
+      break;
+    case "createdTask":
+      assertMetadataKeys(card, {
+        type: true, kind: true, threadId: true, clientThreadId: true, hostId: true, target: true,
+      });
+      for (const id of [card.threadId, card.clientThreadId, card.hostId]) {
+        if (id != null) assertNativeId(id, "metadata_task_id");
+      }
+      break;
+    case "automationView":
+      assertMetadataKeys(card, { type: true, automationId: true });
+      assertNativeId(card.automationId, "metadata_automation_id");
+      break;
+    case "automationDelete":
+      assertMetadataKeys(card, { type: true, automationId: true, status: true, snapshot: true });
+      assertNativeId(card.automationId, "metadata_automation_id");
+      if (card.snapshot != null) assertMetadataKeys(card.snapshot, { name: true, kind: true, rrule: true });
+      break;
+    case "environmentSetup":
+      assertMetadataKeys(card, {
+        type: true, name: true, access: true, networkEnabled: true, success: true, repositories: true,
+        secretNames: true, networkDomains: true,
+      });
+      break;
+    default:
+      card satisfies never;
+      throw new Error("thread_turn_metadata_card_invalid");
+  }
 }
 
 function assertTurnMetadata(page: OfficialTurnMetadataPage, turnId: string): void {
@@ -974,6 +1088,90 @@ function assertTurnMetadata(page: OfficialTurnMetadataPage, turnId: string): voi
         assertExactKeys(record, ["type", "query", "queries", "viewedUrl", "links"], "thread_turn_metadata_web_search");
         record.links.forEach((link) => assertExactKeys(link, ["url", "title"], "thread_turn_metadata_search_link"));
         break;
+      case "command":
+      case "reasoning":
+      case "commentary":
+        assertMetadataKeys(record, { type: true });
+        break;
+      case "fileEdits":
+        assertMetadataKeys(record, { type: true, cwd: true, files: true });
+        for (const file of record.files) {
+          assertMetadataKeys(file, { path: true, renamedTo: true, added: true, removed: true });
+          if (file.added != null) assertSafeCount(file.added, "metadata_lines_added");
+          if (file.removed != null) assertSafeCount(file.removed, "metadata_lines_removed");
+        }
+        break;
+      case "agent": {
+        assertMetadataKeys(record, { type: true, activity: true });
+        const activity = record.activity;
+        switch (activity.type) {
+          case "lifecycle":
+            assertMetadataKeys(activity, { type: true, agentThreadId: true, agentPath: true, kind: true, model: true });
+            assertNativeId(activity.agentThreadId, "metadata_agent_thread_id");
+            if (activity.model != null) assertNativeId(activity.model, "metadata_agent_model");
+            break;
+          case "collaboration":
+            assertMetadataKeys(activity, {
+              type: true, senderThreadId: true, tool: true, status: true, model: true,
+              assignmentPreview: true, assignmentPreviewDeferred: true,
+            });
+            assertNativeId(activity.senderThreadId, "metadata_sender_thread_id");
+            if (activity.model != null) assertNativeId(activity.model, "metadata_agent_model");
+            break;
+          case "participant":
+            assertMetadataKeys(activity, { type: true, threadId: true, receiverIndex: true, status: true });
+            assertNativeId(activity.threadId, "metadata_thread_id");
+            if (activity.receiverIndex != null) assertSafeCount(activity.receiverIndex, "metadata_receiver_index");
+            break;
+          default:
+            activity satisfies never;
+            throw new Error("thread_turn_metadata_activity_invalid");
+        }
+        break;
+      }
+      case "generatedImage":
+        assertMetadataKeys(record, {
+          type: true, status: true, fileId: true, savedPath: true, hasPanoramaPrompt: true,
+          failure: true, transparentBackground: true,
+        });
+        if (record.fileId != null) assertNativeId(record.fileId, "metadata_image_file_id");
+        if (record.failure != null) {
+          assertMetadataKeys(record.failure, { type: true, limitId: true, resetsAt: true });
+          assertNativeId(record.failure.limitId, "metadata_image_limit_id");
+          if (record.failure.resetsAt != null) assertSafeCount(record.failure.resetsAt, "metadata_image_reset_time");
+        }
+        break;
+      case "toolCard":
+        assertMetadataKeys(record, { type: true, card: true });
+        assertTurnToolCard(record.card);
+        break;
+      case "mcpToolCall":
+        assertMetadataKeys(record, {
+          type: true, server: true, tool: true, pluginId: true, appContext: true, resourceUri: true,
+          requiresFullItem: true, card: true, providers: true, hasExplicitResourceActivities: true, resources: true,
+        });
+        if (record.pluginId != null) assertNativeId(record.pluginId, "metadata_plugin_id");
+        if (record.appContext != null) {
+          assertMetadataKeys(record.appContext, {
+            connectorId: true, linkId: true, resourceUri: true, appName: true, actionName: true,
+          });
+          assertNativeId(record.appContext.connectorId, "metadata_connector_id");
+          if (record.appContext.linkId != null) assertNativeId(record.appContext.linkId, "metadata_link_id");
+        }
+        if (record.card != null) assertTurnToolCard(record.card);
+        for (const provider of record.providers ?? []) {
+          assertMetadataKeys(provider, { id: true, title: true, icons: true, accessMode: true, delayMinutes: true });
+          if (provider.delayMinutes != null) assertSafeCount(provider.delayMinutes, "metadata_provider_delay");
+          for (const icon of provider.icons ?? []) assertMetadataKeys(icon, { src: true, theme: true });
+        }
+        for (const resource of record.resources) {
+          assertMetadataKeys(resource, { id: true, url: true, title: true, mimeType: true, activities: true });
+          assertNonemptyMetadataId(resource.id, "metadata_resource_id");
+        }
+        break;
+      default:
+        record satisfies never;
+        throw new Error("thread_turn_metadata_record_invalid");
     }
     if (record.type === "steer" || record.type === "steerInlineImage") {
       if (record.clientId != null) assertNativeId(record.clientId, "thread_turn_metadata_client_id");
@@ -987,9 +1185,11 @@ function projectThreadTurnsListResponse(
 ): CodexThreadTurnsListResponse {
   // The experimental list includes metadata on each flattened turn. Resume's
   // initial page contains plain turns. Only the turn supplies delivery evidence.
-  return projectThreadTurnsPage(value, ({ metadata, ...turn }) => {
+  const { itemsRevision, ...page } = value;
+  if (itemsRevision != null) assertNativeId(itemsRevision, "thread_items_revision");
+  return projectThreadTurnsPage(page, ({ metadata, ...turn }) => {
     if (metadata != null) assertTurnMetadata(metadata, turn.id);
-    return turn;
+    return { ...turn, items: [] };
   });
 }
 
@@ -1028,6 +1228,7 @@ function projectThreadItemsListResponse(
 }
 
 function assertResumeHistoryFields(value: OfficialThreadResumeResponse): void {
+  if (value.itemsRevision != null) assertNativeId(value.itemsRevision, "thread_items_revision");
   if (value.runtimeWorkspaceRoots.length > 1_000) {
     throw new Error("runtime_workspace_roots_invalid");
   }
