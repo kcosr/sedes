@@ -43,7 +43,9 @@ final class NativeRealtimeCamera {
     record Lenses(boolean rear, boolean front) {}
 
     private static final int PREVIEW_TIMEOUT_MS = 10_000;
-    private static final int SEND_TIMEOUT_MS = 5_000;
+    // Covers the pre-attach sample, encoder startup and first updated sender
+    // counters. Stop, lost visibility or lease expiry still revoke immediately.
+    private static final int SEND_TIMEOUT_MS = 10_000;
     private static final int STATS_INTERVAL_MS = 250;
     private static final String START_FAILED = "realtime_camera_start_failed";
     private static final String SHARE_FAILED = "realtime_camera_share_failed";

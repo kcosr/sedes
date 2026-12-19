@@ -218,7 +218,6 @@ export class RealtimeVoiceToolConversation {
     }
     if (this.#lastOffset !== undefined && delegation.offsetMs <= afterOffsetMs) {
       if (delegation.guarded) {
-        this.#suppressAcknowledgment(delegation.id);
         this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
       } else {
         const overlapping = this.#speech.find(request =>

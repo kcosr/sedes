@@ -195,7 +195,7 @@ public final class NativeRealtimeVideoDeviceTest {
             assertFalse(attached.isDone());
             assertFalse(sent.isDone());
             preview.get().share();
-            sent.get(8, TimeUnit.SECONDS);
+            sent.get(12, TimeUnit.SECONDS);
             assertTrue(attached.isDone());
         } finally {
             visible.set(false);

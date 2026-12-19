@@ -328,7 +328,19 @@ it("cannot replay late busy speech in a newer All speech request when the previo
   f.delegate(2_800);
   await vi.advanceTimersByTimeAsync(2_000);
   f.expectBusy(busy);
+  expect(f.spoken).toContainEqual(expect.stringContaining("the previous one was still running"));
   expect(f.sent()).toEqual(["Build.", "Check the logs."]);
+});
+
+it("closes an out-of-order camera handoff with one silent update", async () => {
+  const f = fixture("agent_tool", "latest_utterance");
+  f.conversation.enableCameraGuard();
+  const first = f.delegate(2_000);
+  const earlier = f.delegate(1_500);
+  await vi.advanceTimersByTimeAsync(2_000);
+  f.expectQuiet(earlier, first);
+  expect(f.suppressed).toEqual([first]);
+  expect(f.sent()).toEqual([]);
 });
 
 it("keeps pre-Share Agent tool admissions queued even if Share starts before delivery", async () => {

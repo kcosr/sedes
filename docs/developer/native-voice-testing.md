@@ -447,7 +447,9 @@ provider standby while streaming, and costs before Share and after Stop.
 Check sideband event types and sizes without logging content. Verify that
 the 512 KiB message limit is respected and the call stays connected.
 In both reply modes and speech groupings, alternate visual facts, ordinary
-requests and silent scene changes, including visible instructions. Test
+requests and silent scene changes, including visible instructions. Include
+terse answers and acknowledgments between speech and a handoff. Check for
+dropped requests, unsolicited acknowledgments and incorrect busy notices. Test
 immediately after a reply, Stop and wake. Confirm fresh spoken requests
 keep the selected grouping and no images reach the agent. Include a spoken
 aside just before the scene changes to evaluate the residual routing risk.

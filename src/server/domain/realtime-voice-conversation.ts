@@ -201,7 +201,7 @@ export class RealtimeVoiceConversation {
           }
           this.#declinedThrough = Math.max(this.#declinedThrough, offsetMs, endMs);
           this.#forgetSpeechThrough(this.#declinedThrough);
-          this.#send(id, BUSY_NOTICE);
+          this.#send(id, "That request wasn't sent because the previous one was still running. Please repeat it.");
         });
         return;
       }
