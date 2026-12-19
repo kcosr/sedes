@@ -710,6 +710,7 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
   }
   async startRealtimeCall(input: Parameters<NativeVoicePlugin["startRealtimeCall"]>[0]): Promise<NativeVoiceState> {
     this.#assertGeneration(input);
+    if (input.video !== undefined) throw new Error("Camera sharing is only available on Android.");
     if (input.expectedSettingsRevision !== this.#state.settingsRevision) throw new Error("Voice settings changed. Try the action again.");
     const { audioMode, voiceThreadId, voiceThreadTitle, inputDevice } = this.#state.settings;
     if (audioMode !== "realtime" || this.#active) throw new Error("Select Realtime before starting a call.");
@@ -725,6 +726,10 @@ export class ElectronVoiceRuntime implements NativeVoicePlugin {
       ? { kind, threadId: z.uuid().parse(voiceThreadId), threadTitle: voiceThreadTitle } : { kind };
     this.#realtime.start(target, inputDevice && "deviceId" in inputDevice ? inputDevice.deviceId : undefined);
     return this.#snapshot();
+  }
+  async openRealtimeCamera(input: Parameters<NativeVoicePlugin["openRealtimeCamera"]>[0]): Promise<NativeVoiceState> {
+    this.#assertGeneration(input);
+    throw new Error("Camera sharing is only available on Android.");
   }
   async setRealtimeMuted(input: Parameters<NativeVoicePlugin["setRealtimeMuted"]>[0]): Promise<NativeVoiceState> {
     this.#assertGeneration(input);

@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-// These preferences belong to this device across Sedes connections. Native
-// voice settings are shared with Android and do not own the web layout.
+// These preferences belong to the Voice bar on this device across Sedes connections.
 function deviceToggle(storageKey: string, defaultValue = false) {
   /** The value this device shows until a write or a storage event; a write storage refuses still holds for this session. */
   let cachedValue: boolean | undefined;
@@ -44,3 +43,4 @@ function deviceToggle(storageKey: string, defaultValue = false) {
 export const useShowVoiceBarWhenOff = deviceToggle("sedes-device-voice-bar-when-off");
 export const useLargeVoiceControls = deviceToggle("sedes-device-large-voice-controls");
 export const useShowCallCost = deviceToggle("sedes-device-show-call-cost", true);
+export const useRealtimeVideo = deviceToggle("sedes-device-realtime-video");

@@ -14,15 +14,42 @@ public final class NativeRealtimeVoiceTest {
     private static final String CALL_ID = "00000000-0000-4000-8000-000000000002";
 
     @Test public void connectedClockFoldsOnlyElapsedTimeAcrossStandbyAndWebViewRefreshes() throws Exception {
-        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 5_000);
-        NativeRealtimeVoice.CallTime paused = start.at(13_000, false);
+        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 0, 5_000);
+        NativeRealtimeVoice.CallTime paused = start.at(13_000, false, false);
         // Sampling while the WebView is open must not consume time from the running segment.
-        assertEquals(1_000, paused.at(14_000, true).standbyMilliseconds());
-        NativeRealtimeVoice.CallTime resumed = paused.at(33_000, true);
-        JSONObject afterBackground = resumed.at(45_000, false).snapshot();
+        assertEquals(1_000, paused.at(14_000, true, false).standbyMilliseconds());
+        NativeRealtimeVoice.CallTime resumed = paused.at(33_000, true, false);
+        JSONObject afterBackground = resumed.at(45_000, false, false).snapshot();
         assertEquals(20_000, afterBackground.getLong("activeMilliseconds"));
         assertEquals(20_000, afterBackground.getLong("standbyMilliseconds"));
-        assertEquals(0, start.at(5_000, true).activeMilliseconds());
+        assertEquals(0, afterBackground.getLong("videoMilliseconds"));
+        assertEquals(0, start.at(5_000, true, false).activeMilliseconds());
+    }
+
+    @Test public void videoClockCountsOnlyAttachedActiveSegmentsWithoutDoubleCountingSnapshots() throws Exception {
+        NativeRealtimeVoice.CallTime start = new NativeRealtimeVoice.CallTime(0, 0, 0, 10_000);
+        NativeRealtimeVoice.CallTime attached = start.at(13_000, false, false);
+        assertEquals(500, attached.at(13_500, false, true).videoMilliseconds());
+        NativeRealtimeVoice.CallTime paused = attached.at(14_000, false, true);
+        NativeRealtimeVoice.CallTime resumed = paused.at(18_000, true, true);
+        assertEquals(1000, resumed.videoMilliseconds());
+        NativeRealtimeVoice.CallTime attachedAgain = resumed.at(19_000, false, false);
+        NativeRealtimeVoice.CallTime stopped = attachedAgain.at(21_000, false, true);
+        JSONObject elapsed = stopped.at(23_000, false, false).snapshot();
+        assertEquals(9000, elapsed.getLong("activeMilliseconds"));
+        assertEquals(4000, elapsed.getLong("standbyMilliseconds"));
+        assertEquals(3000, elapsed.getLong("videoMilliseconds"));
+        // A delayed callback cannot move the current segment boundary backwards.
+        assertEquals(stopped, stopped.at(19_000, false, true));
+    }
+
+    @Test public void onlyExplicitCameraOptInCanRequestAVideoOffer() {
+        assertFalse(NativeRealtimeVoice.videoRequested(new JSONObject()));
+        assertTrue(NativeRealtimeVoice.videoRequested(NativeVoiceJson.object("video", true)));
+        for (Object invalid : new Object[] { false, "true", 1, null }) {
+            assertThrows(IllegalArgumentException.class,
+                () -> NativeRealtimeVoice.videoRequested(NativeVoiceJson.object("video", invalid)));
+        }
     }
 
     @Test public void realtimePreferenceRetainsTheAuthenticatedBindingAndDisablesOrdinaryVoice() {
@@ -103,11 +130,41 @@ public final class NativeRealtimeVoiceTest {
 
     @Test public void heartbeatCarriesProviderStandbyWithTheLease() {
         for (boolean standby : new boolean[] { false, true }) {
-            assertEquals(new NativeRealtimeVoice.HeartbeatLease(15000L, standby),
+            assertEquals(new NativeRealtimeVoice.HeartbeatLease(15000L, standby, null),
                 NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", standby)));
         }
         assertThrows(IllegalArgumentException.class,
             () -> NativeRealtimeVoice.heartbeatLease(NativeVoiceJson.object("leaseMilliseconds", 15000)));
+    }
+
+    @Test public void cameraHeartbeatsRequireExplicitWakeAndStrictPauseEvidence() {
+        JSONObject camera = NativeVoiceJson.object("ready", true, "pauseRevision", 2);
+        JSONObject heartbeat = NativeVoiceJson.object("leaseMilliseconds", 15000, "standby", false, "camera", camera);
+        assertEquals(new NativeRealtimeCameraControl.Readiness(true, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
+        NativeVoiceJson.put(heartbeat, "standby", true);
+        assertEquals(new NativeRealtimeCameraControl.Readiness(false, 2), NativeRealtimeVoice.heartbeatLease(heartbeat).camera());
+        for (Object invalid : new Object[] { null, false, NativeVoiceJson.object("pauseRevision", 1),
+            NativeVoiceJson.object("ready", true, "pauseRevision", -1), NativeVoiceJson.object("ready", false),
+            NativeVoiceJson.object("ready", "true", "pauseRevision", 1),
+            NativeVoiceJson.object("ready", true, "pauseRevision", 1, "unknown", true) }) {
+            NativeVoiceJson.put(heartbeat, "camera", invalid);
+            assertThrows(IllegalArgumentException.class, () -> NativeRealtimeVoice.heartbeatLease(heartbeat));
+        }
+    }
+
+    @Test public void onlyAnExactCameraAcknowledgmentAuthorizesTheRequestedChange() {
+        NativeRealtimeCameraControl.Change request = new NativeRealtimeCameraControl.Change(3, 1, true);
+        assertTrue(request.acknowledged(200, request.body()));
+        assertFalse(request.acknowledged(409, request.body()));
+        assertFalse(request.acknowledged(200, null));
+        for (String name : new String[] { "revision", "pauseRevision", "sharing", "unknown" }) {
+            JSONObject invalid = request.body();
+            NativeVoiceJson.put(invalid, name, name.equals("sharing") ? false : 2);
+            assertFalse(request.acknowledged(200, invalid));
+        }
+        JSONObject invalid = request.body();
+        NativeVoiceJson.put(invalid, "sharing", "true");
+        assertFalse(request.acknowledged(200, invalid));
     }
 
     @Test public void onlyBoundedPositiveServerLeasesAreAccepted() {

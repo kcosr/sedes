@@ -12,22 +12,23 @@ transcript clears it. The server reads these events on its sideband and returns
 the latest standby state with each heartbeat.
 The connected phase continues to authorize microphone, mute and hangup.
 
-Native voice bridge v31 carries `realtime.timing` only as elapsed active and
-standby milliseconds for a connected local call. In every other phase it is
+Native voice bridge v32 carries `realtime.timing` as elapsed active, standby
+and video milliseconds for a connected local call. In every other phase it is
 `null`. Android and Electron start a monotonic clock on media authorization,
 record transitions on existing heartbeats, and sample the current phase for
 the WebView or renderer. Muting leaves the clock running. Android resamples
 on foreground reads and WebView reattachment without publishing timer events.
 
 The Voice bar anchors each new sample to its own monotonic clock. It rounds
-the combined [audio estimate](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
+the combined [call estimate](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
 to the nearest cent. After the first half cent the amount changes every
-12 active or 30 standby seconds. A rate change preserves fractional cents.
+12 active audio, about 8.6 active video or 30 standby seconds. Video time
+is a subset of active time. A rate change preserves fractional cents.
 Only the visible breakdown updates durations every second. Returning to the
 foreground refreshes the display. **Show call cost** defaults on and uses
 the device's Voice bar preferences across connections. Hiding the amount
 removes the display timer. The call controller retains elapsed time in
-memory until the call ends. The client makes no extra requests.
+memory until the call ends. Cost display adds no network requests.
 
 Client protocol 202 adds the account's Standby switch and delay to application
 preferences. The server snapshots both at call reservation and omits
@@ -42,6 +43,37 @@ delegation events on an authenticated sideband. It retains only the transcript
 fragments needed to identify the current thread request. Inputs delegated to
 the default thread and its replies appear in the ordinary thread transcript.
 
+Client protocol 217 adds an optional camera state to the lease heartbeat
+and a call-owner-only `POST /api/realtime-voice/calls/:callId/camera`.
+Android reads the device preference at call start. Only opted-in Android
+offers reserve a send-only H.264 transceiver. The server checks the media
+section, platform and model before session creation. Only a matching
+receive-only answer enables the camera protocol. Audio-only calls retain
+the original prompts and signaling.
+
+The native panel previews one camera in the visible activity. It never
+forwards preview pixels into the WebView. The first validated transcript or
+provider resume establishes readiness. After a pause only a resume can
+restore it. Each provider pause increments a counter so a wake between
+heartbeats cannot preserve a previous Share. Camera changes also carry a
+per-call revision. A higher Stop supersedes an outstanding Share. Camera
+requests cannot renew a lease.
+
+Share waits for the server to enable the speech guard and acknowledge the
+silent camera instruction on the provider timeline. That receipt does not
+prove which frame the model sees. Stop revokes forwarding locally before
+waiting for resource cleanup. A deferred camera-off update is sent on wake.
+The existing server sideband discards image events. Keep the provider data
+channel event allowlists empty. Frame handling stays on the native media path.
+
+From the first Share request through hangup, both thread reply modes require
+fresh caller speech and check for a completed assistant response before
+admission. The check is independent of speech grouping. A valid handoff
+retains the caller's selected transcript range, including earlier speech in
+All mode. A delegation event supplies an offset without its trigger. An
+unrelated recent utterance can still qualify. No camera frame or model
+caption is added to a thread request.
+
 Client protocol 216 adds **Call voice** to the principal's application
 preferences. Migration 204 preserves Marin for existing accounts. Both
 destinations snapshot the built-in voice at reservation and send it as
@@ -52,7 +84,7 @@ The native bridge and device speech synthesis settings are unchanged.
 Client protocol 215 adds **Speech eagerness** to the principal's application
 preferences. The server snapshots it at call reservation for both destinations
 and sends `session.speech_eagerness` (`low`, `medium` by default, or `high`)
-when creating the audio-only `gpt-live-1.2` session. Changes apply to new calls.
+when creating the `gpt-live-1.2` session. Changes apply to new calls.
 This sets provider reply timing. It leaves the handoff acknowledgment delay
 and Sedes transcript selection rules in effect.
 

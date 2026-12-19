@@ -147,12 +147,14 @@ async function verifySyncedAssets() {
   assert(mainActivity.includes("registerPlugin(StartupDiagnosticsPlugin.class)"), "startup_diagnostics_plugin_not_registered");
   assert(mainActivity.includes("registerPlugin(PageSafetyPlugin.class)"), "page_safety_plugin_not_registered");
   assert(mainActivity.includes("new SedesWebViewClient(getBridge())"), "page_native_client_guard_missing");
+  assert(mainActivity.includes("new SedesWebChromeClient(getBridge())"), "page_native_capture_guard_missing");
   assert(mainActivity.includes("WebViewFeature.WEB_MESSAGE_LISTENER") && mainActivity.includes("showWebViewUpdateRequired()") && mainActivity.includes("hasRejectedLegacyBridge()"), "page_secure_bridge_startup_check_missing");
   const pageWebViewLayout = await readFile(path.join(androidRoot, "app/src/main/res/layout/capacitor_bridge_layout_main.xml"), "utf8");
   assert(pageWebViewLayout.includes("dev.sedes.local.SedesWebView"), "page_isolated_webview_missing");
   const pageWebView = await readFile(path.join(androidRoot, "app/src/main/java/dev/sedes/local/SedesWebView.java"), "utf8");
   assert(/public void addJavascriptInterface\(Object object, String name\)/u.test(pageWebView), "page_all_frame_bridge_guard_missing");
   assert(!pageWebView.includes("super.addJavascriptInterface"), "page_all_frame_bridge_enabled");
+  assert(pageWebView.includes("client instanceof SedesWebChromeClient"), "page_unrestricted_chrome_client");
   assert(/android:allowBackup=["']false["']/u.test(sourceManifest), "android_credential_backup_enabled");
   const outputImagePaths = await readFile(
     path.join(androidRoot, "app/src/main/res/xml/output_image_paths.xml"),
@@ -263,7 +265,7 @@ function assertRequestedPermissions(manifest, merged) {
   );
   const approved = ["INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
     "FOREGROUND_SERVICE_MICROPHONE", "POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS",
-    "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "WAKE_LOCK"].map(name => `android.permission.${name}`);
+    "MODIFY_AUDIO_SETTINGS", "RECORD_AUDIO", "CAMERA", "WAKE_LOCK"].map(name => `android.permission.${name}`);
   assert(
     platformPermissions.length === approved.length && approved.every(permission => platformPermissions.includes(permission)),
     `android_platform_permissions_changed:${platformPermissions.join(",")}`,
@@ -284,6 +286,11 @@ function assertRequestedPermissions(manifest, merged) {
 }
 
 function assertVoiceNativeContract(manifest) {
+  const features = [...manifest.matchAll(/<uses-feature\b[^>]*>/giu)].map(match => match[0]);
+  for (const name of ["android.hardware.camera", "android.hardware.camera.any", "android.hardware.camera.autofocus"]) {
+    const matches = features.filter(feature => feature.match(/android:name=["']([^"']+)["']/u)?.[1] === name);
+    assert(matches.length === 1 && /android:required=["']false["']/u.test(matches[0]), `camera_must_be_optional:${name}`);
+  }
   const services = [...manifest.matchAll(/<service\b[^>]*>/giu)].map(match => match[0]);
   assert(services.length === 1, "unexpected_android_service");
   const service = services[0];

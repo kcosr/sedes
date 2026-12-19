@@ -30,11 +30,12 @@ import { hasRecordingWork, VoiceMicrophone } from "./VoiceMicrophone.js";
 import { pendingPickerProps } from "./VoiceSheetRows.js";
 import { ThreadPicker } from "../components/ThreadPicker.js";
 import { defaultThreadChoices, useDefaultThread } from "../app/default-thread.js";
-import { useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
+import { useRealtimeVideo, useShowCallCost, useShowVoiceBarWhenOff } from "./voice-bar-preference.js";
 import { canEnableVoice, firstUpdateOverride, isSpeechMode, resumeVoice, voiceReadiness, voiceThreadFilterWarning } from "./voice-session.js";
 import { savedRecording, VoiceRecordingRecovery } from "./VoiceRecordingRecovery.js";
 import { VoiceSpeechContent } from "./VoiceSpeechContent.js";
 import { useRealtimeVoiceView } from "./RealtimeVoiceControls.js";
+import { voiceRates } from "./realtime-voice-cost.js";
 
 const earlyReplyOptions = [
   ["off", "Off", "Wait for the progress update or turn to finish."],
@@ -81,6 +82,7 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
   const [picker, setPicker] = useState(false);
   const [showBarWhenOff, setShowBarWhenOff] = useShowVoiceBarWhenOff();
   const [showCallCost, setShowCallCost] = useShowCallCost();
+  const [video, setVideo] = useRealtimeVideo();
   const native = state.native;
   const realtime = useRealtimeVoiceView(native, threads);
   const resetOverrides = <ResetThreadPlayback store={applicationStore.threadPlayback} fallbackFocus={heading} />;
@@ -128,6 +130,8 @@ export function VoiceSettingsPage({ store, applicationStore, applicationPreferen
         {defaultThreadField}
         <SwitchField label="Show call cost" checked={showCallCost} onCheckedChange={setShowCallCost}
           description="Show estimated voice cost on this device’s Voice bar. Excludes model and tool charges." />
+        {isAndroidClient() && <SwitchField label="Video support" checked={video} onCheckedChange={setVideo}
+          description={`Offer Camera on new calls when this device supports video. Preview stays private until you tap Share camera. Sharing adds ${voiceRates.video}¢/min. Image charges may apply.`} />}
         {applicationPreferences ? <RealtimeAccountSettings controls={applicationPreferences} /> : null}
       </> : resetOverrides}
       {settings.audioMode === "speak" && settings.readAloud === "messages" ? <SettingsField label="Early reply playback"

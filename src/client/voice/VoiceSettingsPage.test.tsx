@@ -300,6 +300,17 @@ describe("voice settings page", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Audio mode" }), { target: { value: "realtime" } });
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Realtime is unavailable on this server."));
     expect(screen.getByRole("combobox", { name: label })).toHaveAccessibleDescription(help);
+    const video = screen.queryByRole("switch", { name: "Video support" });
+    if (electron) expect(video).toBeNull();
+    else {
+      expect(video).not.toBeChecked();
+      expect(video).toHaveAccessibleDescription(/new calls.*Share camera/u);
+      fireEvent.click(video!);
+      expect(video).toBeChecked();
+      expect(localStorage.getItem("sedes-device-realtime-video")).toBe("true");
+      expect(fake.plugin.updateSettings).toHaveBeenCalledOnce();
+      expect(fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
+    }
     expect(fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
     expect(fake.plugin.refreshSpeechCatalog).not.toHaveBeenCalled();
     store.dispose();
@@ -313,11 +324,11 @@ describe("voice settings page", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Ready · Realtime");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 2, realtime: { ...native.realtime,
-      phase: "active", generation: 6, muted: true, timing: { activeMilliseconds: 3_000, standbyMilliseconds: 0 },
+      phase: "active", generation: 6, muted: true, timing: { activeMilliseconds: 3_000, standbyMilliseconds: 0, videoMilliseconds: 0 },
       target: { kind: "thread", threadId: "named", threadTitle: "Release review" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call active · Muted · Release review");
     act(() => fake.emit("stateChanged", { ...native, stateRevision: 3, realtime: { ...native.realtime,
-      phase: "active", generation: 7, standby: true, timing: { activeMilliseconds: 0, standbyMilliseconds: 0 },
+      phase: "active", generation: 7, standby: true, timing: { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 },
       target: { kind: "responses" } } }));
     expect(screen.getByRole("status")).toHaveTextContent("Call standby · GPT call");
     store.dispose();

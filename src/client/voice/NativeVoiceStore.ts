@@ -659,13 +659,15 @@ export class NativeVoiceStore {
       ? { connectionGeneration: state.connectionGeneration, errors: dismissed.errors.filter(error => error.code === UNCERTAIN_INPUT_CODE) }
       : dismissed;
     // A command reply can repeat a published snapshot. Don't restart the running phase on a duplicate.
-    const { timing, generation, standby } = state.realtime;
+    const { timing, generation, standby, videoSharing } = state.realtime;
+    const phase: RealtimeClock["phase"] = standby ? "standby" : videoSharing ? "video" : "audio";
     const clock = this.#state.realtimeClock;
     const samePhase = previous?.connectionGeneration === state.connectionGeneration &&
-      previous.realtime.generation === generation && previous.realtime.standby === standby;
+      previous.realtime.generation === generation && clock?.phase === phase;
     const realtimeClock = !timing ? undefined : samePhase && clock &&
-      timing.activeMilliseconds <= clock.activeMilliseconds && timing.standbyMilliseconds <= clock.standbyMilliseconds
-      ? clock : { ...timing, sampledAt: Math.floor(performance.now()) };
+      timing.activeMilliseconds <= clock.activeMilliseconds && timing.standbyMilliseconds <= clock.standbyMilliseconds &&
+      timing.videoMilliseconds <= clock.videoMilliseconds
+      ? clock : { ...timing, phase, sampledAt: Math.floor(performance.now()) };
     this.#set({ ...this.#state, native: state, realtimeClock, error: progressed ? undefined : this.#state.error, dismissedErrors,
       uncertainInputWarning: newUncertain?.message ?? this.#state.uncertainInputWarning });
   }

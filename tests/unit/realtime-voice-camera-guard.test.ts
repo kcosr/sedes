@@ -1,0 +1,246 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RealtimeDelegationSpeech, RealtimeReplyMode } from "../../src/shared/protocol/application-preferences.js";
+import { RealtimeVoiceConversation } from "../../src/server/domain/realtime-voice-conversation.js";
+import { RealtimeVoiceToolConversation } from "../../src/server/domain/realtime-voice-tool-conversation.js";
+import type { RealtimeVoiceToolAdmission, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
+
+function deferred<T>() {
+  let resolve!: (result: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function fixture(replyMode: RealtimeReplyMode, delegationSpeech: RealtimeDelegationSpeech) {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const spoken: unknown[] = [];
+  const shared = {
+    signal: new AbortController().signal, cameraCapable: true, delegationSpeech, disconnect: vi.fn(),
+    send(event: Readonly<Record<string, unknown>>) {
+      if (event.type === "session.commentary.append") spoken.push(event.content);
+    },
+  };
+  const submit = vi.fn<ConstructorParameters<typeof RealtimeVoiceConversation>[0]["submit"]>()
+    .mockResolvedValue({ status: "completed", text: "Done." });
+  const admit = vi.fn<ConstructorParameters<typeof RealtimeVoiceToolConversation>[0]["admit"]>()
+    .mockResolvedValue({ status: "admitted", mode: "submit" });
+  const conversation = replyMode === "automatic"
+    ? new RealtimeVoiceConversation({ ...shared, submit })
+    : new RealtimeVoiceToolConversation({
+      ...shared, admit, acknowledgeHandoffs: false, canSubmitResult: () => true, readDelivery: () => "delivered",
+    });
+  let sequence = 0;
+  return {
+    conversation, submit, admit, spoken,
+    sent: () => replyMode === "automatic"
+      ? submit.mock.calls.map(([text]) => text) : admit.mock.calls.map(([, text]) => text),
+    speech(delta: string, start_ms: number, end_ms: number, role: "input" | "output" = "input") {
+      conversation.receive({ type: `session.${role}_transcript.delta`, event_id: String(++sequence), delta, start_ms, end_ms });
+    },
+    delegate(offset_ms: number) {
+      conversation.receive({ type: "session.delegation.created", offset_ms, delegation: { target: "client", id: String(++sequence) } });
+    },
+  };
+}
+
+afterEach(() => { vi.useRealTimers(); });
+
+describe.each(["automatic", "agent_tool"] as const)("camera guard with %s replies", replyMode => {
+  describe.each(["latest_utterance", "all_since_last_delegation"] as const)("%s", selection => {
+    it("quietly closes empty, stale and already answered handoffs from the first Share through standby", async () => {
+      const f = fixture(replyMode, selection);
+      f.speech("What color is it?", 100, 300);
+      f.speech("Blue.", 320, 440, "output");
+      f.conversation.enableCameraGuard();
+      f.delegate(500);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      f.conversation.receive({ type: "session.paused" });
+      f.conversation.receive({ type: "session.resumed" });
+      f.delegate(1_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      f.speech("An old remark.", 1_200, 1_400);
+      f.speech(" ", 2_600, 2_800);
+      f.delegate(2_901);
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(f.sent()).toEqual([]);
+      expect(f.spoken).toEqual([]);
+      f.speech("Check the logs.", 3_000, 3_600);
+      f.delegate(5_100);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.sent()).toEqual(["Check the logs."]);
+    });
+
+    it("uses the audio offset for late answers and ignores a continuation that starts after the handoff", async () => {
+      const f = fixture(replyMode, selection);
+      f.conversation.enableCameraGuard();
+      f.speech("Which switch?", 100, 300);
+      f.delegate(600);
+      await vi.advanceTimersByTimeAsync(250);
+      f.speech("Left.", 320, 480, "output");
+      f.speech("Check the build.", 700, 1_000);
+      await vi.advanceTimersByTimeAsync(1_750);
+      expect(f.sent()).toEqual([]);
+      expect(f.spoken).toEqual([]);
+
+      f.delegate(1_100);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.sent()).toEqual(["Check the build."]);
+    });
+
+    it("keeps a new spoken handoff while a silent handoff is still waiting for transcripts", async () => {
+      const f = fixture(replyMode, selection);
+      f.conversation.enableCameraGuard();
+      f.delegate(500);
+      await vi.advanceTimersByTimeAsync(250);
+      f.speech("Check the logs.", 700, 1_000);
+      f.delegate(1_100);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.sent()).toEqual(["Check the logs."]);
+      expect(f.spoken).not.toContainEqual(expect.stringMatching(/repeat/i));
+    });
+
+    it("asks for a repeat if a late fragment overlaps the end of a silent interval", async () => {
+      const f = fixture(replyMode, selection);
+      f.conversation.enableCameraGuard();
+      f.delegate(500);
+      await vi.advanceTimersByTimeAsync(2_000);
+      f.speech(" the build.", 700, 950);
+      f.delegate(1_000);
+      f.speech("Check", 400, 750);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.sent()).toEqual([]);
+      expect(f.spoken).toContainEqual(expect.stringMatching(/repeat/i));
+    });
+
+    it("waits for late fresh speech, keeping the selected grouping and ignoring subsequent replies", async () => {
+      const f = fixture(replyMode, selection);
+      f.conversation.enableCameraGuard();
+      f.speech("Earlier aside.", 100, 300);
+      f.speech("I see.", 450, 950, "output");
+      f.delegate(3_000);
+      await vi.advanceTimersByTimeAsync(800);
+      f.speech(" Check the build.", 2_100, 2_600);
+      f.speech("mm", 2_650, 2_820, "output");
+      f.speech("The last task succeeded.", 3_050, 3_700, "output");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.sent()).toEqual([
+        selection === "latest_utterance" ? "Check the build." : "Earlier aside. Check the build.",
+      ]);
+    });
+
+    it("accepts straddling speech and still requests a shorter repeat for clipped input", async () => {
+      const f = fixture(replyMode, selection);
+      f.conversation.enableCameraGuard();
+      f.speech("Run the tests.", 120, 680);
+      f.delegate(400);
+      await vi.advanceTimersByTimeAsync(500);
+      f.speech("x".repeat(4_001), 900, 1_800);
+      f.delegate(2_000);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.sent()).toEqual(["Run the tests."]);
+      expect(f.spoken.at(-1)).toMatch(/too long.*repeat/i);
+    });
+
+    it("rejects speech overlapping two handoffs without submitting a partial request", async () => {
+      const f = fixture(replyMode, selection);
+      f.conversation.enableCameraGuard();
+      f.delegate(400);
+      f.delegate(600);
+      f.speech("Check the build and report it.", 100, 700);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.sent()).toEqual([]);
+      expect(f.spoken).toContainEqual(expect.stringMatching(/repeat/i));
+    });
+  });
+
+  it("keeps the All speech budget separate from assistant transcript fragments", async () => {
+    const f = fixture(replyMode, "all_since_last_delegation");
+    f.conversation.enableCameraGuard();
+    f.speech("The context.", 100, 200);
+    for (let i = 1; i <= 150; i++) f.speech("Answer.", i * 500, i * 500 + 450, "output");
+    f.speech(" Check the build.", 76_000, 76_500);
+    f.delegate(76_550);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.sent()).toEqual(["The context. Check the build."]);
+  });
+
+  it("does not use a new utterance at the next interval boundary to admit older words", async () => {
+    const f = fixture(replyMode, "all_since_last_delegation");
+    f.conversation.enableCameraGuard();
+    f.speech("An earlier remark.", 100, 200);
+    f.delegate(4_500);
+    f.speech("Check the logs.", 4_500, 4_900);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.sent()).toEqual([]);
+    expect(f.spoken).toEqual([]);
+    f.delegate(5_000);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.sent()).toEqual(["Check the logs."]);
+  });
+
+  it("preserves the normal audio-only All speech policy before Share", async () => {
+    const f = fixture(replyMode, "all_since_last_delegation");
+    f.speech("An earlier question.", 100, 200);
+    f.speech("Answer.", 300, 700, "output");
+    f.delegate(4_500);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.sent()).toEqual(["An earlier question."]);
+  });
+});
+
+it.each(["latest_utterance", "all_since_last_delegation"] as const)(
+  "keeps a silent trigger quiet while Automatic replies is busy with %s", async selection => {
+    const f = fixture("automatic", selection);
+    const reply = deferred<RealtimeVoiceTurnOutcome>();
+    f.submit.mockReturnValueOnce(reply.promise);
+    f.conversation.enableCameraGuard();
+    f.speech("Build.", 100, 250);
+    f.delegate(300);
+    await vi.advanceTimersByTimeAsync(500);
+    f.delegate(800);
+    expect(f.spoken).toEqual([]);
+    f.speech("Run the tests.", 1_100, 1_500);
+    f.delegate(1_600);
+    expect(f.spoken).toEqual([expect.stringMatching(/wasn't sent.*repeat/i)]);
+    reply.resolve({ status: "completed", text: "Done." });
+    await vi.advanceTimersByTimeAsync(0);
+    f.delegate(1_700);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.sent()).toEqual(["Build."]);
+  },
+);
+
+it("rechecks delayed Agent tool admissions on Share and keeps a later unanswered request", async () => {
+  const f = fixture("agent_tool", "all_since_last_delegation");
+  const first = deferred<RealtimeVoiceToolAdmission>();
+  f.admit.mockReturnValueOnce(first.promise);
+  f.speech("Build.", 100, 250);
+  f.delegate(300);
+  f.speech("An old remark.", 1_200, 1_400);
+  f.delegate(3_000);
+  f.speech("Which switch?", 3_100, 3_300);
+  f.delegate(3_800);
+  f.speech("Check the logs.", 4_100, 4_300);
+  f.delegate(4_400);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(f.sent()).toEqual(["Build."]);
+  f.conversation.enableCameraGuard();
+  f.speech("Left.", 3_500, 3_700, "output");
+  f.speech("The build succeeded.", 4_500, 5_000, "output");
+  first.resolve({ status: "admitted", mode: "submit" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.sent()).toEqual(["Build.", "Check the logs."]);
+  expect(f.spoken).toEqual([]);
+});
+
+it("keeps room for fresh speech during a burst of silent Agent tool handoffs", async () => {
+  const f = fixture("agent_tool", "all_since_last_delegation");
+  f.conversation.enableCameraGuard();
+  for (let i = 1; i <= 12; i++) f.delegate(i * 500);
+  f.speech("Check the logs.", 6_100, 6_500);
+  f.delegate(6_600);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.sent()).toEqual(["Check the logs."]);
+  expect(f.spoken).toEqual([]);
+});

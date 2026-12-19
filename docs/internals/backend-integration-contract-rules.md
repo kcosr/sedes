@@ -943,6 +943,13 @@ Client protocol 216 adds the principal's Realtime call voice. Both call
 targets snapshot it at reservation and set it when creating the Live session.
 Voice selection leaves thread delivery unchanged across all compiled backends.
 
+Client protocol 217 adds camera control to opted-in Android Realtime calls.
+After the first Share, both reply modes require fresh, unanswered speech
+before admitting text to the default thread. The guard preserves the
+selected speech grouping. Pi SDK, native Pi, Codex, Claude, Grok, OpenCode
+and Antigravity receive the same text-only input through existing Submit,
+Steer or Queue capabilities. No camera frames enter a backend contract.
+
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this
 policy from the principal's destination connection when creating the thread,

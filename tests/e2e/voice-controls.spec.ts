@@ -954,14 +954,18 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   const requestedTargets = () => page.evaluate(() => window.__voiceFixture.calls
     .filter(call => call.method === "startRealtimeCall").map(call => call.args.target));
   expect(await requestedTargets()).toEqual(["responses"]);
+  expect(await page.evaluate(() => window.__voiceFixture.calls.find(call => call.method === "startRealtimeCall")!.args))
+    .not.toHaveProperty("video");
   const connecting = await page.evaluate(() => window.__voiceFixture.state.realtime);
   expect(connecting.target).toEqual({ kind: "responses" });
   const cost = toolbar.getByRole("button", { name: /^Estimated voice cost/ });
+  const camera = actions.getByRole("button", { name: "Camera", exact: true });
   await expect(cost).toHaveCount(0);
   await publishVoiceState(page, { realtime: { ...connecting, phase: "active",
-    timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000 } } });
+    timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000, videoMilliseconds: 0 } } });
   await expect(cardStatus).toHaveText("Call active");
   await expect(cost).toHaveText("$0.14");
+  await expect(camera).toHaveCount(0);
   await actions.getByRole("button", { name: "Mute microphone", exact: true }).click();
   await expect(actions.getByRole("button", { name: "Unmute microphone", exact: true })).toBeEnabled();
   const composer = page.getByRole("textbox", { name: "Message Scripted agent", exact: true });
@@ -982,7 +986,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect(cost).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 900 });
   await publishVoiceState(page, { realtime: { ...connecting, phase: "active", standby: true,
-    timing: { activeMilliseconds: 420_000, standbyMilliseconds: 60_000 } } });
+    timing: { activeMilliseconds: 420_000, standbyMilliseconds: 60_000, videoMilliseconds: 0 } } });
   await expect(cost).toHaveText("$0.37");
   await cost.focus();
   await page.keyboard.press("Enter");
@@ -1004,15 +1008,54 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await expect.poll(rightmostSlot).toEqual(slot);
   await expectNoPageOverflow(page);
   await capture(page, testInfo, "voice-realtime-ready-narrow.png");
+  await toolbar.getByRole("button", { name: "Open voice controls" }).click();
+  const quickVideo = page.getByRole("dialog", { name: "Voice", exact: true }).getByRole("switch", { name: "Video support" });
+  await expect(quickVideo).not.toBeChecked();
+  await quickVideo.click();
+  await expect(quickVideo).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(quickVideo).toBeHidden();
   await startThreadCall.click();
   await expect(cardStatus).toHaveText("Connecting call…");
+  await expect(camera).toHaveCount(0);
   const secondCall = await page.evaluate(() => window.__voiceFixture.state.realtime);
   expect(await requestedTargets()).toEqual(["responses", "thread"]);
+  expect(await page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "startRealtimeCall").at(-1)!.args.video))
+    .toBe(true);
   expect(secondCall.target).toEqual({ kind: "thread", threadId, threadTitle: "Voice replay" });
-  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active",
-    timing: { activeMilliseconds: 0, standbyMilliseconds: 0 } } });
+  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active", videoAvailable: true,
+    timing: { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 } } });
   await expect(cardStatus).toHaveText("Call active");
   await expect(cost).toHaveText("$0.00");
+  await expect.poll(rightmostSlot).toEqual(slot);
+  await expectNoPageOverflow(page);
+  await page.setViewportSize({ width: 360, height: 780 });
+  const cameraCalls = () => page.evaluate(() => window.__voiceFixture.calls.filter(call => call.method === "openRealtimeCamera"));
+  expect(await cameraCalls()).toEqual([]);
+  await camera.click();
+  await expect(camera).toBeFocused();
+  expect(await cameraCalls()).toEqual([{ method: "openRealtimeCamera",
+    args: { expectedConnectionGeneration: 1, expectedRealtimeGeneration: secondCall.generation } }]);
+  // The native panel owns sharing. On return, only elapsed sharing contributes to the estimate.
+  await publishVoiceState(page, { realtime: { ...secondCall, phase: "active", videoAvailable: true, standby: true,
+    timing: { activeMilliseconds: 600_000, standbyMilliseconds: 0, videoMilliseconds: 120_000 } } });
+  await actions.getByRole("button", { name: "Mute microphone", exact: true }).click();
+  await expect(cardStatus).toHaveText("Call standby · Muted");
+  await expect(cost).toHaveText("$0.54");
+  await expect(hangUp).toBeEnabled();
+  await expect(camera).toBeEnabled();
+  expect(await cardStatus.evaluate(status => status.scrollWidth <= status.clientWidth)).toBe(true);
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-camera-360.png");
+  await cost.click();
+  await expect(breakdown).toContainText("With video");
+  await expect(breakdown).toContainText("02:00");
+  await expect(breakdown).toContainText("+2¢/min");
+  await expectNoPageOverflow(page);
+  await capture(page, testInfo, "voice-realtime-camera-cost-360.png");
+  await page.keyboard.press("Escape");
+  await expect(cost).toBeFocused();
+  await page.setViewportSize({ width: 320, height: 780 });
   await page.getByRole("button", { name: "Open thread navigation", exact: true }).click();
   await cost.click();
   await expect(breakdown).toBeVisible();
@@ -1031,6 +1074,7 @@ realtimePreferencesTest("reply playback stays reachable on touch and Realtime us
   await capture(page, testInfo, "voice-realtime-inactivity-narrow.png");
 
   const voiceSettings = await openSettingsPage(page, "voice");
+  await expect(voiceSettings.getByRole("switch", { name: "Video support" })).toBeChecked();
   const waitForPreferencesSave = () => page.waitForResponse(response =>
     response.request().method() === "PUT" && response.url().endsWith("/api/application/preferences"));
   const gptCallModel = voiceSettings.getByRole("combobox", { name: "GPT call model", exact: true });

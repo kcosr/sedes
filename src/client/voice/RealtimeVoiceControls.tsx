@@ -1,10 +1,12 @@
 import { isAvailableThreadDestination } from "../app/thread-destination.js";
-import { Mic, MicOff, Phone } from "lucide-react";
+import { Mic, MicOff, Phone, Video } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import type { NormalizedApplicationThreadSummary } from "../../shared/protocol/application.js";
 import { useDefaultThread } from "../app/default-thread.js";
+import { isAndroidClient } from "../app/client-platform.js";
 import type { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeRealtimeVoiceTarget, NativeVoiceState } from "./native-voice-plugin.js";
+import { useRealtimeVideo } from "./voice-bar-preference.js";
 
 interface RealtimeVoiceView {
   readonly threadId: string | null;
@@ -28,7 +30,7 @@ export function useRealtimeVoiceView(
     const thread = threadTarget && threads.find(thread => thread.id === threadTarget.threadId);
     const title = thread ? thread.title.text.trim() || "Untitled thread"
       : threadTarget ? threadTarget.threadTitle ?? "Untitled thread" : target?.kind === "responses" ? "GPT call" : null;
-    const connectedStatus = realtime.standby ? "Call standby" : "Call active";
+    const connectedStatus = realtime.standby ? "Call standby" : realtime.videoSharing ? "Sharing camera" : "Call active";
     return {
       threadId: threadTarget?.threadId ?? null,
       title,
@@ -84,7 +86,9 @@ export function RealtimeVoiceActions({ store, native, pending, view }: {
   pending: boolean;
   view: RealtimeVoiceView;
 }): React.JSX.Element {
-  const { phase, muted, generation } = native.realtime;
+  const { phase, muted, generation, videoAvailable, videoSharing } = native.realtime;
+  const android = isAndroidClient();
+  const [video] = useRealtimeVideo();
   const connection = { expectedConnectionGeneration: native.connectionGeneration };
   const context = { ...connection, expectedRealtimeGeneration: generation };
   const idle = phase === "idle";
@@ -104,10 +108,19 @@ export function RealtimeVoiceActions({ store, native, pending, view }: {
     focusHangup.current = false;
   }, [idle]);
   const start = (target: NativeRealtimeVoiceTarget["kind"]) => {
-    void store.run(() => store.plugin.startRealtimeCall({ ...connection, expectedSettingsRevision: native.settingsRevision, target }))
+    void store.run(() => store.plugin.startRealtimeCall({ ...connection, expectedSettingsRevision: native.settingsRevision, target,
+      ...(android && video && { video: true }) }))
       .catch(() => undefined);
   };
   return <>
+    {android && phase === "active" && videoAvailable && <button type="button" className="voice-card-button"
+      aria-label="Camera" title="Camera" aria-haspopup="dialog" data-sharing={videoSharing || undefined}
+      aria-disabled={pending || undefined} onClick={event => {
+        if (pending) return;
+        // Android returns focus to the WebView when the native panel closes.
+        event.currentTarget.focus({ preventScroll: true });
+        void store.run(() => store.plugin.openRealtimeCamera(context)).catch(() => undefined);
+      }}><Video strokeWidth={1.8} aria-hidden="true" /></button>}
     {idle ? <button ref={observeGptFocus} type="button" className="voice-card-button" aria-label="Start GPT call" title={view.canStart ? "Start GPT call" : view.status}
       disabled={!view.canStart} aria-disabled={pending || undefined} onClick={() => {
         if (view.canStart && !pending) start("responses");

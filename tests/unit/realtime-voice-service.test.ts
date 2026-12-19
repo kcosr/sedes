@@ -11,7 +11,7 @@ import {
 
 const scope = { tenantId: "tenant", principalId: "person" };
 const threadId = "default-thread";
-const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", target: { kind: "thread", threadId } as const, offerSdp: "offer" };
+const request = { callId: "call-id", clientId: "phone", deviceName: "Phone", platform: "android" as const, target: { kind: "thread", threadId } as const, offerSdp: "offer" };
 const responsesRequest = { ...request, target: { kind: "responses" } as const };
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const transcript = (id: string, delta: string, start: number, end: number) => ({
@@ -47,7 +47,8 @@ function fixture(options?: {
   const send = vi.fn<RealtimeVoiceProviderConnection["send"]>();
   const appendNotice = vi.fn<RealtimeVoiceProviderConnection["appendNotice"]>().mockResolvedValue("accepted");
   const close = vi.fn(options?.close ?? (async () => true));
-  const connection = { send, appendNotice, close, answerSdp: "answer" };
+  const setCameraSharing = vi.fn<RealtimeVoiceProviderConnection["setCameraSharing"]>().mockResolvedValue("accepted");
+  const connection = { send, appendNotice, setCameraSharing, close, answerSdp: "answer" };
   const start = vi.fn<RealtimeVoiceProvider["start"]>(async () => options?.prepare ?? connection);
   const submit = vi.fn<RealtimeVoiceThread["submit"]>(options?.submit ?? (async () => ({ status: "completed", text: "Done." })));
   const checkTarget = vi.fn<RealtimeVoiceThread["checkTarget"]>(options?.validate ?? (async () => undefined));
@@ -69,6 +70,175 @@ function fixture(options?: {
 }
 
 afterEach(() => { vi.useRealTimers(); });
+
+describe("Android Realtime camera authority", () => {
+  const video = "m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\na=mid:1\r\na=sendonly\r\na=rtpmap:96 H264/90000\r\na=rtpmap:97 rtx/90000\r\n";
+  const offerSdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=sendrecv\r\n" + video +
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:2\r\n";
+  const answer = offerSdp.replace("sendonly", "recvonly");
+  const share = { revision: 1, pauseRevision: 0, sharing: true };
+  const stop = { ...share, sharing: false, revision: 2 };
+  type Fixture = ReturnType<typeof fixture>;
+
+  const change = (f: Fixture, value = share) => f.service.camera(scope, request.clientId, request.callId, value);
+  const beat = (f: Fixture) => f.service.heartbeat(scope, request.clientId, request.callId, true);
+  async function connect(f: Fixture, target = request.target as typeof request.target | typeof responsesRequest.target) {
+    f.connection.answerSdp = answer;
+    await f.service.start(scope, { ...request, offerSdp, target });
+    expect(f.start).toHaveBeenCalledWith(expect.objectContaining({ video: true }));
+    expect(beat(f).camera).toEqual({ ready: false, pauseRevision: 0 });
+  }
+
+  it("keeps audio calls unmodified and never accepts camera controls on them", async () => {
+    const f = fixture();
+    await f.service.start(scope, request);
+    expect(f.start.mock.calls[0]![0]).not.toHaveProperty("video");
+    expect(beat(f)).toEqual({ standby: false, leaseMilliseconds: 15_000 });
+    f.event({ type: "session.resumed" });
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("rejects non-Android and invalid video offers before opening the paid session", async () => {
+    const f = fixture();
+    for (const input of [
+      { ...request, platform: "electron" as const, offerSdp },
+      ...[video + video, video.replace("sendonly", "sendrecv"), video.replace("H264", "VP8"),
+        video.replace("rtpmap:96", "rtpmap:99"), video + "a=rid:1 send", video.replace("a=mid:1", "")].map(offerSdp => ({ ...request, offerSdp })),
+    ]) {
+      await expect(f.service.start(scope, input)).rejects.toMatchObject({ code: "bad_request" });
+      await settle();
+    }
+    expect(f.start).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it.each([answer.replace("video 9", "video 0"), answer.replace("recvonly", "inactive"),
+    answer.replace("a=mid:1", "a=mid:4"), answer.replace("H264", "VP8"), answer.replaceAll("96", "104")])(
+    "keeps accepted audio when the video answer is unusable [%#]", async answerSdp => {
+      const f = fixture();
+      f.connection.answerSdp = answerSdp;
+      await f.service.start(scope, { ...request, offerSdp });
+      expect(beat(f)).not.toHaveProperty("camera");
+      expect(f.service.status(scope, request.clientId).call?.phase).toBe("active");
+      await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+      await f.service.close();
+    });
+
+  it.each([request.target, responsesRequest.target])("authorizes only the active owner of a negotiated $kind call", async target => {
+    const f = fixture();
+    await connect(f, target);
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    f.event(transcript("wake", "Hi", 0, 80));
+    expect(beat(f).camera).toEqual({ ready: true, pauseRevision: 0 });
+    await expect(f.service.camera(scope, "other", request.callId, share)).rejects.toMatchObject({ code: "not_found" });
+    await expect(f.service.camera(scope, request.clientId, "old", share)).rejects.toMatchObject({ code: "not_found" });
+    for (const other of [{ ...scope, principalId: "other" }, { ...scope, tenantId: "other" }]) {
+      await expect(f.service.camera(other, request.clientId, request.callId, share)).rejects.toMatchObject({ code: "not_found" });
+    }
+    expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
+    await change(f);
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    await change(f, stop);
+    await change(f, stop);
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    await change(f, { ...share, revision: 3 });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false], [true]]);
+    await f.service.close();
+  });
+
+  it("lets a new Share supersede an unacknowledged Stop and ignores late signals", async () => {
+    const f = fixture();
+    await connect(f);
+    f.event({ type: "session.resumed" });
+    const late = deferred<"accepted">();
+    f.connection.setCameraSharing.mockImplementationOnce(() => late.promise);
+    const original = change(f);
+    await change(f, { ...share, revision: 3 });
+    await expect(change(f, stop)).rejects.toMatchObject({ code: "conflict" });
+    late.resolve("accepted");
+    await expect(original).rejects.toMatchObject({ code: "conflict" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [true]]);
+    await f.service.close();
+  });
+
+  it("fences delayed starts after Stop, standby and owner revocation", async () => {
+    const f = fixture();
+    await connect(f);
+    f.event({ type: "session.resumed" });
+    for (const [i, transition] of ["stop", "standby", "revoke"].entries()) {
+      const receipt = deferred<"accepted">();
+      f.connection.setCameraSharing.mockImplementationOnce(() => receipt.promise);
+      const pending = change(f, { ...share, revision: i * 2 + 1, pauseRevision: i === 2 ? 1 : 0 });
+      if (transition === "stop") await change(f, stop);
+      if (transition === "standby") {
+        f.event({ type: "session.paused" });
+        f.event({ type: "session.resumed" });
+        expect(beat(f).camera).toEqual({ ready: true, pauseRevision: 1 });
+      }
+      if (transition === "revoke") f.trackOwner.mock.calls[0]![1]();
+      receipt.resolve("accepted");
+      await expect(pending).rejects.toMatchObject({ code: transition === "revoke" ? "not_found" : "conflict" });
+    }
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false], [true], [false], [true]]);
+    await f.service.close();
+  });
+
+  it("keeps the camera off until speech wakes the call and only resends deferred changes", async () => {
+    const f = fixture();
+    await connect(f);
+    f.event({ type: "session.paused" });
+    f.event(transcript("late", "Hi", 20, 100));
+    expect(beat(f).camera).toEqual({ ready: false, pauseRevision: 1 });
+    f.event({ type: "session.resumed" });
+    expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    await change(f, { ...share, pauseRevision: 1 });
+    f.event({ type: "session.paused" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true]]);
+    f.event({ type: "session.resumed" });
+    await settle();
+    f.event({ type: "session.paused" });
+    f.event({ type: "session.resumed" });
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false]]);
+    await f.service.close();
+  });
+
+  it("declines an uncertain Share without terminating voice or accepting a late start", async () => {
+    const f = fixture();
+    await connect(f);
+    f.event({ type: "session.resumed" });
+    f.connection.setCameraSharing.mockResolvedValueOnce("uncertain");
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
+    expect(beat(f).camera?.ready).toBe(true);
+    expect(f.connection.setCameraSharing.mock.calls).toEqual([[true], [false]]);
+    await f.service.close();
+  });
+
+  it("keeps All speech until Share and guards the remainder of the call, including after Stop", async () => {
+    const f = fixture({ readPreferences: () => preferences(5, "all_since_last_delegation") });
+    await connect(f);
+    f.event(transcript("old", "The first part.", 20, 100));
+    f.event(delegate("ordinary", 4_000));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.submit).toHaveBeenCalledWith(expect.objectContaining({ text: "The first part." }));
+    await change(f);
+    await change(f, stop);
+    f.event(transcript("silent", "Earlier aside.", 5_000, 5_500));
+    f.event(delegate("unrelated", 9_000));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    f.event(transcript("start", "Check", 10_000, 10_500));
+    f.event(transcript("end", " the build.", 12_000, 12_500));
+    f.event(delegate("work", 12_600));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    expect(f.submit).toHaveBeenLastCalledWith(expect.objectContaining({ text: "Check the build." }));
+    await f.service.close();
+  });
+});
 
 describe("Realtime voice call authority", () => {
   it("reports a disabled installation without validating a target or allocating a call", async () => {

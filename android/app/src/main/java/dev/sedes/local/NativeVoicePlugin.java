@@ -167,7 +167,8 @@ public final class NativeVoicePlugin extends Plugin {
     @PluginMethod public void startRealtimeCall(PluginCall call) {
         final long generation;
         try {
-            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision", "target");
+            NativeVoiceJson.keys(call.getData(), "expectedConnectionGeneration", "expectedSettingsRevision", "target", "video");
+            NativeRealtimeVoice.videoRequested(call.getData());
             generation = expectedGeneration(call.getData());
             JSONObject current = runtime.snapshot();
             if (generation != current.optLong("connectionGeneration")) {
@@ -205,6 +206,18 @@ public final class NativeVoicePlugin extends Plugin {
     }
     @PluginMethod public void setRealtimeMuted(PluginCall call) { run("setRealtimeMuted", call, true); }
     @PluginMethod public void endRealtimeCall(PluginCall call) { run("endRealtimeCall", call, true); }
+    @PluginMethod public void openRealtimeCamera(PluginCall call) {
+        if (!(getActivity() instanceof MainActivity activity)) {
+            call.reject(NativeVoiceRuntime.message("realtime_camera_unavailable"), "realtime_camera_unavailable");
+            return;
+        }
+        long page = activity.realtimeCameraGeneration();
+        runtime.openRealtimeCamera(NativeVoiceJson.copy(call.getData()), session -> {
+            if (activity != getActivity() || page != activity.realtimeCameraGeneration() || !activity.cameraVisible())
+                throw new IllegalStateException("realtime_camera_unavailable");
+            activity.openRealtimeCamera(session);
+        }, reply(call));
+    }
     @PluginMethod public void speakReply(PluginCall call) { run("speakReply", call, true); }
     /**
      * Android delivers permission results before onResume, while the activity is already visible (at least STARTED).
@@ -232,9 +245,12 @@ public final class NativeVoicePlugin extends Plugin {
             catch (IllegalArgumentException error) { rejectInvalidGeneration(call); return; }
             args.remove("expectedConnectionGeneration");
         }
-        runtime.command(action, args, userInitiated, generation, new NativeVoiceRuntime.Reply() {
+        runtime.command(action, args, userInitiated, generation, reply(call));
+    }
+    private static NativeVoiceRuntime.Reply reply(PluginCall call) {
+        return new NativeVoiceRuntime.Reply() {
             public void done(JSONObject value) { try { call.resolve(new JSObject(value.toString())); } catch (Exception error) { call.reject("Voice returned an invalid state.", "voice_state_invalid"); } }
             public void failed(String code, String message) { call.reject(message, code); }
-        });
+        };
     }
 }

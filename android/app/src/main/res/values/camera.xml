@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_title">Call camera</string>
+    <string name="camera_opening">Opening preview…</string>
+    <string name="camera_private">Private preview</string>
+    <string name="camera_off">Camera off</string>
+    <string name="camera_starting">Starting…</string>
+    <string name="camera_sharing">Sharing camera</string>
+    <string name="camera_permission">Camera access</string>
+    <string name="camera_permission_info">Allow camera access to see a private preview. Only Share camera sends video to GPT-Live.</string>
+    <string name="camera_denied">Camera access was denied. Allow access for a private preview, or close this panel to continue with voice.</string>
+    <string name="camera_settings_info">Open Android App Settings, choose Permissions, then allow Camera. Return to the call and tap Camera to preview.</string>
+    <string name="camera_allow">Allow camera</string>
+    <string name="camera_settings">Open app settings</string>
+    <string name="camera_share">Share camera</string>
+    <string name="camera_stop">Stop sharing</string>
+    <string name="camera_close">Close</string>
+    <string name="camera_rear">Rear</string>
+    <string name="camera_front">Front</string>
+    <string name="camera_mute">Mute</string>
+    <string name="camera_unmute">Unmute</string>
+    <string name="camera_hang_up">Hang up</string>
+    <string name="camera_wake">Speak to wake the call before sharing.</string>
+    <string name="camera_muted_wake">Unmute and speak to wake the call before sharing.</string>
+    <string name="camera_cost">Video adds 2¢/min. Image charges may apply.</string>
+    <string name="camera_gpt">GPT-Live will see your camera. GPT may use recent frames for answers and web searches, even just after you stop.</string>
+    <string name="camera_thread">GPT-Live can answer visual questions directly, even with casual answers off. Your thread receives only spoken text. A scene change just after you speak could send those words. All speech may include earlier remarks.</string>
+    <string name="camera_live">Hold still and ask about the view. Mute turns off only your microphone. Stop sharing before switching cameras.</string>
+    <string name="camera_live_muted">Your microphone is muted. The camera is still on. Stop sharing before switching cameras.</string>
+    <string name="camera_again">Preview again</string>
+    <string name="camera_stopped">Camera stopped. GPT-Live may still use recent frames.</string>
+    <string name="camera_standby">Camera stopped because the call entered standby.</string>
+    <string name="camera_failed">Could not share video. Your voice call can continue.</string>
+    <string name="camera_busy">Could not open the camera. Check camera access and close other apps using the camera.</string>
+    <string name="camera_unavailable">Video is unavailable for this call. Your voice call can continue.</string>
+    <string name="camera_timeout">Private preview ended after 90 seconds.</string>
+
+    <color name="camera_control">#2D3947</color>
+    <color name="camera_accent">#A9E6D3</color>
+    <color name="camera_alert">#FFB4AC</color>
+    <color name="camera_background">#111820</color>
+    <style name="CameraButton" parent="Widget.AppCompat.Button">
+        <item name="android:backgroundTint">@color/camera_control</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:minWidth">72dp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="CameraLens" parent="Widget.AppCompat.CompoundButton.RadioButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:buttonTint">@color/camera_accent</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+</resources>

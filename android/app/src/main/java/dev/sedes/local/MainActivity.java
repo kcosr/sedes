@@ -1,11 +1,24 @@
 package dev.sedes.local;
 
-import android.os.Bundle;
+import android.Manifest;
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.CapConfig;
@@ -14,6 +27,20 @@ import static dev.sedes.local.StartupDiagnosticsLog.Mark;
 
 public class MainActivity extends BridgeActivity {
     StartupDiagnostics startup;
+    private volatile long cameraGeneration;
+    private NativeRealtimeCameraPanel camera;
+    private boolean resumed, topResumed, focused;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final NativeCameraPermission cameraPermission = new NativeCameraPermission();
+    private final Runnable cameraTimeout = this::closeRealtimeCamera;
+    private final ActivityResultLauncher<String> requestCamera = registerForActivityResult(
+        new ActivityResultContracts.RequestPermission(), granted -> {
+            cameraPermission.answer(granted);
+            checkCameraVisibility();
+        });
+    private final BroadcastReceiver screenOff = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { closeRealtimeCamera(); }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -50,6 +77,7 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         getBridge().setWebViewClient(new SedesWebViewClient(getBridge()));
+        getBridge().getWebView().setWebChromeClient(new SedesWebChromeClient(getBridge()));
         startup.mark(Mark.bridgeReady);
     }
 
@@ -84,23 +112,103 @@ public class MainActivity extends BridgeActivity {
         startup.resume(bridge == null ? null : bridge.getWebView());
         super.onResume();
         NativeVoiceRuntime.get(this).nativeVisibility(true);
+        resumed = true;
+        checkCameraVisibility();
         startup.resumed(getWindow().getDecorView());
+    }
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        topResumed = top;
+        checkCameraVisibility();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        focused = hasFocus;
+        checkCameraVisibility();
         if (hasFocus) startup.mark(Mark.windowFocus);
     }
     @Override public void onPause() {
+        resumed = false;
+        checkCameraVisibility();
         startup.pause();
         NativeVoiceRuntime.get(this).nativeVisibility(false);
         super.onPause();
     }
     // A permission result can mark the activity visible while STARTED; stopping always ends that visibility.
-    @Override public void onStop() { NativeVoiceRuntime.get(this).nativeVisibility(false); super.onStop(); }
-    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); openVoiceThread(intent); }
+    @Override public void onStop() {
+        closeRealtimeCamera();
+        NativeVoiceRuntime.get(this).nativeVisibility(false);
+        super.onStop();
+    }
+    @Override public void onDestroy() { closeRealtimeCamera(); super.onDestroy(); }
+    @Override public void onDetachedFromWindow() { closeRealtimeCamera(); super.onDetachedFromWindow(); }
+    @Override protected void onNewIntent(Intent intent) {
+        closeRealtimeCamera();
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openVoiceThread(intent);
+    }
     private void openVoiceThread(Intent intent) {
         if (intent != null && NativeVoiceRuntimeService.ACTION_OPEN.equals(intent.getAction()))
             NativeVoiceRuntime.get(this).openThread(intent.getStringExtra("voiceThreadId"), intent.getStringExtra("voiceProfileId"),
                 intent.getStringExtra("voiceServerOrigin"), intent.getStringExtra("voiceIdentity"));
+    }
+
+    // A bridge request queued before navigation or a foreground transition cannot
+    // reopen the panel for a later page. Only the main thread advances this value.
+    long realtimeCameraGeneration() { return cameraGeneration; }
+
+    private boolean unlocked() {
+        return !isFinishing() && !isDestroyed() && getSystemService(PowerManager.class).isInteractive()
+            && !getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    boolean cameraVisible() { return resumed && topResumed && focused && unlocked(); }
+    boolean cameraGranted() { return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; }
+
+    void openRealtimeCamera(NativeRealtimeCameraSession session) {
+        if (camera != null || !cameraVisible() || !session.valid()) { session.close(); return; }
+        camera = new NativeRealtimeCameraPanel(this, session);
+        ContextCompat.registerReceiver(this, screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED);
+        camera.show();
+        if (camera != null) requestCameraPreview();
+    }
+
+    void requestCameraPreview() {
+        if (camera == null || !cameraVisible()) { closeRealtimeCamera(); return; }
+        if (cameraGranted()) { camera.preview(); return; }
+        if (!cameraPermission.request(SystemClock.elapsedRealtime())) { closeRealtimeCamera(); return; }
+        main.postDelayed(cameraTimeout, NativeCameraPermission.TIMEOUT_MS);
+        try { requestCamera.launch(Manifest.permission.CAMERA); }
+        catch (RuntimeException denied) { cameraPermission.answer(false); checkCameraVisibility(); }
+    }
+
+    private void checkCameraVisibility() {
+        if (camera == null) {
+            if (!resumed || !topResumed || !focused) cameraGeneration++;
+            return;
+        }
+        NativeCameraPermission.Decision decision = cameraPermission.check(
+            SystemClock.elapsedRealtime(), unlocked(), resumed, topResumed, focused);
+        switch (decision) {
+            case WAIT -> { }
+            case CLOSE -> closeRealtimeCamera();
+            case PREVIEW, DENIED -> {
+                main.removeCallbacks(cameraTimeout);
+                if (decision == NativeCameraPermission.Decision.PREVIEW && cameraGranted()) camera.preview();
+                else camera.denied(shouldShowRequestPermissionRationale(Manifest.permission.CAMERA));
+            }
+        }
+    }
+
+    void closeRealtimeCamera() {
+        cameraGeneration++;
+        NativeRealtimeCameraPanel current = camera;
+        if (current == null) return;
+        camera = null;
+        cameraPermission.cancel();
+        main.removeCallbacks(cameraTimeout);
+        current.dismiss();
+        unregisterReceiver(screenOff);
     }
 }

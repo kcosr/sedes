@@ -74,6 +74,37 @@ The Android call notification also offers mute and end controls when
 notifications are allowed. The same signed-in identity can have one connecting
 or active call on this server across its devices.
 
+On Android, **Video support** under **This device** in the Voice sheet or
+**Settings → Voice** is off by default. Turning it on allows a new GPT or
+default thread call to negotiate a [WebRTC camera track](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live#share-video).
+It leaves the camera closed. The **Camera** button requires a connected call
+and a compatible H.264 sender. Changing the setting during a call affects
+the next call. Electron continues to use audio only.
+
+1. Tap **Camera** and grant permission to preview the view privately. Choose
+   the front or rear camera. Speak to wake the call if needed.
+2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
+   as you speak. Muting the microphone leaves the video running.
+3. Stop sharing or leave the camera panel to return to voice. A private
+   preview times out after 90 seconds. You can preview again. Locking the
+   display, leaving the app or reaching standby also stops sharing. Standby
+   is detected on the next call heartbeat. Returning to the app or waking
+   the call never resumes video automatically.
+
+On GPT calls, hosted Responses may use
+[up to eight sampled frames per delegation](https://developers.openai.com/api/docs/guides/live-delegation#add-images-and-visual-context),
+including recently buffered images just after sharing stops. Previous views
+can remain in the call's context. On default thread calls, the agent receives
+only caller speech as text. Ask GPT-Live to read, count or describe what it
+sees. For work that the agent needs to do, say the relevant details aloud.
+
+From the first Share request through hangup, a default thread handoff
+needs fresh caller speech with no detected intervening GPT-Live reply.
+The server checks speech at the handoff or within the preceding 1.5 seconds.
+It cannot tell what triggered the handoff. A change in the scene just after
+you speak could still cause a message. **All speech since last delegation**
+can include earlier remarks and visual questions in a qualifying handoff.
+
 The Voice bar shows **Call active** when the call connects. GPT-Live waits for
 the first speech to begin inference. The bar shows **Call standby** when
 GPT-Live reports a pause after the standby interval without an input or output
@@ -88,12 +119,14 @@ The calling device shows an estimated US dollar amount while connected.
 **Show call cost** is on by default. Change it on the Voice sheet under
 **This device** or in **Settings → Voice**. Hiding the amount stops display
 updates. Turning it back on shows the estimate for the entire call.
-Tap the amount to see active and standby time at the [GPT-Live-1.2 audio rates](https://developers.openai.com/api/docs/models/gpt-live-1.2)
-of 5¢ and 2¢ per minute respectively. Muting alone keeps the active rate.
+Tap the amount to see active and standby time at the [GPT-Live-1.2 rates](https://developers.openai.com/api/docs/pricing#live-session-duration)
+of 5¢ and 2¢ per minute respectively. Sharing adds 2¢ per active minute,
+for 7¢ per minute with video. Private preview adds no video charge.
+Muting alone keeps the active rate.
 The device uses local connected time and switches rates when a heartbeat
 reports a change. Billing can differ, especially for short calls. OpenAI
 [credits the initial 15 seconds against running time](https://developers.openai.com/api/docs/guides/voice-latency-cost).
-The estimate excludes initialization and separate backend model and tool charges.
+The estimate excludes initialization and separate model, image input and tool charges.
 
 In **Settings → Voice → Voice session**, use **Standby** to allow GPT-Live to
 pause in the same call. **Standby after** accepts 5–60 whole seconds and defaults

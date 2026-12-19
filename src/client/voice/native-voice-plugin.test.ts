@@ -35,17 +35,27 @@ describe("native voice bridge helpers", () => {
       { type: 11, address: null, name: "USB microphone", platform: "electron" },
     ]) expect(nativeVoiceStateSchema.safeParse({ ...state, settings: { ...state.settings, inputDevice } }).success).toBe(false);
   });
-  it("requires call durations only on the connected owner in native voice bridge 31", () => {
+  it("requires call durations only on the connected owner in native voice bridge 32", () => {
     const state = voiceSnapshot({ realtime: { phase: "active", target: { kind: "responses" } } });
-    expect(state.version).toBe(31);
-    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 30 }).success).toBe(false);
-    for (const timing of [null, undefined, { activeMilliseconds: -1, standbyMilliseconds: 0 },
-      { activeMilliseconds: 1, standbyMilliseconds: 0.5 }, { activeMilliseconds: 0 }]) {
+    expect(state.version).toBe(32);
+    expect(nativeVoiceStateSchema.safeParse({ ...state, version: 31 }).success).toBe(false);
+    for (const timing of [null, undefined, { ...state.realtime.timing, activeMilliseconds: -1 },
+      { ...state.realtime.timing, standbyMilliseconds: 0.5 }, { activeMilliseconds: 0, standbyMilliseconds: 0 },
+      ...[-1, 0.5, 1].map(videoMilliseconds => ({ ...state.realtime.timing, videoMilliseconds }))]) {
       expect(nativeVoiceStateSchema.safeParse({ ...state, realtime: { ...state.realtime, timing } }).success).toBe(false);
     }
     for (const phase of ["idle", "connecting", "ending"]) {
       expect(nativeVoiceStateSchema.safeParse({ ...state, realtime: { ...state.realtime, phase } }).success).toBe(false);
     }
+  });
+  it("requires explicit video state and accepts sharing only on an active call with video", () => {
+    const state = voiceSnapshot({ realtime: { phase: "active", target: { kind: "responses" },
+      videoAvailable: true, videoSharing: true, timing: { activeMilliseconds: 200, standbyMilliseconds: 50, videoMilliseconds: 200 } } });
+    expect(nativeVoiceStateSchema.parse(state)).toEqual(state);
+    for (const patch of [{ videoAvailable: undefined }, { videoSharing: undefined }, { videoAvailable: false },
+      { standby: true }, { phase: "idle", timing: null }, { target: null },
+      { otherCall: { phase: "active", standby: false, deviceName: "Another phone" } }])
+      expect(nativeVoiceStateSchema.safeParse({ ...state, realtime: { ...state.realtime, ...patch } }).success).toBe(false);
   });
   it("requires an explicit Realtime call target on the current bridge", () => {
     const idle = voiceSnapshot();

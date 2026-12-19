@@ -424,7 +424,7 @@ function NativeVoiceControls({ store, threads: inventory, applicationStore, appl
           {text}
           {showCallCost && realtime && native.realtime.phase === "active" && state.realtimeClock &&
             <RealtimeVoiceCost key={`${native.connectionGeneration}:${native.realtime.generation}`}
-              clock={state.realtimeClock} standby={native.realtime.standby} visible={documentVisible} fallbackFocus={tileButton} />}
+              clock={state.realtimeClock} visible={documentVisible} fallbackFocus={tileButton} />}
         </div>
         {canExpand && <button type="button" className="voice-card-button voice-card-size" role="switch"
           aria-label="Large voice controls" aria-checked={largeControls} title={largeControls ? "Hide large voice controls" : "Show large voice controls"}

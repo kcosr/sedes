@@ -131,12 +131,16 @@ describe("Electron app-session voice", () => {
     await h.enable({ audioMode: "realtime" });
     await vi.waitFor(async () => expect((await h.runtime.getState()).realtime.availability).toBe("available"));
     const state = nativeVoiceStateSchema.parse(await h.runtime.getState());
-    expect(state.realtime.phase).toBe("idle");
+    expect(state.realtime).toMatchObject({ phase: "idle", videoAvailable: false, videoSharing: false });
     expect(state.actions.canStart).toBe(false);
     expect(h.current().voiceStreamId).toBeNull();
     expect(h.current().callbacks.state().settings?.voice?.audioMode).toBe("realtime");
     await expect(h.runtime.startRealtimeCall({ ...await h.command(), expectedSettingsRevision: state.settingsRevision, target: "thread" }))
       .rejects.toThrow("Choose a default thread");
+    await expect(h.runtime.startRealtimeCall({ ...await h.command(), expectedSettingsRevision: state.settingsRevision,
+      target: "responses", video: true })).rejects.toThrow("only available on Android");
+    await expect(h.runtime.openRealtimeCamera({ ...await h.command(), expectedRealtimeGeneration: state.realtime.generation }))
+      .rejects.toThrow("only available on Android");
     await expect(h.runtime.startManualListen({ ...await h.command(), threadId: THREAD })).rejects.toThrow("not ready");
     expect(unused).not.toHaveBeenCalled();
   });

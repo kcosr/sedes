@@ -19,6 +19,8 @@ final class NativeRealtimeVoice {
     private static final long STATUS_INTERVAL_MS = 2500;
     private static final long START_TIMEOUT_MS = 45_000;
     private static final long END_REASON_WAIT_MS = 2_000;
+    // Allow the provider's five-second instruction receipt plus the Android/Sedes round trip.
+    private static final long CAMERA_SIGNAL_TIMEOUT_MS = 8_000;
     private static final String RESPONSES_UNAVAILABLE = "realtime_responses_unavailable";
 
     enum EndReason { INACTIVITY, RESPONSES_UNAVAILABLE }
@@ -58,7 +60,7 @@ final class NativeRealtimeVoice {
     }
 
     private final Context context;
-    private final Handler handler;
+    private final Handler handler, main;
     private final Owner owner;
     private Session session;
     private long generation, statusGeneration, statusRequest;
@@ -70,60 +72,91 @@ final class NativeRealtimeVoice {
     private final Runnable statusTimer = this::readStatus;
 
     /** Fold the previous phase on transitions. Read the running phase without a timer or a wall clock. */
-    record CallTime(long activeMilliseconds, long standbyMilliseconds, long sampledAt) {
-        CallTime at(long now, boolean standby) {
+    record CallTime(long activeMilliseconds, long standbyMilliseconds, long videoMilliseconds, long sampledAt) {
+        CallTime at(long now, boolean standby, boolean videoSharing) {
             long elapsed = Math.max(0, now - sampledAt);
             return new CallTime(activeMilliseconds + (standby ? 0 : elapsed),
-                standbyMilliseconds + (standby ? elapsed : 0), now);
+                standbyMilliseconds + (standby ? elapsed : 0),
+                videoMilliseconds + (videoSharing && !standby ? elapsed : 0), Math.max(now, sampledAt));
         }
 
         JSONObject snapshot() {
-            return NativeVoiceJson.object("activeMilliseconds", activeMilliseconds, "standbyMilliseconds", standbyMilliseconds);
+            return NativeVoiceJson.object("activeMilliseconds", activeMilliseconds, "standbyMilliseconds", standbyMilliseconds,
+                "videoMilliseconds", videoMilliseconds);
         }
     }
 
-    private final class Session {
+    private final class Session implements NativeRealtimeCameraControl.Owner {
         final long connectionGeneration;
         final String clientId;
         final Target target;
         final int cueGain;
+        final NativeRealtimeCameraControl camera;
         final String id = UUID.randomUUID().toString();
         final Runnable setupTimeout = () -> fail(this, "realtime_start_timeout");
         final Runnable leaseTimer = () -> checkLease(this);
         final Runnable heartbeatTimer = () -> heartbeat(this);
-        boolean hasOffer, mediaConnected, standby, muted;
+        boolean hasOffer, mediaConnected, standby, muted, videoSharing;
         CallTime timing;
         long leaseDeadline;
         String phase = "connecting";
-        Call startCall, heartbeatCall;
+        Call startCall, heartbeatCall, cameraCall;
+        Runnable cameraTimeout;
         NativeRealtimeMedia media;
 
-        Session(long connectionGeneration, String clientId, Target target, int cueGain) {
+        Session(long connectionGeneration, String clientId, Target target, int cueGain, boolean video) {
             this.connectionGeneration = connectionGeneration;
             this.clientId = clientId;
             this.target = target;
             this.cueGain = cueGain;
+            camera = video ? new NativeRealtimeCameraControl(this, target.thread(), handler::post, main::post,
+                SystemClock::elapsedRealtime) : null;
         }
         String path(String suffix) { return ROOT + "/calls/" + id + suffix; }
+
+        @Override public boolean current() {
+            return session == this && active() && mediaConnected && media.videoNegotiated() &&
+                owner.registered(connectionGeneration, clientId) && SystemClock.elapsedRealtime() < leaseDeadline;
+        }
+        boolean videoAvailable() { return camera != null && camera.available() && current(); }
+
+        @Override public void signal(NativeRealtimeCameraControl.Change change, Consumer<Boolean> result) {
+            signalCamera(this, change, result);
+        }
+        @Override public void sharing(boolean value, long at) {
+            if (session != this || !active()) return;
+            timing = timing.at(at, standby, videoSharing);
+            videoSharing = value;
+            owner.changed();
+        }
+        @Override public void mute(boolean value) {
+            if (session == this && active()) NativeRealtimeVoice.this.mute(generation, value);
+        }
+        @Override public void end() {
+            if (session == this) stop(null);
+        }
     }
 
-    NativeRealtimeVoice(Context context, Handler handler, Owner owner) {
+    NativeRealtimeVoice(Context context, Handler handler, Handler main, Owner owner) {
         this.context = context;
         this.handler = handler;
+        this.main = main;
         this.owner = owner;
     }
 
     JSONObject state() {
         Session current = session;
+        boolean videoAvailable = current != null && current.videoAvailable();
         return NativeVoiceJson.object("availability", availability, "phase", current == null ? "idle" : current.phase,
             "generation", generation, "muted", current != null && current.muted,
             "standby", current != null && current.phase.equals("active") && current.standby,
+            "videoAvailable", videoAvailable, "videoSharing", videoAvailable && !current.standby && current.videoSharing,
             "target", current == null ? null : current.target.snapshot(),
             "otherCall", otherCall, "error", error, "endedForInactivity", endedForInactivity);
     }
 
     JSONObject timing() {
-        return active() ? session.timing.at(SystemClock.elapsedRealtime(), session.standby).snapshot() : null;
+        return active() ? session.timing.at(SystemClock.elapsedRealtime(), session.standby, session.videoSharing).snapshot() : null;
     }
 
     boolean running() { return session != null; }
@@ -132,11 +165,17 @@ final class NativeRealtimeVoice {
     boolean starting() { return connecting() && session.media == null; }
     boolean active() { return session != null && session.phase.equals("active"); }
 
-    void prepare(long connectionGeneration, String clientId, Target target, int cueGain) {
+    static boolean videoRequested(JSONObject args) {
+        if (!args.has("video")) return false;
+        if (!NativeVoiceJson.bool(args, "video")) throw new NativeVoiceJson.InvalidFieldException("video");
+        return true;
+    }
+
+    void prepare(long connectionGeneration, String clientId, Target target, int cueGain, boolean video) {
         if (session != null || otherCall != null) throw new IllegalStateException("realtime_call_in_progress");
         if (!owner.registered(connectionGeneration, clientId)) throw new IllegalStateException("realtime_registration_required");
         if (availability.equals("unavailable")) throw new IllegalStateException("realtime_call_unavailable");
-        session = new Session(connectionGeneration, clientId, target, cueGain);
+        session = new Session(connectionGeneration, clientId, target, cueGain, video);
         generation++;
         error = null;
         endedForInactivity = false;
@@ -148,9 +187,17 @@ final class NativeRealtimeVoice {
     void startMedia() {
         Session current = session;
         if (!starting()) return;
-        current.media = new NativeRealtimeMedia(context, current.cueGain, new NativeRealtimeMedia.Listener() {
+        current.media = new NativeRealtimeMedia(context, current.cueGain, current.camera != null, new NativeRealtimeMedia.Listener() {
             @Override public void offered(String offerSdp) { handler.post(() -> offer(current, offerSdp)); }
             @Override public void connected() { handler.post(() -> connectedPeer(current)); }
+            @Override public void cameraUnavailable() {
+                handler.post(() -> {
+                    if (current(current) && current.camera != null) {
+                        current.camera.unavailable();
+                        owner.changed();
+                    }
+                });
+            }
             @Override public void failed(String code) { handler.post(() -> fail(current, code)); }
         });
         current.media.start();
@@ -238,18 +285,22 @@ final class NativeRealtimeVoice {
             HeartbeatLease lease = heartbeatLease(value);
             long deadline = requestedAt + lease.milliseconds();
             if (now >= deadline) { fail(candidate, "realtime_lease_expired"); return; }
+            boolean videoAvailable = candidate.videoAvailable();
             startLease(candidate, deadline);
             boolean standbyChanged = candidate.standby != lease.standby();
             if (standbyChanged && candidate.phase.equals("active"))
-                candidate.timing = candidate.timing.at(now, candidate.standby);
+                candidate.timing = candidate.timing.at(now, candidate.standby, candidate.videoSharing);
             candidate.standby = lease.standby();
-            if (mediaConnected && candidate.phase.equals("connecting")) {
+            boolean connected = mediaConnected && candidate.phase.equals("connecting");
+            if (connected) {
                 handler.removeCallbacks(candidate.setupTimeout);
-                candidate.timing = new CallTime(0, 0, now);
+                candidate.timing = new CallTime(0, 0, 0, now);
                 candidate.phase = "active";
                 candidate.media.authorize(candidate.muted);
-                owner.changed();
-            } else if (standbyChanged && candidate.phase.equals("active")) owner.changed();
+            }
+            if (candidate.camera != null)
+                candidate.camera.heartbeat(candidate.current() ? lease.camera() : null, deadline);
+            if (connected || standbyChanged && active() || videoAvailable != candidate.videoAvailable()) owner.changed();
             if (!mediaConnected && candidate.mediaConnected) heartbeat(candidate);
             else handler.postDelayed(candidate.heartbeatTimer, Math.min(3000, Math.max(1, (deadline - now) / 3)));
         } catch (RuntimeException failure) {
@@ -259,8 +310,60 @@ final class NativeRealtimeVoice {
 
     private void startLease(Session candidate, long deadline) {
         candidate.leaseDeadline = deadline;
+        if (candidate.camera != null) candidate.media.updateLease(deadline);
         handler.removeCallbacks(candidate.leaseTimer);
         checkLease(candidate);
+    }
+
+    NativeRealtimeCameraSession openCamera(long expectedGeneration) {
+        Session current = requireGeneration(expectedGeneration);
+        checkLease(current);
+        if (!current.videoAvailable()) throw new IllegalStateException("realtime_camera_unavailable");
+        NativeRealtimeCamera camera = current.media.camera();
+        if (camera == null) throw new IllegalStateException("realtime_camera_unavailable");
+        NativeRealtimeCameraSession panel = current.camera.open(camera::preview);
+        heartbeat(current);
+        return panel;
+    }
+
+    void closeCameraPanel() {
+        if (session != null && session.camera != null) session.camera.closePanel();
+    }
+
+    private void cancelCameraSignal(Session candidate) {
+        if (candidate.cameraCall == null) return;
+        candidate.cameraCall.cancel();
+        handler.removeCallbacks(candidate.cameraTimeout);
+        candidate.cameraCall = null;
+        candidate.cameraTimeout = null;
+    }
+
+    /** Superseding a request never waits for its response, and never occupies the lease request slot. */
+    private void signalCamera(Session candidate, NativeRealtimeCameraControl.Change change, Consumer<Boolean> result) {
+        cancelCameraSignal(candidate);
+        if (!current(candidate) || !active() || !owner.registered(candidate.connectionGeneration, candidate.clientId)) {
+            result.accept(false);
+            return;
+        }
+        long expires = SystemClock.elapsedRealtime() + CAMERA_SIGNAL_TIMEOUT_MS;
+        Runnable timeout = () -> {
+            cancelCameraSignal(candidate);
+            if (current(candidate)) result.accept(false);
+        };
+        try {
+            candidate.cameraCall = owner.request("POST", candidate.path("/camera"), change.body(),
+                (status, value, failure) -> handler.post(() -> {
+                    if (candidate.cameraTimeout != timeout) return;
+                    handler.removeCallbacks(timeout);
+                    candidate.cameraCall = null;
+                    candidate.cameraTimeout = null;
+                    if (!current(candidate)) return;
+                    if (status == 401) { owner.authenticationLost(candidate.connectionGeneration); return; }
+                    result.accept(SystemClock.elapsedRealtime() < expires && change.acknowledged(status, value));
+                }));
+            candidate.cameraTimeout = timeout;
+            handler.postDelayed(timeout, CAMERA_SIGNAL_TIMEOUT_MS);
+        } catch (RuntimeException failure) { result.accept(false); }
     }
 
     void checkLease() { if (session != null) checkLease(session); }
@@ -279,6 +382,7 @@ final class NativeRealtimeVoice {
         if (!current(current)) return;
         current.muted = muted;
         current.media.mute(muted);
+        if (current.camera != null) current.camera.muted(muted);
         owner.changed();
     }
 
@@ -304,6 +408,7 @@ final class NativeRealtimeVoice {
     void stop(String code) {
         Session current = session;
         if (current == null || current.phase.equals("ending")) return;
+        if (current.camera != null) current.camera.unavailable();
         boolean wasActive = current.phase.equals("active");
         boolean hangup = normalHangup(current.phase, code);
         CompletableFuture<EndReason> reason = new CompletableFuture<>();
@@ -333,6 +438,7 @@ final class NativeRealtimeVoice {
 
     private void finish(Session candidate, EndReason reason, boolean wasActive) {
         if (session != candidate) return;
+        cancelCameraSignal(candidate);
         session = null;
         if (reason != null && owner.registered(candidate.connectionGeneration, candidate.clientId)) {
             if (reason == EndReason.INACTIVITY && wasActive) {
@@ -398,6 +504,7 @@ final class NativeRealtimeVoice {
         if (session != null) {
             if (owner.registered(session.connectionGeneration, session.clientId)) heartbeat(session);
             else if (connecting() || owner.registered(session.connectionGeneration, null)) fail(session, "realtime_call_ended");
+            else if (session.camera != null) session.camera.unavailable();
         }
         stopStatusRequest();
         readStatus();
@@ -457,11 +564,16 @@ final class NativeRealtimeVoice {
             "standby", NativeVoiceJson.bool(call, "standby"), "deviceName", NativeVoiceJson.string(call, "deviceName", 256));
     }
 
-    record HeartbeatLease(long milliseconds, boolean standby) {}
+    record HeartbeatLease(long milliseconds, boolean standby, NativeRealtimeCameraControl.Readiness camera) {}
 
     static HeartbeatLease heartbeatLease(JSONObject value) {
-        NativeVoiceJson.keys(value, "leaseMilliseconds", "standby");
-        return new HeartbeatLease(leaseMilliseconds(value), NativeVoiceJson.bool(value, "standby"));
+        NativeVoiceJson.keys(value, "leaseMilliseconds", "standby", "camera");
+        boolean standby = NativeVoiceJson.bool(value, "standby");
+        NativeRealtimeCameraControl.Readiness camera = value.has("camera") ?
+            NativeRealtimeCameraControl.Readiness.parse(NativeVoiceJson.requiredObject(value, "camera")) : null;
+        if (standby && camera != null && camera.ready())
+            camera = new NativeRealtimeCameraControl.Readiness(false, camera.pauseRevision());
+        return new HeartbeatLease(leaseMilliseconds(value), standby, camera);
     }
 
     static long leaseMilliseconds(JSONObject value) {

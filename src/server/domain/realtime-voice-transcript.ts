@@ -20,6 +20,54 @@ export type Fragment = {
 export type Utterance = { startMs: number; endMs: number; receivedAt: number; text: string; tooLong: boolean; incomplete?: boolean };
 export type Delegation = { readonly id: string; readonly offsetMs: number; readonly receivedAt: number; nextOffsetMs?: number };
 
+export type CallerSpeech = { readonly offsetMs: number; readonly callerEndMs: number };
+
+// A visual event can trigger a handoff without speech. Check the original
+// offset independently of grouping, including when a later continuation
+// extends the selected text. A whitespace delta cannot refresh an old request.
+export function callerSpeechAt(
+  { offsetMs, receivedAt }: Delegation, fragments: Iterable<Fragment>, handledThrough: number,
+): CallerSpeech {
+  let callerEndMs = 0;
+  for (const fragment of fragments) {
+    if (fragment.role === "user" && fragment.startMs >= handledThrough && fragment.startMs < offsetMs &&
+        fragment.receivedAt <= receivedAt + TRANSCRIPT_WAIT_MS && fragment.text.trim()) {
+      callerEndMs = Math.max(callerEndMs, fragment.endMs);
+    }
+  }
+  return { offsetMs, callerEndMs };
+}
+
+/** Once video has been shared, prior frames may affect the rest of the call. */
+export class CameraSpeechGuard {
+  enabled = false;
+  // Keep only timing, separately from the caller text budget. A reply just
+  // before the first Share can also have answered a still-buffered question.
+  readonly #replyStarts = new Set<number>();
+  #evictedThrough = 0;
+
+  observeReply(fragment: Extract<Fragment, { role: "assistant" }>): void {
+    if (!fragment.endsTurn) return;
+    this.#replyStarts.add(fragment.startMs);
+    if (this.#replyStarts.size > MAX_FRAGMENTS) {
+      const oldest = this.#replyStarts.values().next().value!;
+      this.#replyStarts.delete(oldest);
+      this.#evictedThrough = Math.max(this.#evictedThrough, oldest);
+    }
+  }
+
+  declines({ callerEndMs, offsetMs }: CallerSpeech): boolean {
+    if (!this.enabled) return false;
+    if (callerEndMs <= this.#evictedThrough || offsetMs - callerEndMs > MAX_SPEECH_LAG_MS) return true;
+    // Use the audio timeline. Another request's answer can arrive while
+    // this one settles or waits for an earlier admission to finish.
+    for (const startMs of this.#replyStarts) {
+      if (startMs >= callerEndMs && startMs <= offsetMs) return true;
+    }
+    return false;
+  }
+}
+
 function isOffset(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }

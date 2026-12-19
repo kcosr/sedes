@@ -664,7 +664,8 @@ connection. The caret on the voice card opens the **Voice** sheet. Choose
 - **This device** includes **Show call cost**, on by default. You can hide
   the amount during a call and turn it back on to see the estimate for the
   whole call. This section also lets you choose or clear the **Default thread**. Android
-  offers **Recognition cues** for call tones. Both choices apply to new calls.
+  offers **Recognition cues** for call tones and **Video support** for the
+  camera. These choices apply to new calls.
   Electron lets you choose the **Microphone input** while idle.
 
 Changes to account settings apply to the next call. The **All voice settings**
@@ -684,8 +685,8 @@ app does not wait for voice.
   **GPT call** with web search. Set its model and reasoning effort in the sheet or
   under **Voice session**. Use the handset to call your default thread. While
   connected, use the microphone button to mute or unmute and the red handset
-  to hang up. Tap the dollar amount to see estimated GPT-Live audio cost,
-  time connected and the active and standby rates. Muting alone keeps the
+  to hang up. Tap the dollar amount to see estimated GPT-Live cost,
+  time connected and the active, video and standby rates. Muting alone keeps the
   active rate. The estimate excludes separate model and tool charges and
   disappears when you hang up.
   **Call voice** chooses the voice you hear on GPT and default thread calls.
@@ -709,6 +710,17 @@ app does not wait for voice.
   per-account setting applies to new calls on both clients.
   Realtime pauses regular dictation, automatic listening, and speech playback
   while selected. [GPT-Live setup](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron)
+- **Video support** starts off on Android and applies to new Realtime calls
+  on this device. Tap **Camera** during a supported call for a private preview.
+  Choose the lens and tap **Share camera**. Mute leaves the camera on.
+  Stop sharing, leave the app or lock the screen to stop video. Standby also
+  stops sharing. Tap Share again to restart. The estimate includes the extra
+  2¢ per minute while sharing.
+  GPT-Live can answer simple questions about the current view even with
+  **Answer casual questions in the call** off. The thread receives only
+  spoken text. From the first Share through hangup, sending a message requires
+  recent speech without a detected reply. **All speech since last delegation**
+  can still include earlier remarks. See [camera and delegation details](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
 - In **Speak**, **Announce events** controls the event and thread description. **Read aloud** chooses **None**, **Messages**, or **Summaries**. Select Summaries and turn announcements off to hear the reply text selected by the summarizer. The device remembers these choices when you change audio modes. In **Input**, Auto-listen can open the mic after a turn finishes only if you keep that thread on screen until listening starts.
 - With this device in **Input** or **Speak** mode, open **Voice playback** in the thread’s header or sidebar menu. On mobile, the controls open in the same bottom sheet. Choose **Override for thread**, then set **Read aloud** and **Announce events**. For example, choose **Full replies** on your summarizer and leave announcements off. With your device in Speak mode, its regular answers play even with **Turn completed → Voice** off. Its notification-started replies still follow **Allow voice for the recipient’s reply**. Summaries it publishes use the source thread’s playback settings.
 - **Use default** restores that thread to each device’s preferences.

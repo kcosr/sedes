@@ -124,7 +124,7 @@ export class ElectronRealtimeVoice {
   get state(): NativeRealtimeVoiceState {
     const clock = this.#call?.clock;
     return this.#state.phase === "active" && clock
-      ? { ...this.#state, timing: elapsedCallTime(clock, this.#state.standby, this.#now()) }
+      ? { ...this.#state, timing: elapsedCallTime(clock, this.#now()) }
       : this.#state;
   }
 
@@ -312,12 +312,13 @@ export class ElectronRealtimeVoice {
       call.expiry = setTimeout(() => this.#stop(call, "The Sedes Realtime lease ended."), deadline - now);
       if (mediaConnected && call.peer?.connectionState === "connected" && this.#state.phase === "connecting") {
         clearTimeout(call.setup);
-        call.clock = { activeMilliseconds: 0, standbyMilliseconds: 0, sampledAt: Math.floor(now) };
+        call.clock = { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0,
+          phase: standby ? "standby" : "audio", sampledAt: Math.floor(now) };
         this.#change({ phase: "active", standby });
         this.#applyMute(call);
         this.#playOutput(call);
       } else if (call.clock && this.#state.standby !== standby) {
-        call.clock = { ...elapsedCallTime(call.clock, this.#state.standby, now), sampledAt: Math.floor(now) };
+        call.clock = { ...elapsedCallTime(call.clock, now), phase: standby ? "standby" : "audio", sampledAt: Math.floor(now) };
         this.#change({ standby });
       }
       const connectedSinceRequest = !mediaConnected && call.peer?.connectionState === "connected";

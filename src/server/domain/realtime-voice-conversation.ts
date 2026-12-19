@@ -4,10 +4,12 @@ import type { RealtimeVoiceDeliveryMode, RealtimeVoiceTurnOutcome } from "./real
 
 import { boundedRealtimeReply } from "./realtime-voice-result.js";
 import {
+  CameraSpeechGuard,
   MAX_DELEGATIONS,
   MAX_FRAGMENTS,
   MAX_RETAINED_SPEECH_LENGTH,
   TRANSCRIPT_WAIT_MS,
+  callerSpeechAt,
   isCloseContinuation,
   matchRealtimeSpeech,
   readRealtimeDelegation,
@@ -47,6 +49,7 @@ async function replyText(outcome: RealtimeVoiceTurnOutcome, admitted: boolean): 
 
 /** Match each delegation to fresh user speech on the call timeline. */
 export class RealtimeVoiceConversation {
+  readonly #cameraGuard = new CameraSpeechGuard();
   readonly #fragments = new Map<string, Fragment>();
   readonly #fragmentIds = new Set<string>();
   readonly #delegationIds = new Set<string>();
@@ -65,6 +68,7 @@ export class RealtimeVoiceConversation {
 
   constructor(private readonly input: {
     readonly signal: AbortSignal;
+    readonly cameraCapable?: boolean;
     readonly delegationSpeech: RealtimeDelegationSpeech;
     readonly submit: (text: string, onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void) => Promise<RealtimeVoiceTurnOutcome>;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
@@ -79,11 +83,14 @@ export class RealtimeVoiceConversation {
 
   observeFreshTranscript(): void { this.#awaitingReplySpeech = false; }
 
+  enableCameraGuard(): void { this.#cameraGuard.enabled = true; }
+
   receive(event: Record<string, unknown>): void {
     if (this.input.signal.aborted) return;
     if (event.type === "session.delegation.created") {
       this.#receiveDelegation(event);
-    } else if (event.type === "session.input_transcript.delta" || (!this.#allSpeech && event.type === "session.output_transcript.delta")) {
+    } else if (event.type === "session.input_transcript.delta" ||
+        (event.type === "session.output_transcript.delta" && (!this.#allSpeech || this.input.cameraCapable))) {
       this.#receiveFragment(event, event.type === "session.input_transcript.delta" ? "user" : "assistant");
     }
   }
@@ -106,10 +113,16 @@ export class RealtimeVoiceConversation {
     const parsed = readTranscriptFragment(event, role);
     if (!parsed || this.#fragmentIds.has(parsed.id) || this.#fragments.has(parsed.id)) return;
     const { id, fragment } = parsed;
+    if (fragment.role === "assistant" && this.input.cameraCapable) {
+      this.#cameraGuard.observeReply(fragment);
+      if (this.#allSpeech) return;
+    }
     const { startMs, endMs, receivedAt } = fragment;
     if (this.#discardDeclinedContinuation(startMs, endMs, receivedAt) || endMs <= this.#handledThrough) return;
-    if (this.#allSpeech && startMs < this.#handledThrough) {
-      this.#overlappingThrough = Math.max(this.#overlappingThrough, endMs);
+    if (fragment.role === "user" && startMs < this.#handledThrough && (this.#allSpeech || this.#cameraGuard.enabled)) {
+      // A late fragment crossing a closed interval can leave a clipped suffix.
+      if (this.#allSpeech) this.#overlappingThrough = Math.max(this.#overlappingThrough, endMs);
+      else this.#evictedThrough = Math.max(this.#evictedThrough, endMs);
       this.#settle();
       return;
     }
@@ -117,7 +130,8 @@ export class RealtimeVoiceConversation {
     if (this.#fragmentIds.size > 512) this.#fragmentIds.delete(this.#fragmentIds.values().next().value!);
     if (!this.#allSpeech && this.#working && role === "user") {
       this.#declinedThrough = Math.max(this.#declinedThrough, endMs);
-      return;
+      // With video, distinguish a spoken request while busy from a silent trigger.
+      if (!this.#cameraGuard.enabled) return;
     }
     this.#fragments.set(id, fragment);
     if (this.#allSpeech && fragment.role === "user") {
@@ -154,11 +168,19 @@ export class RealtimeVoiceConversation {
     if (this.#delegationIds.size >= MAX_DELEGATIONS) { this.input.disconnect(); return; }
     const { id, offsetMs } = request;
     this.#delegationIds.add(id);
+    // A silent handoff awaiting late transcripts must not occupy the single
+    // request slot when a newer handoff already has its own caller speech.
+    const pending = this.#pending;
+    if (pending && offsetMs > pending.offsetMs && this.#silent(pending) && !this.#silent(request, pending.offsetMs)) {
+      this.#pending = undefined;
+      this.#forgetSpeechThrough(Math.max(this.#declinedThrough, pending.offsetMs));
+    }
     if (this.#pending || this.#working) {
       // A declined utterance must not become eligible for a subsequent delegation.
-      const declined = this.#match(request);
       const startMs = Math.max(this.#handledThrough, this.#declinedThrough, this.#pending?.offsetMs ?? 0);
-      if (this.#allSpeech && offsetMs > startMs) {
+      const silent = this.#silent(request, this.#working && !this.#allSpeech ? this.#handledThrough : startMs);
+      const declined = silent ? undefined : this.#match(request);
+      if (!silent && this.#allSpeech && offsetMs > startMs) {
         this.#declinedSpeech = {
           startMs, offsetMs, deadline: request.receivedAt + TRANSCRIPT_WAIT_MS, preceding: this.#pending,
           endMs: declined && declined.endMs > startMs ? declined.endMs : offsetMs,
@@ -168,13 +190,18 @@ export class RealtimeVoiceConversation {
       if (this.#pending && (this.#allSpeech ? offsetMs > this.#handledThrough : offsetMs > this.#pending.offsetMs)) {
         this.#pending.nextOffsetMs = Math.min(this.#pending.nextOffsetMs ?? offsetMs, offsetMs);
       }
-      if (this.#allSpeech && this.#working) this.#forgetSpeechThrough(this.#declinedThrough);
+      if (this.#working && (this.#allSpeech || this.#cameraGuard.enabled)) this.#forgetSpeechThrough(this.#declinedThrough);
+      if (silent) return;
       this.#send(id, "I am still working on the previous request. This request wasn't sent. Please repeat it when the previous one finishes.");
       return;
     }
     this.#pending = request;
     this.#send(id, "", "session.thinking.append");
     this.#settle();
+  }
+
+  #silent(delegation: Delegation, floor = this.#handledThrough): boolean {
+    return this.#cameraGuard.enabled && this.#cameraGuard.declines(callerSpeechAt(delegation, this.#fragments.values(), floor));
   }
 
   #match(delegation: Delegation): Utterance | undefined {
@@ -190,7 +217,8 @@ export class RealtimeVoiceConversation {
     clearTimeout(this.#settleTimer);
     const pending = this.#pending;
     if (!pending || this.input.signal.aborted) return;
-    const request = this.#match(pending);
+    const silent = this.#silent(pending);
+    const request = silent ? undefined : this.#match(pending);
     const wait = transcriptWait(pending, request);
     if (wait > 0) {
       this.#settleTimer = setTimeout(() => this.#settle(), Math.ceil(wait));
@@ -198,12 +226,13 @@ export class RealtimeVoiceConversation {
       return;
     }
     this.#pending = undefined;
-    this.#working = pending;
     const closesNewSpeech = pending.offsetMs > this.#handledThrough;
     this.#handledThrough = Math.max(this.#handledThrough, pending.offsetMs, request?.endMs ?? 0);
-    if (this.#allSpeech) {
+    if (this.#allSpeech || silent) {
       this.#forgetSpeechThrough(Math.max(this.#declinedThrough, closesNewSpeech ? this.#overlappingThrough : 0));
     }
+    if (silent) return;
+    this.#working = pending;
     void this.#handle(pending, request);
   }
 

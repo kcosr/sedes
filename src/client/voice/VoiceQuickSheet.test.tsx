@@ -289,7 +289,7 @@ describe("voice quick sheet", () => {
     const current = store.getSnapshot().native!;
     act(() => fake.emit("stateChanged", { ...current, stateRevision: 3,
       realtime: { ...current.realtime, availability: "available", phase: "active", generation: 1,
-        timing: { activeMilliseconds: 0, standbyMilliseconds: 0 }, target: { kind: "responses" } } }));
+        timing: { activeMilliseconds: 0, standbyMilliseconds: 0, videoMilliseconds: 0 }, target: { kind: "responses" } } }));
     expect(picker).toBeDisabled();
     expect(sheet).toHaveTextContent("Finish the call to change microphones.");
     act(() => fake.emit("stateChanged", { ...current, stateRevision: 4 }));

@@ -451,6 +451,7 @@ describe("voice controls card", () => {
       realtime: { availability: "available", otherCall: { phase: "active", standby: true, deviceName: "Pixel" } } })));
     expect(lines()).toEqual(["Release review", "Call standby on Pixel"]);
     expect(within(bar).queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Camera" })).toBeNull();
     expect(start).toBeDisabled();
     expect(startGpt).toBeDisabled();
     act(() => voice.fake.emit("stateChanged", voiceSnapshot({ stateRevision: 3, settings: { ...native.settings, voiceThreadId: "named", voiceThreadTitle: "Release review" },
@@ -464,7 +465,7 @@ describe("voice controls card", () => {
     const connecting: NativeVoiceState = { ...idle, stateRevision: 2,
       realtime: { ...idle.realtime, phase: "connecting", generation: 2, target: { kind: "responses" } } };
     const active: NativeVoiceState = { ...connecting, stateRevision: 3, realtime: { ...connecting.realtime, phase: "active",
-      timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000 } } };
+      timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000, videoMilliseconds: 0 } } };
     voice.fake.plugin.setConnection.mockResolvedValue(idle);
     voice.fake.plugin.startRealtimeCall.mockResolvedValue(connecting);
     voice.fake.plugin.setRealtimeMuted.mockResolvedValue({ ...active, stateRevision: 4, realtime: { ...active.realtime, muted: true } });
@@ -487,6 +488,7 @@ describe("voice controls card", () => {
     expect(lines()).toEqual(["GPT call", "Connecting call…"]);
     act(() => voice.fake.emit("stateChanged", active));
     expect(lines()).toEqual(["GPT call", "Call active"]);
+    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
     expect(bar.getByRole("status")).toHaveTextContent("GPT call. Call active");
     fireEvent.click(bar.getByRole("button", { name: "Mute microphone" }));
     await bar.findByRole("button", { name: "Unmute microphone" });
@@ -495,11 +497,82 @@ describe("voice controls card", () => {
     await waitFor(() => expect(bar.getByRole("button", { name: "Start GPT call" })).toBeEnabled());
     expect(voice.fake.plugin.endRealtimeCall).toHaveBeenCalledExactlyOnceWith({ expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2 });
   });
+  it.each(["thread", "responses"] as const)("opts into video for a new Android %s call and opens a private preview only on tap", async kind => {
+    const settings = voiceSettings({ audioMode: "realtime", voiceThreadId: "named" });
+    const idle = voiceSnapshot({ settings, settingsRevision: 4, realtime: { availability: "available" } });
+    const target = kind === "responses" ? { kind } : { kind, threadId: "named", threadTitle: "Release review" };
+    const connecting = voiceSnapshot({ ...idle, stateRevision: 2, realtime: { phase: "connecting", generation: 2, target } });
+    const active = voiceSnapshot({ ...idle, stateRevision: 3,
+      realtime: { phase: "active", generation: 2, target, standby: true, videoAvailable: true } });
+    voice.fake.plugin.setConnection.mockResolvedValue(idle);
+    voice.fake.plugin.startRealtimeCall.mockResolvedValue(connecting);
+    voice.fake.plugin.openRealtimeCamera.mockResolvedValue(active);
+    renderControls();
+    const bar = within(await findCard());
+    const toggleVideo = async (enable: boolean) => {
+      fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
+      const sheet = within(await screen.findByRole("dialog", { name: "Voice" }));
+      const toggle = sheet.getByRole("switch", { name: "Video support" });
+      expect(toggle).toHaveAttribute("aria-checked", String(!enable));
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-checked", String(enable));
+      if (!enable) fireEvent.click(sheet.getByRole("switch", { name: "Show call cost" }));
+      fireEvent.click(sheet.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Voice" })).toBeNull());
+    };
+    await toggleVideo(true);
+    expect(voice.fake.plugin.startRealtimeCall).not.toHaveBeenCalled();
+    fireEvent.click(bar.getByRole("button", { name: kind === "responses" ? "Start GPT call" : "Start default thread call" }));
+    await bar.findByRole("button", { name: "Hang up" });
+    expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, expectedSettingsRevision: 4, target: kind, video: true,
+    });
+    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    act(() => voice.fake.emit("stateChanged", active));
+    const camera = bar.getByRole("button", { name: "Camera" });
+    expect(camera).toBeEnabled();
+    expect(voice.fake.plugin.openRealtimeCamera).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(camera); });
+    expect(camera).toHaveFocus();
+    expect(voice.fake.plugin.openRealtimeCamera).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, expectedRealtimeGeneration: 2,
+    });
+    expect(lines()[1]).toBe("Call standby");
+    await toggleVideo(false);
+    expect(voice.fake.plugin.updateSettings).not.toHaveBeenCalled();
+    expect(bar.getByRole("button", { name: "Camera" })).toBe(camera);
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 4,
+      realtime: { ...active.realtime, standby: false, videoSharing: true, muted: true } }));
+    expect(lines()[1]).toBe("Sharing camera · Muted");
+    expect(bar.queryByRole("button", { name: /^Estimated voice cost/ })).toBeNull();
+    expect(camera).toHaveAttribute("data-sharing");
+    expect(bar.getByRole("button", { name: "Unmute microphone" })).toBeEnabled();
+    expect(bar.getByRole("button", { name: "Hang up" })).toBeEnabled();
+    act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 5,
+      realtime: { ...active.realtime, videoAvailable: false } }));
+    expect(bar.queryByRole("button", { name: "Camera" })).toBeNull();
+    expect(bar.getByRole("button", { name: "Mute microphone" })).toBeEnabled();
+  });
+  it("keeps Electron starts audio-only even with a saved video preference", async () => {
+    voice.android = false;
+    localStorage.setItem("sedes-device-realtime-video", "true");
+    const idle = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime" }), realtime: { availability: "available" } });
+    voice.fake.plugin.setConnection.mockResolvedValue(idle);
+    voice.fake.plugin.startRealtimeCall.mockResolvedValue(idle);
+    renderControls();
+    const bar = within(await findCard());
+    await act(async () => { fireEvent.click(bar.getByRole("button", { name: "Start GPT call" })); });
+    expect(voice.fake.plugin.startRealtimeCall).toHaveBeenCalledExactlyOnceWith({
+      expectedConnectionGeneration: 1, expectedSettingsRevision: 0, target: "responses",
+    });
+    fireEvent.click(bar.getByRole("button", { name: "Open voice controls" }));
+    expect(screen.queryByRole("switch", { name: "Video support" })).toBeNull();
+  });
   it("hides cost while switched off on Electron and restores the full current estimate on demand", async () => {
     voice.android = false;
     const active = voiceSnapshot({ settings: voiceSettings({ audioMode: "realtime" }),
       realtime: { phase: "active", generation: 1, target: { kind: "responses" }, availability: "available",
-        timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000 } } });
+        timing: { activeMilliseconds: 120_000, standbyMilliseconds: 120_000, videoMilliseconds: 0 } } });
     voice.fake.plugin.setConnection.mockResolvedValue(active);
     renderControls();
     const bar = within(await findCard());
@@ -512,7 +585,7 @@ describe("voice controls card", () => {
     expect(toggle).not.toBeChecked();
     expect(screen.queryByText("$0.14")).toBeNull();
     act(() => voice.fake.emit("stateChanged", { ...active, stateRevision: 2, realtime: { ...active.realtime, standby: true,
-      timing: { activeMilliseconds: 180_000, standbyMilliseconds: 120_000 } } }));
+      timing: { activeMilliseconds: 180_000, standbyMilliseconds: 120_000, videoMilliseconds: 0 } } }));
     expect(screen.queryByText("$0.19")).toBeNull();
     fireEvent.click(toggle);
     expect(screen.getByText("$0.19")).toBeInTheDocument();

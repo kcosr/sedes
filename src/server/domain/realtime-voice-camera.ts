@@ -1,0 +1,117 @@
+import type { RealtimeResponsesModel } from "../../shared/protocol/application-preferences.js";
+import type { RealtimeVoiceCameraChange } from "../../shared/protocol/realtime-voice.js";
+import { DomainError } from "./errors.js";
+import type { RealtimeVoiceProviderConnection } from "./realtime-voice-provider.js";
+
+// Review image input support when adding a hosted delegate.
+const acceptsImages: Record<RealtimeResponsesModel, boolean> = {
+  "gpt-6-luna": true, "gpt-6-sol": true, "gpt-6.1-terra": true, "gpt-6.2-sol": true,
+};
+
+type VideoSection = { mid: string; payloads: Set<string> };
+
+/** Only inspect the camera media section. Leave audio and the SDP itself untouched. */
+function videoSection(sdp: string, direction: "sendonly" | "recvonly"): VideoSection | undefined {
+  const sections = sdp.split(/(?:^|\r?\n|\r)m=/i).slice(1).filter(section => /^video(?:\s|$)/i.test(section));
+  if (!sections.length) return;
+  const [media, ...lines] = sections[0]!.split(/[\r\n]+/).map(line => line.trim());
+  const [, port, , ...types] = media!.split(/\s+/);
+  const mids = lines.filter(line => line.startsWith("a=mid:"));
+  const directions = lines.filter(line => /^a=(?:sendrecv|sendonly|recvonly|inactive)$/.test(line));
+  const payloads = new Set<string>();
+  const advertised = new Set(types);
+  for (const line of lines) {
+    const payload = /^a=rtpmap:(\d+)\s+H264\/90000$/i.exec(line)?.[1];
+    if (payload && advertised.has(payload)) payloads.add(payload);
+  }
+  if (sections.length === 1 && port && /^[1-9]\d*$/.test(port) && mids.length === 1 && mids[0]!.length > 6 &&
+      directions.length === 1 && directions[0] === "a=" + direction && payloads.size &&
+      !lines.some(line => /^a=(?:rid|simulcast):/.test(line))) {
+    return { mid: mids[0]!, payloads };
+  }
+  if (direction === "sendonly") throw new DomainError("bad_request", "Offer one send-only H.264 camera track.");
+}
+
+export function cameraOffer(sdp: string, android: boolean, model?: RealtimeResponsesModel): VideoSection | undefined {
+  const video = videoSection(sdp, "sendonly");
+  if (video && (!android || (model && !acceptsImages[model]))) {
+    throw new DomainError("bad_request", "This call does not support camera sharing.");
+  }
+  return video;
+}
+
+export function cameraAccepted(offer: VideoSection, sdp: string): boolean {
+  const video = videoSection(sdp, "recvonly");
+  return !!video && video.mid === offer.mid && [...video.payloads].some(payload => offer.payloads.has(payload));
+}
+
+function unavailable(): DomainError {
+  return new DomainError("conflict", "Camera sharing is no longer available for this request.");
+}
+
+/** One authorized sender. Stop and standby supersede any in-flight Share. */
+export class RealtimeVoiceCamera {
+  #pauseRevision = 0;
+  #revision = 0;
+  #sharing = false;
+  #needsOff = false;
+
+  constructor(private readonly provider: RealtimeVoiceProviderConnection) {}
+
+  heartbeat(ready: boolean) {
+    return { ready, pauseRevision: this.#pauseRevision };
+  }
+
+  pause(): void {
+    this.#pauseRevision++;
+    this.#needsOff ||= this.#sharing;
+    this.#sharing = false;
+  }
+
+  resume(): void {
+    if (this.#needsOff) this.#sendOff();
+  }
+
+  async change(change: RealtimeVoiceCameraChange, ready: boolean, enableGuard: () => void): Promise<void> {
+    const { sharing, revision, pauseRevision } = change;
+    if (this.#pauseRevision !== pauseRevision || revision < this.#revision) throw unavailable();
+    if (revision === this.#revision) {
+      if (!sharing && !this.#sharing) return;
+      throw unavailable();
+    }
+    // A new Share can overtake a cancelled Stop. The newest revision wins
+    // even if the previous authorization is still waiting for its receipt.
+    if (sharing && !ready) throw unavailable();
+    this.#revision = revision;
+    if (!sharing) {
+      this.#needsOff ||= this.#sharing;
+      this.#sharing = false;
+      if (ready && this.#needsOff) this.#sendOff();
+      return;
+    }
+
+    // Android waits for a successful response before forwarding the first frame.
+    // The speech guard outlives sharing, including failed or interrupted starts.
+    enableGuard();
+    this.#sharing = true;
+    this.#needsOff = false;
+    const receipt = await this.provider.setCameraSharing(true).catch(() => "uncertain");
+    if (revision !== this.#revision || pauseRevision !== this.#pauseRevision) throw unavailable();
+    if (receipt !== "accepted") {
+      this.#sharing = false;
+      this.#sendOff();
+      throw unavailable();
+    }
+  }
+
+  #sendOff(): void {
+    const revision = this.#revision;
+    const pause = this.#pauseRevision;
+    this.#needsOff = true;
+    // Local capture is already revoked. Never hold Stop or lease renewal on the
+    // model timeline, which can remain paused until the next speech wake.
+    void this.provider.setCameraSharing(false).then(receipt => {
+      if (revision === this.#revision && pause === this.#pauseRevision && receipt === "accepted") this.#needsOff = false;
+    }).catch(() => { /* Keep the latest state for the next wake. */ });
+  }
+}

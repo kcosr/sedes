@@ -415,6 +415,34 @@ on so you can review the destination and cancel before sending. Compare
    a phrase and verify the dot stays on and only A receives the words. Repeat
    without interrupting and verify the next reply uses its own destination.
 
+## Android Realtime camera checks
+
+Start with **Video support** off. Verify ordinary calls to both destinations
+use the audio-only offer, prompts and controls. Change the setting during a
+call and verify only the next call negotiates video. Electron stays audio
+only. Check both layouts at 360 dp with the price visible.
+
+On a physical device, check the permission prompt on opening Camera, denial
+and a grant returned after hangup. Verify private preview of both lenses
+before Share. Check H.264 negotiation, repeated toggles on one peer, headset
+audio, mute, hangup, screen lock, Back, split-screen, WebView recreation,
+foreground return, loss of connection and standby during startup and sharing.
+Inspect outbound video counters relative to each Share. Allow for frames
+already in flight at Stop. Confirm audio can continue and the camera never
+restarts on its own. Compare readability, uplink, battery, heat and audio
+quality with an audio-only call.
+
+Only with explicit live-provider approval, use a non-sensitive test scene
+and a test thread. Check first speech wake, silent camera-state updates,
+provider standby while streaming, and costs before Share and after Stop.
+Check sideband event types and sizes without logging content. Verify that
+the 512 KiB message limit is respected and the call stays connected.
+In both reply modes and speech groupings, alternate visual facts, ordinary
+requests and silent scene changes, including visible instructions. Test
+immediately after a reply, Stop and wake. Confirm fresh spoken requests
+keep the selected grouping and no images reach the agent. Include a spoken
+aside just before the scene changes to evaluate the residual routing risk.
+
 ## Verification handoff
 
 Run the normal typecheck, unit/integration suite, build, browser E2E, Android

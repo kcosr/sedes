@@ -1831,15 +1831,16 @@ describe("normalized HTTP application contract", () => {
       status: vi.fn(() => ({ available: true, call: null })),
       start: vi.fn(async () => ({ answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 })),
       heartbeat: vi.fn(() => ({ leaseMilliseconds: 15_000, standby: true })),
+      camera: vi.fn(async () => {}),
       end: vi.fn<() => RealtimeVoiceEndResponse>(() => ({ reason: "inactivity" })),
     };
     const current = await fixture({ realtimeVoice });
     try {
       const status = () => current.withHost(request(current.app).get("/api/realtime-voice/status"));
-      const register = async (platform: "android" | "browser") =>
+      const register = async (platform: "android" | "browser" | "electron") =>
         (await current.mutate(request(current.app).post("/api/client-registration")).send({
           platform,
-          capabilities: { navigate: true, voice: platform === "android", voiceSettings: platform === "android" },
+          capabilities: { navigate: true, voice: platform !== "browser", voiceSettings: platform !== "browser" },
           state: { runtime: { foreground: true, voiceReady: false, interactionActive: false }, settings: null },
         }).expect(200)).body as { clientId: string; connectionToken: string };
       await status().expect(409);
@@ -1866,11 +1867,23 @@ describe("normalized HTTP application contract", () => {
       expect(realtimeVoice.start).not.toHaveBeenCalled();
       await post(callsPath).send(input).expect(200, { answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 });
       expect(realtimeVoice.start).toHaveBeenCalledWith(current.owner, {
-        ...input, clientId: device.clientId, deviceName: "Anonymous android",
+        ...input, clientId: device.clientId, deviceName: "Anonymous android", platform: "android",
       }, expect.any(AbortSignal));
       const call = `${callsPath}/${input.callId}`;
       await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(200, { leaseMilliseconds: 15_000, standby: true });
       expect(realtimeVoice.heartbeat).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, true);
+      const camera = `${call}/camera`;
+      const change = { revision: 1, pauseRevision: 0, sharing: true };
+      await post(camera).set("X-Test-Foreign-Principal", "yes").send(change).expect(409);
+      const desktop = await register("electron");
+      await post(camera).set("X-Sedes-Client", desktop.connectionToken).send(change).expect(403);
+      for (const invalid of [{ revision: 0 }, { revision: 1.5 }, { pauseRevision: -1 }, { sharing: "true" },
+        { clientId: device.clientId }, { image: "pixels" }, { instructions: "hello" }]) {
+        await post(camera).send({ ...change, ...invalid }).expect(400);
+      }
+      expect(realtimeVoice.camera).not.toHaveBeenCalled();
+      await post(camera).send(change).expect(200, change);
+      expect(realtimeVoice.camera).toHaveBeenCalledWith(current.owner, device.clientId, input.callId, change);
       const reason = "The default thread’s backend is unavailable.";
       realtimeVoice.heartbeat.mockImplementationOnce(() => { throw new DomainError("realtime_reply_runtime_unavailable", reason); });
       await post(`${call}/heartbeat`).send({ mediaConnected: true }).expect(409, {
@@ -1882,7 +1895,7 @@ describe("normalized HTTP application contract", () => {
       const gptInput = { ...input, callId: randomUUID(), target: { kind: "responses" } };
       await post(callsPath).send(gptInput).expect(200, { answerSdp: "v=0\r\n", leaseMilliseconds: 15_000 });
       expect(realtimeVoice.start).toHaveBeenLastCalledWith(current.owner, {
-        ...gptInput, clientId: device.clientId, deviceName: "Anonymous android",
+        ...gptInput, clientId: device.clientId, deviceName: "Anonymous android", platform: "android",
       }, expect.any(AbortSignal));
       const gptCall = `${callsPath}/${gptInput.callId}`;
       realtimeVoice.heartbeat.mockImplementationOnce(() => {

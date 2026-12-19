@@ -271,9 +271,14 @@
   box-shadow: inset 0 0 0 1px var(--info-border);
 }
 
-/* Leave the entire status line available for “Call standby · Muted”. */
-@container voice-dock (width < 350px) {
-  .voice-card-body:has(.voice-cost) .voice-card-heading {
+/* Measure the space left after the call actions, including Camera when available.
+   Keep the full status line available for “Call standby · Muted”. */
+.voice-card-body:has(.voice-cost) {
+  container: voice-call / inline-size;
+}
+
+@container voice-call (width < 200px) {
+  .voice-card-heading {
     padding-inline-end: 60px;
   }
   .voice-cost {
@@ -727,6 +732,11 @@
 .voice-card-button[data-muted] {
   background: var(--primary);
   color: var(--primary-foreground);
+}
+
+.voice-card-button[data-sharing] {
+  background: var(--info);
+  color: var(--card);
 }
 
 .voice-card-button[data-hangup] {
