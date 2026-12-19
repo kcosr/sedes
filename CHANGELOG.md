@@ -44,9 +44,10 @@ User-facing changes are collected here before release. See the
   See [native Pi setup](docs/operator/backends/pi-native.md).
   ([#143](https://github.com/kcosr/sedes/pull/143))
 
-- Codex app-servers, managed TUI and Codex CLI research require **0.179.0 or
-  newer**. Settle active work, then upgrade Codex on every host, the Sedes
-  server and execution sidecars together for Codex runtime protocol **6**.
+- Codex app-servers, managed TUI and Codex CLI research still support stable
+  **0.177.1 or newer**. Sedes is tested through **0.179.0**. Settle active
+  work, then upgrade the Sedes server and execution sidecars together for
+  Codex runtime protocol **6**. Existing supported Codex installs can stay in place.
   Managed TUI requires `codex_managed_tui@3`. Remove retired native Guardian
   and search settings before startup. See
   [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility),

@@ -77,7 +77,7 @@ The compiled Codex backend supplies exactly one `0.179.0` generated parser
 profile and persists that value for diagnostics and runtime-generation
 integrity. It is not operator configuration and remains separate from
 executable admission. Owned and external runtimes admit stable releases at or
-above 0.179.0. Build metadata is allowed. Prereleases, malformed versions,
+above 0.177.1. Build metadata is allowed. Prereleases, malformed versions,
 versions below the floor, and explicitly excluded known-bad releases are
 rejected.
 
@@ -159,7 +159,9 @@ Sedes connection. Operators install app-servers and managed TUI commands
 separately from Sedes.
 
 The [runtime qualification](../../../protocol/codex-app-server/0.179.0/runtime-compatibility/README.md)
-records release artifacts, isolated runtime checks, and verification limits.
+records release artifacts, isolated runtime checks, and verification limits
+for both 0.177.1 and 0.179.0. The same parser handles the absent
+`itemsRevision` on 0.177.1 and validates the value when sent on 0.179.0.
 The [offline MCP history probe](../../../protocol/codex-app-server/0.179.0/runtime-compatibility/0.179.0-mcp-history-linux-x64.json)
 also verified that the 0.179.0 runtime and parser could read legacy and
 paginated MCP histories created with Codex 0.177.1.

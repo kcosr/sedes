@@ -108,15 +108,15 @@ can apply. The detailed authority rules are in
 Sedes supplies the exact generated `0.179.0` app-server protocol profile from
 its compiled Codex backend. Operators do not select that profile in Settings.
 Sedes independently probes and admits stable Codex executables at or above
-**0.179.0** for app-server, managed TUI, and Codex CLI research.
+**0.177.1** for app-server, managed TUI, and Codex CLI research.
 Build metadata does not affect version precedence. Prereleases,
 malformed versions, versions below the floor, and explicitly excluded releases
 are rejected.
 
-Settle active Codex work before upgrading. Update the Sedes server, execution
-sidecars, external app-servers and each host's Codex commands in the same
-maintenance window. Operators install the Codex executables separately. Older Sedes
-parsers can reject paginated history from Codex 0.178.0 and newer.
+Settle active Codex work, then update the Sedes server and execution sidecars
+together. You can keep your existing supported Codex executables. If you also
+plan to upgrade Codex, update Sedes first. Older Sedes parsers can reject
+paginated history from Codex 0.178.0 and newer.
 Remote execution requires Codex runtime protocol **6** on both ends.
 The shared sidecar capability remains `codex_runtime@2`. Sedes rejects
 sidecars that use an earlier Codex runtime protocol.
@@ -139,7 +139,12 @@ Paginated history uses the stable `thread/turns/list` and `thread/items/list`
 routes. Sedes validates caller turn IDs, item revisions and optional turn
 metadata within the Codex backend. Opening the managed TUI during a reply
 preserves the text already streamed to chat when Codex repeats the start of
-the current item. Account updates and quota responses accept `hc_consumption`,
+the current item. If Sedes reconnects during a reply on Codex 0.177.1, it
+can refresh history repeatedly as new text arrives. The reply may only
+be visible once it finishes. Codex 0.179.0 replays the unfinished item
+on resume so Sedes can show the partial text immediately.
+
+Account updates and quota responses accept `hc_consumption`,
 `law`, and `finserv`. The quota display labels these plans Enterprise.
 
 Native item timestamps remain available in the existing transcript timing fields.

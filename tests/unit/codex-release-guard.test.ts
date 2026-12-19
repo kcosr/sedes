@@ -74,7 +74,7 @@ describe("Codex runtime version policy", () => {
   });
 
   it("publishes independent runtime floor and tested-through thresholds", () => {
-    expect(CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE).toBe("0.179.0");
+    expect(CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE).toBe("0.177.1");
     expect(CODEX_RUNTIME_TESTED_THROUGH_RELEASE).toBe("0.179.0");
   });
 
@@ -92,6 +92,11 @@ describe("Codex runtime version policy", () => {
 
   it("retains the minimum and assesses tested evidence by precedence", () => {
     for (const version of [
+      "0.177.1",
+      "0.177.1+vendor.7",
+      "0.177.4",
+      "0.178.0",
+      "0.178.0+vendor.7",
       "0.179.0",
       "0.179.0+vendor.7",
     ]) {
@@ -148,10 +153,8 @@ describe("Codex runtime version policy", () => {
       "0.171.0",
       "0.172.0",
       "0.177.0",
-      "0.177.1",
-      "0.177.4",
-      "0.178.0",
-      "0.178.0+vendor.7",
+      "0.177.0+vendor.7",
+      "0.177.1-rc.1",
       "0.179.0-rc.1",
     ] as const) {
       const executable = await writeProbeScript(

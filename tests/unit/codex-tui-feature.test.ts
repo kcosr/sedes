@@ -1547,6 +1547,9 @@ describe("EnvironmentCodexManagedTuiLauncher", () => {
 
   it("revalidates the operator command release and endpoint on every Start", async () => {
     const fixture = launcherChannels();
+    fixture.openOwnedProcess.mockResolvedValueOnce(
+      codexVersionProbeChannel("codex-cli 0.177.1\n"),
+    );
     const launcher = new EnvironmentCodexManagedTuiLauncher({
       channels: fixture.channels,
       configuredExecutablePath: "/environment/install/codex",
@@ -1571,7 +1574,7 @@ describe("EnvironmentCodexManagedTuiLauncher", () => {
     expect(fixture.prepareManagedProcessEndpoint).toHaveBeenCalledTimes(2);
 
     fixture.openOwnedProcess.mockResolvedValueOnce(
-      codexVersionProbeChannel("codex-cli 0.177.1\n"),
+      codexVersionProbeChannel("codex-cli 0.177.0\n"),
     );
     await expect(
       launcher.launch({

@@ -51,6 +51,7 @@ type CandidateMetadata = {
   protocolRelease: string;
   readStateMetadata: boolean;
   itemLocalTimestamps: boolean;
+  itemsRevision: boolean;
   platforms: {
     nodePlatform: string;
     nodeArch: string;
@@ -181,8 +182,11 @@ async function call<Params, Result>(
   if (codec.method === "thread/resume" || codec.method === "thread/turns/list") {
     // These fixture threads have persisted, paginated items. The revision
     // describes native storage and must stay out of the projected response.
-    const revision = wireResult.itemsRevision;
-    assert(typeof revision === "string" && revision.length > 0, `Missing ${codec.method} itemsRevision`);
+    assert.equal(Object.hasOwn(wireResult, "itemsRevision"), metadata.itemsRevision);
+    if (metadata.itemsRevision) {
+      const revision = wireResult.itemsRevision;
+      assert(typeof revision === "string" && revision.length > 0, `Missing ${codec.method} itemsRevision`);
+    }
     assert(result && !Object.hasOwn(result, "itemsRevision"));
   }
   checkedMethods.add(codec.method);
@@ -611,7 +615,9 @@ try {
         rootTurnLineagePreserved: true,
         nullableClientTurnIdAccepted: true,
         experimentalNullTurnListMetadataAccepted: true,
-        resumeAndTurnListItemsRevisionValidatedAndDiscarded: true,
+        ...(metadata.itemsRevision
+          ? { resumeAndTurnListItemsRevisionValidatedAndDiscarded: true }
+          : { resumeAndTurnListWithoutItemsRevisionAccepted: true }),
         reasoningSessionBaseline,
         liveProviderVerified: false,
       },

@@ -31,7 +31,7 @@ const fixtures: readonly CompatibilityPolicyFixture[] = [
   {
     backend: "codex",
     minimum: CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE,
-    belowMinimum: "0.178.0",
+    belowMinimum: "0.177.0",
     testedThrough: CODEX_RUNTIME_TESTED_THROUGH_RELEASE,
     compatibleNewer: "0.180.0",
     assess(version) {

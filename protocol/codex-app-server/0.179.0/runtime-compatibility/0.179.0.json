@@ -56,5 +56,7 @@
     "tarballSha256": "5d4c949982396e7cdab06646913bd7b45349021d533658bc35adb5c0ab638363"
   },
   "readStateMetadata": true,
-  "itemLocalTimestamps": true
+  "itemLocalTimestamps": true,
+  "itemsRevision": true,
+  "replaysInProgressItems": true
 }

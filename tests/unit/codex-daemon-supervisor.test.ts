@@ -710,7 +710,11 @@ describe("CodexDaemonSupervisor", () => {
     });
   });
 
-  it("accepts and assesses a newer stable external runtime", async () => {
+  it.each([
+    ["0.177.1", false],
+    ["0.178.0", false],
+    ["0.180.0+vendor.1", true],
+  ] as const)("accepts and assesses stable external runtime %s", async (version, newerThanTested) => {
     const onRuntimeVersionAssessment = vi.fn();
     const { supervisor } = fixture(
       [
@@ -718,7 +722,7 @@ describe("CodexDaemonSupervisor", () => {
           initialize: {
             ...goodInitialize,
             userAgent:
-              `sedes_web/0.180.0+vendor.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+              `sedes_web/${version} (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
           },
         },
       ],
@@ -728,8 +732,8 @@ describe("CodexDaemonSupervisor", () => {
     await supervisor.start();
 
     expect(onRuntimeVersionAssessment).toHaveBeenCalledWith({
-      version: "0.180.0+vendor.1",
-      newerThanTested: true,
+      version,
+      newerThanTested,
     });
     expect(supervisor.snapshot().state).toBe("ready");
     await supervisor.close();
@@ -788,12 +792,8 @@ describe("CodexDaemonSupervisor", () => {
       `sedes_web/0.148.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
     ],
     [
-      "previously qualified release",
-      `sedes_web/0.177.1 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
-    ],
-    [
       "release below the current minimum",
-      `sedes_web/0.178.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
+      `sedes_web/0.177.0 (Ubuntu 26.4.0; x86_64) unknown (sedes_web; ${SEDES_VERSION})`,
     ],
     [
       "unsupported prerelease alias",
