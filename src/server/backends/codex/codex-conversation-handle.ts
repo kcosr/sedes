@@ -555,7 +555,9 @@ export class CodexConversationHandle implements ConversationHandle {
     | undefined;
   #nativeTurnById = new Map<string, CodexThread["turns"][number]>();
   #streamingNativeItems = new Map<string, Set<string>>();
-  readonly #lastItemStartSequence = new WeakMap<CodexThreadItem, number>();
+  // A hydrated item may be replayed by the very resume that supplied its
+  // snapshot. A live start can only be replayed by a subsequent response.
+  readonly #earliestResumeSequence = new WeakMap<CodexThreadItem, number>();
   #historyNonce = randomUUID();
   readonly #usageCapture: CodexUsageCapture | undefined;
   #usage: UsageSnapshot = {};
@@ -4064,7 +4066,7 @@ export class CodexConversationHandle implements ConversationHandle {
       if (coveredInboundSequence !== undefined && activeTurn?.status === "inProgress") {
         const streaming = this.#streamingNativeItems.get(activeTurn.id);
         for (const item of activeTurn.items) {
-          if (streaming?.has(item.id)) this.#lastItemStartSequence.set(item, coveredInboundSequence);
+          if (streaming?.has(item.id)) this.#earliestResumeSequence.set(item, coveredInboundSequence);
         }
       }
       this.#projectionInvalidated = false;
@@ -6101,10 +6103,10 @@ export class CodexConversationHandle implements ConversationHandle {
         if (method === "item/started" && currentItem) {
           // A metadata-only resume replays each unfinished item once. Keep the
           // original start and its overlay, including any unflushed deltas.
-          const previousSequence = this.#lastItemStartSequence.get(currentItem);
+          const earliestResume = this.#earliestResumeSequence.get(currentItem);
           if (
-            resumeResponseSequence === undefined || previousSequence === undefined ||
-            !(previousSequence < resumeResponseSequence && resumeResponseSequence < sequence) ||
+            resumeResponseSequence === undefined || earliestResume === undefined ||
+            !(earliestResume <= resumeResponseSequence && resumeResponseSequence < sequence) ||
             currentTurn.status !== "inProgress" ||
             !this.#streamingNativeItems.get(parsed.turnId)?.has(currentItem.id) ||
             startedAtMs === null || previousTimestamps.startedAtMs !== startedAtMs ||
@@ -6112,12 +6114,12 @@ export class CodexConversationHandle implements ConversationHandle {
             previousTimestamps.completedAtMs !== null || parsed.item.completedAtMs != null ||
             !isDeepStrictEqual(itemStartIdentity(currentItem), itemStartIdentity(parsed.item))
           ) return false;
-          this.#lastItemStartSequence.set(currentItem, sequence);
+          this.#earliestResumeSequence.set(currentItem, sequence + 1);
           return true;
         }
         const updated = replaceNativeTurnItem(thread, parsed.turnId, parsed.item);
         if (!updated) return false;
-        if (method === "item/started") this.#lastItemStartSequence.set(parsed.item, sequence);
+        if (method === "item/started") this.#earliestResumeSequence.set(parsed.item, sequence + 1);
         const timestamps = refineCodexItemLifecycleTimestamps({
           startedAtMs: startedAtMs ?? previousTimestamps.startedAtMs,
           completedAtMs: completedAtMs ?? previousTimestamps.completedAtMs,

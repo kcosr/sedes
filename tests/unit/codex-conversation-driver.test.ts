@@ -17090,6 +17090,48 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
+  it("keeps one live item when the establishing resume also replays its hydrated start", async () => {
+    const harness = new RpcHarness();
+    const handle = await attachIdle(harness);
+    const active = { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null };
+    const thread = paginatedThread({ status: { type: "active", activeFlags: [] } });
+    const startedAtMs = 1_700_000_002_100;
+    const item = {
+      type: "agentMessage" as const, id: "already-streaming", text: "before",
+      phase: "commentary" as const, moderation: null, memoryCitation: null, delivery: null,
+      questions: null, startedAtMs, completedAtMs: null,
+    };
+    const ids = { threadId: thread.id, turnId: active.id };
+    harness.enqueue("thread/read", { thread });
+    harness.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] }));
+    harness.after("thread/resume", resumeResponseSequence => {
+      harness.facade.forwardNotification(harness.generation, {
+        kind: "decoded_notification", generation: harness.generation,
+        method: "item/started", sequence: ++harness.sequence, resumeResponseSequence,
+        params: decodeCodexServerNotificationEnvelope("item/started", { ...ids, item, startedAtMs }),
+      });
+      harness.notify("item/agentMessage/delta", { ...ids, itemId: item.id, delta: " and after" });
+    });
+    harness.enqueue("thread/turns/list", { data: [active], nextCursor: "after-active", backwardsCursor: "turns-head" });
+    // The cursor-bound item request reads the turn in descending order.
+    harness.enqueue("thread/items/list", {
+      data: [{ item, turnId: active.id, startedAtMs, completedAtMs: null }, ...paginatedItems(1).data],
+      nextCursor: null, backwardsCursor: "item-head",
+    }, paginatedItems(0));
+    const events: BackendConversationEvent[] = [];
+    const established = await handle.establishProjection({ signal: new AbortController().signal });
+    established.subscribeFromNext(({ event }) => events.push(event));
+    await vi.waitFor(async () => {
+      expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
+      const replies = Object.values((await handle.readCurrent()).snapshot.itemsById)
+        .filter(entry => entry.semanticKind === "assistant_message");
+      expect(replies).toMatchObject([{ status: "streaming", markdown: { text: "before and after" } }]);
+    });
+    expect(events.some(event => event.type === "item_started")).toBe(false);
+    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    await handle.close();
+  });
+
   it("replays paginated transcript notifications that race boundary hydration without resuming again", async () => {
     const harness = new RpcHarness();
     const handle = await attachIdle(harness);

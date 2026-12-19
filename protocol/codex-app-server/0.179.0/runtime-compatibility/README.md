@@ -28,7 +28,8 @@ experimental exports.
   exercise native Goals, subagent inheritance, archive and restore, provider
   selection and recovery from transport loss. The active resume cases verify
   that managed TUI settings confirmation preserves streamed text and a
-  pending approval across repeated item starts.
+  pending approval across repeated item starts. The Unix socket case also
+  closes and reattaches the Sedes conversation while a reply is streaming.
 - [Speed request ordering](0.179.0-active-speed-ordering-linux-x64.json)
   tests service-tier publication using a deterministic Unix-socket relay.
 - [Creation crash behavior](../evidence/d1-empty-thread.json) and
@@ -57,9 +58,20 @@ node_modules/.bin/vitest run --no-file-parallelism tests/integration/codex-activ
 node scripts/codex-probes/verify-active-speed-ordering.mjs
 ```
 
-## Validation limits
+## Linux x64 authenticated checks
 
-These checks use isolated state and loopback inference. The macOS arm64
-and x64 archives and executables were checked for integrity only.
-Authenticated provider behavior and native desktop execution on each
-target operating system and architecture require separate verification.
+On 2026-12-19 UTC, the [opt-in suites](../../../../docs/developer/development.md)
+ran with the pinned executable and new test threads. The JSON records above
+describe the separate offline runs.
+
+- `test:real-codex` passed 14 cases across fixtures and authenticated
+  `gpt-5.6-luna` sessions. The live cases covered streaming and Stop through
+  a private Unix socket, managed TUI input, and recovery of the turn receipt
+  and history after a persistent sidecar attachment restart.
+- `test:real-codex-agent-tools` passed all four cases against the freshly built
+  CLI and MCP server, including individual and progressive tool discovery
+  and reading a page screenshot.
+
+The separately gated image generation test and remote SSH canary did not run.
+The macOS arm64 and x64 executables and archives were checked for integrity
+only. Native desktop execution requires verification on each target platform.

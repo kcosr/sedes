@@ -274,10 +274,11 @@ Its matching completion can settle the turn without granting new Stop authority.
 Codex can [repeat an in-flight item's start](https://github.com/openai/codex/pull/67320)
 after a managed TUI settings readback. Codex runtime protocol 6 carries the
 resume response sequence on the following `item/started` notifications for
-that thread. Local and remote runtimes recognize a replay only when the
-response falls between the two starts and the still-streaming item's identity
-and start time match. The item keeps its streamed text and receives subsequent
-deltas.
+that thread. Local and remote runtimes match the identity and start time of
+an unfinished item against the live projection. A resume can replay an item
+already in its own initial history, or one whose start was received before
+that resume. Each item can replay once per response. Sedes keeps its streamed
+text and applies subsequent deltas.
 
 Only reads with an explicit safe-retry contract are replayed after connection
 loss. A sent mutation stays governed by its method-specific delivery
