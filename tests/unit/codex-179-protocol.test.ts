@@ -151,13 +151,39 @@ describe("Codex 0.179.0 paginated history", () => {
     expect(codexThreadTurnsListMethod.decodeResult(withMetadata({ type: "toolCard", card }))).toEqual(page);
   });
 
+  it("discards provider IDs including URL-based resource IDs and empty display fields", () => {
+    const url = "https://example.invalid/" + "a".repeat(600);
+    const data = withMetadata(
+      { ...toolCall, providers: [{ id: "", title: "Provider" }], resources: [{ id: url, url, activities: ["read"] }] },
+      { type: "toolCard", card: { ...browserCard, surface: {
+        kind: "browserUse", backend: "chrome", extensionInstanceId: "", browserId: url,
+        history: { browser_id: url, provider: "chrome" },
+      } } },
+      { type: "toolCard", card: { ...browserCard, surface: {
+        kind: "computerUse", app: { kind: "appId", appId: "" },
+      } } },
+      { ...toolCall, card: { type: "page", pageId: url, activity: "read" } },
+      { ...toolCall, card: { type: "site", projectId: "", receipt: {
+        id: "", version_id: url, deployment: { project_id: "" },
+      } } },
+      { ...toolCall, card: { type: "siteSchedule", automation: {
+        id: url, title: "Title", is_enabled: true, schedule: "daily",
+      } } },
+    );
+    expect(codexThreadTurnsListMethod.decodeResult(data)).toEqual(page);
+  });
+
   it.each([
     { type: "reasoning", ignored: true },
     { type: "fileEdits", files: [{ path: "f", added: 2 ** 54 }] },
     { type: "generatedImage", status: "completed", fileId: "x".repeat(513) },
     { type: "agent", activity: { type: "participant", threadId: "a", receiverIndex: 2 ** 54 } },
+    { type: "agent", activity: { type: "participant", threadId: "x".repeat(513), receiverIndex: 0 } },
     { type: "toolCard", card: { ...browserCard, surface: { ...browserCard.surface, openTabs: [{ id: 1, extra: true }] } } },
+    { type: "toolCard", card: { ...browserCard, surface: { kind: "computerUse", app: { kind: "appId", appId: 1 } } } },
     { ...toolCall, card: { type: "site", receipt: { mcp_connection: { token: "unreviewed" } } } },
+    { ...toolCall, providers: [{ id: 1, title: "Provider" }] },
+    { ...toolCall, resources: [{ id: "", url: "/file", activities: ["read"] }] },
     { ...toolCall, providers: [{ id: "p", title: "Provider", icons: [{ src: "example", extra: true }] }] },
     { ...toolCall, resources: Array.from({ length: 10_001 }, () => ({ id: "r", url: "/file", activities: [] })) },
   ])("rejects malformed or unbounded $type metadata", (record) => {

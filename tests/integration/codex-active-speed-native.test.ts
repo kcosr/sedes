@@ -406,16 +406,14 @@ child.on('exit', code => process.exit(code ?? 1));
       await until(() => starts.length >= 2, "replayed item start");
       expect(starts).toEqual([{ id: starts[0]!.id, text: "" }, { id: starts[0]!.id, text: prefix }]);
       expect(assistantText()).toEqual([prefix]);
-      if (topology === "external") {
-        // Drop the original subscription and establish a fresh projection
-        // while the native stream is still held at its first delta.
-        await actor.close();
-        actor = await openActor();
-        await until(() => assistantText()[0] === prefix, "rejoined unfinished message");
-        expect(starts).toHaveLength(3);
-        expect(starts[2]).toEqual(starts[1]);
-        expect(assistantText()).toEqual([prefix]);
-      }
+      // Rejoin while the stream is held at its first delta. Even a sidecar
+      // retaining its subscription needs native resume to recover live text.
+      await actor.close();
+      actor = await openActor();
+      await until(() => assistantText()[0] === prefix, "rejoined unfinished message");
+      expect(starts).toHaveLength(3);
+      expect(starts[2]).toEqual(starts[1]);
+      expect(assistantText()).toEqual([prefix]);
       release();
       await until(() => actor!.timeline.runState === "idle", "resumed stream completion");
       expect(resnapshots).toHaveLength(before);

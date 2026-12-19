@@ -3,7 +3,7 @@
   "parserRelease": "0.179.0",
   "platform": "linux/x64",
   "executableSha256": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
-  "verifiedAt": "2026-12-19T01:32:29.929Z",
+  "verifiedAt": "2026-12-19T01:45:00.388Z",
   "command": "vitest run --no-file-parallelism --reporter=verbose tests/integration/codex-active-speed-native.test.ts tests/integration/codex-runtime-native.test.ts",
   "passed": 16,
   "nativeProviderForkAndLifecycleCases": 3,
@@ -142,7 +142,7 @@
       "scenario": "active-resume",
       "status": "passed",
       "modelRequests": 2,
-      "replayedAssistantStarts": 1,
+      "replayedAssistantStarts": 2,
       "approvals": 1,
       "resnapshots": 0
     },

@@ -28,8 +28,9 @@ experimental exports.
   exercise native Goals, subagent inheritance, archive and restore, provider
   selection and recovery from transport loss. The active resume cases verify
   that managed TUI settings confirmation preserves streamed text and a
-  pending approval across repeated item starts. The Unix socket case also
-  closes and reattaches the Sedes conversation while a reply is streaming.
+  pending approval across repeated item starts. Both the Unix socket and
+  persistent sidecar cases close and reattach the Sedes conversation while
+  a reply is streaming.
 - [Speed request ordering](0.179.0-active-speed-ordering-linux-x64.json)
   tests service-tier publication using a deterministic Unix-socket relay.
 - [Creation crash behavior](../evidence/d1-empty-thread.json) and

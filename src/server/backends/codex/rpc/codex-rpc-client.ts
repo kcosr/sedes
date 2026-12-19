@@ -39,6 +39,19 @@ const DEFAULT_SERVER_REQUEST_TIMEOUT_MILLISECONDS = 5 * 60 * 1_000;
 const DEFAULT_SEND_SETTLE_MILLISECONDS = 250;
 const MAX_SERVER_REQUEST_ID_BYTES = 256;
 
+// These updates can be sent by other tasks while the thread listener is
+// writing its resume response and unfinished item starts to the same socket.
+const INTERLEAVED_RESUME_UPDATES = new Set<CodexServerNotificationMethod>([
+  "thread/readState/changed",
+  "thread/section/changed",
+  "thread/settings/updated",
+  "thread/name/updated",
+  "thread/prediction/updated",
+  "thread/goal/updated",
+  "thread/goal/cleared",
+  "serverRequest/resolved",
+]);
+
 let processRequestSequence = 0n;
 
 type RequestId = string | number;
@@ -157,10 +170,15 @@ export interface CodexRpcClosure {
   readonly cause?: Error;
 }
 
+interface ResumeRequest {
+  readonly threadId: string;
+  readonly excludeTurns: boolean;
+}
+
 interface PendingRequest {
   readonly id: string;
   readonly method: CodexClientRequestMethod;
-  readonly resume?: { readonly threadId: string; readonly excludeTurns: boolean };
+  readonly resume?: ResumeRequest;
   readonly decodeResult: (value: unknown) => unknown;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
@@ -181,7 +199,10 @@ interface ActiveServerRequest {
   readonly timeout: ReturnType<typeof setTimeout>;
 }
 
-type RequestTombstone = "late_allowed" | "settled";
+type RequestTombstone =
+  | "settled"
+  | "late_allowed"
+  | { readonly resume: ResumeRequest; readonly decodeResult: PendingRequest["decodeResult"] };
 
 function hasOwn(
   value: Readonly<Record<string, unknown>>,
@@ -625,7 +646,11 @@ export class CodexRpcClient {
       error instanceof CodexRpcDeliveryError &&
       error.delivery === "sent_outcome_unknown"
     ) {
-      this.#rememberRequestTombstone(pending.id, "late_allowed");
+      // Cancellation stops the caller waiting, but a sent resume can still
+      // subscribe this connection and replay items to other observers.
+      this.#rememberRequestTombstone(pending.id, pending.resume
+        ? { resume: pending.resume, decodeResult: pending.decodeResult }
+        : "late_allowed");
     } else {
       this.#rememberRequestTombstone(pending.id, "settled");
     }
@@ -800,7 +825,7 @@ export class CodexRpcClient {
       if (threadId !== undefined) {
         if (method === "item/started" && admission.status === "decoded") {
           resumeResponseSequence = this.#activeResumeSequences.get(threadId);
-        } else {
+        } else if (admission.status !== "decoded" || !INTERLEAVED_RESUME_UPDATES.has(method)) {
           this.#activeResumeSequences.delete(threadId);
         }
       }
@@ -1098,9 +1123,21 @@ export class CodexRpcClient {
         : undefined;
     if (!pending) {
       const tombstone = this.#requestTombstones.get(key);
-      if (tombstone === "late_allowed") {
+      if (tombstone !== undefined && tombstone !== "settled") {
         this.#inboundSequence += 1;
         this.#rememberRequestTombstone(envelope.id, "settled");
+        if (tombstone !== "late_allowed" && hasOwn(envelope, "result")) {
+          let result: unknown;
+          try {
+            result = tombstone.decodeResult(envelope.result);
+          } catch {
+            // A late result is never delivered. Do not infer a replay from
+            // an invalid response, or let it affect unrelated requests.
+            this.#activeResumeSequences.delete(tombstone.resume.threadId);
+            return;
+          }
+          this.#recordResumeResponse(tombstone.resume, result);
+        }
         return;
       }
       throw new CodexRpcProtocolError(
@@ -1137,22 +1174,22 @@ export class CodexRpcClient {
       );
     }
     this.#inboundSequence = inboundSequence;
-    // Install this boundary synchronously. The first replay may already be
-    // buffered when the request promise's continuation gets to run.
-    if (pending.resume) {
-      const { threadId, excludeTurns } = pending.resume;
-      this.#activeResumeSequences.delete(threadId);
-      if (excludeTurns && isRecord(result) && isRecord(result.thread) &&
-          result.thread.id === threadId && isRecord(result.thread.status) &&
-          result.thread.status.type === "active") {
-        if (this.#activeResumeSequences.size >= this.#maxPendingRequests) {
-          const oldest = this.#activeResumeSequences.keys().next().value;
-          if (oldest !== undefined) this.#activeResumeSequences.delete(oldest);
-        }
-        this.#activeResumeSequences.set(threadId, inboundSequence);
-      }
-    }
+    if (pending.resume) this.#recordResumeResponse(pending.resume, result);
     this.#resolvePending(pending, result, inboundSequence);
+  }
+
+  // Install this boundary synchronously. The first replay may already be
+  // buffered when the request promise's continuation gets to run.
+  #recordResumeResponse({ threadId, excludeTurns }: ResumeRequest, result: unknown): void {
+    this.#activeResumeSequences.delete(threadId);
+    if (!excludeTurns || !isRecord(result) || !isRecord(result.thread) ||
+        result.thread.id !== threadId || !isRecord(result.thread.status) ||
+        result.thread.status.type !== "active") return;
+    if (this.#activeResumeSequences.size >= this.#maxPendingRequests) {
+      const oldest = this.#activeResumeSequences.keys().next().value;
+      if (oldest !== undefined) this.#activeResumeSequences.delete(oldest);
+    }
+    this.#activeResumeSequences.set(threadId, this.#inboundSequence);
   }
 
   #invalidate(error: Error): void {

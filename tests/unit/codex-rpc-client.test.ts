@@ -974,7 +974,7 @@ describe("Codex RPC client", () => {
     expect(JSON.stringify(notifications)).not.toContain("private-invalid-turn");
   });
 
-  it("marks only adjacent starts on the resumed thread, even for buffered and interleaved frames", async () => {
+  it("marks replayed starts across concurrent metadata updates until the thread's next live delta", async () => {
     const { client, transport } = createClient();
     const notifications: CodexRpcNotification[] = [];
     client.subscribeNotifications(notification => notifications.push(notification));
@@ -991,16 +991,62 @@ describe("Codex RPC client", () => {
     await waitForWrites(transport, 1);
     start("a", "before");
     transport.emit({ id: parsedWrite(transport, 0).id, result: { thread: { id: "a", status: { type: "active" } } } });
+    transport.emit({ method: "thread/readState/changed", params: {
+      threadId: "a", readState: { firstUnread: { type: "turn", turnId: "turn" }, revision: "receipt" },
+    } });
     start("a", "first");
     start("b", "other");
+    transport.emit({ method: "serverRequest/resolved", params: { threadId: "a", requestId: "approval" } });
     start("a", "second");
     transport.emit({ method: "item/plan/delta", params: { threadId: "a", turnId: "turn", itemId: "first", delta: "more" } });
     start("a", "after");
     const receipt = await request;
-    await vi.waitFor(() => expect(notifications).toHaveLength(6));
-    expect(notifications.map(event => event.kind === "decoded_notification" && event.resumeResponseSequence))
-      .toEqual([undefined, receipt.inboundSequence, undefined, receipt.inboundSequence, undefined, undefined]);
+    await vi.waitFor(() => expect(notifications).toHaveLength(8));
+    expect(notifications.filter(event => event.kind === "decoded_notification" && event.resumeResponseSequence))
+      .toMatchObject(["first", "second"].map(id => ({
+        method: "item/started", params: { threadId: "a", item: { id } },
+        resumeResponseSequence: receipt.inboundSequence,
+      })));
   });
+
+  it.each(["abort", "timeout", "remote error", "invalid result"] as const)(
+    "recognizes only a validated late resume after caller cancellation (%s)", async mode => {
+      const { client, transport } = createClient();
+      const notifications: CodexRpcNotification[] = [];
+      client.subscribeNotifications(event => notifications.push(event));
+      const controller = new AbortController();
+      const resume = defineCodexRpcMethod({
+        method: "thread/resume",
+        encodeParams: params => params,
+        decodeResult: result => {
+          if (mode === "invalid result") throw new Error("invalid_resume");
+          return result;
+        },
+      });
+      const request = client.request(resume, { threadId: "thread", excludeTurns: true }, {
+        timeoutMilliseconds: mode === "timeout" ? 10 : 1_000, signal: controller.signal,
+      });
+      const rejected = expect(request).rejects.toMatchObject({ delivery: "sent_outcome_unknown" });
+      await waitForWrites(transport, 1);
+      const id = parsedWrite(transport, 0).id;
+      if (mode !== "timeout") controller.abort();
+      await rejected;
+      const result = { thread: { id: "thread", status: { type: "active" } } };
+      transport.emit(mode === "remote error" ? { id, error: { code: -32602, message: "invalid" } } : { id, result });
+      transport.emit({ method: "item/started", params: {
+        threadId: "thread", turnId: "turn", startedAtMs: 1, item: { type: "plan", id: "plan", text: "" },
+      } });
+      await vi.waitFor(() => expect(notifications).toHaveLength(1));
+      expect(notifications[0]).toMatchObject({ kind: "decoded_notification", sequence: 2 });
+      if (mode === "abort" || mode === "timeout") {
+        expect(notifications[0]).toHaveProperty("resumeResponseSequence", 1);
+      } else {
+        expect(notifications[0]).not.toHaveProperty("resumeResponseSequence");
+      }
+      transport.emit({ id, result });
+      await expect(client.closed).resolves.toMatchObject({ reason: "codex_rpc_duplicate_response" });
+    },
+  );
 
   it.each([
     { excludeTurns: true, id: "other", status: "active" },

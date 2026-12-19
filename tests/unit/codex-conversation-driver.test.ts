@@ -1236,7 +1236,8 @@ describe("Codex Speed turn-start ownership", () => {
           expect(f.speed.currentRun()).toEqual(published);
           return { result: resumed, generation: f.harness.generation, inboundSequence: ++f.harness.sequence };
         });
-      } else f.harness.after("thread/resume", () => expect(f.speed.currentRun()).toEqual(published));
+      }
+      f.harness.after("thread/resume", () => expect(f.speed.currentRun()).toEqual(published));
       await f.handle.establishProjection({ signal: new AbortController().signal });
       expect(f.speed.currentRun()).toEqual(published);
       f.harness.enqueue("turn/settings/update", { status: "applied" });
@@ -1244,7 +1245,8 @@ describe("Codex Speed turn-start ownership", () => {
         backendTurnId: codexBackendTurnId("thread-1", "turn-1"), operationId: "after-refresh",
         dispatching: () => {} })).resolves.toMatchObject({ status: "published" });
       expect(f.harness.calls.filter(call => call.method === "turn/settings/update")).toHaveLength(2);
-      if (mode === "persistent") expect(f.harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(1);
+      // An active retained session also needs the native replay on refresh.
+      expect(f.harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(2);
     } finally { await f.close(); }
   });
 
@@ -17090,37 +17092,69 @@ describe("CodexConversationHandle", () => {
     await handle.close();
   });
 
-  it("keeps one live item when the establishing resume also replays its hydrated start", async () => {
-    const harness = new RpcHarness();
-    const handle = await attachIdle(harness);
+  it.each(["direct", "sidecar became active"] as const)("keeps unfinished text and tools through the establishing resume (%s)", async mode => {
     const active = { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null };
     const thread = paginatedThread({ status: { type: "active", activeFlags: [] } });
+    const resume = paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] });
+    const retained = mode === "sidecar became active";
+    const reattachThread = vi.fn<CodexPersistentSessionAccess["reattachThread"]>();
+    const harness = new RpcHarness(retained ? { reattachThread, detachThread: vi.fn() } : undefined);
+    const handle = await attachIdle(harness);
+    reattachThread.mockImplementation(async () => ({
+      generation: harness.generation, inboundSequence: ++harness.sequence,
+      result: codexThreadResumeMethod.decodeResult(resume),
+    }));
     const startedAtMs = 1_700_000_002_100;
     const item = {
       type: "agentMessage" as const, id: "already-streaming", text: "before",
       phase: "commentary" as const, moderation: null, memoryCitation: null, delivery: null,
       questions: null, startedAtMs, completedAtMs: null,
     };
+    const unfinished = [
+      item,
+      {
+        type: "collabAgentToolCall", id: "waiting", tool: "wait", status: "inProgress",
+        senderThreadId: thread.id, receiverThreadIds: ["agent-1"], prompt: null, model: null,
+        reasoningEffort: null, agentsStates: {},
+      },
+      {
+        type: "dynamicToolCall", id: "dynamic", namespace: null, tool: "inspect", arguments: {},
+        status: "inProgress", contentItems: null, success: null, durationMs: null,
+      },
+      { type: "webSearch", id: "search", query: "Codex", action: null, results: null },
+    ];
     const ids = { threadId: thread.id, turnId: active.id };
-    harness.enqueue("thread/read", { thread });
-    harness.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] }));
+    // On the sidecar the turn starts after inspection, before the retained read.
+    harness.enqueue("thread/read", { thread: retained ? paginatedThread() : thread });
+    harness.enqueue("thread/resume", resume);
     harness.after("thread/resume", resumeResponseSequence => {
-      harness.facade.forwardNotification(harness.generation, {
-        kind: "decoded_notification", generation: harness.generation,
-        method: "item/started", sequence: ++harness.sequence, resumeResponseSequence,
-        params: decodeCodexServerNotificationEnvelope("item/started", { ...ids, item, startedAtMs }),
-      });
+      for (const pending of unfinished) {
+        harness.facade.forwardNotification(harness.generation, {
+          kind: "decoded_notification", generation: harness.generation,
+          method: "item/started", sequence: ++harness.sequence, resumeResponseSequence,
+          params: decodeCodexServerNotificationEnvelope("item/started", {
+            ...ids, item: { ...pending, startedAtMs, completedAtMs: null }, startedAtMs,
+          }),
+        });
+      }
       harness.notify("item/agentMessage/delta", { ...ids, itemId: item.id, delta: " and after" });
     });
     harness.enqueue("thread/turns/list", { data: [active], nextCursor: "after-active", backwardsCursor: "turns-head" });
-    // The cursor-bound item request reads the turn in descending order.
+    // The page is descending and records tool timing only on the entries.
     harness.enqueue("thread/items/list", {
-      data: [{ item, turnId: active.id, startedAtMs, completedAtMs: null }, ...paginatedItems(1).data],
+      data: [
+        ...unfinished.map(item => ({ item, turnId: active.id, startedAtMs, completedAtMs: null })).reverse(),
+        ...paginatedItems(1).data,
+      ],
       nextCursor: null, backwardsCursor: "item-head",
     }, paginatedItems(0));
     const events: BackendConversationEvent[] = [];
     const established = await handle.establishProjection({ signal: new AbortController().signal });
     established.subscribeFromNext(({ event }) => events.push(event));
+    expect(reattachThread).toHaveBeenCalledTimes(retained ? 1 : 0);
+    expect(harness.calls.filter(call => call.method === "thread/resume")).toHaveLength(1);
+    expect(Object.values(established.snapshot.itemsById).filter(entry => entry.status === "streaming")
+      .map(entry => entry.semanticKind)).toEqual(["assistant_message", "collaboration", "tool", "web_search"]);
     await vi.waitFor(async () => {
       expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
       const replies = Object.values((await handle.readCurrent()).snapshot.itemsById)
@@ -17128,9 +17162,52 @@ describe("CodexConversationHandle", () => {
       expect(replies).toMatchObject([{ status: "streaming", markdown: { text: "before and after" } }]);
     });
     expect(events.some(event => event.type === "item_started")).toBe(false);
-    harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+    if (!retained) harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
     await handle.close();
   });
+
+  it.each(["completed text", "terminal tool", "changed query", "changed start time"])(
+    "rejects a conflicting replay of a hydrated item (%s)", async conflict => {
+      const harness = new RpcHarness();
+      const handle = await attachIdle(harness);
+      const active = { ...notLoadedTurn(1), status: "inProgress" as const, completedAt: null };
+      const thread = paginatedThread({ status: { type: "active", activeFlags: [] } });
+      const startedAtMs = 1_700_000_002_100;
+      const item = conflict === "completed text"
+        ? { type: "plan", id: "plan", text: "Done" }
+        : conflict === "terminal tool"
+          ? { type: "dynamicToolCall", id: "dynamic", namespace: null, tool: "inspect", arguments: {},
+              status: "completed", success: true, contentItems: [], durationMs: 3 }
+          : { type: "webSearch", id: "search", query: "Codex", action: null, results: null };
+      harness.enqueue("thread/read", { thread });
+      harness.enqueue("thread/resume", paginatedResumeResult({ thread, shells: [active, notLoadedTurn(0)] }));
+      harness.enqueue("thread/turns/list", { data: [active], nextCursor: "after-active", backwardsCursor: "turns-head" });
+      harness.enqueue("thread/items/list", {
+        data: [{ item, turnId: active.id, startedAtMs,
+          completedAtMs: conflict === "completed text" ? startedAtMs + 1 : null }, ...paginatedItems(1).data],
+        nextCursor: null, backwardsCursor: "item-head",
+      }, paginatedItems(0));
+      const events: BackendConversationEvent[] = [];
+      const established = await handle.establishProjection({ signal: new AbortController().signal });
+      established.subscribeFromNext(({ event }) => events.push(event));
+      const replayTime = conflict === "changed start time" ? startedAtMs + 1 : startedAtMs;
+      const resumeResponseSequence = ++harness.sequence;
+      harness.facade.forwardNotification(harness.generation, {
+        kind: "decoded_notification", generation: harness.generation,
+        method: "item/started", sequence: ++harness.sequence, resumeResponseSequence,
+        params: decodeCodexServerNotificationEnvelope("item/started", {
+          threadId: thread.id, turnId: active.id, startedAtMs: replayTime,
+          item: { ...item, startedAtMs: replayTime, completedAtMs: null,
+            ...(conflict === "changed query" ? { query: "different" } : {}) },
+        }),
+      });
+      await vi.waitFor(() => expect(events).toContainEqual({
+        type: "resnapshot_required", reason: "contradictory_state",
+      }));
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await handle.close();
+    },
+  );
 
   it("replays paginated transcript notifications that race boundary hydration without resuming again", async () => {
     const harness = new RpcHarness();

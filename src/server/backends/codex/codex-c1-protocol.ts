@@ -961,11 +961,17 @@ function assertMetadataKeys<T extends object>(value: T, keys: Record<keyof NoInf
   assertExactKeys(value, Object.keys(keys), "thread_turn_metadata");
 }
 
+// The metadata page already bounds all strings. Some provider IDs must be
+// nonempty but can contain full URLs, beyond the native Codex ID limit.
+function assertNonemptyMetadataId(value: string, label: string): void {
+  if (value.length === 0) throw new Error(`${label}_invalid`);
+}
+
 function assertTurnToolCard(card: TurnToolCard): void {
   switch (card.type) {
     case "page":
       assertMetadataKeys(card, { type: true, pageId: true, title: true, activity: true });
-      assertNativeId(card.pageId, "metadata_page_id");
+      assertNonemptyMetadataId(card.pageId, "metadata_page_id");
       break;
     case "drive":
       assertMetadataKeys(card, { type: true, urls: true, title: true, mimeType: true });
@@ -975,11 +981,10 @@ function assertTurnToolCard(card: TurnToolCard): void {
       assertMetadataKeys(card.automation, {
         id: true, title: true, is_enabled: true, schedule: true, display_schedule: true, next_run_times: true,
       });
-      assertNativeId(card.automation.id, "metadata_automation_id");
+      assertNonemptyMetadataId(card.automation.id, "metadata_automation_id");
       break;
     case "site": {
       assertMetadataKeys(card, { type: true, receipt: true, projectId: true });
-      if (card.projectId != null) assertNativeId(card.projectId, "metadata_project_id");
       const publicationKeys = {
         project_id: true, id: true, version_id: true, type: true, updated_at: true, kind: true,
         status: true, slug: true, title: true, is_current: true, is_async_publication: true,
@@ -995,9 +1000,6 @@ function assertTurnToolCard(card: TurnToolCard): void {
       for (const publication of [receipt, receipt.deployment]) {
         if (publication == null) continue;
         if (publication.mcp_connection != null) assertExactKeys(publication.mcp_connection, [], "metadata_site_mcp");
-        for (const id of [publication.id, publication.project_id, publication.version_id]) {
-          if (id != null) assertNativeId(id, "metadata_site_id");
-        }
       }
       break;
     }
@@ -1010,8 +1012,8 @@ function assertTurnToolCard(card: TurnToolCard): void {
           history: true, sessionEnded: true, openTabs: true, webMcpCalls: true,
         });
         if (surface.history != null) assertMetadataKeys(surface.history, { provider: true, browser_id: true });
-        for (const id of [surface.extensionInstanceId, surface.browserId, surface.history?.browser_id]) {
-          if (id != null) assertNativeId(id, "metadata_browser_id");
+        for (const id of [surface.browserId, surface.history?.browser_id]) {
+          if (id != null) assertNonemptyMetadataId(id, "metadata_browser_id");
         }
         for (const tab of surface.openTabs ?? []) {
           assertMetadataKeys(tab, { id: true, title: true, url: true, faviconUrl: true });
@@ -1024,7 +1026,6 @@ function assertTurnToolCard(card: TurnToolCard): void {
         assertMetadataKeys(surface, { kind: true, app: true });
         if (surface.app?.kind === "appId") {
           assertMetadataKeys(surface.app, { kind: true, appId: true });
-          assertNativeId(surface.app.appId, "metadata_app_id");
         } else if (surface.app?.kind === "displayName") {
           assertMetadataKeys(surface.app, { kind: true, displayName: true });
         }
@@ -1160,13 +1161,12 @@ function assertTurnMetadata(page: OfficialTurnMetadataPage, turnId: string): voi
         if (record.card != null) assertTurnToolCard(record.card);
         for (const provider of record.providers ?? []) {
           assertMetadataKeys(provider, { id: true, title: true, icons: true, accessMode: true, delayMinutes: true });
-          assertNativeId(provider.id, "metadata_provider_id");
           if (provider.delayMinutes != null) assertSafeCount(provider.delayMinutes, "metadata_provider_delay");
           for (const icon of provider.icons ?? []) assertMetadataKeys(icon, { src: true, theme: true });
         }
         for (const resource of record.resources) {
           assertMetadataKeys(resource, { id: true, url: true, title: true, mimeType: true, activities: true });
-          assertNativeId(resource.id, "metadata_resource_id");
+          assertNonemptyMetadataId(resource.id, "metadata_resource_id");
         }
         break;
       default:

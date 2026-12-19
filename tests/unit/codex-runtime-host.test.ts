@@ -254,6 +254,43 @@ describe("persistent Codex runtime ownership", () => {
     } finally { tracker.mockRestore(); }
   });
 
+  it("remaps only the generation of a replayed item start delivered before its resume outcome", async () => {
+    const f = fixture();
+    const recordOutcome = vi.fn(() => "untracked" as const);
+    const remote = new CodexRuntimeClient({
+      connection: f.host, authority, generationOffset: 41, receipts: { ...sink, recordOutcome },
+    });
+    const forward = vi.fn();
+    const unsubscribe = remote.client.subscribeNotifications(forward);
+    try {
+      await remote.start();
+      const resume = remote.client.requestWithReceipt(codexRuntimeMethod("thread/resume"),
+        { threadId: "thread", excludeTurns: true }, { timeoutMilliseconds: 1_000 });
+      await vi.waitFor(() => expect(f.dispatch).toHaveBeenCalledOnce());
+      const initial = resumed();
+      const replay = {
+        kind: "decoded_notification", method: "item/started", generation: 1,
+        sequence: 11, resumeResponseSequence: 10,
+        params: decodeCodexServerNotificationParams("item/started", {
+          threadId: "thread", turnId: "turn", startedAtMs: 1, item: { type: "plan", id: "item", text: "" },
+        }),
+      } as const;
+      // Both frames arrive before the host's async continuation records the resume outcome.
+      f.settle({ generation: 1, inboundSequence: 10, result: {
+        ...initial, thread: { ...initial.thread, status: { type: "active", activeFlags: [] } },
+      } });
+      f.client.forwardNotification(1, replay);
+      await expect(resume).resolves.toMatchObject({ generation: 42, inboundSequence: 10 });
+      expect(forward).toHaveBeenCalledExactlyOnceWith({ ...replay, generation: 42 });
+      expect(recordOutcome).toHaveBeenCalledOnce();
+      expect(forward).toHaveBeenCalledBefore(recordOutcome);
+    } finally {
+      unsubscribe();
+      await remote.close();
+      f.host.dispose();
+    }
+  });
+
   it("reattaches a replacement controller with settings newer than its retained resume receipt", async () => {
     const f = fixture();
     const initial = resumed();

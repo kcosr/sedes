@@ -144,8 +144,10 @@ Sedes requests only `itemsView: "notLoaded"` from `thread/turns/list` and
 requires an empty item array on every returned turn. Experimental turn
 `metadata` can still accompany these headers. Sedes validates and discards
 the bounded records, including command, reasoning, commentary, file edit,
-agent, tool card, MCP and generated-image summaries. Only the underlying
-turns and items supply transcript and delivery evidence.
+agent, tool card, MCP and generated-image summaries. Provider-supplied
+identifiers such as resource URLs use the metadata string limits. Native
+Codex identifiers retain their stricter bounds. Only the underlying turns
+and items supply transcript and delivery evidence.
 [Caller turn IDs](https://github.com/openai/codex/pull/66236) ·
 [Turn metadata](https://github.com/openai/codex/pull/66420) ·
 [Item revisions](https://github.com/openai/codex/pull/66798)
@@ -272,13 +274,17 @@ retains that identity through active or idle hints and unrelated completions.
 Its matching completion can settle the turn without granting new Stop authority.
 
 Codex can [repeat an in-flight item's start](https://github.com/openai/codex/pull/67320)
-after a managed TUI settings readback. Codex runtime protocol 6 carries the
-resume response sequence on the following `item/started` notifications for
-that thread. Local and remote runtimes match the identity and start time of
-an unfinished item against the live projection. A resume can replay an item
-already in its own initial history, or one whose start was received before
-that resume. Each item can replay once per response. Sedes keeps its streamed
-text and applies subsequent deltas.
+when attaching to an active thread or reading back managed TUI settings.
+Codex runtime protocol 6 carries the resume response sequence on the following
+`item/started` notifications for that thread. Independent updates such as
+read receipts can arrive between those starts. A validated response that
+arrives after cancellation or timeout still identifies the replay for other
+subscribers. The original caller stays canceled or timed out.
+
+Local and remote runtimes match each unfinished item's identity and start
+time against the live projection, including parallel tools and messages
+already present in the initial history. Each item can replay once per
+response. Sedes keeps its streamed text and applies subsequent deltas.
 
 Only reads with an explicit safe-retry contract are replayed after connection
 loss. A sent mutation stays governed by its method-specific delivery
@@ -321,8 +327,10 @@ Transport implementations also own their generation boundaries:
   paginated session can reject history reads before
   its first message; only the existing exact unmaterialized-thread classification
   permits an empty idle projection after same-generation metadata confirmation.
-  Other read failures remain errors, and reattachment never creates a mutation
-  receipt or resumes the session with replacement settings.
+  Other read failures remain errors. The retained read creates no mutation
+  receipt. If it reports an active thread, the conversation then uses the
+  ordinary tracked native resume to recover unfinished items that stored
+  history can omit. Codex keeps the settings of the subscribed session.
   A successor service that no longer holds the retained runtime proves that
   runtime retired with its predecessor. The supervisor stops retrying, never
   ensures a replacement under the old identity, and reports
