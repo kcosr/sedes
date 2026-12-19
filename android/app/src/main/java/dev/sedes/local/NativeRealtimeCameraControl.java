@@ -78,12 +78,14 @@ final class NativeRealtimeCameraControl {
         boolean paused = next.pauseRevision() != pauseRevision;
         boolean changed = !next.equals(readiness);
         pauseRevision = next.pauseRevision();
-        deadline = leaseDeadline;
-        readiness = next;
         // A pause also revokes the server grant, even if the call woke again between heartbeats.
         if (paused) pendingStop = null;
+        // Retiring a failed local sender need not retire the call. Still reconcile a lost Stop.
+        if (pendingStop != null && !sendingStop) sendStop();
+        if (!owner.current()) { unavailable(); return; }
+        deadline = leaseDeadline;
+        readiness = next;
         if (requested != null && (paused || !next.ready())) revoke("realtime_camera_standby");
-        else if (pendingStop != null && !sendingStop) sendStop();
         if (panel != null && changed) panel.changed();
     }
 

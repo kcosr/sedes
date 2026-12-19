@@ -52,9 +52,9 @@
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">48dp</item>
-        <item name="android:paddingEnd">12dp</item>
+        <item name="android:paddingEnd">6dp</item>
         <item name="android:buttonTint">@color/camera_accent</item>
         <item name="android:textColor">#FFFFFF</item>
-        <item name="android:textSize">16sp</item>
+        <item name="android:textSize">15sp</item>
     </style>
 </resources>

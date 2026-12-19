@@ -191,7 +191,10 @@ export class RealtimeVoiceConversation {
         this.#pending.nextOffsetMs = Math.min(this.#pending.nextOffsetMs ?? offsetMs, offsetMs);
       }
       if (this.#working && (this.#allSpeech || this.#cameraGuard.enabled)) this.#forgetSpeechThrough(this.#declinedThrough);
-      if (silent) return;
+      if (silent) {
+        this.#send(id, "", "session.thinking.append");
+        return;
+      }
       this.#send(id, "I am still working on the previous request. This request wasn't sent. Please repeat it when the previous one finishes.");
       return;
     }

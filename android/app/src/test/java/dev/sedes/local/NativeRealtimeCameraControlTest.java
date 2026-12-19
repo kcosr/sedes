@@ -39,7 +39,7 @@ public final class NativeRealtimeCameraControlTest {
         final ArrayList<NativeRealtimeCameraControl.Change> sent = new ArrayList<>();
         final ArrayList<Consumer<Boolean>> replies = new ArrayList<>();
         long now = 1_000;
-        boolean registered = true, visible = true;
+        boolean registered = true, senderAvailable = true, visible = true;
         final NativeRealtimeCameraControl control;
         NativeRealtimeCameraSession panel;
         Preview preview;
@@ -48,7 +48,7 @@ public final class NativeRealtimeCameraControlTest {
             control = new NativeRealtimeCameraControl(this, thread, owner::add, main::add, () -> now);
         }
 
-        @Override public boolean current() { return registered; }
+        @Override public boolean current() { return registered && senderAvailable; }
         @Override public void signal(NativeRealtimeCameraControl.Change change, Consumer<Boolean> response) {
             sent.add(change);
             replies.add(response);
@@ -164,6 +164,57 @@ public final class NativeRealtimeCameraControlTest {
         assertEquals(4, call.sent.size());
         assertEquals(1, call.preview.starts);
         assertEquals(List.of("preview", "preview"), call.events);
+    }
+
+    @Test public void aQueuedShareCannotCrossAPauseOrBorrowAFirstWake() {
+        for (boolean awakeWhenTapped : new boolean[] { false, true }) {
+            Call call = new Call(false);
+            call.heartbeat(awakeWhenTapped, 0);
+            call.open();
+            call.preview();
+            call.panel.share();
+            // Heartbeat arrives on the voice handler before it processes the UI tap.
+            call.heartbeat(true, awakeWhenTapped ? 1 : 0);
+            call.drain();
+            assertTrue(call.sent.isEmpty());
+            assertTrue(call.preview.stopped);
+            assertTrue(call.events.contains("realtime_camera_standby"));
+            assertEquals(0, call.preview.starts);
+        }
+    }
+
+    @Test public void leaseExpiryClosesTheFrameGateBeforeTheVoiceHandlerRuns() {
+        Call call = new Call(true);
+        call.request();
+        call.replies.get(0).accept(true);
+        call.preview.listener.attached();
+        call.drain();
+        assertTrue(call.preview.visible.getAsBoolean());
+        call.now += 15_000;
+        assertFalse(call.preview.visible.getAsBoolean());
+        assertFalse(call.panel.valid());
+        call.control.unavailable();
+        call.drain();
+        assertTrue(call.preview.stopped);
+        assertTrue(call.events.contains("closed"));
+    }
+
+    @Test public void retiringTheLocalSenderStillReconcilesStopUntilAProviderPause() {
+        Call call = new Call(true);
+        call.request();
+        call.replies.get(0).accept(true);
+        call.panel.stop();
+        call.drain();
+        call.senderAvailable = false;
+        call.control.unavailable();
+        call.replies.get(1).accept(false);
+        call.heartbeat(true, 1);
+        assertEquals(call.sent.get(1), call.sent.get(2));
+        assertFalse(call.control.available());
+        call.replies.get(2).accept(false);
+        call.heartbeat(false, 2);
+        call.heartbeat(true, 2);
+        assertEquals(3, call.sent.size());
     }
 
     @Test public void failedOrExpiredAuthorizationCannotStartMediaOrChangeAnotherCall() {

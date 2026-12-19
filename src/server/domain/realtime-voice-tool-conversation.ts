@@ -217,7 +217,8 @@ export class RealtimeVoiceToolConversation {
       const overlapping = this.#speech.find(request =>
         request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
       if (overlapping) overlapping.ambiguous = true;
-      if (!this.#cameraGuard.enabled) this.#send(delegation.id, REPEAT_REQUEST);
+      if (this.#cameraGuard.enabled) this.#suppressAcknowledgment(delegation.id);
+      else this.#send(delegation.id, REPEAT_REQUEST);
       this.#settle();
       return;
     }
@@ -228,8 +229,10 @@ export class RealtimeVoiceToolConversation {
     if (this.#cameraGuard.enabled && matchingRequests + this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) {
       // Prioritize the new handoff over a silent one waiting for late speech.
       // Each following interval already retains its own lower offset.
-      const silent = this.#speech.findIndex(pending => !pending.discarded &&
-        this.#cameraGuard.declines(callerSpeechAt(pending, this.#fragments.values(), Math.max(pending.afterOffsetMs, this.#handledThrough))));
+      const silent = this.#speech.findIndex(pending => {
+        const floor = Math.max(pending.afterOffsetMs, this.#handledThrough);
+        return !pending.discarded && this.#cameraGuard.declines(callerSpeechAt(pending, this.#fragments.values(), floor));
+      });
       if (silent >= 0) {
         this.#speech.splice(silent, 1);
         matchingRequests--;
@@ -244,7 +247,9 @@ export class RealtimeVoiceToolConversation {
         this.#speech.push({ ...delegation, afterOffsetMs, discarded: true });
       }
       const floor = Math.max(afterOffsetMs, this.#handledThrough);
-      if (!this.#cameraGuard.enabled || !this.#cameraGuard.declines(callerSpeechAt(delegation, this.#fragments.values(), floor))) {
+      if (this.#cameraGuard.enabled && this.#cameraGuard.declines(callerSpeechAt(delegation, this.#fragments.values(), floor))) {
+        this.#suppressAcknowledgment(delegation.id);
+      } else {
         this.#send(delegation.id, "Your call has too many pending requests. Please repeat this request after an answer.");
       }
       this.#settle();
@@ -252,9 +257,13 @@ export class RealtimeVoiceToolConversation {
     }
 
     this.#speech.push({ ...delegation, afterOffsetMs });
-    // The empty update cancels GPT-Live's pending spoken acknowledgment.
-    if (!this.input.acknowledgeHandoffs) this.#send(delegation.id, "", "session.thinking.append");
+    this.#suppressAcknowledgment(delegation.id);
     this.#settle();
+  }
+
+  #suppressAcknowledgment(id: string): void {
+    // The empty update cancels GPT-Live's pending spoken acknowledgment.
+    if (!this.input.acknowledgeHandoffs) this.#send(id, "", "session.thinking.append");
   }
 
   #receiveFragment(event: Record<string, unknown>, role: Fragment["role"]): void {

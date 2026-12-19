@@ -298,8 +298,7 @@ final class NativeRealtimeVoice {
                 candidate.phase = "active";
                 candidate.media.authorize(candidate.muted);
             }
-            if (candidate.camera != null)
-                candidate.camera.heartbeat(candidate.current() ? lease.camera() : null, deadline);
+            if (candidate.camera != null) candidate.camera.heartbeat(lease.camera(), deadline);
             if (connected || standbyChanged && active() || videoAvailable != candidate.videoAvailable()) owner.changed();
             if (!mediaConnected && candidate.mediaConnected) heartbeat(candidate);
             else handler.postDelayed(candidate.heartbeatTimer, Math.min(3000, Math.max(1, (deadline - now) / 3)));

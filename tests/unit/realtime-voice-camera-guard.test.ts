@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RealtimeDelegationSpeech, RealtimeReplyMode } from "../../src/shared/protocol/application-preferences.js";
 import { RealtimeVoiceConversation } from "../../src/server/domain/realtime-voice-conversation.js";
+import { MAX_PENDING_VOICE_REQUESTS } from "../../src/server/domain/realtime-voice-reply-tools-port.js";
 import { RealtimeVoiceToolConversation } from "../../src/server/domain/realtime-voice-tool-conversation.js";
 import type { RealtimeVoiceToolAdmission, RealtimeVoiceTurnOutcome } from "../../src/server/domain/realtime-voice-thread-port.js";
 
@@ -10,13 +11,15 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(replyMode: RealtimeReplyMode, delegationSpeech: RealtimeDelegationSpeech) {
+function fixture(replyMode: RealtimeReplyMode, delegationSpeech: RealtimeDelegationSpeech, acknowledgeHandoffs = false) {
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const spoken: unknown[] = [];
+  const suppressed: unknown[] = [];
   const shared = {
     signal: new AbortController().signal, cameraCapable: true, delegationSpeech, disconnect: vi.fn(),
     send(event: Readonly<Record<string, unknown>>) {
       if (event.type === "session.commentary.append") spoken.push(event.content);
+      if (event.type === "session.thinking.append" && event.content === "") suppressed.push(event.delegation_id);
     },
   };
   const submit = vi.fn<ConstructorParameters<typeof RealtimeVoiceConversation>[0]["submit"]>()
@@ -26,18 +29,20 @@ function fixture(replyMode: RealtimeReplyMode, delegationSpeech: RealtimeDelegat
   const conversation = replyMode === "automatic"
     ? new RealtimeVoiceConversation({ ...shared, submit })
     : new RealtimeVoiceToolConversation({
-      ...shared, admit, acknowledgeHandoffs: false, canSubmitResult: () => true, readDelivery: () => "delivered",
+      ...shared, admit, acknowledgeHandoffs, canSubmitResult: () => true, readDelivery: () => "delivered",
     });
   let sequence = 0;
   return {
-    conversation, submit, admit, spoken,
+    conversation, submit, admit, spoken, suppressed,
     sent: () => replyMode === "automatic"
       ? submit.mock.calls.map(([text]) => text) : admit.mock.calls.map(([, text]) => text),
     speech(delta: string, start_ms: number, end_ms: number, role: "input" | "output" = "input") {
       conversation.receive({ type: `session.${role}_transcript.delta`, event_id: String(++sequence), delta, start_ms, end_ms });
     },
     delegate(offset_ms: number) {
-      conversation.receive({ type: "session.delegation.created", offset_ms, delegation: { target: "client", id: String(++sequence) } });
+      const id = String(++sequence);
+      conversation.receive({ type: "session.delegation.created", offset_ms, delegation: { target: "client", id } });
+      return id;
     },
   };
 }
@@ -198,7 +203,8 @@ it.each(["latest_utterance", "all_since_last_delegation"] as const)(
     f.speech("Build.", 100, 250);
     f.delegate(300);
     await vi.advanceTimersByTimeAsync(500);
-    f.delegate(800);
+    const silent = f.delegate(800);
+    expect(f.suppressed).toContain(silent);
     expect(f.spoken).toEqual([]);
     f.speech("Run the tests.", 1_100, 1_500);
     f.delegate(1_600);
@@ -237,10 +243,26 @@ it("rechecks delayed Agent tool admissions on Share and keeps a later unanswered
 it("keeps room for fresh speech during a burst of silent Agent tool handoffs", async () => {
   const f = fixture("agent_tool", "all_since_last_delegation");
   f.conversation.enableCameraGuard();
-  for (let i = 1; i <= 12; i++) f.delegate(i * 500);
-  f.speech("Check the logs.", 6_100, 6_500);
-  f.delegate(6_600);
+  const burst = MAX_PENDING_VOICE_REQUESTS + 4;
+  for (let i = 1; i <= burst; i++) f.delegate(i * 500);
+  f.speech("Check the logs.", burst * 500 + 100, burst * 500 + 500);
+  f.delegate(burst * 500 + 600);
   await vi.advanceTimersByTimeAsync(2_000);
   expect(f.sent()).toEqual(["Check the logs."]);
   expect(f.spoken).toEqual([]);
+});
+
+it.each([true, false])("preserves handoff acknowledgment %s at the pending request limit", async acknowledge => {
+  const f = fixture("agent_tool", "latest_utterance", acknowledge);
+  f.conversation.enableCameraGuard();
+  for (let i = 1; i <= MAX_PENDING_VOICE_REQUESTS; i++) {
+    f.speech("Build.", i * 2_000, i * 2_000 + 300);
+    f.delegate(i * 2_000 + 400);
+  }
+  await vi.advanceTimersByTimeAsync(500);
+  const silent = f.delegate((MAX_PENDING_VOICE_REQUESTS + 1) * 2_000);
+  expect(f.suppressed.includes(silent)).toBe(!acknowledge);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.spoken).toEqual([]);
+  expect(f.sent()).toHaveLength(MAX_PENDING_VOICE_REQUESTS);
 });

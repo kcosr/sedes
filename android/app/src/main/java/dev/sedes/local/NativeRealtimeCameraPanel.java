@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,8 +22,10 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import org.webrtc.RendererCommon;
 import org.webrtc.SurfaceViewRenderer;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 /** A native modal above the WebView. Camera control and call actions stay usable
  * independently of JavaScript. Each local preview gets a new, one-use surface. */
@@ -32,8 +35,9 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     private final MainActivity activity;
     private final NativeRealtimeCameraSession session;
     private final WebView web;
-    private final int accessibility;
-    private final LinearLayout panel;
+    private final int accessibility, focusable;
+    private final boolean touchFocusable;
+    private final LinearLayout panel, content;
     private final FrameLayout stage;
     private final RadioGroup lenses;
     private final RadioButton rear, front;
@@ -54,7 +58,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         this.session = session;
         web = activity.getBridge().getWebView();
         accessibility = web.getImportantForAccessibility();
+        focusable = web.getFocusable();
+        touchFocusable = web.isFocusableInTouchMode();
         panel = (LinearLayout) activity.getLayoutInflater().inflate(R.layout.realtime_camera, host(), false);
+        content = panel.findViewById(R.id.camera_content);
         stage = panel.findViewById(R.id.camera_stage);
         lenses = panel.findViewById(R.id.camera_lenses);
         rear = panel.findViewById(R.id.camera_rear);
@@ -78,6 +85,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
 
     void show() {
         web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        web.setFocusable(false);
         WindowCompat.getInsetsController(activity.getWindow(), web).hide(WindowInsetsCompat.Type.ime());
         ViewCompat.setOnApplyWindowInsetsListener(panel, (view, insets) -> {
             Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
@@ -98,10 +106,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     private void resize(int width, int height) {
         boolean wide = width > height && width >= 520 * activity.getResources().getDisplayMetrics().density;
         int direction = wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
-        if (panel.getOrientation() == direction) return;
-        panel.setOrientation(direction);
-        for (int i = 0; i < panel.getChildCount(); i++)
-            panel.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(
+        if (content.getOrientation() == direction) return;
+        content.setOrientation(direction);
+        for (int i = 0; i < content.getChildCount(); i++)
+            content.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(
                 wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : 0, 1));
     }
 
@@ -134,7 +142,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         panel.setKeepScreenOn(true);
         panel.postDelayed(timeout, PREVIEW_LIMIT_MS);
         render();
-        stage.addView(preview, 0);
+        stage.addView(preview, new FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER));
     }
 
     private void perform() {
@@ -229,8 +237,10 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         revoke();
         session.close();
         back.remove();
-        host().removeView(panel);
+        if (panel.getParent() instanceof ViewGroup parent) parent.removeView(panel);
         web.setImportantForAccessibility(accessibility);
+        web.setFocusable(focusable);
+        web.setFocusableInTouchMode(touchFocusable);
         if (web.isAttachedToWindow()) web.requestFocus();
     }
 
@@ -250,6 +260,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         };
         String title = activity.getString(heading);
         if (!title.contentEquals(status.getText())) status.setText(title);
+        stage.findViewById(R.id.camera_placeholder).setVisibility(preview == null ? View.VISIBLE : View.GONE);
         lenses.setVisibility(local ? View.VISIBLE : View.GONE);
         front.setEnabled(state == State.PRIVATE);
         rear.setEnabled(state == State.PRIVATE);
@@ -286,6 +297,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             super(activity);
             this.front = front;
             setSecure(true);
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
