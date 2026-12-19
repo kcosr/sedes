@@ -101,7 +101,9 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         host().addView(panel);
         panel.requestApplyInsets();
         panel.requestFocus();
-        activity.getOnBackPressedDispatcher().addCallback(back);
+        // Capacitor re-registers its navigation callback on each Activity start.
+        // Follow the same lifecycle so the panel still gets Back first after unlock.
+        activity.getOnBackPressedDispatcher().addCallback(activity, back);
         session.listen(this);
         render();
     }

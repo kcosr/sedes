@@ -100,6 +100,38 @@ public final class NativeRealtimeCameraPanelTest {
         }
     }
 
+    @Test public void systemBackAndCloseReturnToTheAppWithoutEndingTheCall() throws IOException {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            for (boolean share : new boolean[]{false, true}) {
+                for (boolean back : new boolean[]{false, true}) {
+                    Promotion service = new Promotion();
+                    Call call = open(scenario, service);
+                    if (share) scenario.onActivity(activity -> {
+                        call.shareFrom(activity);
+                        assertTrue(service.active);
+                    });
+                    dismissAndCheck(scenario, call, service, back);
+                }
+            }
+        }
+    }
+
+    private static void dismissAndCheck(ActivityScenario<MainActivity> scenario, Call call, Promotion service,
+            boolean back) throws IOException {
+        if (back) shell("input keyevent KEYCODE_BACK");
+        else scenario.onActivity(activity -> activity.findViewById(R.id.camera_close).performClick());
+        await(scenario, activity -> call.closed);
+        scenario.onActivity(activity -> {
+            assertNull(activity.findViewById(R.id.camera_panel));
+            assertTrue(activity.cameraVisible());
+            assertTrue(activity.getBridge().getWebView().isFocusable());
+            assertFalse(call.visible.getAsBoolean());
+            assertEquals(1, call.stops);
+            assertFalse(service.active);
+            assertFalse(call.ended);
+        });
+    }
+
     @Test public void surfaceLossBackTopResumedLossAndBackgroundNeverRestartVideo() {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             Call surface = open(scenario, null);
@@ -230,6 +262,13 @@ public final class NativeRealtimeCameraPanelTest {
                 assertFalse(sharing.visible.getAsBoolean());
                 activity.closeRealtimeCamera();
             });
+            // The retained panel must still take precedence over the WebView on restart.
+            Call restored = open(scenario, service);
+            scenario.onActivity(restored::shareFrom);
+            NativeRealtimeCameraPanel retained = (NativeRealtimeCameraPanel) restored.listener;
+            sleepAndWake(scenario, () -> assertTrue(retained.suspended()));
+            await(scenario, activity -> !retained.suspended() && retained.previewVisible());
+            dismissAndCheck(scenario, restored, service, true);
             Call lostPreview = open(scenario, service);
             scenario.onActivity(lostPreview::shareFrom);
             sleepAndWake(scenario, () -> lostPreview.renderer.setVisibility(View.INVISIBLE));
@@ -315,7 +354,7 @@ public final class NativeRealtimeCameraPanelTest {
 
     private static final class Call implements NativeRealtimeCameraSession {
         boolean awake, muted, ended, closed, front;
-        int previews, shares;
+        int previews, shares, stops;
         Listener listener;
         BooleanSupplier visible;
         SurfaceViewRenderer renderer;
@@ -336,7 +375,10 @@ public final class NativeRealtimeCameraPanelTest {
             listener.ready();
         }
         public void share() { assertTrue(awake && visible.getAsBoolean()); shares++; }
-        public void stop() { if (visible != null) assertFalse(visible.getAsBoolean()); }
+        public void stop() {
+            stops++;
+            if (visible != null) assertFalse(visible.getAsBoolean());
+        }
         void shareFrom(MainActivity activity) {
             awake = true;
             listener.changed();

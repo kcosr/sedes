@@ -86,10 +86,13 @@ the next call. Electron continues to use audio only.
    the front or rear camera. Speak to wake the call if needed.
 2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
    as you speak. Muting the microphone leaves the video running.
-3. Tap **Stop sharing** or use **Stop camera** in the call notification to
-   return to voice. A private preview times out after 90 seconds. Leaving the
-   app or reaching standby stops sharing. Standby is detected on the next call
-   heartbeat. Returning to the app or waking the call never restarts video.
+3. Tap **Stop sharing** to stop video and stay in the camera panel. Android
+   **Back** and **Close** both stop video and return to Sedes with the voice
+   call still connected. You can also use **Stop camera** in the call notification.
+
+A private preview times out after 90 seconds. Leaving the app or reaching
+standby stops sharing. Standby is detected on the next call heartbeat.
+Returning to the app or waking the call never restarts video.
 
 Locking the screen normally stops video. To keep an existing share running,
 enable **Keep sharing with screen off** below **Video support** before the
