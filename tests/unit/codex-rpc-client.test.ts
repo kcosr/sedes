@@ -5,6 +5,7 @@ import {
   defineCodexRpcMethod,
   isCodexRpcUndecodableNotification,
   type CodexRpcClientOptions,
+  type CodexRpcNotification,
   type CodexServerRequestHandlers,
 } from "../../src/server/backends/codex/rpc/codex-rpc-client.js";
 import {
@@ -971,6 +972,56 @@ describe("Codex RPC client", () => {
       } }),
     ]);
     expect(JSON.stringify(notifications)).not.toContain("private-invalid-turn");
+  });
+
+  it("marks only adjacent starts on the resumed thread, even for buffered and interleaved frames", async () => {
+    const { client, transport } = createClient();
+    const notifications: CodexRpcNotification[] = [];
+    client.subscribeNotifications(notification => notifications.push(notification));
+    const resume = defineCodexRpcMethod({
+      method: "thread/resume", encodeParams: params => params, decodeResult: result => result,
+    });
+    const start = (threadId: string, id: string) => transport.emit({
+      method: "item/started",
+      params: { threadId, turnId: "turn", startedAtMs: 1, item: { type: "plan", id, text: "" } },
+    });
+    const request = client.requestWithReceipt(
+      resume, { threadId: "a", excludeTurns: true }, { timeoutMilliseconds: 1_000 },
+    );
+    await waitForWrites(transport, 1);
+    start("a", "before");
+    transport.emit({ id: parsedWrite(transport, 0).id, result: { thread: { id: "a", status: { type: "active" } } } });
+    start("a", "first");
+    start("b", "other");
+    start("a", "second");
+    transport.emit({ method: "item/plan/delta", params: { threadId: "a", turnId: "turn", itemId: "first", delta: "more" } });
+    start("a", "after");
+    const receipt = await request;
+    await vi.waitFor(() => expect(notifications).toHaveLength(6));
+    expect(notifications.map(event => event.kind === "decoded_notification" && event.resumeResponseSequence))
+      .toEqual([undefined, receipt.inboundSequence, undefined, receipt.inboundSequence, undefined, undefined]);
+  });
+
+  it.each([
+    { excludeTurns: true, id: "other", status: "active" },
+    { excludeTurns: true, id: "thread", status: "idle" },
+    { excludeTurns: false, id: "thread", status: "active" },
+  ])("does not classify starts as a resume replay for %j", async ({ excludeTurns, id, status }) => {
+    const { client, transport } = createClient();
+    const notifications: CodexRpcNotification[] = [];
+    client.subscribeNotifications(notification => notifications.push(notification));
+    const request = client.request(defineCodexRpcMethod({
+      method: "thread/resume", encodeParams: params => params, decodeResult: result => result,
+    }), { threadId: "thread", excludeTurns }, { timeoutMilliseconds: 1_000 });
+    await waitForWrites(transport, 1);
+    transport.emit({ id: parsedWrite(transport, 0).id, result: { thread: { id, status: { type: status } } } });
+    transport.emit({ method: "item/started", params: {
+      threadId: "thread", turnId: "turn", startedAtMs: 1, item: { type: "plan", id: "item", text: "" },
+    } });
+    await request;
+    await vi.waitFor(() => expect(notifications).toHaveLength(1));
+    expect(notifications[0]?.kind).toBe("decoded_notification");
+    expect(notifications[0]).not.toHaveProperty("resumeResponseSequence");
   });
 
   it("returns a response receipt in the sequence shared by all inbound envelopes", async () => {

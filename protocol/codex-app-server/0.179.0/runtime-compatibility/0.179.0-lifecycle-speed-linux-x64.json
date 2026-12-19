@@ -1,0 +1,226 @@
+{
+  "release": "0.179.0",
+  "parserRelease": "0.179.0",
+  "platform": "linux/x64",
+  "executableSha256": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+  "verifiedAt": "2026-12-19T01:22:40.242Z",
+  "command": "vitest run --no-file-parallelism --reporter=verbose tests/integration/codex-active-speed-native.test.ts tests/integration/codex-runtime-native.test.ts",
+  "passed": 16,
+  "nativeProviderForkAndLifecycleCases": 3,
+  "liveProviderVerified": false,
+  "speedFullScenarios": [
+    {
+      "topology": "local",
+      "statuses": [
+        "published",
+        "published",
+        "published"
+      ],
+      "modelRequests": 18,
+      "serviceTiers": [
+        "omitted",
+        "priority",
+        "omitted",
+        "ultrafast",
+        "priority",
+        "omitted",
+        "omitted",
+        "omitted",
+        "priority",
+        "omitted",
+        "omitted",
+        "ultrafast",
+        "priority",
+        "priority",
+        "priority",
+        "ultrafast",
+        "priority",
+        "omitted"
+      ],
+      "subagents": {
+        "firstChildInitialTier": "omitted",
+        "firstChildNextStepTier": "omitted",
+        "laterChildInitialTier": "priority",
+        "parentAfterFirstSpawnTier": "priority",
+        "parentAfterSecondSpawnTier": "ultrafast"
+      },
+      "replayNativePublications": 0,
+      "completedTargetNativePublications": 0,
+      "liveProviderVerified": false
+    },
+    {
+      "topology": "external",
+      "statuses": [
+        "published",
+        "published",
+        "published"
+      ],
+      "modelRequests": 18,
+      "serviceTiers": [
+        "omitted",
+        "priority",
+        "omitted",
+        "ultrafast",
+        "priority",
+        "omitted",
+        "omitted",
+        "omitted",
+        "priority",
+        "omitted",
+        "omitted",
+        "ultrafast",
+        "priority",
+        "priority",
+        "priority",
+        "ultrafast",
+        "priority",
+        "omitted"
+      ],
+      "subagents": {
+        "firstChildInitialTier": "omitted",
+        "firstChildNextStepTier": "omitted",
+        "laterChildInitialTier": "priority",
+        "parentAfterFirstSpawnTier": "priority",
+        "parentAfterSecondSpawnTier": "ultrafast"
+      },
+      "replayNativePublications": 0,
+      "completedTargetNativePublications": 0,
+      "liveProviderVerified": false
+    },
+    {
+      "topology": "sidecar",
+      "statuses": [
+        "published",
+        "published",
+        "published"
+      ],
+      "modelRequests": 18,
+      "serviceTiers": [
+        "omitted",
+        "priority",
+        "omitted",
+        "ultrafast",
+        "priority",
+        "omitted",
+        "omitted",
+        "omitted",
+        "priority",
+        "omitted",
+        "omitted",
+        "ultrafast",
+        "priority",
+        "priority",
+        "priority",
+        "ultrafast",
+        "priority",
+        "omitted"
+      ],
+      "subagents": {
+        "firstChildInitialTier": "omitted",
+        "firstChildNextStepTier": "omitted",
+        "laterChildInitialTier": "priority",
+        "parentAfterFirstSpawnTier": "priority",
+        "parentAfterSecondSpawnTier": "ultrafast"
+      },
+      "replayNativePublications": 0,
+      "completedTargetNativePublications": 0,
+      "liveProviderVerified": false
+    }
+  ],
+  "speedAdditionalChecks": [
+    {
+      "topology": "external",
+      "scenario": "active-resume",
+      "status": "passed",
+      "modelRequests": 2,
+      "replayedAssistantStarts": 1,
+      "approvals": 1,
+      "resnapshots": 0
+    },
+    {
+      "topology": "sidecar",
+      "scenario": "active-resume",
+      "status": "passed",
+      "modelRequests": 2,
+      "replayedAssistantStarts": 1,
+      "approvals": 1,
+      "resnapshots": 0
+    },
+    {
+      "topology": "sidecar",
+      "scenario": "framed-order-and-stale-controller",
+      "status": "passed",
+      "firstPublishedTiers": [
+        "priority",
+        "default",
+        "ultrafast"
+      ],
+      "staleControllerNativeFrames": 0
+    },
+    {
+      "topology": "local",
+      "scenario": "no-fast",
+      "status": "passed",
+      "modelRequests": 2,
+      "nativeSpeedPublications": 1,
+      "nextStepTier": "ultrafast"
+    },
+    {
+      "topology": "local",
+      "scenario": "no-ultrafast",
+      "status": "passed",
+      "modelRequests": 2,
+      "nativeSpeedPublications": 1,
+      "nextStepTier": "priority"
+    },
+    {
+      "topology": "local",
+      "scenario": "no-tiers",
+      "status": "passed",
+      "modelRequests": 2,
+      "nativeSpeedPublications": 0,
+      "nextStepTier": "default"
+    },
+    {
+      "topology": "local",
+      "scenario": "fallback-only",
+      "status": "passed",
+      "modelRequests": 2,
+      "nativeSpeedPublications": 0,
+      "nextStepTier": "default"
+    },
+    {
+      "topology": "local",
+      "scenario": "non-advertising",
+      "status": "passed",
+      "modelRequests": 2,
+      "nativeSpeedPublications": 0,
+      "nextStepTier": "default"
+    },
+    {
+      "topology": "local",
+      "scenario": "stale-gate",
+      "status": "passed",
+      "modelRequests": 2,
+      "nativeSpeedPublications": 1,
+      "nextStepTier": "default"
+    },
+    {
+      "topology": "external",
+      "scenario": "restart",
+      "status": "passed",
+      "generationChangedDuringPublication": true,
+      "nativeRecoveryTier": "default",
+      "explicitSuccessorTier": "priority",
+      "graceBoundMilliseconds": 30000
+    },
+    {
+      "topology": "external",
+      "scenario": "recovery-link",
+      "status": "passed",
+      "activeDefaultWritePreservesInterruptedSnapshot": true,
+      "nativeRecoveryObserved": true,
+      "recoveredTier": "default"
+    }
+  ]
+}

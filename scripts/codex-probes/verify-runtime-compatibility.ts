@@ -178,6 +178,13 @@ async function call<Params, Result>(
     }
   }
   const result = codec.decodeResult(wireResult);
+  if (codec.method === "thread/resume" || codec.method === "thread/turns/list") {
+    // These fixture threads have persisted, paginated items. The revision
+    // describes native storage and must stay out of the projected response.
+    const revision = wireResult.itemsRevision;
+    assert(typeof revision === "string" && revision.length > 0, `Missing ${codec.method} itemsRevision`);
+    assert(result && !Object.hasOwn(result, "itemsRevision"));
+  }
   checkedMethods.add(codec.method);
   return result;
 }
@@ -604,6 +611,7 @@ try {
         rootTurnLineagePreserved: true,
         nullableClientTurnIdAccepted: true,
         experimentalNullTurnListMetadataAccepted: true,
+        resumeAndTurnListItemsRevisionValidatedAndDiscarded: true,
         reasoningSessionBaseline,
         liveProviderVerified: false,
       },

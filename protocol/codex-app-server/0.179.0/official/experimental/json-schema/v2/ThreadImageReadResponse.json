@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "The inline data URL from a user image.",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "Urlv2::ThreadImageReadResponse",
+      "type": "object"
+    },
+    {
+      "description": "The inline result from an image generation.",
+      "properties": {
+        "result": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "title": "Resultv2::ThreadImageReadResponse",
+      "type": "object"
+    }
+  ],
+  "title": "ThreadImageReadResponse"
+}

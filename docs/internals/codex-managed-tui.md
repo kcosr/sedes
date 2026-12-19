@@ -31,7 +31,7 @@ and execution environment can prove all launch requirements:
   persistent sidecar, whose runtime channel must have negotiated the
   `codex_managed_tui@3` `tui.control` and `tui.execute` operations; the sidecar
   advertises that capability only when its optional native PTY binding loaded;
-- the command reports a stable release at or above the supported `0.177.1`
+- the command reports a stable release at or above the supported `0.179.0`
   floor; and
 - the desired seven-axis execution tuple is complete, currently allowed, and
   exactly representable by the provider policy contract.
@@ -117,7 +117,9 @@ tier, sandbox, network, approval policy, and reviewer through
 generation-fenced `thread/resume` readback without overrides. A queued change
 must produce a matching settings observation before another readback; an
 unchanged tuple needs no notification. A failed, stale, or mismatched
-confirmation prevents the PTY from opening. This preserves an active turn.
+confirmation prevents the PTY from opening. If Codex replays `item/started`
+after readback during an active turn, the [Codex runtime](backends/codex.md#runtime-and-transport-generations)
+preserves the text already streamed to chat.
 
 Codex remote resume restores the daemon's saved permissions and rejects
 CLI permission overrides. Sedes therefore passes only model, reasoning,

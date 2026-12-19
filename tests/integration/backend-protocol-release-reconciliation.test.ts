@@ -3,10 +3,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
+import codexUdsConfiguration from "../../config/legacy-import/server.codex-uds.example.json";
+import { importLegacyDatabaseConfigurationFixture } from "../support/database-configuration-fixture.js";
 import { parseResolvedBackendConfiguration } from "../support/resolved-backend-configuration.js";
 import type { ResolvedBackendConfigurationFile } from "../../src/server/config/backend-configuration.js";
+import { ConfigurationProjection } from "../../src/server/configuration-admin/configuration-projection.js";
 import { SingleUserIdentityProvider } from "../../src/server/identity/identity-provider.js";
 import { prepareBackendNormalizedDatabase } from "../../src/server/db/backend-normalized-startup.js";
+import { initializeEmptyBackendNormalizedDatabase } from "../../src/server/db/migrate.js";
 import { BackendConfigurationRepository } from "../../src/server/db/repositories/backend-configuration-repository.js";
 import { ConversationBindingRepository } from "../../src/server/db/repositories/conversation-binding-repository.js";
 import { InventoryRepository } from "../../src/server/db/repositories/inventory-repository.js";
@@ -28,8 +32,8 @@ const releaseValidationCases = [
     label: "Codex",
     backendKind: "codex_app_server",
     connectionKind: "codex_app_server",
-    supportedRelease: "0.177.1",
-    unsupportedRelease: "0.152.0",
+    supportedRelease: "0.179.0",
+    unsupportedRelease: "0.177.1",
   },
   {
     label: "Claude",
@@ -205,6 +209,10 @@ describe("backend protocol release reconciliation", () => {
           )
           .get(backendId);
         initial.database.close();
+        expect(seeded).toMatchObject({
+          protocolRelease: releaseCase.supportedRelease,
+          configurationRevision: 7,
+        });
 
         const resolved = singleBackendConfiguration(releaseCase);
         const operatorPinned = {
@@ -334,7 +342,7 @@ describe("backend protocol release reconciliation", () => {
       const value = savedAgentDatabase();
       try {
         const repository = new BackendConfigurationRepository(value.database);
-        repository.reconcile(value.scope, configuration("0.177.1"), {
+        repository.reconcile(value.scope, configuration("0.179.0"), {
           localWorkspaceRoots: [],
           now: 200,
         });
@@ -380,7 +388,7 @@ describe("backend protocol release reconciliation", () => {
           )
           .run(previousRelease, value.scope.tenantId);
 
-        repository.reconcile(value.scope, configuration("0.177.1"), {
+        repository.reconcile(value.scope, configuration("0.179.0"), {
           localWorkspaceRoots: [],
           now: 300,
         });
@@ -404,7 +412,7 @@ describe("backend protocol release reconciliation", () => {
         ).toEqual(profile);
         expect(bindings.getBinding(value.scope, thread.id)).toEqual(binding);
 
-        repository.reconcile(value.scope, configuration("0.177.1"), {
+        repository.reconcile(value.scope, configuration("0.179.0"), {
           localWorkspaceRoots: [],
           now: 400,
         });
@@ -429,11 +437,53 @@ describe("backend protocol release reconciliation", () => {
     },
   );
 
-  it.each(["0.153.0", "0.162.1", "0.163.0", "0.166.0", "0.169.0", "0.172.0"])("reconciles a persisted Codex %s release to 0.177.1 without changing backend relationships", (previousRelease) => {
+  it("projects the compiled Codex upgrade and rollback once each without editing desired configuration", () => {
+    const database = new Database(":memory:");
+    try {
+      initializeEmptyBackendNormalizedDatabase(database);
+      const { scope, repository, projection } = importLegacyDatabaseConfigurationFixture(database, {
+        configuration: parseResolvedBackendConfiguration(codexUdsConfiguration),
+        localWorkspaceRoots: ["/tmp"],
+        sourceLabel: "codex-profile-upgrade",
+      });
+      const desired = repository.get(scope);
+      const reader = new BackendConfigurationRepository(database);
+      const profiles = reader.listProfiles(scope);
+      const backendId = profiles[0]!.backendInstanceId;
+      const previous = new ConfigurationProjection(database, {
+        ...projection.protocolReleases,
+        codex_app_server: "0.177.1",
+      });
+      const project = database.transaction((active: ConfigurationProjection) =>
+        active.project(scope, desired.configuration),
+      );
+      project(previous);
+      const before = reader.getBackend(scope, backendId);
+      expect(before.protocolRelease).toBe("0.177.1");
+      for (const [active, protocolRelease, increment] of [
+        [projection, "0.179.0", 1],
+        [previous, "0.177.1", 2],
+      ] as const) {
+        project(active);
+        const updated = reader.getBackend(scope, backendId);
+        expect(updated).toEqual({
+          ...before, protocolRelease, configurationRevision: before.configurationRevision + increment,
+        });
+        project(active);
+        expect(reader.getBackend(scope, backendId)).toEqual(updated);
+        expect(reader.listProfiles(scope)).toEqual(profiles);
+        expect(repository.get(scope)).toEqual(desired);
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  it.each(["0.145.0", "0.153.0", "0.162.1", "0.163.0", "0.166.0", "0.169.0", "0.172.0", "0.177.1"])("reconciles a persisted Codex %s release to 0.179.0 without changing backend relationships", (previousRelease) => {
     const value = savedAgentDatabase();
     try {
       const repository = new BackendConfigurationRepository(value.database);
-      repository.reconcile(value.scope, configuration("0.177.1"), {
+      repository.reconcile(value.scope, configuration("0.179.0"), {
         localWorkspaceRoots: [],
         now: 200,
       });
@@ -483,7 +533,7 @@ describe("backend protocol release reconciliation", () => {
         )
         .run(previousRelease, value.scope.tenantId);
 
-      repository.reconcile(value.scope, configuration("0.177.1"), {
+      repository.reconcile(value.scope, configuration("0.179.0"), {
         localWorkspaceRoots: [],
         now: 300,
       });
@@ -500,7 +550,7 @@ describe("backend protocol release reconciliation", () => {
       ).toEqual({
         id: "codex-primary",
         kind: "codex_app_server",
-        protocolRelease: "0.177.1",
+        protocolRelease: "0.179.0",
         configurationRevision: 8,
         updatedAt: 300,
       });
@@ -509,7 +559,7 @@ describe("backend protocol release reconciliation", () => {
       ).toEqual(profile);
       expect(bindings.getBinding(value.scope, thread.id)).toEqual(binding);
 
-      repository.reconcile(value.scope, configuration("0.177.1"), {
+      repository.reconcile(value.scope, configuration("0.179.0"), {
         localWorkspaceRoots: [],
         now: 400,
       });
@@ -524,12 +574,13 @@ describe("backend protocol release reconciliation", () => {
           )
           .get(value.scope.tenantId),
       ).toEqual({
-        protocolRelease: "0.177.1",
+        protocolRelease: "0.179.0",
         configurationRevision: 8,
         updatedAt: 300,
       });
 
-      repository.reconcile(value.scope, configuration("0.145.0"), {
+      const rollbackConfiguration = configuration(previousRelease);
+      repository.reconcile(value.scope, rollbackConfiguration, {
         localWorkspaceRoots: [],
         now: 500,
       });
@@ -544,13 +595,13 @@ describe("backend protocol release reconciliation", () => {
           )
           .get(value.scope.tenantId),
       ).toEqual({
-        protocolRelease: "0.145.0",
+        protocolRelease: previousRelease,
         configurationRevision: 9,
         updatedAt: 500,
       });
+      expect(repository.getProfileByTemplate(value.scope, "local-codex")).toEqual(profile);
       expect(bindings.getBinding(value.scope, thread.id)).toEqual(binding);
 
-      const rollbackConfiguration = configuration("0.145.0");
       const kindReplacement: ResolvedBackendConfigurationFile = {
         ...rollbackConfiguration,
         backends: [

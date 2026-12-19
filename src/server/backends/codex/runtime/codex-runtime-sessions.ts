@@ -10,7 +10,7 @@ import type { CodexRpcNotification, CodexRpcRequestOptions, CodexRpcRequestRecei
 import { codexRuntimeMethod } from "./codex-runtime-protocol.js";
 
 type Resume = OfficialCodexClientRequestResult<"thread/resume">;
-type Metadata = Omit<Resume, "thread" | "initialTurnsPage" | "turnsBackwardsCursor" | "itemsBackwardsCursor">;
+type Metadata = Omit<Resume, "thread" | "initialTurnsPage" | "turnsBackwardsCursor" | "itemsBackwardsCursor" | "itemsRevision">;
 type SettingsObservation = {
   sequence: number;
   settings: OfficialCodexServerNotificationParams<"thread/settings/updated">["threadSettings"] | null;
@@ -119,7 +119,12 @@ export class CodexRuntimeSessions {
   observeResult(method: string, result: unknown, generation: number): void {
     if (method !== "thread/start" && method !== "thread/resume" && method !== "thread/fork") return;
     const value = result as Resume;
-    const { thread, initialTurnsPage, turnsBackwardsCursor: _turns, itemsBackwardsCursor: _items, ...metadata } = value;
+    // The revision belongs to this history snapshot. A later reattach
+    // reads new pages, so discard it along with the original cursors.
+    const {
+      thread, initialTurnsPage, turnsBackwardsCursor: _turns, itemsBackwardsCursor: _items,
+      itemsRevision: _revision, ...metadata
+    } = value;
     if (!this.#sessions.has(thread.id) && this.#sessions.size >= 4096) throw new Error("codex_runtime_session_capacity_exceeded");
     this.#evicted.delete(thread.id);
     const active = thread.status.type === "active";

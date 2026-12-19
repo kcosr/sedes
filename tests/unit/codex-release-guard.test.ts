@@ -74,8 +74,8 @@ describe("Codex runtime version policy", () => {
   });
 
   it("publishes independent runtime floor and tested-through thresholds", () => {
-    expect(CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE).toBe("0.177.1");
-    expect(CODEX_RUNTIME_TESTED_THROUGH_RELEASE).toBe("0.177.1");
+    expect(CODEX_RUNTIME_MINIMUM_SUPPORTED_RELEASE).toBe("0.179.0");
+    expect(CODEX_RUNTIME_TESTED_THROUGH_RELEASE).toBe("0.179.0");
   });
 
   it("accepts the exact generated runtime version", async () => {
@@ -92,15 +92,15 @@ describe("Codex runtime version policy", () => {
 
   it("retains the minimum and assesses tested evidence by precedence", () => {
     for (const version of [
-      "0.177.1",
-      "0.177.1+vendor.7",
+      "0.179.0",
+      "0.179.0+vendor.7",
     ]) {
       expect(verifyCodexRuntimeVersion(version)).toEqual({
         version,
         newerThanTested: false,
       });
     }
-    for (const version of ["0.177.2", "0.178.0", "0.999.999+build.1", "1.0.0"]) {
+    for (const version of ["0.179.1", "0.180.0", "0.999.999+build.1", "1.0.0"]) {
       expect(verifyCodexRuntimeVersion(version)).toEqual({
         version,
         newerThanTested: true,
@@ -111,11 +111,11 @@ describe("Codex runtime version policy", () => {
   it("compares semantic precedence without treating build metadata as identity", () => {
     expect(
       haveSameCodexRuntimeVersionPrecedence(
-        "0.177.1+owned.1",
-        "0.177.1+daemon.2",
+        "0.179.0+owned.1",
+        "0.179.0+daemon.2",
       ),
     ).toBe(true);
-    expect(haveSameCodexRuntimeVersionPrecedence("0.177.1", "0.154.0")).toBe(
+    expect(haveSameCodexRuntimeVersionPrecedence("0.179.0", "0.154.0")).toBe(
       false,
     );
   });
@@ -148,7 +148,11 @@ describe("Codex runtime version policy", () => {
       "0.171.0",
       "0.172.0",
       "0.177.0",
-      "0.177.1-rc.1",
+      "0.177.1",
+      "0.177.4",
+      "0.178.0",
+      "0.178.0+vendor.7",
+      "0.179.0-rc.1",
     ] as const) {
       const executable = await writeProbeScript(
         `#!/bin/sh\necho 'codex-cli ${version}'\n`,
@@ -178,14 +182,14 @@ describe("Codex runtime version policy", () => {
     await expect(
       probe(
         await writeProbeScript(
-          "#!/bin/sh\necho 'codex-cli 0.177.1'\necho 'extra'\n",
+          "#!/bin/sh\necho 'codex-cli 0.179.0'\necho 'extra'\n",
         ),
       ),
     ).rejects.toThrow("codex_executable_version_malformed");
 
     await expect(
       probe(
-        await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\nexit 2\n"),
+        await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.179.0'\nexit 2\n"),
       ),
     ).rejects.toThrow("codex_executable_version_probe_nonzero_exit");
 
@@ -211,7 +215,7 @@ describe("Codex runtime version policy", () => {
 
     await expect(
       probe(
-        await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\n"),
+        await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.179.0'\n"),
         { timeoutMilliseconds: 0 },
       ),
     ).rejects.toThrow("codex_executable_version_probe_timeout_invalid");
@@ -270,10 +274,10 @@ describe("Codex runtime version policy", () => {
       "read unused && exit 3",
       "sleep 30 &",
       'echo "$!" > descendant.pid',
-      "echo 'codex-cli 0.177.1'",
+      "echo 'codex-cli 0.179.0'",
     ].join("\n"));
     const ownership = new CodexNativeStoreOwnershipGate();
-    await expect(probe(executable, { nativeStoreOwnership: ownership })).resolves.toMatchObject({ version: "0.177.1" });
+    await expect(probe(executable, { nativeStoreOwnership: ownership })).resolves.toMatchObject({ version: "0.179.0" });
     const pid = Number(await readFile(path.join(path.dirname(executable), "descendant.pid"), "utf8"));
     expect(pid).toBeGreaterThan(1);
     await expectProcessGone(pid);
@@ -289,14 +293,14 @@ const helper = require("node:child_process").spawn(process.execPath,
   { detached: true, stdio: ["ignore", "inherit", "inherit"] });
 helper.unref();
 fs.writeFileSync("helper.pid", String(helper.pid));
-console.log("codex-cli 0.177.1");
+console.log("codex-cli 0.179.0");
 `);
     const root = path.dirname(executable);
     let pid: number | undefined;
     try {
       const ownership = new CodexNativeStoreOwnershipGate();
       const result = await probe(executable, { nativeStoreOwnership: ownership, timeoutMilliseconds: 3000 });
-      expect(result.version).toBe("0.177.1");
+      expect(result.version).toBe("0.179.0");
       expect(ownership.snapshot().releaseSafety).toBe("safe");
       pid = Number(await readFile(path.join(root, "helper.pid"), "utf8"));
       expect(pid).toBeGreaterThan(1);
@@ -308,7 +312,7 @@ console.log("codex-cli 0.177.1");
   });
 
   it.each(["open", "close"])("retains the native store after unproved probe %s cleanup", async phase => {
-    const executable = await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.177.1'\n");
+    const executable = await writeProbeScript("#!/bin/sh\necho 'codex-cli 0.179.0'\n");
     const ownership = new CodexNativeStoreOwnershipGate();
     const channels = new LocalEnvironmentChannelProvider({ scope, executionEnvironmentId: scope.executionEnvironmentId });
     const open = channels.openOwnedProcess.bind(channels);
@@ -332,12 +336,12 @@ console.log("codex-cli 0.177.1");
     );
     temporaryRoots.push(root);
     const executable = path.join(root, "codex");
-    await writeFile(executable, "#!/bin/sh\necho 'codex-cli 0.177.1'\n", {
+    await writeFile(executable, "#!/bin/sh\necho 'codex-cli 0.179.0'\n", {
       mode: 0o755,
     });
     await chmod(root, 0o775);
     const verified = await probe(executable);
-    expect(verified.version).toBe("0.177.1");
+    expect(verified.version).toBe("0.179.0");
     expect(verified.newerThanTested).toBe(false);
   });
 });

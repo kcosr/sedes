@@ -14,6 +14,7 @@ import {
   decodeCodexServerRequestParams,
   encodeCodexClientNotification,
   encodeCodexServerRequestResult,
+  extractReviewedNotificationThreadRoute,
 } from "../../../provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import {
   CodexRpcDeliveryError,
@@ -92,6 +93,8 @@ export interface CodexRpcDecodedNotification {
   readonly method: CodexServerNotificationMethod;
   readonly params: unknown;
   readonly emittedAtMs?: number;
+  /** Candidate replay of an unfinished item following an active thread/resume. */
+  readonly resumeResponseSequence?: number;
 }
 
 export interface CodexRpcUndecodableNotification {
@@ -157,6 +160,7 @@ export interface CodexRpcClosure {
 interface PendingRequest {
   readonly id: string;
   readonly method: CodexClientRequestMethod;
+  readonly resume?: { readonly threadId: string; readonly excludeTurns: boolean };
   readonly decodeResult: (value: unknown) => unknown;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
@@ -238,6 +242,7 @@ export class CodexRpcClient {
   readonly #serverRequestTimeoutMilliseconds: number;
   readonly #sendSettleMilliseconds: number;
   readonly #pending = new Map<string, PendingRequest>();
+  readonly #activeResumeSequences = new Map<string, number>();
   readonly #requestTombstones = new Map<string, RequestTombstone>();
   readonly #activeServerRequests = new Map<string, ActiveServerRequest>();
   readonly #serverRequestTombstones = new Map<string, true>();
@@ -450,6 +455,10 @@ export class CodexRpcClient {
       const pending: PendingRequest = {
         id,
         method: specification.method,
+        ...(specification.method === "thread/resume" &&
+        isRecord(encodedParams) && typeof encodedParams.threadId === "string"
+          ? { resume: { threadId: encodedParams.threadId, excludeTurns: encodedParams.excludeTurns === true } }
+          : {}),
         decodeResult: specification.decodeResult,
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -780,6 +789,22 @@ export class CodexRpcClient {
       );
     }
     this.#inboundSequence += 1;
+    // Codex replays item starts before resuming live events on this thread.
+    // Other threads may interleave. Only the reducer can tell a replay from
+    // the first observation of an item on a newly attached conversation.
+    let resumeResponseSequence: number | undefined;
+    if (this.#activeResumeSequences.size) {
+      const threadId = admission.status === "decoded"
+        ? extractReviewedNotificationThreadRoute(method, admission.params)
+        : admission.nativeThreadId;
+      if (threadId !== undefined) {
+        if (method === "item/started" && admission.status === "decoded") {
+          resumeResponseSequence = this.#activeResumeSequences.get(threadId);
+        } else {
+          this.#activeResumeSequences.delete(threadId);
+        }
+      }
+    }
     const notification: CodexRpcNotification =
       admission.status === "decoded"
         ? Object.freeze({
@@ -788,6 +813,7 @@ export class CodexRpcClient {
             sequence: this.#inboundSequence,
             method,
             params: admission.params,
+            ...(resumeResponseSequence !== undefined ? { resumeResponseSequence } : {}),
             ...(typeof envelope.emittedAtMs === "number"
               ? { emittedAtMs: envelope.emittedAtMs }
               : {}),
@@ -1111,6 +1137,21 @@ export class CodexRpcClient {
       );
     }
     this.#inboundSequence = inboundSequence;
+    // Install this boundary synchronously. The first replay may already be
+    // buffered when the request promise's continuation gets to run.
+    if (pending.resume) {
+      const { threadId, excludeTurns } = pending.resume;
+      this.#activeResumeSequences.delete(threadId);
+      if (excludeTurns && isRecord(result) && isRecord(result.thread) &&
+          result.thread.id === threadId && isRecord(result.thread.status) &&
+          result.thread.status.type === "active") {
+        if (this.#activeResumeSequences.size >= this.#maxPendingRequests) {
+          const oldest = this.#activeResumeSequences.keys().next().value;
+          if (oldest !== undefined) this.#activeResumeSequences.delete(oldest);
+        }
+        this.#activeResumeSequences.set(threadId, inboundSequence);
+      }
+    }
     this.#resolvePending(pending, result, inboundSequence);
   }
 
@@ -1151,6 +1192,7 @@ export class CodexRpcClient {
       active.controller.abort();
     }
     this.#activeServerRequests.clear();
+    this.#activeResumeSequences.clear();
     this.#notificationListeners.clear();
     for (const pending of [...this.#pending.values()]) {
       if (pending.phase === "sent") {

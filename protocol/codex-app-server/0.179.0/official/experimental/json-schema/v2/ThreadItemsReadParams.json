@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "ThreadItemOutputDeferral": {
+      "properties": {
+        "commandExecution": {
+          "description": "Defer nonempty output from successful commands.",
+          "type": "boolean"
+        },
+        "mcpToolCall": {
+          "description": "Defer nonempty plain-text results from successful MCP tool calls.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "EXPERIMENTAL - retrieve a bounded set of persisted items from one turn.",
+  "properties": {
+    "deferImages": {
+      "description": "Replace eligible inline images with references. Defaults to false.",
+      "type": "boolean"
+    },
+    "deferOutput": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ThreadItemOutputDeferral"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Choose which saved outputs to omit. Leave unset to retrieve the full saved output."
+    },
+    "itemIds": {
+      "description": "Item IDs to retrieve. Supply 1 to 100 IDs.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "turnId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "itemIds",
+    "threadId",
+    "turnId"
+  ],
+  "title": "ThreadItemsReadParams",
+  "type": "object"
+}

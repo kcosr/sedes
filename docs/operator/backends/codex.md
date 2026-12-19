@@ -105,23 +105,28 @@ can apply. The detailed authority rules are in
 
 ## Version compatibility
 
-Sedes supplies the exact generated `0.177.1` app-server protocol profile from
+Sedes supplies the exact generated `0.179.0` app-server protocol profile from
 its compiled Codex backend. Operators do not select that profile in Settings.
 Sedes independently probes and admits stable Codex executables at or above
-**0.177.1** for app-server, managed TUI, and Codex CLI research. Settle active
-Codex work before upgrading. Update each execution host's Codex command, the
-Sedes server, and its execution sidecars in the same maintenance window.
-Older Sedes parsers can reject live turns and saved history from Codex 0.176.0
-and newer. Build metadata does not affect version precedence. Prereleases,
+**0.179.0** for app-server, managed TUI, and Codex CLI research.
+Build metadata does not affect version precedence. Prereleases,
 malformed versions, versions below the floor, and explicitly excluded releases
 are rejected.
+
+Settle active Codex work before upgrading. Update the Sedes server, execution
+sidecars, external app-servers and each host's Codex commands in the same
+maintenance window. Operators install the Codex executables separately. Older Sedes
+parsers can reject paginated history from Codex 0.178.0 and newer.
+Remote execution requires Codex runtime protocol **6** on both ends.
+The shared sidecar capability remains `codex_runtime@2`. Sedes rejects
+sidecars that use an earlier Codex runtime protocol.
 
 Restored threads and forks keep the source thread's saved native provider when
 the native default changes. Sedes validates their model, reasoning, input
 modalities, and Speed offers against that provider's catalog. Start a new thread
 to use the new default provider.
 
-Releases newer than the 0.177.1 tested-through threshold are admitted with an
+Releases newer than the 0.179.0 tested-through threshold are admitted with an
 installation advisory. They do not gain capabilities merely because of their
 version. Managed TUI uses `moduleConfiguration.tuiExecutablePath` when present;
 otherwise it resolves the first `codex` on the execution environment account's
@@ -131,8 +136,10 @@ run server and Electron Local.
 The command is version checked on every Start; user-owned bytes are not pinned.
 
 Paginated history uses the stable `thread/turns/list` and `thread/items/list`
-routes. Sedes validates caller turn IDs and nullable turn-list metadata at the
-Codex boundary. Account updates and quota responses accept `hc_consumption`,
+routes. Sedes validates caller turn IDs, item revisions and optional turn
+metadata within the Codex backend. Opening the managed TUI during a reply
+preserves the text already streamed to chat when Codex repeats the start of
+the current item. Account updates and quota responses accept `hc_consumption`,
 `law`, and `finserv`. The quota display labels these plans Enterprise.
 
 Native item timestamps remain available in the existing transcript timing fields.
@@ -164,11 +171,6 @@ Apply these changes on each execution host. Use the native clock where
 `features.current_time_reminder.clock_source = "external"` was set without an
 external time provider.
 
-Provider executables remain separately installed. Updating Sedes or an execution
-sidecar does not update the operator-owned Codex executable. Upgrade Codex
-execution sidecar artifacts with the server so both ends use the current compiled
-profile; a sidecar with the previous profile fails closed.
-
 The compiled profile is persisted for diagnostics and runtime-generation
 integrity; it is not a request to install or launch that Codex release. See
 [protocol and release admission](../../internals/backends/codex.md#protocol-and-release-admission)
@@ -176,10 +178,9 @@ for the parser and generation contract.
 
 ## Persistent Speed
 
-Upgrade Codex execution sidecars together with the server: active Speed requires
-Codex runtime protocol 5, and managed-terminal settings handoffs require
-managed-TUI capability 3. Upgrade browser and packaged clients for application
-protocol 171 and the strict `codex.fast_mode@3` contract.
+Follow the [server and sidecar upgrade requirements](#version-compatibility).
+Managed-terminal settings handoffs require `codex_managed_tui@3`.
+Browser and packaged clients use `codex.fast_mode@3`.
 
 Sedes automatically adds the native experimental `step_model_switching` flag
 to sessions it creates, including fork and later provenance-qualified cold
@@ -334,7 +335,7 @@ The current Codex driver supports:
 - snapshots of local images Codex views, where Files can read them;
 - nonblocking follow-up questions in the Questions panel; and
 - provider features `codex.execution@1`,
-  `codex.fast_mode@2`, `codex.goal@1`, and `codex.tui@1` where eligible.
+  `codex.fast_mode@3`, `codex.goal@1`, and `codex.tui@1` where eligible.
 
 When Codex temporarily recovers model-provider authentication during a turn,
 Sedes shows a warning notice followed by a success notice for that thread.
@@ -451,9 +452,9 @@ release it. If Codex retains a failed turn as `systemError`, Sedes leaves the
 previous settings in place. Retry the edit after a successful turn or after
 Codex unloads the thread.
 
-Remote persistent runtimes require Codex runtime protocol 4, which also
-invalidates retained attach metadata after native archive changes. Upgrade
-existing sidecars before reconnecting.
+Remote persistent runtimes invalidate retained attach metadata after native
+archive changes. [Upgrade existing sidecars](#version-compatibility) before
+reconnecting.
 
 The offline `npm run probe:codex-tool-refresh` regression uses the pinned Codex
 binary with isolated UDS, MCP, and mock model servers. It checks additions and
@@ -518,10 +519,10 @@ The following boundaries are intentionally unsupported:
 
 ## Archiving conversations
 
-For remote Codex, update the server and execution sidecars together to
-`codex_runtime` capability **2**. Archive uses the existing execution host
-to check the selected thread even when another chat is open. A daemon with
-Goals disabled can still confirm that an idle thread can be archived.
+For remote Codex, [upgrade the server and execution sidecars together](#version-compatibility).
+Archive uses the existing execution host to check the selected thread even
+when another chat is open. A daemon with Goals disabled can still confirm
+that an idle thread can be archived.
 
 If **Force reset** already abandoned a message originally sent as **Steer**
 on an earlier remote Codex runtime, retry **Archive** with the replacement
@@ -555,8 +556,8 @@ receipts or outstanding output keep the thread visible.
 Set `SEDES_CODEX_ARCHIVE_SYNC=false` in the main server's environment and restart
 to disable future native archive requests. The default is `true`; these are the
 only accepted values. This installation-owned setting does not disable native
-inspection or restoration of conversations archived earlier. No client update
-is required, but upgrade Codex execution sidecars for runtime protocol **4**.
+inspection or restoration of conversations archived earlier. Changing this
+setting requires no client update.
 
 Local archiving remains available when the provider is missing, removed, or
 unreachable. Native synchronization is best effort after the local commit;

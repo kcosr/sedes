@@ -10,7 +10,7 @@ const releaseRoot = path.join(
   repositoryRoot,
   "protocol",
   "codex-app-server",
-  "0.177.1",
+  "0.179.0",
 );
 const codexBinary = path.join(
   repositoryRoot,
@@ -23,7 +23,7 @@ function readJson(filename: string): unknown {
   return JSON.parse(readFileSync(filename, "utf8"));
 }
 
-describe("Codex 0.177.1 release contract", () => {
+describe("Codex 0.179.0 release contract", () => {
   it("pins the exact package, source release, and installed native executable", () => {
     const packageJson = readJson(path.join(repositoryRoot, "package.json")) as {
       devDependencies: Record<string, string>;
@@ -71,18 +71,18 @@ describe("Codex 0.177.1 release contract", () => {
       >;
     };
 
-    expect(packageJson.devDependencies["@openai/codex"]).toBe("0.177.1");
+    expect(packageJson.devDependencies["@openai/codex"]).toBe("0.179.0");
     expect(release).toMatchObject({
-      release: "0.177.1",
+      release: "0.179.0",
       git: {
-        tag: "rust-v0.177.1",
-        tagObject: "b27a9f2d7ae5bf3971eb5a2fcec2f567881f6ee1",
-        commit: "68bee04c62461278e97c4b88a9b04770aaa8539b",
+        tag: "rust-v0.179.0",
+        tagObject: "d87013953bd3d917a546894a1c92ad5926d7f200",
+        commit: "def35dcf1e9d26e96d542cbe87d9db15d088cb6b",
       },
       npm: {
-        version: "0.177.1",
+        version: "0.179.0",
         tarballSha256:
-          "f8edf70b317bb65aa4bc731dadc26d468eb29898df9f0b6403e04a44fb527172",
+          "5d4c949982396e7cdab06646913bd7b45349021d533658bc35adb5c0ab638363",
       },
       generation: {
         supportedPlatforms: [
@@ -90,35 +90,35 @@ describe("Codex 0.177.1 release contract", () => {
             nodePlatform: "linux",
             nodeArch: "x64",
             nativePackage: "@openai/codex-linux-x64",
-            nativePackageVersion: "0.177.1-linux-x64",
+            nativePackageVersion: "0.179.0-linux-x64",
             nativePackageTarballSha256:
-              "26b4b7fdce1219ec28debee321fa1472d18272c08a2ca1c8d041f81dd9c23eb1",
+              "d30846a4ec4cf6176887936b204af7cf2125c06869958194856a4cc5d08e4810",
             executableRelativePath:
               "vendor/x86_64-unknown-linux-musl/bin/codex",
             executableSha256:
-              "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40",
+              "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
           },
           {
             nodePlatform: "darwin",
             nodeArch: "arm64",
             nativePackage: "@openai/codex-darwin-arm64",
-            nativePackageVersion: "0.177.1-darwin-arm64",
+            nativePackageVersion: "0.179.0-darwin-arm64",
             nativePackageTarballSha256:
-              "7005e10cf41dde67993db63053be3c791be5ae1eb4bc09b5bf13b7d6bb49705b",
+              "0877c27c872a62c2eddf45f7d55653fea678608c65bf58393450a11d54eaf93f",
             executableRelativePath: "vendor/aarch64-apple-darwin/bin/codex",
             executableSha256:
-              "fc5f968354111f6318ab7efacac8562c464e9bbf0ea5610a10a88b71a56b2989",
+              "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf",
           },
           {
             nodePlatform: "darwin",
             nodeArch: "x64",
             nativePackage: "@openai/codex-darwin-x64",
-            nativePackageVersion: "0.177.1-darwin-x64",
+            nativePackageVersion: "0.179.0-darwin-x64",
             nativePackageTarballSha256:
-              "a182eebdbd4b3c316bea806d627e9b825e612221661d1aa1350cbf00ce799a8d",
+              "435e2cfd63a5e50002163291f85cc0652fd6891bede8051c634fabd685caf02a",
             executableRelativePath: "vendor/x86_64-apple-darwin/bin/codex",
             executableSha256:
-              "e0729dcbe244195fe7d6152db5276f3397a918e3879f775ca8fc1a40fb9d7883",
+              "0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b",
           },
         ],
         profiles: ["stable", "experimental"],
@@ -129,9 +129,9 @@ describe("Codex 0.177.1 release contract", () => {
               "15fc27a3ce081254f3d4f6f1af22cb0620c960b6b45f494e18dcc4e7e7082c5b",
           },
           experimental: {
-            count: 495,
+            count: 499,
             pathSetSha256:
-              "cbd34db7e2a6b195835dca2b6df931c4fff7e12165aa2cb14335d734dacfcb42",
+              "560a107236f958c95150e92421435d31a5938146c5b8607fc89025086832e734",
           },
         },
       },
@@ -157,7 +157,7 @@ describe("Codex 0.177.1 release contract", () => {
     }
     expect(
       execFileSync(codexBinary, ["--version"], { encoding: "utf8" }).trim(),
-    ).toBe("codex-cli 0.177.1");
+    ).toBe("codex-cli 0.179.0");
 
     const platform = release.generation.supportedPlatforms.find(
       (candidate) =>
@@ -191,7 +191,7 @@ describe("Codex 0.177.1 release contract", () => {
       },
     );
     expect(output).toContain(
-      "Codex 0.177.1 stable and experimental protocol artifacts are current.",
+      "Codex 0.179.0 stable and experimental protocol artifacts are current.",
     );
   }, 15_000);
 
@@ -288,7 +288,7 @@ describe("Codex 0.177.1 release contract", () => {
       officialGenerationEnvironment:
         "fresh empty temporary CODEX_HOME for each generation pass",
     });
-    expect(stable.officialArtifacts).toHaveLength(1150);
+    expect(stable.officialArtifacts).toHaveLength(1176);
     expect(stable.officialTreeSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(experimental).toMatchObject({
       profile: "experimental",
@@ -297,12 +297,14 @@ describe("Codex 0.177.1 release contract", () => {
       officialGenerationEnvironment:
         "fresh empty temporary CODEX_HOME for each generation pass",
     });
-    expect(experimental.officialArtifacts).toHaveLength(1493);
+    expect(experimental.officialArtifacts).toHaveLength(1532);
     expect(experimental.artifacts).toHaveLength(2);
     expect(experimental.officialTreeSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(experimental.methods.clientRequests).toContain(
       "thread/settings/update",
     );
     expect(experimental.methods.clientRequests).toContain("process/spawn");
+    expect(experimental.methods.clientRequests).toContain("thread/images/read");
+    expect(experimental.methods.clientRequests).toContain("accountSession/add");
   });
 });

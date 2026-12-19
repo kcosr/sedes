@@ -53,12 +53,12 @@ export async function startMockResponsesServer() {
           },
         },
       ];
-      if (queued?.ready) await queued.ready;
       response.writeHead(200, {
         "content-type": "text/event-stream",
         connection: "close",
       });
-      for (const event of events) {
+      for (const [index, event] of events.entries()) {
+        if (queued?.ready && index === queued.afterEvents) await queued.ready;
         response.write(`event: ${event.type}\n`);
         response.write(`data: ${JSON.stringify(event)}\n\n`);
       }
@@ -83,10 +83,10 @@ export async function startMockResponsesServer() {
     enqueue(events) {
       responseQueue.push(events);
     },
-    hold(events) {
+    hold(events, afterEvents = 0) {
       let release;
       const ready = new Promise(resolve => { release = resolve; });
-      responseQueue.push({ events, ready });
+      responseQueue.push({ events, ready, afterEvents });
       return release;
     },
     close: async () => {

@@ -8,6 +8,7 @@ import type { UsageSink } from "../../usage/contracts.js";
 import { CodexUsageCapture } from "./codex-usage-capture.js";
 import type { ThreadEnvironmentResolver } from "../../environment-variables/runtime-environment.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { rememberBoundedReceipt } from "../bounded-receipts.js";
 import type {
   BackendCapabilityDocument,
@@ -554,6 +555,7 @@ export class CodexConversationHandle implements ConversationHandle {
     | undefined;
   #nativeTurnById = new Map<string, CodexThread["turns"][number]>();
   #streamingNativeItems = new Map<string, Set<string>>();
+  readonly #lastItemStartSequence = new WeakMap<CodexThreadItem, number>();
   #historyNonce = randomUUID();
   readonly #usageCapture: CodexUsageCapture | undefined;
   #usage: UsageSnapshot = {};
@@ -4058,6 +4060,13 @@ export class CodexConversationHandle implements ConversationHandle {
       );
       this.#streamingNativeItems =
         copyStreamingNativeItems(streamingNativeItems);
+      const activeTurn = retainedSettled.turns.at(-1);
+      if (coveredInboundSequence !== undefined && activeTurn?.status === "inProgress") {
+        const streaming = this.#streamingNativeItems.get(activeTurn.id);
+        for (const item of activeTurn.items) {
+          if (streaming?.has(item.id)) this.#lastItemStartSequence.set(item, coveredInboundSequence);
+        }
+      }
       this.#projectionInvalidated = false;
       this.#terminalErrorRecoveryGeneration = undefined;
       this.#terminalErrorFallbackThread = undefined;
@@ -5754,6 +5763,7 @@ export class CodexConversationHandle implements ConversationHandle {
           notification.sequence,
           notification.method,
           notification.params,
+          notification.resumeResponseSequence,
         ))
       ) {
         this.#invalidateProjection("contradictory_state");
@@ -5769,6 +5779,7 @@ export class CodexConversationHandle implements ConversationHandle {
     sequence: number,
     method: CodexC2NotificationMethod,
     params: unknown,
+    resumeResponseSequence?: number,
   ): Promise<boolean> {
     const thread = this.#nativeThread;
     if (!thread) return false;
@@ -6069,21 +6080,9 @@ export class CodexConversationHandle implements ConversationHandle {
         const currentItem = currentTurn?.items.find(
           ({ id }) => id === parsed.item.id,
         );
-        if (
-          !currentTurn ||
-          (method === "item/started" && currentItem !== undefined) ||
-          (method === "item/completed" &&
-            currentItem !== undefined &&
-            currentItem.type !== parsed.item.type)
-        ) {
+        if (!currentTurn || (currentItem && currentItem.type !== parsed.item.type)) {
           return false;
         }
-        const updated = replaceNativeTurnItem(
-          thread,
-          parsed.turnId,
-          parsed.item,
-        );
-        if (!updated) return false;
         const coordinate = codexNativeItemCoordinate(parsed.turnId, parsed.item.id);
         const previousTimestamps = this.#itemTimestamps.get(coordinate) ?? {
           startedAtMs: null, completedAtMs: null,
@@ -6099,6 +6098,26 @@ export class CodexConversationHandle implements ConversationHandle {
               completedAtMs !== previousTimestamps.completedAtMs)) {
           return false;
         }
+        if (method === "item/started" && currentItem) {
+          // A metadata-only resume replays each unfinished item once. Keep the
+          // original start and its overlay, including any unflushed deltas.
+          const previousSequence = this.#lastItemStartSequence.get(currentItem);
+          if (
+            resumeResponseSequence === undefined || previousSequence === undefined ||
+            !(previousSequence < resumeResponseSequence && resumeResponseSequence < sequence) ||
+            currentTurn.status !== "inProgress" ||
+            !this.#streamingNativeItems.get(parsed.turnId)?.has(currentItem.id) ||
+            startedAtMs === null || previousTimestamps.startedAtMs !== startedAtMs ||
+            !("startedAtMs" in parsed) || parsed.startedAtMs !== startedAtMs ||
+            previousTimestamps.completedAtMs !== null || parsed.item.completedAtMs != null ||
+            !isDeepStrictEqual(itemStartIdentity(currentItem), itemStartIdentity(parsed.item))
+          ) return false;
+          this.#lastItemStartSequence.set(currentItem, sequence);
+          return true;
+        }
+        const updated = replaceNativeTurnItem(thread, parsed.turnId, parsed.item);
+        if (!updated) return false;
+        if (method === "item/started") this.#lastItemStartSequence.set(parsed.item, sequence);
         const timestamps = refineCodexItemLifecycleTimestamps({
           startedAtMs: startedAtMs ?? previousTimestamps.startedAtMs,
           completedAtMs: completedAtMs ?? previousTimestamps.completedAtMs,
@@ -7665,6 +7684,24 @@ function replaceById<Item extends { readonly id: string }>(
   return items.map((item, itemIndex) =>
     itemIndex === index ? replacement : item,
   );
+}
+
+// These are the only fields updated by Codex's live turn projection before
+// completion. In particular, its command output can be a truncated suffix.
+function itemStartIdentity(item: CodexThreadItem) {
+  switch (item.type) {
+    case "agentMessage":
+    case "plan":
+      return { ...item, text: "" };
+    case "reasoning":
+      return { ...item, summary: [], content: [] };
+    case "fileChange":
+      return { ...item, changes: [] };
+    case "commandExecution":
+      return { ...item, aggregatedOutput: null };
+    default:
+      return item;
+  }
 }
 
 function replaceNativeTurnItem(

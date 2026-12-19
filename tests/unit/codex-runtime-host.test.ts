@@ -163,7 +163,7 @@ describe("persistent Codex runtime ownership", () => {
     expect(await observeRequest("replacement", 2, 6, { ...external, fileChanges: { z: add } })).not.toBe(paths);
   });
 
-  it.each([1, 2, 3])("rejects retained protocol %s without current session configuration guarantees", async protocolVersion => {
+  it.each([1, 2, 3, 4, 5])("rejects retained protocol %s before dispatching work", async protocolVersion => {
     const f = fixture();
     const snapshot = await f.connect();
     vi.spyOn(f.host, "attach").mockResolvedValue({ ...snapshot, protocolVersion: protocolVersion as typeof snapshot.protocolVersion });

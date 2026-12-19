@@ -44,13 +44,15 @@ User-facing changes are collected here before release. See the
   See [native Pi setup](docs/operator/backends/pi-native.md).
   ([#143](https://github.com/kcosr/sedes/pull/143))
 
-- Codex app-servers, managed TUI, and Codex CLI research now require **0.177.1 or
-  newer**. Upgrade the Codex commands, the server, and execution sidecars in the
-  same maintenance window. Remove retired native Guardian and search settings
-  before startup. See
-  [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility).
-  ([#136](https://github.com/kcosr/sedes/pull/136)) ([#164](https://github.com/kcosr/sedes/pull/164))
-  ([#235](https://github.com/kcosr/sedes/pull/235))
+- Codex app-servers, managed TUI and Codex CLI research require **0.179.0 or
+  newer**. Settle active work, then upgrade Codex on every host, the Sedes
+  server and execution sidecars together for Codex runtime protocol **6**.
+  Managed TUI requires `codex_managed_tui@3`. Remove retired native Guardian
+  and search settings before startup. See
+  [Codex upgrade requirements](docs/operator/backends/codex.md#version-compatibility),
+  [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
+  [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
+  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112), [#136](https://github.com/kcosr/sedes/pull/136), [#164](https://github.com/kcosr/sedes/pull/164), [#235](https://github.com/kcosr/sedes/pull/235))
 
 - Android now requires Android 10 (API 29) or newer for native Opus encoding.
   ([#128](https://github.com/kcosr/sedes/pull/128))
@@ -121,13 +123,6 @@ User-facing changes are collected here before release. See the
   The operator CLI attaches to existing threads. See the
   [automation CLI](docs/operator/automation-cli.md).
   ([#88](https://github.com/kcosr/sedes/pull/88))
-
-- Upgrade Codex execution sidecars with the server for Codex runtime protocol
-  **5**, which adds exact-target Speed publication and retains archive invalidation.
-  Managed-TUI capability **3** adds ordered settings handoffs.
-  See [Persistent Speed](docs/operator/backends/codex.md#persistent-speed) and
-  [Codex archival](docs/operator/backends/codex.md#archiving-conversations).
-  ([#85](https://github.com/kcosr/sedes/pull/85), [#112](https://github.com/kcosr/sedes/pull/112))
 
 - This client protocol also includes account-wide automatic model retry settings
   and automatic follow-up attribution, explicit skill-catalog refresh intent,
@@ -815,8 +810,9 @@ User-facing changes are collected here before release. See the
   ([#228](https://github.com/kcosr/sedes/pull/228))
 - Archiving a released Codex thread now reconciles successful Steer receipts from earlier runtimes using the same exact acceptance checks as turn starts.
 
-- Codex live turns and saved history accept the current app-server's turn and
-  item metadata. Account notifications accept the new Enterprise plans. See
+- Codex paginated history accepts item revisions and expanded turn metadata.
+  Opening the managed TUI during a reply preserves text already streamed to
+  chat. Account notifications accept the new Enterprise plans. See
   [Codex version compatibility](docs/operator/backends/codex.md#version-compatibility).
   ([#213](https://github.com/kcosr/sedes/pull/213), [#235](https://github.com/kcosr/sedes/pull/235))
 
@@ -1173,7 +1169,7 @@ User-facing changes are collected here before release. See the
   answered forms cannot reappear from an older interaction read.
   ([#93](https://github.com/kcosr/sedes/pull/93))
 
-- Codex 0.169.0 conversations accept native moderation, completion-token,
+- Codex conversations accept native moderation, completion-token,
   executor-environment and audio-reference metadata without losing streaming or
   history. Native metadata adds no audio playback or extra-executor authority;
   file-backed generated images remain unavailable. See

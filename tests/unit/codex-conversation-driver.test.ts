@@ -126,7 +126,7 @@ import {
 } from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
 import { createInMemoryOutputArtifactPublisher } from "../helpers/output-artifact-publisher.js";
 import * as codexBindingModule from "../../src/server/provider-protocol/bindings/codex-app-server/codex-app-server-binding.js";
-import { codexServerNotificationRegistry } from "../../src/server/provider-protocol/bindings/codex-app-server/generated/0.177.1/route-registry.js";
+import { codexServerNotificationRegistry } from "../../src/server/provider-protocol/bindings/codex-app-server/generated/0.179.0/route-registry.js";
 
 const scope = { tenantId: "tenant-1", principalId: "principal-1" };
 const instance: AgentBackendInstance = {
@@ -136,7 +136,7 @@ const instance: AgentBackendInstance = {
   label: "Codex",
   enabled: true,
   configurationRevision: 1,
-  protocolRelease: "0.177.1",
+  protocolRelease: "0.179.0",
 };
 const toolProvenanceKey = new Uint8Array(32).fill(0x43);
 const agentToolSourceCapability =
@@ -309,7 +309,7 @@ function nativeThread(
       status: { type: "idle" },
       path: "/private/rollout.jsonl",
       cwd: "/workspace",
-      cliVersion: "0.177.1",
+      cliVersion: "0.179.0",
       source: "appServer",
       canAcceptDirectInput: true,
       threadSource: null,
@@ -3908,6 +3908,98 @@ describe("CodexConversationBackendDriver", () => {
 
     harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
     await handle.close();
+  });
+
+  describe("active thread/resume replay", () => {
+    const ids = { threadId: "thread-1", turnId: "turn-0" };
+    const startedAtMs = 1_700_000_002_100;
+    const assistant = {
+      type: "agentMessage" as const, id: "streaming-message", text: "",
+      phase: "final_answer" as const, moderation: null, memoryCitation: null,
+      delivery: null, questions: null, startedAtMs, completedAtMs: null,
+    };
+    const start = { ...ids, item: assistant, startedAtMs };
+
+    async function attachStreaming(extraItems: unknown[] = []) {
+      const harness = new RpcHarness();
+      const handle = await attachIdle(harness);
+      const established = await establish(harness, handle, nativeThread({
+        status: { type: "active", activeFlags: [] },
+        turns: [{
+          ...nativeTurn(0), status: "inProgress", completedAt: null,
+          items: [...nativeTurn(0).items, ...extraItems],
+        }],
+      }));
+      const events: BackendConversationEvent[] = [];
+      established.subscribeFromNext(({ event }) => events.push(event));
+      harness.notify("item/started", start);
+      function replay(resumeResponseSequence: number, params: unknown) {
+        harness.facade.forwardNotification(harness.generation, {
+          kind: "decoded_notification", generation: harness.generation,
+          method: "item/started", sequence: ++harness.sequence, resumeResponseSequence,
+          params: decodeCodexServerNotificationEnvelope("item/started", params),
+        });
+      }
+      return { harness, handle, events, replay };
+    }
+
+    it("keeps live progress across successive resumes and accepts a new start in the batch", async () => {
+      const command = {
+        ...nativeCommandTurn(0).items[1]!, status: "inProgress",
+        aggregatedOutput: null, exitCode: null, durationMs: null,
+        startedAtMs, completedAtMs: null,
+      };
+      const { harness, handle, events, replay } = await attachStreaming([command]);
+      const output = "x".repeat(20_000);
+      harness.notify("item/commandExecution/outputDelta", {
+        ...ids, itemId: command.id, delta: "prefix " + output,
+      });
+      harness.notify("item/agentMessage/delta", { ...ids, itemId: assistant.id, delta: "First" });
+      const batch = ++harness.sequence;
+      const before = events.length;
+      replay(batch, { ...start, item: { ...command, aggregatedOutput: "[output truncated]\n" + output } });
+      replay(batch, { ...start, item: { ...assistant, text: "First" } });
+      expect(events).toHaveLength(before);
+      replay(batch, { ...start, item: { type: "plan", id: "new-plan", text: "Next step", startedAtMs } });
+      replay(++harness.sequence, { ...start, item: { ...assistant, text: "First" } });
+      harness.notify("item/agentMessage/delta", { ...ids, itemId: assistant.id, delta: " and last" });
+
+      await vi.waitFor(async () => {
+        const items = Object.values((await handle.readCurrent()).snapshot.itemsById);
+        expect(items.find(item => item.semanticKind === "assistant_message")).toMatchObject({
+          status: "streaming", markdown: { text: "First and last" },
+        });
+        expect(items.find(item => item.semanticKind === "command")).toMatchObject({
+          output: { text: expect.stringMatching(/^prefix /) },
+        });
+      });
+      expect(events.filter(event => event.type === "item_started").map(event => event.item.semanticKind))
+        .toEqual(["assistant_message", "plan"]);
+      expect(events.some(event => event.type === "resnapshot_required")).toBe(false);
+      harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+      await handle.close();
+    });
+
+    it.each(["unmarked", "stale response", "twice in one batch", "changed time", "changed phase", "completed"])(
+      "rejects a conflicting duplicate start (%s)", async conflict => {
+        const { harness, handle, events, replay } = await attachStreaming();
+        if (conflict === "completed") {
+          harness.notify("item/completed", { ...ids, item: assistant, completedAtMs: startedAtMs + 1 });
+        }
+        const batch = ++harness.sequence;
+        if (conflict === "twice in one batch") replay(batch, start);
+        if (conflict === "unmarked") harness.notify("item/started", start);
+        else if (conflict === "stale response") replay(batch - 1, start);
+        else if (conflict === "changed time") replay(batch, { ...start, startedAtMs: startedAtMs + 1 });
+        else if (conflict === "changed phase") replay(batch, { ...start, item: { ...assistant, phase: "commentary" } });
+        else replay(batch, start);
+        await vi.waitFor(() => expect(events).toContainEqual({
+          type: "resnapshot_required", reason: "contradictory_state",
+        }));
+        harness.enqueue("thread/unsubscribe", { status: "unsubscribed" });
+        await handle.close();
+      },
+    );
   });
 
   it("hydrates every inferable active overlay and accepts progress without repeated starts", async () => {

@@ -13,8 +13,8 @@ import type {
 } from "../rpc/codex-rpc-client.js";
 
 /** Provider-private payload; the sidecar carrier never interprets native methods. */
-// Version 5 requires the narrow Speed-only turn/settings/update contract.
-export const CODEX_RUNTIME_PROTOCOL_VERSION = 5;
+// Version 6 carries native resume boundaries on replayed item starts.
+export const CODEX_RUNTIME_PROTOCOL_VERSION = 6;
 export type CodexRuntimeAuthority = Readonly<{
   scope: ProviderTransportScope;
   runtimeId: string;

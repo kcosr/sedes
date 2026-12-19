@@ -181,7 +181,7 @@ function externalConfiguration(
       label: "Codex",
       enabled: true,
       configurationRevision: 1,
-      protocolRelease: "0.177.1",
+      protocolRelease: "0.179.0",
     },
     executionEnvironmentId: authority.executionEnvironmentId,
     connection: { ownership: "external", channel },
@@ -238,7 +238,7 @@ function launcherChannels() {
     ExecutionEnvironmentChannelProvider["openOwnedProcess"];
   const openOwnedProcess = vi.fn(
     async (..._arguments: Parameters<OpenOwnedProcess>) => {
-      return codexVersionProbeChannel("codex-cli 0.177.1\n");
+      return codexVersionProbeChannel("codex-cli 0.179.0\n");
     },
   );
   const resolveOwnedProcessExecutable = vi.fn(async (_scope, _input) => ({
@@ -1571,7 +1571,7 @@ describe("EnvironmentCodexManagedTuiLauncher", () => {
     expect(fixture.prepareManagedProcessEndpoint).toHaveBeenCalledTimes(2);
 
     fixture.openOwnedProcess.mockResolvedValueOnce(
-      codexVersionProbeChannel("codex-cli 0.145.0\n"),
+      codexVersionProbeChannel("codex-cli 0.177.1\n"),
     );
     await expect(
       launcher.launch({
