@@ -14,6 +14,7 @@ import {
   MAX_FRAGMENTS,
   MAX_RETAINED_SPEECH_LENGTH,
   MAX_SPEECH_LAG_MS,
+  SILENT_DECLINE,
   TRANSCRIPT_WAIT_MS,
   callerSpeechAt,
   isCloseContinuation,
@@ -27,6 +28,7 @@ import {
 } from "./realtime-voice-transcript.js";
 
 const DELIVERY_POLL_MS = 1_000;
+const LIMIT_NOTICE = "Your call has too many pending requests. Please repeat this request after an answer.";
 const REPEAT_REQUEST = "I did not catch the whole request. Could you repeat it?";
 const UNCONFIRMED_DELIVERY = "I could not confirm delivery. Please check your thread before trying again.";
 const CANCELLED_DELIVERY = "The request was cancelled in your default thread.";
@@ -113,6 +115,7 @@ export class RealtimeVoiceToolConversation {
 
   close(): void {
     this.#closed = true;
+    this.#cameraGuard.close();
     clearTimeout(this.#settleTimer);
     clearInterval(this.#deliveryTimer);
     this.#fragments.clear();
@@ -198,7 +201,7 @@ export class RealtimeVoiceToolConversation {
   }
 
   #receiveDelegation(event: Record<string, unknown>): void {
-    const delegation = readRealtimeDelegation(event);
+    const delegation = readRealtimeDelegation(event, this.#cameraGuard.enabled);
     if (!delegation || this.#delegationIds.has(delegation.id)) return;
     if (this.#delegationIds.size >= MAX_DELEGATIONS) {
       this.#disconnect();
@@ -210,15 +213,19 @@ export class RealtimeVoiceToolConversation {
     const forwarded = this.#forwardedSpeech;
     if (forwarded && delegation.offsetMs <= Math.max(forwarded.offsetMs, forwarded.endMs)) {
       this.#lastOffset = Math.max(afterOffsetMs, delegation.offsetMs);
-      this.#send(delegation.id, OVERLAPPING_HANDOFF, "session.thinking.append");
+      this.#send(delegation.id, delegation.guarded ? SILENT_DECLINE : OVERLAPPING_HANDOFF, "session.thinking.append");
       return;
     }
     if (this.#lastOffset !== undefined && delegation.offsetMs <= afterOffsetMs) {
-      const overlapping = this.#speech.find(request =>
-        request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
-      if (overlapping) overlapping.ambiguous = true;
-      if (this.#cameraGuard.enabled) this.#suppressAcknowledgment(delegation.id);
-      else this.#send(delegation.id, REPEAT_REQUEST);
+      if (delegation.guarded) {
+        this.#suppressAcknowledgment(delegation.id);
+        this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
+      } else {
+        const overlapping = this.#speech.find(request =>
+          request.afterOffsetMs < delegation.offsetMs && delegation.offsetMs <= request.offsetMs);
+        if (overlapping) overlapping.ambiguous = true;
+        this.#send(delegation.id, REPEAT_REQUEST);
+      }
       this.#settle();
       return;
     }
@@ -226,15 +233,16 @@ export class RealtimeVoiceToolConversation {
     const previous = this.#speech.at(-1);
     if (previous) previous.nextOffsetMs ??= delegation.offsetMs;
     let matchingRequests = this.#speech.filter(request => !request.discarded).length;
-    if (this.#cameraGuard.enabled && matchingRequests + this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) {
+    if (delegation.guarded && matchingRequests + this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) {
       // Prioritize the new handoff over a silent one waiting for late speech.
       // Each following interval already retains its own lower offset.
       const silent = this.#speech.findIndex(pending => {
         const floor = Math.max(pending.afterOffsetMs, this.#handledThrough);
-        return !pending.discarded && this.#cameraGuard.declines(callerSpeechAt(pending, this.#fragments.values(), floor));
+        return pending.guarded && !pending.discarded && this.#cameraGuard.declines(callerSpeechAt(pending, this.#fragments.values(), floor));
       });
       if (silent >= 0) {
-        this.#speech.splice(silent, 1);
+        const [removed] = this.#speech.splice(silent, 1);
+        this.#waitForLimitNotice(removed!, Math.max(removed!.afterOffsetMs, this.#handledThrough));
         matchingRequests--;
       }
     }
@@ -247,10 +255,11 @@ export class RealtimeVoiceToolConversation {
         this.#speech.push({ ...delegation, afterOffsetMs, discarded: true });
       }
       const floor = Math.max(afterOffsetMs, this.#handledThrough);
-      if (this.#cameraGuard.enabled && this.#cameraGuard.declines(callerSpeechAt(delegation, this.#fragments.values(), floor))) {
+      if (delegation.guarded && this.#cameraGuard.declines(callerSpeechAt(delegation, this.#fragments.values(), floor))) {
         this.#suppressAcknowledgment(delegation.id);
+        this.#waitForLimitNotice(delegation, floor);
       } else {
-        this.#send(delegation.id, "Your call has too many pending requests. Please repeat this request after an answer.");
+        this.#send(delegation.id, LIMIT_NOTICE);
       }
       this.#settle();
       return;
@@ -266,13 +275,20 @@ export class RealtimeVoiceToolConversation {
     if (!this.input.acknowledgeHandoffs) this.#send(id, "", "session.thinking.append");
   }
 
+  #waitForLimitNotice(delegation: Delegation, floor: number): void {
+    this.#cameraGuard.waitForBusySpeech(delegation, floor, endMs => {
+      if (endMs) this.#send(delegation.id, LIMIT_NOTICE);
+      else this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
+    });
+  }
+
   #receiveFragment(event: Record<string, unknown>, role: Fragment["role"]): void {
     const parsed = readTranscriptFragment(event, role);
     if (!parsed || this.#fragmentIds.has(parsed.id) || this.#fragments.has(parsed.id)) return;
     const { id, fragment } = parsed;
-    if (fragment.role === "assistant" && this.input.cameraCapable) {
-      this.#cameraGuard.observeReply(fragment);
-      if (this.#allSpeech) return;
+    if (this.input.cameraCapable) {
+      this.#cameraGuard.observe(fragment);
+      if (fragment.role === "assistant" && this.#allSpeech) return;
     }
     if (fragment.endMs <= this.#handledThrough) return;
     this.#fragmentIds.add(id);
@@ -293,7 +309,7 @@ export class RealtimeVoiceToolConversation {
       const delegation = this.#speech[0]!;
       const fragments = [...this.#fragments.values()];
       const floor = Math.max(this.#handledThrough, delegation.afterOffsetMs, this.#staleContinuationEnd(delegation.offsetMs, fragments));
-      const speech = this.input.cameraCapable ? callerSpeechAt(delegation, fragments, floor) : undefined;
+      const speech = delegation.guarded ? callerSpeechAt(delegation, fragments, floor) : undefined;
       const silent = speech && this.#cameraGuard.declines(speech);
       // A silent handoff must leave post-offset words for the next request.
       const interval = silent ? fragments.filter(fragment => fragment.startMs < delegation.offsetMs) : fragments;
@@ -317,7 +333,11 @@ export class RealtimeVoiceToolConversation {
       for (const [id, fragment] of this.#fragments) {
         if (fragment.endMs <= this.#handledThrough) this.#removeFragment(id, fragment);
       }
-      if (delegation.discarded || silent) continue;
+      if (delegation.discarded) continue;
+      if (silent) {
+        this.#send(delegation.id, SILENT_DECLINE, "session.thinking.append");
+        continue;
+      }
       const forwarded = this.#forwardedSpeech;
       if (!request && forwarded && forwarded.offsetMs <= delegation.afterOffsetMs &&
           delegation.afterOffsetMs < forwarded.endMs && delegation.offsetMs - forwarded.endMs <= MAX_SPEECH_LAG_MS) {
@@ -378,9 +398,10 @@ export class RealtimeVoiceToolConversation {
     try {
       while (this.#active && this.#admissions.length > 0) {
         const request = this.#admissions.shift()!;
-        // Sharing can start or a late transcript can arrive while queued.
+        // A late assistant transcript can arrive while a guarded request waits.
         if (request.speech && this.#cameraGuard.declines(request.speech)) {
           this.#requests.delete(request.requestId);
+          this.#send(request.delegationId, SILENT_DECLINE, "session.thinking.append");
           continue;
         }
         request.state = "admitting";

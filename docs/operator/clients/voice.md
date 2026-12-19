@@ -121,7 +121,7 @@ The calling device shows an estimated US dollar amount while connected.
 updates. Turning it back on shows the estimate for the entire call.
 Tap the amount to see active and standby time at the [GPT-Live-1.2 rates](https://developers.openai.com/api/docs/pricing#live-session-duration)
 of 5¢ and 2¢ per minute respectively. Sharing adds 2¢ per active minute,
-for 7¢ per minute with video. Private preview adds no video charge.
+for 7¢ per minute with video. The estimate counts private preview as audio only.
 Muting alone keeps the active rate.
 The device uses local connected time and switches rates when a heartbeat
 reports a change. Billing can differ, especially for short calls. OpenAI

@@ -126,21 +126,28 @@ public final class NativeRealtimeCameraPanelTest {
 
     private static Call open(ActivityScenario<MainActivity> scenario, boolean thread) {
         Call call = new Call(thread);
-        await(scenario, activity -> activity.cameraVisible() && activity.getBridge().getWebView().getProgress() == 100);
+        // Main-frame navigation dismisses the panel. Wait for the initial
+        // WebView load separately from the native camera lifecycle checks.
+        await(scenario, 90_000, activity -> activity.cameraVisible() && activity.getBridge().getWebView().getProgress() == 100);
         scenario.onActivity(activity -> activity.openRealtimeCamera(call));
         await(scenario, activity -> call.previews == 1);
         return call;
     }
 
     private static void await(ActivityScenario<MainActivity> scenario, Predicate<MainActivity> condition) {
-        long end = SystemClock.elapsedRealtime() + 15_000;
+        await(scenario, 15_000, condition);
+    }
+
+    private static void await(ActivityScenario<MainActivity> scenario, long timeout, Predicate<MainActivity> condition) {
+        long end = SystemClock.elapsedRealtime() + timeout;
         AtomicBoolean ready = new AtomicBoolean();
         while (SystemClock.elapsedRealtime() < end) {
             scenario.onActivity(activity -> ready.set(condition.test(activity)));
             if (ready.get()) return;
             SystemClock.sleep(50);
         }
-        fail("Camera panel did not become ready");
+        scenario.onActivity(activity -> fail("Camera panel did not become ready. Visible=" + activity.cameraVisible()
+            + ", WebView progress=" + activity.getBridge().getWebView().getProgress()));
     }
 
     private static String text(MainActivity activity, int id) {

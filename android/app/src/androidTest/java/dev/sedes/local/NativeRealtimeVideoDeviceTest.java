@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,6 +30,7 @@ import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
 import org.webrtc.RtpCapabilities;
+import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
 import org.webrtc.SurfaceViewRenderer;
@@ -44,15 +46,62 @@ public final class NativeRealtimeVideoDeviceTest {
     }
 
     @Test(timeout = 90_000) public void explicitlyAuthorizedLocalCaptureStartsAndStopsTwiceOnOnePeer() throws Exception {
+        requireCapture();
+        loopback(true, true);
+    }
+
+    private static void requireCapture() {
         Assume.assumeTrue("Use a disposable device with CAMERA granted and -e sedesCamera true",
             "true".equals(InstrumentationRegistry.getArguments().getString("sedesCamera")));
-        loopback(true, true);
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.CAMERA));
+    }
+
+    /** Exercise Camera2 and the actual sender on emulators without hardware H.264.
+     * Only this local peer pair uses the built-in codec list. The production
+     * H.264 negotiation and device qualification above remain separate. */
+    @Test(timeout = 120_000) public void explicitlyAuthorizedCameraOnLocalWebRtcPeers() throws Exception {
+        requireCapture();
+        Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Context context = instrumentation.getTargetContext();
+        NativeRealtimeMedia.initialize(context);
+        MainActivity activity = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        var worker = Executors.newSingleThreadExecutor();
+        LocalPeer outbound = new LocalPeer(), inbound = new LocalPeer();
+        var transceiver = outbound.peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+            new RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY));
+        AtomicBoolean available = new AtomicBoolean(true);
+        var camera = new NativeRealtimeCamera(context, outbound.egl, outbound.factory, outbound.peer,
+            transceiver.getSender(), worker, available::get, () -> available.set(false));
+        try {
+            Operations create = new Operations(), local = new Operations(), remote = new Operations();
+            outbound.peer.createOffer(create, new MediaConstraints());
+            outbound.peer.setLocalDescription(local, create.await());
+            local.await();
+            outbound.gathered.get(10, TimeUnit.SECONDS);
+            String answer = inbound.answer(outbound.peer.getLocalDescription().description);
+            outbound.peer.setRemoteDescription(remote, new SessionDescription(SessionDescription.Type.ANSWER, answer));
+            remote.await();
+            assertEquals(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, transceiver.getCurrentDirection());
+            NativeRealtimeCamera.Lenses lenses = NativeRealtimeCamera.lenses(context);
+            share(instrumentation, activity, camera, !lenses.rear());
+            share(instrumentation, activity, camera, lenses.front());
+            assertTrue(available.get());
+        } finally {
+            worker.submit(camera::close).get(10, TimeUnit.SECONDS);
+            worker.shutdown();
+            outbound.peer.dispose();
+            outbound.factory.dispose();
+            camera.releaseEglAfterCapture();
+            inbound.close();
+            instrumentation.runOnMainSync(activity::finish);
+        }
     }
 
     private static void loopback(boolean offerVideo, boolean capture) throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
-        if (capture) assertEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.CAMERA));
         MainActivity activity = (MainActivity) instrumentation.startActivitySync(new Intent(context, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         CompletableFuture<String> offered = new CompletableFuture<>();
@@ -68,14 +117,14 @@ public final class NativeRealtimeVideoDeviceTest {
                 connected.completeExceptionally(new AssertionError(code));
             }
         });
-        Receiver receiver = null;
+        LocalPeer receiver = null;
         try {
             instrumentation.waitForIdleSync();
             media.start();
             String offer = offered.get(15, TimeUnit.SECONDS);
             assertTrue(offer.contains("m=audio "));
             assertTrue(offer.contains("m=application "));
-            receiver = new Receiver();
+            receiver = new LocalPeer();
             var type = MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO;
             boolean expectOffer = offerVideo && NativeRealtimeCamera.supported(context) &&
                 h264(receiver.factory.getRtpSenderCapabilities(type));
@@ -158,7 +207,7 @@ public final class NativeRealtimeVideoDeviceTest {
         }
     }
 
-    private static final class Receiver implements PeerConnection.Observer {
+    private static final class LocalPeer implements PeerConnection.Observer {
         private final EglBase egl = EglBase.create();
         private final PeerConnectionFactory factory = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(new DefaultVideoEncoderFactory(egl.getEglBaseContext(), false, false))
@@ -166,7 +215,7 @@ public final class NativeRealtimeVideoDeviceTest {
         private final CompletableFuture<Void> gathered = new CompletableFuture<>();
         private final PeerConnection peer;
 
-        Receiver() {
+        LocalPeer() {
             var config = new PeerConnection.RTCConfiguration(Collections.emptyList());
             config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
             peer = factory.createPeerConnection(config, this);

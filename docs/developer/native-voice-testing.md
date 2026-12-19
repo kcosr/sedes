@@ -422,6 +422,15 @@ use the audio-only offer, prompts and controls. Change the setting during a
 call and verify only the next call negotiates video. Electron stays audio
 only. Check both layouts at 360 dp with the price visible.
 
+Run `WebViewCaptureIsolationTest`, `NativeRealtimeCameraPanelTest` and
+`NativeRealtimeVideoDeviceTest` on a disposable Android installation. The
+panel tests use fake media and require CAMERA permission. The two tests
+that open the camera require a grant and `-e sedesCamera true`. Use only a
+test scene or emulated lenses. Both peers run locally. The local camera test
+uses WebRTC's built-in codec list to exercise capture and repeated sharing
+on emulators. The production offer test requires an H.264-capable device
+for the full capture check.
+
 On a physical device, check the permission prompt on opening Camera, denial
 and a grant returned after hangup. Verify private preview of both lenses
 before Share. Check H.264 negotiation, repeated toggles on one peer, headset

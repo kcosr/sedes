@@ -55,15 +55,20 @@ export class RealtimeVoiceCamera {
   #revision = 0;
   #sharing = false;
   #needsOff = false;
+  #retryOff = false;
 
   constructor(private readonly provider: RealtimeVoiceProviderConnection) {}
 
   heartbeat(ready: boolean) {
+    // Retry a lost Stop receipt once on the existing lease renewal. Don't
+    // keep appending instructions if the provider repeatedly rejects them.
+    if (ready && this.#retryOff) this.#sendOff(false);
     return { ready, pauseRevision: this.#pauseRevision };
   }
 
   pause(): void {
     this.#pauseRevision++;
+    this.#retryOff = false;
     this.#needsOff ||= this.#sharing;
     this.#sharing = false;
   }
@@ -83,6 +88,7 @@ export class RealtimeVoiceCamera {
     // even if the previous authorization is still waiting for its receipt.
     if (sharing && !ready) throw unavailable();
     this.#revision = revision;
+    this.#retryOff = false;
     if (!sharing) {
       this.#needsOff ||= this.#sharing;
       this.#sharing = false;
@@ -104,14 +110,17 @@ export class RealtimeVoiceCamera {
     }
   }
 
-  #sendOff(): void {
+  #sendOff(retry = true): void {
     const revision = this.#revision;
     const pause = this.#pauseRevision;
     this.#needsOff = true;
+    this.#retryOff = false;
     // Local capture is already revoked. Never hold Stop or lease renewal on the
     // model timeline, which can remain paused until the next speech wake.
-    void this.provider.setCameraSharing(false).then(receipt => {
-      if (revision === this.#revision && pause === this.#pauseRevision && receipt === "accepted") this.#needsOff = false;
-    }).catch(() => { /* Keep the latest state for the next wake. */ });
+    void this.provider.setCameraSharing(false).catch(() => "uncertain").then(receipt => {
+      if (revision !== this.#revision || pause !== this.#pauseRevision) return;
+      this.#needsOff = receipt !== "accepted";
+      this.#retryOff = retry && this.#needsOff;
+    });
   }
 }

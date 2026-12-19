@@ -321,7 +321,7 @@ describe("OpenAI Live camera sharing", () => {
     expect(prompt).toContain("Never speak, delegate, or use tools because the view changes");
     expect(prompt).toContain(voiceUpdatePrompt);
     if (options.replyMode === "agent_tool") {
-      expect(prompt).toContain("Delegate new requests that meet these criteria even while previous requests are still open.");
+      expect(prompt).toContain("Apply these delegation rules even while previous requests are still open.");
       expect(prompt).toContain("Use admission receipts and progress context silently.");
     }
     expect(socket.messages).toEqual([]);
@@ -363,7 +363,7 @@ describe("OpenAI Live camera sharing", () => {
     for (const chunk_index of [0, 1]) {
       socket.receive({
         type: "session.delegation.video.delta", delegation_id: "job", chunk_index, chunk_count: 2, frame_index: 0,
-        mime_type: "image/jpeg", delta: "private",
+        mime_type: "image/jpeg", delta: "A".repeat(510 * 1024),
       });
     }
     const speech = { type: "session.input_transcript.delta", delta: "Check my build." };

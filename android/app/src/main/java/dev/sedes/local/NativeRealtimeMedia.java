@@ -177,7 +177,7 @@ final class NativeRealtimeMedia {
         openPeer(false);
     }
 
-    private static synchronized void initialize(Context context) {
+    static synchronized void initialize(Context context) {
         if (initialized) return;
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions());
         initialized = true;

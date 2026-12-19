@@ -62,13 +62,16 @@ requests cannot renew a lease.
 Share waits for the server to enable the speech guard and acknowledge the
 silent camera instruction on the provider timeline. That receipt does not
 prove which frame the model sees. Stop revokes forwarding locally before
-waiting for resource cleanup. A deferred camera-off update is sent on wake.
+waiting for resource cleanup. If the provider does not acknowledge the
+camera-off update, the server retries once on the next active heartbeat.
+It sends a deferred update on wake only if the camera state is still pending.
 The existing server sideband discards image events. Keep the provider data
 channel event allowlists empty. Frame handling stays on the native media path.
 
-From the first Share request through hangup, both thread reply modes require
-fresh caller speech and check for a completed assistant response before
-admission. The check is independent of speech grouping. A valid handoff
+Both thread reply modes check handoffs received from the first Share request
+through hangup. The caller must be speaking or have finished within 1.5
+seconds of the handoff, with no intervening assistant speech, even a brief
+answer. The check is independent of speech grouping. A valid handoff
 retains the caller's selected transcript range, including earlier speech in
 All mode. A delegation event supplies an offset without its trigger. An
 unrelated recent utterance can still qualify. No camera frame or model

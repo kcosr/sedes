@@ -205,6 +205,31 @@ describe("Android Realtime camera authority", () => {
     await f.service.close();
   });
 
+  it("retries a lost camera-off update once while awake and never across a new Share", async () => {
+    const f = fixture();
+    await connect(f);
+    f.event({ type: "session.resumed" });
+    await change(f);
+    const send = f.connection.setCameraSharing;
+    const delayed = deferred<"uncertain">();
+    send.mockResolvedValueOnce("uncertain").mockImplementationOnce(() => delayed.promise);
+    await change(f, stop);
+    await settle();
+    beat(f);
+    beat(f);
+    expect(send.mock.calls).toEqual([[true], [false], [false]]);
+    await change(f, { ...share, revision: 3 });
+    delayed.resolve("uncertain");
+    await settle();
+    beat(f);
+    expect(send.mock.calls).toEqual([[true], [false], [false], [true]]);
+    send.mockResolvedValue("unavailable");
+    await change(f, { ...stop, revision: 4 });
+    for (let i = 0; i < 4; i++) { await settle(); beat(f); }
+    expect(send.mock.calls).toEqual([[true], [false], [false], [true], [false], [false]]);
+    await f.service.close();
+  });
+
   it("declines an uncertain Share without terminating voice or accepting a late start", async () => {
     const f = fixture();
     await connect(f);

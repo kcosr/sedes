@@ -33,11 +33,8 @@ public class MainActivity extends BridgeActivity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final NativeCameraPermission cameraPermission = new NativeCameraPermission();
     private final Runnable cameraTimeout = this::closeRealtimeCamera;
-    private final ActivityResultLauncher<String> requestCamera = registerForActivityResult(
-        new ActivityResultContracts.RequestPermission(), granted -> {
-            cameraPermission.answer(granted);
-            checkCameraVisibility();
-        });
+    private ActivityResultLauncher<String> requestCamera;
+    private boolean screenOffRegistered;
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { closeRealtimeCamera(); }
     };
@@ -169,18 +166,39 @@ public class MainActivity extends BridgeActivity {
     void openRealtimeCamera(NativeRealtimeCameraSession session) {
         if (camera != null || !cameraVisible() || !session.valid()) { session.close(); return; }
         camera = new NativeRealtimeCameraPanel(this, session);
-        ContextCompat.registerReceiver(this, screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED);
-        camera.show();
-        if (camera != null) requestCameraPreview();
+        try {
+            ContextCompat.registerReceiver(this, screenOff, new IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED);
+            screenOffRegistered = true;
+            camera.show();
+            if (camera != null) requestCameraPreview();
+        } catch (RuntimeException failure) {
+            closeRealtimeCamera();
+            throw failure;
+        }
     }
 
     void requestCameraPreview() {
         if (camera == null || !cameraVisible()) { closeRealtimeCamera(); return; }
         if (cameraGranted()) { camera.preview(); return; }
-        if (!cameraPermission.request(SystemClock.elapsedRealtime())) { closeRealtimeCamera(); return; }
+        String key = cameraPermission.request(SystemClock.elapsedRealtime());
+        if (key == null) { closeRealtimeCamera(); return; }
         main.postDelayed(cameraTimeout, NativeCameraPermission.TIMEOUT_MS);
-        try { requestCamera.launch(Manifest.permission.CAMERA); }
-        catch (RuntimeException denied) { cameraPermission.answer(false); checkCameraVisibility(); }
+        try {
+            requestCamera = getActivityResultRegistry().register(key, new ActivityResultContracts.RequestPermission(),
+                granted -> cameraPermissionResult(key, granted));
+            requestCamera.launch(Manifest.permission.CAMERA);
+        } catch (RuntimeException denied) { cameraPermissionResult(key, false); }
+    }
+
+    private void cameraPermissionResult(String key, boolean granted) {
+        if (!cameraPermission.answer(key, granted)) return;
+        releaseCameraLauncher();
+        checkCameraVisibility();
+    }
+
+    private void releaseCameraLauncher() {
+        if (requestCamera != null) requestCamera.unregister();
+        requestCamera = null;
     }
 
     private void checkCameraVisibility() {
@@ -207,8 +225,12 @@ public class MainActivity extends BridgeActivity {
         if (current == null) return;
         camera = null;
         cameraPermission.cancel();
+        releaseCameraLauncher();
         main.removeCallbacks(cameraTimeout);
+        if (screenOffRegistered) {
+            screenOffRegistered = false;
+            unregisterReceiver(screenOff);
+        }
         current.dismiss();
-        unregisterReceiver(screenOff);
     }
 }

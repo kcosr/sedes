@@ -99,7 +99,7 @@ const THREAD_CAMERA_INSTRUCTIONS = [
   "This is the only camera exception to delegation, even while previous requests are open.",
   "Still delegate actions, explicit handoffs, corrections or follow-ups to delegated work, and requests requiring tools or thread context.",
   "The thread agent receives only the caller's speech as text, never images or your descriptions.",
-  "If a handoff depends on the view, explain this limit and ask for a self-contained spoken request before delegating. Never supply a caption on the caller's behalf.",
+  "If the caller's words alone are insufficient for the agent to understand a visual reference, explain this limit and ask for a self-contained spoken request before delegating. Never supply a caption on the caller's behalf.",
 ].join(" ");
 
 const SEARCH_CAMERA_INSTRUCTIONS = "Keep unrelated or sensitive details from the view out of web searches.";
@@ -115,9 +115,11 @@ function liveInstructions(delegation: RealtimeVoiceProviderDelegation, video: bo
     ? `${DEFAULT_DELEGATION_INSTRUCTIONS}, except for the direct visual answers below.`
     : `${DEFAULT_DELEGATION_INSTRUCTIONS}.`;
   const agentToolReplies = replyMode === "agent_tool";
-  const pendingRequestInstruction = answerCasualQuestions || video
-    ? "Delegate new requests that meet these criteria even while previous requests are still open."
-    : "Delegate new requests even while previous requests are still open.";
+  const pendingRequestInstruction = video
+    ? "Apply these delegation rules even while previous requests are still open."
+    : answerCasualQuestions
+      ? "Delegate new requests that meet these criteria even while previous requests are still open."
+      : "Delegate new requests even while previous requests are still open.";
   return [
     "You are the Sedes voice interface. Speak briefly, let the caller finish, and yield when interrupted.",
     answerCasualQuestions ? CASUAL_QUESTION_INSTRUCTIONS : defaultDelegation,

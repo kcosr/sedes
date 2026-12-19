@@ -79,7 +79,7 @@ final class NativeRealtimeCameraControl {
         boolean changed = !next.equals(readiness);
         pauseRevision = next.pauseRevision();
         // A pause also revokes the server grant, even if the call woke again between heartbeats.
-        if (paused) pendingStop = null;
+        if (paused) clearPendingStop();
         // Retiring a failed local sender need not retire the call. Still reconcile a lost Stop.
         if (pendingStop != null && !sendingStop) sendStop();
         if (!owner.current()) { unavailable(); return; }
@@ -121,7 +121,7 @@ final class NativeRealtimeCameraControl {
             return;
         }
         if (requested != null) revoke(null);
-        pendingStop = null;
+        clearPendingStop();
         requested = attempt;
         Change change = new Change(++revision, pauseRevision, true);
         owner.signal(change, accepted -> {
@@ -164,6 +164,11 @@ final class NativeRealtimeCameraControl {
         // A lost response does not imply a lost request. Order Stop after even an unconfirmed Share.
         pendingStop = new Change(++revision, pauseRevision, false);
         sendStop();
+    }
+
+    private void clearPendingStop() {
+        pendingStop = null;
+        sendingStop = false;
     }
 
     private void sendStop() {
