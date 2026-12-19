@@ -47,7 +47,13 @@ export function CallVoiceOptions() {
 export const delegationSpeechLabels = {
   latest_utterance: "Latest utterance",
   all_since_last_delegation: "All speech since last delegation",
+  intelligent: "Intelligent delegation",
 } satisfies Record<RealtimeDelegationSpeech, string>;
+
+export function intelligentDelegationHelp(model: RealtimeResponsesModel): string {
+  return `On new default thread calls, ${realtimeResponsesModelLabels[model]} turns your conversation and any shared camera context into a text request. OpenAI charges extra for this step.`;
+}
+
 export const replyModeLabels = {
   automatic: "Automatic replies",
   agent_tool: "Agent tool replies",

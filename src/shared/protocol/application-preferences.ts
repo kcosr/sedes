@@ -3,6 +3,7 @@ import { z } from "zod";
 export const realtimeDelegationSpeechSchema = z.enum([
   "latest_utterance",
   "all_since_last_delegation",
+  "intelligent",
 ]);
 export type RealtimeDelegationSpeech = z.infer<typeof realtimeDelegationSpeechSchema>;
 

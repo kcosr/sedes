@@ -14,7 +14,7 @@ const callTargets = [
 const registration = { clientId: "11111111-1111-4111-8111-111111111111", connectionToken: "c".repeat(43), resumeToken: "r".repeat(43) };
 const status = { available: true, call: null };
 const lease = { leaseMilliseconds: 15_000 };
-const responsesUnavailableError = "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
+const responsesUnavailableError = "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.";
 const replyConflicts = [
   {
     code: "realtime_reply_tools_unavailable",
@@ -154,13 +154,15 @@ describe("Electron Realtime audio", () => {
   });
 
   it.each([
-    { code: "conflict", status: 409, error: "Sedes could not start the call. Check whether another call is active." },
-    { code: "realtime_responses_unavailable", status: 503, error: responsesUnavailableError },
-    { code: "runtime_unavailable", status: 503, error: "Sedes could not start the Realtime call." },
-  ])("explains $code when Responses setup is rejected", async ({ code, status, error }) => {
+    { target: responsesTarget, code: "conflict", status: 409, error: "Sedes could not start the call. Check whether another call is active." },
+    ...callTargets.flatMap(({ target }) => [
+      { target, code: "realtime_responses_unavailable", status: 503, error: responsesUnavailableError },
+      { target, code: "runtime_unavailable", status: 503, error: "Sedes could not start the Realtime call." },
+    ]),
+  ])("explains $code when $target.kind setup is rejected", async ({ target, code, status, error }) => {
     const h = fixture();
     h.request.mockResolvedValueOnce(failureResponse(code, status));
-    await h.start(responsesTarget);
+    await h.start(target);
     expect(h.voice.state).toMatchObject({ phase: "idle", target: null, error });
     expect(h.peer.setRemoteDescription).not.toHaveBeenCalled();
     expect(h.input.track.stop).toHaveBeenCalledOnce();
@@ -266,21 +268,26 @@ describe("Electron Realtime audio", () => {
     h.voice.bind(undefined);
   });
 
-  it.each(["peer close during setup", "heartbeat"] as const)("reports Responses validation failure after %s", async first => {
+  it.each(callTargets.flatMap(({ target }) => [
+    { target, first: "peer close during setup" },
+    { target, first: "peer close while active" },
+    { target, first: "heartbeat" },
+  ]))("reports GPT model failure for $target.kind after $first", async ({ target, first }) => {
     const h = fixture();
-    await h.start(responsesTarget);
+    await h.start(target);
     const end = deferred<RealtimeVoiceEndResponse>();
     h.endRequest.mockReturnValueOnce(end.promise);
 
-    if (first === "peer close during setup") {
-      expect(h.voice.state.phase).toBe("connecting");
+    if (first !== "peer close during setup") {
+      h.connectPeer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.voice.state.phase).toBe("active");
+    } else expect(h.voice.state.phase).toBe("connecting");
+    if (first !== "heartbeat") {
       h.events.dispatchEvent(new Event("close"));
       expect(h.voice.state.error).toBe("The Realtime audio connection ended.");
       end.resolve({ reason: "responses_unavailable" });
     } else {
-      h.connectPeer();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(h.voice.state.phase).toBe("active");
       h.request.mockResolvedValueOnce(failureResponse("realtime_responses_unavailable", 503));
       await vi.advanceTimersByTimeAsync(5_000);
       expect(h.voice.state.error).toBe(responsesUnavailableError);

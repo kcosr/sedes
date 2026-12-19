@@ -6765,7 +6765,7 @@ public class NativeVoiceRuntimeTest {
     }
 
     @Test public void responsesEndReasonExplainsAutomaticMediaClosureDuringSetup() throws Exception {
-        for (boolean manuallyEnded : new boolean[] { false, true }) {
+        for (String kind : new String[] { "thread", "responses" }) for (boolean manuallyEnded : new boolean[] { false, true }) {
             try (Fixture f = new Fixture(false, false)) {
                 f.realtimeEndReason.set("responses_unavailable");
                 CountDownLatch finished = new CountDownLatch(1);
@@ -6780,7 +6780,8 @@ public class NativeVoiceRuntimeTest {
                         NativeRealtimeVoice realtime = (NativeRealtimeVoice) field(f.runtime, "realtime");
                         long connection = f.runtime.snapshot().getLong("connectionGeneration");
                         realtime.prepare(connection, f.request.getJSONObject("origin").getString("clientId"),
-                            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject()), 0,
+                            NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", kind),
+                                NativeVoiceJson.object("voiceThreadId", f.target)), 0,
                             NativeRealtimeVoice.CameraMode.OFF);
                         Object call = field(realtime, "session");
                         // Exercise the worker teardown without opening WebRTC or recording audio.

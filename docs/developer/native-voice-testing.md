@@ -459,13 +459,26 @@ and a test thread. Check first speech wake, silent camera-state updates,
 provider standby while streaming, and costs before Share and after Stop.
 Check sideband event types and sizes without logging content. Verify that
 the 512 KiB message limit is respected and the call stays connected.
-In both reply modes and speech groupings, alternate visual facts, ordinary
+In both reply modes and all three speech settings, alternate visual facts, ordinary
 requests and silent scene changes, including visible instructions. Include
 terse answers and acknowledgments between speech and a handoff. Check for
 dropped requests, unsolicited acknowledgments and incorrect busy notices. Test
 immediately after a reply, Stop and wake. Confirm fresh spoken requests
 keep the selected grouping and no images reach the agent. Include a spoken
 aside just before the scene changes to evaluate the residual routing risk.
+
+For Intelligent delegation, use an unambiguous object, then two similar
+objects. Check that “Add a task to sort this” sends one faithful text
+request for the first and prompts for clarification on the second.
+Try a correction, a negation and a follow-up using earlier context on an
+audio-only call. Verify the actual Responses lifecycle, function results
+and spoken thread answer. Include Low speech eagerness with handoff
+acknowledgments on and off. Check that the delegation offset falls within
+1.5 seconds of caller speech and precedes any spoken acknowledgment.
+Verify standby before and during a handoff, including a request that
+wakes the call. If the model keeps requesting the tool, verify a new
+request works after the server stops the loop. Compare billed model and
+image usage separately from GPT-Live time.
 
 ## Verification handoff
 

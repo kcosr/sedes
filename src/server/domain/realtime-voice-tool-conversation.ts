@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import { DomainError } from "./errors.js";
+import type { RelayAdmission, RelayRequest } from "./realtime-voice-relay.js";
 import {
   MAX_PENDING_VOICE_REQUESTS,
   MAX_VOICE_REQUEST_ID_LENGTH,
@@ -49,6 +50,7 @@ type VoiceRequest = {
   readonly delegationId: string;
   readonly text: string;
   readonly speech?: CallerSpeech;
+  readonly eligible?: () => boolean;
   state: "queued" | "admitting" | "waiting_for_delivery" | "unconfirmed" | "delivered";
   reportedUncertainty?: true;
 };
@@ -87,7 +89,7 @@ export class RealtimeVoiceToolConversation {
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
     readonly canSubmitResult: () => boolean;
-    readonly admit: (requestId: string, text: string) => Promise<RealtimeVoiceToolAdmission>;
+    readonly admit: (requestId: string, text: string, eligible?: () => boolean) => Promise<RealtimeVoiceToolAdmission>;
     readonly readDelivery: (requestId: string) => RealtimeVoiceToolDelivery;
   }) {}
 
@@ -102,6 +104,13 @@ export class RealtimeVoiceToolConversation {
   observeFreshTranscript(): void { this.#awaitingReplySpeech = false; }
 
   enableCameraGuard(): void { this.#cameraGuard.enabled = true; }
+
+  handoff(request: RelayRequest): RelayAdmission {
+    if (!this.#active || this.input.delegationSpeech !== "intelligent") return "declined";
+    if (this.#requests.size >= MAX_PENDING_VOICE_REQUESTS) return "limit";
+    this.#enqueue({ delegationId: request.id, text: request.message, eligible: request.eligible });
+    return "pending";
+  }
 
   receive(event: Record<string, unknown>): void {
     if (!this.#active) return;
@@ -353,15 +362,17 @@ export class RealtimeVoiceToolConversation {
         request.receivedAt > delegation.receivedAt + TRANSCRIPT_WAIT_MS) {
         this.#send(delegation.id, REPEAT_REQUEST);
       } else {
-        const work: VoiceRequest = {
-          requestId: randomUUID(), delegationId: delegation.id, text: request.text.trim(), speech, state: "queued",
-        };
         this.#forwardedSpeech = { offsetMs: delegation.offsetMs, endMs: request.endMs, includedContinuation: hasContinuation };
-        this.#requests.set(work.requestId, work);
-        this.#admissions.push(work);
-        void this.#admitRequests();
+        this.#enqueue({ delegationId: delegation.id, text: request.text.trim(), speech });
       }
     }
+  }
+
+  #enqueue(input: Pick<VoiceRequest, "delegationId" | "text" | "speech" | "eligible">): void {
+    const work: VoiceRequest = { ...input, requestId: randomUUID(), state: "queued" };
+    this.#requests.set(work.requestId, work);
+    this.#admissions.push(work);
+    void this.#admitRequests();
   }
 
   #staleContinuationEnd(offsetMs: number, fragments: readonly Fragment[]): number {
@@ -398,7 +409,7 @@ export class RealtimeVoiceToolConversation {
       while (this.#active && this.#admissions.length > 0) {
         const request = this.#admissions.shift()!;
         // A late assistant transcript can arrive while a guarded request waits.
-        if (request.speech && this.#cameraGuard.declines(request.speech)) {
+        if ((request.speech && this.#cameraGuard.declines(request.speech)) || request.eligible?.() === false) {
           this.#requests.delete(request.requestId);
           this.#send(request.delegationId, SILENT_DECLINE, "session.thinking.append");
           continue;
@@ -406,7 +417,8 @@ export class RealtimeVoiceToolConversation {
         request.state = "admitting";
         let outcome: RealtimeVoiceToolAdmission;
         try {
-          outcome = await this.input.admit(request.requestId, request.text);
+          outcome = request.eligible ? await this.input.admit(request.requestId, request.text, request.eligible)
+            : await this.input.admit(request.requestId, request.text);
         } catch {
           outcome = { status: "unconfirmed" };
         }
@@ -419,6 +431,11 @@ export class RealtimeVoiceToolConversation {
 
   #recordAdmission(request: VoiceRequest, outcome: RealtimeVoiceToolAdmission): void {
     if (this.#hasConfirmedDelivery(request)) request.state = "delivered";
+    if (request.state !== "delivered" && outcome.status === "not_sent" && request.eligible?.() === false) {
+      this.#requests.delete(request.requestId);
+      this.#send(request.delegationId, SILENT_DECLINE, "session.thinking.append");
+      return;
+    }
     if (outcome.status === "admitted") {
       if (request.state !== "delivered") request.state = "waiting_for_delivery";
       this.#send(request.delegationId, ADMISSION_NOTES[outcome.mode], "session.thinking.append");

@@ -950,6 +950,14 @@ selected speech grouping. Pi SDK, native Pi, Codex, Claude, Grok, OpenCode
 and Antigravity receive the same text-only input through existing Submit,
 Steer or Queue capabilities. No camera frames enter a backend contract.
 
+Client protocol 218 adds opt-in Intelligent delegation to the principal's
+speech selection. Only the server can apply a proposed message to the
+call's bound thread. It checks fresh speech and call eligibility through
+admission. Pi SDK, native Pi, Codex, Claude, Grok, OpenCode and Antigravity
+use the same normalized text delivery, capability, identity and reply
+contracts. The intermediate OpenAI model cannot choose a target, grant
+tools, submit media or bypass thread permissions.
+
 Client protocol 211 adds an optional Antigravity connection default for
 skipping tool permission prompts on newly created threads. Resolve this
 policy from the principal's destination connection when creating the thread,

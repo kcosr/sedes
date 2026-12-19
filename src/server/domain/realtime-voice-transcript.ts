@@ -153,7 +153,7 @@ export function readRealtimeDelegation(event: Record<string, unknown>, guarded: 
   return { id, offsetMs, guarded, receivedAt: performance.now() };
 }
 
-export function transcriptWait(delegation: Delegation, request: Utterance | undefined, waitUntilDeadline = false): number {
+export function transcriptWait(delegation: Delegation, request: Pick<Utterance, "receivedAt"> | undefined, waitUntilDeadline = false): number {
   const deadline = delegation.receivedAt + TRANSCRIPT_WAIT_MS;
   const readyAt = request && !waitUntilDeadline
     ? Math.min(deadline, Math.max(delegation.receivedAt, request.receivedAt) + TRANSCRIPT_SETTLE_MS)

@@ -10,7 +10,7 @@ import { SettingsPage } from "../components/settings/SettingsPage.js";
 import { SettingsSection } from "../components/settings/SettingsSection.js";
 import { SettingsField, SwitchField } from "../components/settings/SettingsField.js";
 import {
-  CallVoiceOptions, delegationSpeechLabels, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
+  CallVoiceOptions, delegationSpeechLabels, intelligentDelegationHelp, realtimeResponsesModelLabels, realtimeSpeechEagernessLabels, replyModeLabels,
   ReasoningEffortSelect, RealtimePreferenceError, useRealtimePreferences,
 } from "./RealtimePreferenceFields.js";
 import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
@@ -230,18 +230,20 @@ function RealtimeAccountSettings({ controls }: { controls: ApplicationPreference
         <CallVoiceOptions />
       </NativeSelect>
     </SettingsField>
-    <SettingsField label="GPT call model" description="Applies to new GPT calls on all your devices connected to this server.">
+    <SettingsField label="GPT call model" description="Used for new GPT calls and Intelligent delegation across your devices on this server.">
       <NativeSelect value={account.preferences?.realtimeResponsesModel ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => account.selectModel(realtimeResponsesModelSchema.parse(event.currentTarget.value))}>
         {!account.preferences ? <option value="" disabled>{account.error ? "Unavailable" : "Loading…"}</option> : null}
         {realtimeResponsesModelSchema.options.map(model => <option key={model} value={model}>{realtimeResponsesModelLabels[model]}</option>)}
       </NativeSelect>
     </SettingsField>
-    <SettingsField label="GPT call reasoning effort" description="Applies to delegated work in new GPT calls.">
+    <SettingsField label="GPT call reasoning effort" description="Applies to new GPT calls and Intelligent delegation.">
       <ReasoningEffortSelect account={account} />
     </SettingsField>
     <SettingsField label="Speech sent to thread"
-      description="In new default thread calls, Latest utterance starts over after pauses longer than one second, even on Low. Choose All speech since last delegation to include earlier words.">
+      description={account.preferences?.realtimeDelegationSpeech === "intelligent"
+        ? intelligentDelegationHelp(account.preferences.realtimeResponsesModel)
+        : "In new default thread calls, Latest utterance starts over after pauses longer than one second, even on Low. Choose All speech since last delegation to include earlier words."}>
       <NativeSelect className="max-[359px]:[&_select]:text-sm"
         value={account.preferences?.realtimeDelegationSpeech ?? ""} disabled={!account.preferences || account.saving}
         onChange={event => void account.update({ realtimeDelegationSpeech: realtimeDelegationSpeechSchema.parse(event.currentTarget.value) })}>

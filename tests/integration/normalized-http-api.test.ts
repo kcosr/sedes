@@ -3894,6 +3894,7 @@ describe("normalized HTTP application contract", () => {
     };
     const otherSelected = {
       ...selected, realtimeResponsesModel: "gpt-6.1-terra", realtimeResponsesReasoningEffort: "none", realtimeSpeechEagerness: "high",
+      realtimeDelegationSpeech: "intelligent",
       realtimeCallVoice: "halo",
     };
     try {
@@ -3911,10 +3912,12 @@ describe("normalized HTTP application contract", () => {
         .mutate(request(current.app).put("/api/application/preferences"))
         .send({ showOpenAIComposerSkills: true, autoRetryModelFailures: false, expectedRevision: 0 })
         .expect(400);
-      await current
-        .mutate(request(current.app).put("/api/application/preferences"))
-        .send({ ...selected, realtimeDelegationSpeech: "invalid", expectedRevision: 0 })
-        .expect(400);
+      for (const realtimeDelegationSpeech of [undefined, null, "invalid", "Intelligent"]) {
+        await current
+          .mutate(request(current.app).put("/api/application/preferences"))
+          .send({ ...selected, realtimeDelegationSpeech, expectedRevision: 0 })
+          .expect(400);
+      }
       for (const realtimeAnswerCasualQuestions of [undefined, "true"]) {
         await current
           .mutate(request(current.app).put("/api/application/preferences"))

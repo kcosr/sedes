@@ -48,8 +48,8 @@ and a call-owner-only `POST /api/realtime-voice/calls/:callId/camera`.
 Android reads the device preference at call start. Only opted-in Android
 offers reserve a send-only H.264 transceiver. The server checks the media
 section, platform and model before session creation. Only a matching
-receive-only answer enables the camera protocol. Audio-only calls retain
-the original prompts and signaling.
+receive-only answer enables the camera protocol. Audio-only calls use the
+selected delegation mode without camera instructions or video signaling.
 
 The native panel previews one camera in the visible activity. It never
 forwards preview pixels into the WebView. The first validated transcript or
@@ -80,11 +80,11 @@ channel event allowlists empty. Frame handling stays on the native media path.
 Both thread reply modes check handoffs received from the first Share request
 through hangup. The caller must be speaking or have finished within 1.5
 seconds of the handoff, with no intervening assistant speech, even a brief
-answer. The check is independent of speech grouping. A valid handoff
-retains the caller's selected transcript range, including earlier speech in
+answer. The check is independent of speech grouping. A valid transcript
+handoff retains the caller's selected range, including earlier speech in
 All mode. A delegation event supplies an offset without its trigger. An
-unrelated recent utterance can still qualify. No camera frame or model
-caption is added to a thread request.
+unrelated recent utterance can still qualify. The two transcript modes send caller
+speech only. No thread receives camera frames.
 
 Client protocol 216 adds **Call voice** to the principal's application
 preferences. Migration 204 preserves Marin for existing accounts. Both
@@ -117,13 +117,38 @@ all-speech request incomplete, prompting the caller to repeat it. For two
 seconds after a declined handoff, the server closes its late continuations
 with the declined speech range.
 
+Client protocol 218 and migration 205 add **Intelligent delegation** without
+changing either transcript option or the default. The server snapshots the
+principal's GPT model and reasoning effort at reservation. It starts a
+[Responses delegation session](https://developers.openai.com/api/docs/guides/live-delegation?delegation-mode=responses)
+with one strict function, `send_to_thread`. The model can ask a question
+without invoking it. Shared video can supply sampled frames to the relay.
+The only function argument is a nonblank message of up to 4,000 UTF-16
+code units. All authority, including the destination, stays with Sedes.
+
+The server correlates the original delegation and nested response IDs,
+collects completed function items and waits for a successful response.
+Each delegation can submit once. The server retains transcript timing and
+requires recent, unanswered caller speech at the original delegation offset
+on audio and video calls. A delayed response cannot extend the two-second
+transcript window. Standby revokes proposals still being evaluated by
+the relay. A request already handed to the thread can finish admission.
+The thread mutation path still checks late speech evidence and call
+ownership. Accepted work keeps its normal completion and delivery semantics.
+Tool results report the pending handoff or a refusal. The server queues
+these results during standby, continues one response at a time and declines
+repeat proposals. It ends a repeated tool loop after two continuations.
+Thread admissions and spoken results arrive separately via session-wide
+thinking and commentary with `delegation_id: null`.
+
 Client protocol 201 adds **Disconnect after inactivity** to the same
 principal-scoped preferences API. The server snapshots the setting at call
 start, then starts its inactivity deadline on the first connected heartbeat.
 New nonblank input or output transcript deltas advance the deadline. An
-admitted delegation awaiting its reply at expiry earns one two-minute grace
-period for that interval. After the server sends the reply to GPT-Live, the
-next fresh user or assistant transcript clears its eligibility. Inactivity
+outstanding relay proposal or an admitted request awaiting its reply at
+expiry earns one two-minute grace period for that interval. After the server
+sends the reply to GPT-Live, the next fresh user or assistant transcript
+clears its eligibility. Inactivity
 closes the provider session through the usual call teardown and releases the
 reservation after cleanup. For one minute the owning client can confirm
 inactivity in the idempotent End response, even after the reservation is gone.
@@ -162,7 +187,7 @@ principal-scoped application preferences. Sedes snapshots it at call
 reservation and chooses the delegation instruction when creating the
 GPT-Live session. With the setting off, it uses the existing prompt for the
 selected reply mode. With it on, GPT-Live can handle casual conversation
-directly and uses client delegation for requests that need the default
+directly and delegates requests that need the default
 thread. In both cases, **Spoken replies** determines how Sedes returns the
 thread's answer, and **Speech sent to thread** controls which speech is sent.
 
@@ -179,8 +204,8 @@ or discard recorded samples. Sealed ranges and the saved recognition
 timeouts stay fixed. The encrypted recording format stays unchanged.
 
 Client protocol 206 and native voice bridge v24 carry the selected call target.
-Thread targets include the selected thread ID and retain client delegation and
-thread authorization. The native snapshot includes the title for a thread
+Thread targets include the selected thread ID and retain thread authorization
+for all three modes. The native snapshot includes the title for a thread
 target. A GPT call uses OpenAI-hosted Responses delegation and web search with
 the principal's saved **GPT call model**. The server reads that setting at call
 reservation. Both targets use the same media, lease, and standby behavior.
@@ -191,7 +216,8 @@ right status if local media disconnects before the next heartbeat.
 
 Client protocol 207 adds **GPT call reasoning effort** to the revisioned
 application preferences. The server captures it with the model when it
-reserves a GPT call. An explicit choice is sent as
+reserves a GPT call or a thread call with Intelligent delegation. An
+explicit choice is sent as
 `delegation.responses.reasoning.effort`. **Model default** omits the field.
 
 The opt-in [Send voice update](agent-tools.md#realtime-voice-updates) tool

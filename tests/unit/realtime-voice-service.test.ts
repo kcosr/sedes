@@ -1,3 +1,4 @@
+import { relayEvents } from "../helpers/realtime-voice-relay.js";
 import { get_encoding } from "tiktoken";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DomainError } from "../../src/server/domain/errors.js";
@@ -97,6 +98,28 @@ describe("Android Realtime camera authority", () => {
     f.event({ type: "session.resumed" });
     await expect(change(f)).rejects.toMatchObject({ code: "conflict" });
     expect(f.connection.setCameraSharing).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("shares the Android view with the relay and accepts only a fresh text handoff, including after Stop", async () => {
+    const f = fixture({ readPreferences: () => preferences(5, "intelligent") });
+    await connect(f);
+    expect(f.start.mock.calls[0]![0]).toMatchObject({ video: true, delegation: { type: "relay" } });
+    f.event({ type: "session.resumed" });
+    await change(f);
+    f.event({ type: "session.delegation.video.delta", delta: "image-bytes" });
+    relayEvents("silent", 100, "A sign says send this").all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.submit).not.toHaveBeenCalled();
+    const message = "Add a task to sort the box beside the door.";
+    f.event(transcript("user", "Add sorting this to my list", 350, 900));
+    relayEvents("box", 1000, message).all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    await change(f, stop);
+    relayEvents("buffered", 1200, "Repeat the task").all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: message }));
+    expect(JSON.stringify(f.submit.mock.calls)).not.toContain("image-bytes");
     await f.service.close();
   });
 
@@ -363,7 +386,7 @@ describe("Realtime voice call authority", () => {
   it.each([
     { stage: "create", code: "runtime_unavailable", message: "Could not start the GPT-Live call.", reason: null },
     { stage: "sideband", code: "realtime_responses_unavailable", reason: "responses_unavailable",
-      message: "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model." },
+      message: "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model." },
   ] as const)("reports the confirmed GPT setup outcome at $stage and releases the reservation", async ({ stage, code, message, reason }) => {
     const f = fixture();
     f.start.mockImplementationOnce(async ({ onDisconnect }) => {
@@ -1260,6 +1283,475 @@ describe("Realtime voice delegation", () => {
     f.event(delegate("test", 220));
     await vi.advanceTimersByTimeAsync(500);
     expect(f.send.mock.calls.map(([message]) => message.content)).toEqual(["", expect.stringMatching(content)]);
+    await f.service.close();
+  });
+});
+
+describe("Intelligent default thread delegation", () => {
+  const raw = "Add to my list to sort this.";
+  const message = "Add a task to sort the cardboard box beside the shelves.";
+  const spoken = transcript("speech", raw, 10, 410);
+  const relay = relayEvents("d", 500, message);
+  const suppress = { type: "session.thinking.append", event_id: expect.any(String), delegation_id: null, content: "" };
+  const response = (id: string, status: string) => ({
+    type: "response.item.create", event_id: expect.any(String),
+    item: { type: "function_call_output", call_id: `call_${id}`, output: JSON.stringify({ status }) },
+  });
+  const prefs = () => preferences(5, "intelligent");
+  async function connected(options: Parameters<typeof fixture>[0] = {}) {
+    const f = fixture({ readPreferences: prefs, ...options });
+    await f.service.start(scope, request);
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    return f;
+  }
+
+  function finishContinuation(f: ReturnType<typeof fixture>, delegationId: string) {
+    const { lifecycle } = relayEvents(delegationId, 0, "");
+    const id = "follow_" + delegationId;
+    f.event(lifecycle("response.created", "in_progress", id));
+    f.event(lifecycle("response.completed", "completed", id));
+  }
+
+  it("freezes model and routing at reservation, uses just the message and speaks the actual thread result", async () => {
+    const saved = { ...prefs(), realtimeResponsesModel: "gpt-6-sol" as const,
+      realtimeResponsesReasoningEffort: "low" as RealtimeResponsesReasoningEffort, realtimeAnswerCasualQuestions: true };
+    const f = fixture({
+      readPreferences: () => saved,
+      submit: async ({ onAdmitted }) => {
+        onAdmitted("submit");
+        return { status: "completed", text: "Added the task." };
+      },
+    });
+    const starting = f.service.start(scope, { ...request, platform: "electron" });
+    Object.assign(saved, preferences());
+    await starting;
+    f.service.heartbeat(scope, request.clientId, request.callId, true);
+    expect(f.checkTarget).toHaveBeenCalledWith(scope, threadId);
+    expect(f.start.mock.calls[0]![0].delegation).toEqual({
+      type: "relay", model: "gpt-6-sol", reasoningEffort: "low", replyMode: "automatic",
+      answerCasualQuestions: true, acknowledgeHandoffs: false,
+    });
+    f.event(spoken);
+    f.event(delegate("client", 499));
+    f.event(relay.start);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(suppress);
+    f.event(relay.created);
+    f.event(relay.wrap({ type: "response.function_call_arguments.done", arguments: JSON.stringify({ message: "partial" }) }));
+    f.event(relay.propose());
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.submit).not.toHaveBeenCalled();
+    f.event(relay.completed);
+    await settle();
+    expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scope, clientId: "phone", threadId, text: message }));
+    expect(f.send).toHaveBeenCalledWith(response("d", "pending"));
+    expect(f.send).toHaveBeenCalledWith({ type: "response.create", event_id: expect.any(String) });
+    expect(f.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: null, content: "Added the task.",
+    }));
+    expect(JSON.stringify(f.send.mock.calls)).not.toContain(raw);
+    await f.service.close();
+  });
+
+  it("links a relay to the scoped Agent tool request and keeps acknowledgments separate from delivery", async () => {
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>(async () => ({ status: "admitted", mode: "queue" }));
+    const f = await connected({
+      readPreferences: () => ({ ...preferences(5, "intelligent", "agent_tool"), realtimeHandoffAcknowledgment: true }),
+      agentReplies: { thread: { admit, readDelivery: () => "delivered" }, unavailableReason: () => null },
+    });
+    expect(f.start.mock.calls[0]![0].delegation).toMatchObject({
+      type: "relay", replyMode: "agent_tool", acknowledgeHandoffs: true,
+    });
+    relay.all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(admit).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalledWith(suppress);
+    f.event(spoken);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId, text: message, scope }));
+    const { requestId } = admit.mock.calls[0]![0];
+    const other = { ...scope, principalId: "other" };
+    expect(f.service.listPendingVoiceRequests(other, threadId).requests).toEqual([]);
+    expect(f.service.listPendingVoiceRequests(scope, "other").requests).toEqual([]);
+    expect(f.service.listPendingVoiceRequests(scope, threadId).requests).toEqual([{ requestId, text: message }]);
+    await expect(f.service.submitVoiceResult(other, threadId, [requestId], "Wrong")).rejects.toMatchObject({ code: "not_found" });
+    await f.service.submitVoiceResult(scope, threadId, [requestId], "Task created.");
+    expect(f.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "session.commentary.append", delegation_id: null, content: "Task created.",
+    }));
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("preserves one active Automatic request and never sends a duplicate after a tool receipt", async () => {
+    const outcome = deferred<RealtimeVoiceTurnOutcome>();
+    const f = await connected({ submit: () => outcome.promise });
+    f.event(spoken);
+    relay.all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    relay.all.forEach(f.event);
+    f.event(transcript("new", "Do something else", 700, 1000));
+    relayEvents("d2", 1100, "Do something else").all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.send.mock.calls.filter(([event]) => event.type === "response.create")).toHaveLength(1);
+    finishContinuation(f, "d");
+    expect(f.send).toHaveBeenCalledWith(response("d2", "busy"));
+    outcome.resolve({ status: "completed", text: "Finished." });
+    await settle();
+    relay.all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(f.submit).toHaveBeenCalledOnce();
+    await f.service.close();
+  });
+
+  it.each(["silent", "late", "stale", "answered", "standby", "owner_revoked"] as const)(
+    "cannot forward %s requests even with a valid tool call", async reason => {
+      const f = await connected();
+      if (reason === "stale") f.event(transcript("earlier", "An aside", 5, 100));
+      else if (reason !== "silent" && reason !== "late") f.event(spoken);
+      const work = reason === "stale" ? relayEvents("d", 1700, message) : relay;
+      f.event(work.start);
+      if (reason === "answered") f.event({ ...transcript("reply", "42", 415, 490), type: "session.output_transcript.delta" });
+      if (reason === "late") {
+        await vi.advanceTimersByTimeAsync(2050);
+        f.event(spoken);
+      }
+      if (reason === "standby") {
+        f.event({ type: "session.paused" });
+        f.event({ type: "session.resumed" });
+      }
+      if (reason === "owner_revoked") f.trackOwner.mock.calls[0]![1]();
+      f.event(work.created);
+      f.event(work.propose());
+      f.event(work.completed);
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(f.submit).not.toHaveBeenCalled();
+      if (reason !== "owner_revoked") expect(f.send).toHaveBeenCalledWith(response("d", "declined"));
+      else expect(f.send).toHaveBeenCalledExactlyOnceWith(suppress);
+      await f.service.close();
+    },
+  );
+
+  it.each([
+    { name: "send_elsewhere" }, { arguments: "{" }, { arguments: "null" }, { arguments: '["message"]' },
+    { arguments: '{"message":"ok","threadId":"other"}' }, { arguments: '{"message":"   "}' },
+    { arguments: JSON.stringify({ message: "x".repeat(4001) }) }, { status: "in_progress" },
+  ])("rejects an invalid function or arguments [%#]", async override => {
+    const f = await connected();
+    [spoken, relay.start, relay.created, relay.propose(override), relay.completed].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledWith(response("d", "invalid"));
+    await f.service.close();
+  });
+
+  it("refuses an unexpected batch, returns all tool results and continues only once", async () => {
+    const f = await connected();
+    [spoken, relay.start, relay.created, relay.propose(), relay.propose({ call_id: "call_extra" }), relay.completed].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.send.mock.calls.map(([event]) => event)).toEqual([suppress, response("d", "invalid"), response("extra", "invalid"),
+      { type: "response.create", event_id: expect.any(String) }]);
+    await f.service.close();
+  });
+
+  it.each(["failed", "incomplete", "cancelled", "wrong-id", "orphan", "no-start"] as const)(
+    "never delivers a tool from a %s response", async status => {
+      const f = await connected();
+      f.event(spoken);
+      f.event(relay.start);
+      if (status !== "no-start") f.event(relay.created);
+      f.event(status === "orphan" ? { ...relay.propose(), delegation_id: null } : relay.propose());
+      f.event(status === "wrong-id" ? relay.lifecycle("response.completed", "completed", "other")
+        : status === "orphan" || status === "no-start" ? relay.completed : relay.lifecycle(`response.${status}`, status));
+      f.event(relay.completed);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(f.submit).not.toHaveBeenCalled();
+      await f.service.close();
+    },
+  );
+
+  it("allows a clarification without a tool, then requires fresh speech for the next handoff", async () => {
+    const f = await connected();
+    [spoken, relay.start, relay.created, relay.wrap({
+      type: "response.output_item.done", item: { type: "message", content: [{ text: "Which box?" }] },
+    }), relay.completed].forEach(f.event);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(suppress);
+    relayEvents("stale", 650, message).all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2050);
+    expect(f.submit).not.toHaveBeenCalled();
+    f.event(transcript("answer", "The left one", 800, 1200));
+    relayEvents("answer", 1300, "Sort the left box").all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "Sort the left box" }));
+    await f.service.close();
+  });
+
+  it.each(["delegation", "client_event"] as const)("declines another tool on a continuation tracked by %s", async key => {
+    const f = await connected();
+    [spoken, ...relay.all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    const commandId = f.send.mock.calls.find(([event]) => event.type === "response.create")![0].event_id;
+    const next = relayEvents("second", 700, "Send this twice");
+    for (const event of [next.created, relay.completed, next.propose(), next.completed]) {
+      f.event({ ...event, delegation_id: key === "delegation" ? "d" : null,
+        ...(key === "client_event" ? { client_event_id: commandId } : {}) });
+    }
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledWith(response("second", "declined"));
+    expect(f.send.mock.calls.filter(([event]) => event.type === "response.create")).toHaveLength(2);
+    await f.service.close();
+  });
+
+  it("uses the response ID to finish an unlabelled continuation and stops a tool loop without ending the call", async () => {
+    const f = await connected();
+    [spoken, ...relay.all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    for (const name of ["second", "third"]) {
+      const create = f.send.mock.calls.filter(([event]) => event.type === "response.create").at(-1)![0];
+      const next = relayEvents(name, 700, "Send this twice");
+      f.event({ ...next.created, delegation_id: null, client_event_id: create.event_id });
+      f.event({ ...next.propose(), delegation_id: null });
+      f.event({ ...next.completed, delegation_id: null });
+      expect(f.send).toHaveBeenCalledWith(response(name, "declined"));
+    }
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(f.send.mock.calls.filter(([event]) => event.type === "response.create")).toHaveLength(2);
+    expect(f.close).not.toHaveBeenCalled();
+    [transcript("later", "A new request", 900, 1200), ...relayEvents("new", 1300, "New request").all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.send).toHaveBeenCalledWith(response("new", "pending"));
+    expect(f.submit).toHaveBeenCalledTimes(2);
+    await f.service.close();
+  });
+
+  it("expires a stalled continuation and ignores its late terminal", async () => {
+    const f = await connected();
+    [spoken, ...relay.all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    const late = relayEvents("d", 0, "");
+    f.event(late.lifecycle("response.created", "in_progress", "slow"));
+    [transcript("new", "New", 900, 1200), ...relayEvents("new", 1400, "New").all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.send).not.toHaveBeenCalledWith(response("new", "pending"));
+    await f.elapseConnected(60_000);
+    expect(f.send).toHaveBeenCalledWith(response("new", "pending"));
+    f.event(late.lifecycle("response.completed", "completed", "slow"));
+    expect(f.send.mock.calls.filter(([event]) => event.type === "response.create")).toHaveLength(2);
+    await f.service.close();
+  });
+
+  it("unblocks the next receipt only on a matching error before response creation", async () => {
+    const f = await connected();
+    [spoken, ...relay.all, transcript("new", "Again", 700, 900), ...relayEvents("new", 1000, "New").all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    const commandId = f.send.mock.calls.find(([event]) => event.type === "response.create")![0].event_id;
+    const error = { type: "response.event", delegation_id: null, event: { type: "error" } };
+    f.event({ ...error, client_event_id: "different" });
+    expect(f.send.mock.calls.filter(([event]) => event.type === "response.create")).toHaveLength(1);
+    f.event({ ...error, client_event_id: commandId });
+    expect(f.send.mock.calls.filter(([event]) => event.type === "response.create")).toHaveLength(2);
+    expect(f.close).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it.each([true, false])("keeps early wake speech but excludes late pre-standby speech (new speech %s)", async fresh => {
+    const f = await connected();
+    f.event(transcript("before", "Old request", 10, 190));
+    f.event({ type: "session.paused" });
+    f.event(transcript("tail", "Old request, extended", 10, 250));
+    if (fresh) f.event(transcript("wake", raw, 280, 410));
+    f.event({ type: "session.resumed" });
+    relay.all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.submit).toHaveBeenCalledTimes(fresh ? 1 : 0);
+    expect(f.send).toHaveBeenCalledWith(response("d", fresh ? "pending" : "declined"));
+    await f.service.close();
+  });
+
+  it("defers tool replies in standby and declines proposals made before or during it", async () => {
+    const f = await connected();
+    [spoken, ...relay.all].forEach(f.event);
+    f.event({ type: "session.paused" });
+    relayEvents("paused", 700, "Do not send").all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(suppress);
+    f.event({ type: "session.resumed" });
+    expect(f.send).toHaveBeenCalledWith(response("d", "declined"));
+    expect(f.send).not.toHaveBeenCalledWith(response("paused", "declined"));
+    finishContinuation(f, "d");
+    expect(f.send).toHaveBeenCalledWith(response("paused", "declined"));
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it.each(["automatic", "agent_tool"] as const)("keeps an authorized %s handoff valid across standby", async mode => {
+    const wait = deferred<void>();
+    const checks: boolean[] = [];
+    async function delayed({ eligible }: { eligible?: () => boolean }) {
+      checks.push(eligible!());
+      await wait.promise;
+      checks.push(eligible!());
+      return { status: "admitted" as const, mode: "submit" as const };
+    }
+    const f = await connected({
+      readPreferences: () => preferences(5, "intelligent", mode),
+      submit: async input => {
+        await delayed(input);
+        input.onAdmitted("submit");
+        return { status: "completed", text: "Added it." };
+      },
+      agentReplies: { thread: { admit: delayed, readDelivery: () => "delivered" }, unavailableReason: () => null },
+    });
+    [spoken, ...relay.all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(checks).toEqual([true]);
+    f.event({ type: "session.paused" });
+    wait.resolve();
+    await settle();
+    f.event({ type: "session.resumed" });
+    expect(checks).toEqual([true, true]);
+    if (mode === "automatic") expect(f.send).toHaveBeenCalledWith(expect.objectContaining({ content: "Added it." }));
+    else expect(f.service.listPendingVoiceRequests(scope, threadId).requests).toEqual([{ requestId: expect.any(String), text: message }]);
+    await f.service.close();
+  });
+
+  it.each(["stale", "answered"] as const)("waits for delayed fresh speech even if a %s fragment arrived first", async first => {
+    const f = await connected();
+    f.event(transcript("early", "One moment", 2, first === "stale" ? 100 : 1_700));
+    if (first === "answered") f.event({ ...transcript("heard", "OK", 1_701, 1_800), type: "session.output_transcript.delta" });
+    relayEvents("now", 3000, message).all.forEach(f.event);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(suppress);
+    f.event(transcript("now", raw, 2100, 2600));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: message }));
+    await f.service.close();
+  });
+
+  it.each([610, 710])("consumes overlapping fragments once and rejects speech spanning two handoffs (%i ms)", async end => {
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>(async () => ({ status: "admitted", mode: "submit" }));
+    const f = await connected({
+      readPreferences: () => preferences(5, "intelligent", "agent_tool"),
+      agentReplies: { thread: { admit, readDelivery: () => "delivered" }, unavailableReason: () => null },
+    });
+    const a = relayEvents("a", 300, message);
+    const b = relayEvents("b", 650, "Duplicated");
+    [a.start, a.created, ...b.all, transcript("single", raw, 100, end), transcript("overlap", "this", 400, 590),
+      a.propose(), a.completed].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(admit).toHaveBeenCalledTimes(end === 610 ? 1 : 0);
+    if (end === 610) expect(admit).toHaveBeenCalledWith(expect.objectContaining({ text: message }));
+    finishContinuation(f, "a");
+    expect(f.send).toHaveBeenCalledWith(response("b", "declined"));
+    await f.service.close();
+  });
+
+  it.each(["pause", "error", "timeout"] as const)("releases blocked work on %s and denies late tool calls", async reason => {
+    const f = await connected();
+    [spoken, relay.start, relay.created].forEach(f.event);
+    if (reason === "pause") {
+      f.event({ type: "session.paused" });
+      f.event({ type: "session.resumed" });
+    } else if (reason === "error") {
+      f.event(relay.wrap({ type: "error", message: "Private provider data" }));
+    } else {
+      await f.elapseConnected(61_000);
+    }
+    const next = relayEvents("next", 1800, "Check the build");
+    [transcript("later", "Check the build", 700, 1600), ...next.all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "Check the build" }));
+    finishContinuation(f, "next");
+    [relay.propose(), relay.completed].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2500);
+    if (reason !== "error") expect(f.send).toHaveBeenCalledWith(response("d", "declined"));
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(JSON.stringify(f.send.mock.calls)).not.toContain("Private provider data");
+    await f.service.close();
+  });
+
+  it.each(["error", "clarify"] as const)("does not reuse a late overlapping tail after %s", async kind => {
+    const f = await connected();
+    const a = relayEvents("a", 300, message);
+    const b = relayEvents("b", 650, "Duplicated");
+    [a.start, a.created, kind === "error" ? a.wrap({ type: "error" }) : a.completed,
+      ...b.all, transcript("first", raw, 100, 610), transcript("tail", "this", 400, 590)].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(f.submit).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledWith(response("b", "declined"));
+    await f.service.close();
+  });
+
+  it("does not announce an invalid proposal triggered in silence", async () => {
+    const f = await connected();
+    [relay.start, relay.created, relay.propose({ arguments: "{}" }), relay.completed].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.send).toHaveBeenCalledWith(response("d", "declined"));
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.service.close();
+  });
+
+  it("reports the Agent tool limit on the ninth fresh handoff after a slow first response", async () => {
+    const admit = vi.fn<RealtimeVoiceToolThread["admit"]>(async () => ({ status: "admitted", mode: "submit" }));
+    const f = await connected({
+      readPreferences: () => preferences(5, "intelligent", "agent_tool"),
+      agentReplies: { thread: { admit, readDelivery: () => "delivered" }, unavailableReason: () => null },
+    });
+    [spoken, relay.start, relay.created].forEach(f.event);
+    for (let i = 1; i <= 8; i++) {
+      const start = i * 1000;
+      f.event(transcript(String(i), "Check " + i, start, start + 300));
+      relayEvents("d" + i, start + 400, "Check " + i).all.forEach(f.event);
+    }
+    await vi.advanceTimersByTimeAsync(600);
+    expect(admit).not.toHaveBeenCalled();
+    [relay.propose(), relay.completed].forEach(f.event);
+    await settle();
+    expect(admit).toHaveBeenCalledTimes(8);
+    finishContinuation(f, "d");
+    for (let i = 1; i < 8; i++) finishContinuation(f, "d" + i);
+    expect(f.send).toHaveBeenCalledWith(response("d8", "limit"));
+    await f.service.close();
+  });
+
+  it.each([
+    { mode: "automatic", late: "answer" }, { mode: "agent_tool", late: "answer" },
+    { mode: "automatic", late: "overlap" }, { mode: "agent_tool", late: "overlap" },
+    { mode: "automatic", late: "evicted overlap" }, { mode: "agent_tool", late: "evicted overlap" },
+  ] as const)("a late $late vetoes a delayed $mode admission without a spoken failure", async ({ mode, late }) => {
+    const wait = deferred<void>();
+    const checks: boolean[] = [];
+    async function delayed({ eligible }: { eligible?: () => boolean }) {
+      checks.push(eligible!());
+      await wait.promise;
+      checks.push(eligible!());
+      return { status: "not_sent" as const };
+    }
+    const f = await connected({
+      readPreferences: () => preferences(5, "intelligent", mode),
+      submit: delayed, agentReplies: { thread: { admit: delayed, readDelivery: () => "not_sent" }, unavailableReason: () => null },
+    });
+    const prior = relayEvents("prior", 300, message);
+    if (late !== "answer") [prior.start, prior.created, prior.completed].forEach(f.event);
+    [transcript("partial", "this", 400, 410), ...relay.all].forEach(f.event);
+    await vi.advanceTimersByTimeAsync(800);
+    f.event(late !== "answer" ? transcript("full", raw, 100, 460)
+      : { ...transcript("reply", "42", 415, 490), type: "session.output_transcript.delta" });
+    if (late === "evicted overlap") {
+      for (let i = 0; i < 112; i++) f.event(transcript("later" + i, " More", 600 + i * 10, 610 + i * 10));
+    }
+    wait.resolve();
+    await settle();
+    expect(checks).toEqual([true, false]);
+    expect(f.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "session.commentary.append" }));
+    await f.service.close();
+  });
+
+  it("reports a relay configuration error to the owner instead of falling back to the transcript", async () => {
+    const f = await connected();
+    f.start.mock.calls[0]![0].onDisconnect("responses_validation_failed");
+    expect(f.service.end(scope, request.clientId, request.callId)).toEqual({ reason: "responses_unavailable" });
+    expect(f.submit).not.toHaveBeenCalled();
     await f.service.close();
   });
 });

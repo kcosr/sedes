@@ -420,8 +420,8 @@ final class NativeRealtimeVoice {
 
     static boolean normalHangup(String phase, String code) { return code == null && phase.equals("active"); }
 
-    static boolean canConfirmEndReason(Target target, String phase, String code) {
-        return (phase.equals("active") || !target.thread() && phase.equals("connecting")) && ("realtime_call_ended".equals(code) ||
+    static boolean canConfirmEndReason(String phase, String code) {
+        return (phase.equals("active") || phase.equals("connecting")) && ("realtime_call_ended".equals(code) ||
             "realtime_media_disconnected".equals(code) || "realtime_lease_expired".equals(code));
     }
 
@@ -433,7 +433,7 @@ final class NativeRealtimeVoice {
         boolean hangup = normalHangup(current.phase, code);
         CompletableFuture<EndReason> reason = new CompletableFuture<>();
         Runnable reasonExpired = () -> reason.complete(null);
-        if (canConfirmEndReason(current.target, current.phase, code)) handler.postDelayed(reasonExpired, END_REASON_WAIT_MS);
+        if (canConfirmEndReason(current.phase, code)) handler.postDelayed(reasonExpired, END_REASON_WAIT_MS);
         else reasonExpired.run();
         current.phase = "ending";
         if (code != null) error = NativeVoiceRuntime.message(code);
@@ -464,7 +464,7 @@ final class NativeRealtimeVoice {
             if (reason == EndReason.INACTIVITY && wasActive) {
                 endedForInactivity = true;
                 error = null;
-            } else if (reason == EndReason.RESPONSES_UNAVAILABLE && !candidate.target.thread()) {
+            } else if (reason == EndReason.RESPONSES_UNAVAILABLE) {
                 error = NativeVoiceRuntime.message(RESPONSES_UNAVAILABLE);
             }
         }
@@ -609,13 +609,13 @@ final class NativeRealtimeVoice {
         return status == 409 && (code.equals("realtime_reply_tools_unavailable") || code.equals("realtime_reply_runtime_unavailable"));
     }
 
-    private static boolean isResponsesUnavailable(Target target, int status, String code) {
-        return !target.thread() && status == 503 && code.equals(RESPONSES_UNAVAILABLE);
+    private static boolean isResponsesUnavailable(int status, String code) {
+        return status == 503 && code.equals(RESPONSES_UNAVAILABLE);
     }
 
     static String startError(Target target, int status, JSONObject value) {
         String code = errorCode(value);
-        if (isResponsesUnavailable(target, status, code)) return code;
+        if (isResponsesUnavailable(status, code)) return code;
         if (target.thread()) {
             if (isReplyToolConflict(status, code)) return code;
             if (status == 404 || code.equals("invalid_transition")) return "realtime_default_thread_unavailable";
@@ -628,7 +628,7 @@ final class NativeRealtimeVoice {
     /** A missing failure code means the current lease can retry the heartbeat. */
     static String heartbeatFailure(Target target, int status, JSONObject value) {
         String code = errorCode(value);
-        if (isResponsesUnavailable(target, status, code)) return code;
+        if (isResponsesUnavailable(status, code)) return code;
         if (status == 0 || status >= 500 || status == 409 && code.equals("client_registration_required")) return null;
         return target.thread() && isReplyToolConflict(status, code) ? code : "realtime_call_ended";
     }

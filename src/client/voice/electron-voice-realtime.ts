@@ -13,7 +13,7 @@ const controlTimeout = 5_000;
 const setupTimeout = 45_000;
 const setupRequestTimeout = 30_000;
 const statusError = "Could not check Realtime availability. Trying again.";
-const responsesUnavailableError = "The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.";
+const responsesUnavailableError = "The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.";
 
 type Connection = Pick<ElectronVoiceConnectionLike, "registration" | "request" | "prepareRealtimeEnd">;
 
@@ -69,14 +69,14 @@ function post(body: unknown, signal: AbortSignal): RequestInit {
 
 async function realtimeRequestFailure(response: Response, target: NativeRealtimeVoiceTarget): Promise<string | undefined> {
   const threadReplyConflict = target.kind === "thread" && response.status === 409;
-  const responsesUnavailable = target.kind === "responses" && response.status === 503;
-  if (!threadReplyConflict && !responsesUnavailable) {
+  const serviceUnavailable = response.status === 503;
+  if (!threadReplyConflict && !serviceUnavailable) {
     await response.body?.cancel();
     return;
   }
   const failure = apiErrorSchema.safeParse(await response.json().catch(() => undefined));
   if (!failure.success) return;
-  if (responsesUnavailable) return failure.data.error.code === "realtime_responses_unavailable" ? responsesUnavailableError : undefined;
+  if (serviceUnavailable) return failure.data.error.code === "realtime_responses_unavailable" ? responsesUnavailableError : undefined;
   switch (failure.data.error.code) {
     case "realtime_reply_tools_unavailable":
       return "Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.";
@@ -372,7 +372,7 @@ export class ElectronRealtimeVoice {
       const endedForInactivity = automaticEnd && wasActive && reason === "inactivity";
       let finalError = error ?? null;
       if (endedForInactivity) finalError = null;
-      else if (automaticEnd && call.target.kind === "responses" && reason === "responses_unavailable") finalError = responsesUnavailableError;
+      else if (automaticEnd && reason === "responses_unavailable") finalError = responsesUnavailableError;
       this.#change({ availability: "unknown", phase: "idle", target: null,
         endedForInactivity, error: finalError });
       this.#pollStatus();

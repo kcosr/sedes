@@ -205,7 +205,7 @@ public final class NativeRealtimeVoiceTest {
             assertEquals(code, NativeRealtimeVoice.startError(thread, 409, unavailable));
             assertEquals(code, NativeRealtimeVoice.heartbeatFailure(thread, 409, unavailable));
             assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, unavailable));
-            assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "active", code));
+            assertFalse(NativeRealtimeVoice.canConfirmEndReason("active", code));
         }
         assertEquals("Enable both voice tools in the default thread’s Agent tools, or choose Automatic replies.",
             NativeVoiceRuntime.message(grants));
@@ -216,16 +216,24 @@ public final class NativeRealtimeVoiceTest {
         assertEquals("realtime_call_in_progress", NativeRealtimeVoice.startError(responses, 409, inProgress));
         assertEquals("realtime_default_thread_unavailable", NativeRealtimeVoice.startError(thread, 404, null));
         assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(responses, 404, null));
-        String responsesUnavailable = "realtime_responses_unavailable";
-        JSONObject providerUnavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", responsesUnavailable));
-        assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(thread, 503, providerUnavailable));
-        assertEquals(responsesUnavailable, NativeRealtimeVoice.startError(responses, 503, providerUnavailable));
-        assertEquals(responsesUnavailable, NativeRealtimeVoice.heartbeatFailure(responses, 503, providerUnavailable));
-        assertNull(NativeRealtimeVoice.heartbeatFailure(thread, 503, providerUnavailable));
-        assertNull(NativeRealtimeVoice.heartbeatFailure(responses, 503, null));
-        assertEquals("The selected GPT call model or web search is unavailable. Check the server’s OpenAI project access or choose another model.",
-            NativeVoiceRuntime.message(responsesUnavailable));
         assertEquals("realtime_call_ended", NativeRealtimeVoice.heartbeatFailure(thread, 404, null));
+    }
+
+    @Test public void modelUnavailableEndsSetupAndHeartbeatForEitherCallTarget() {
+        String code = "realtime_responses_unavailable";
+        JSONObject unavailable = NativeVoiceJson.object("error", NativeVoiceJson.object("code", code));
+        JSONObject unrelated = NativeVoiceJson.object("error", NativeVoiceJson.object("code", "runtime_unavailable"));
+        for (String kind : new String[] { "thread", "responses" }) {
+            NativeRealtimeVoice.Target target = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", kind),
+                NativeVoiceJson.object("voiceThreadId", THREAD_ID));
+            assertEquals(code, NativeRealtimeVoice.startError(target, 503, unavailable));
+            assertEquals(code, NativeRealtimeVoice.heartbeatFailure(target, 503, unavailable));
+            assertEquals("realtime_start_failed", NativeRealtimeVoice.startError(target, 503, unrelated));
+            assertNull(NativeRealtimeVoice.heartbeatFailure(target, 503, unrelated));
+            assertNull(NativeRealtimeVoice.heartbeatFailure(target, 503, null));
+            assertNull(NativeRealtimeVoice.heartbeatFailure(target, 502, unavailable));
+        }
+        assertEquals("The selected GPT model or its tools are unavailable. Check the server’s OpenAI project access or choose another model.", NativeVoiceRuntime.message(code));
     }
 
     @Test public void onlyANormalEndOfAnActiveCallQualifiesForTheHangupCue() {
@@ -239,19 +247,14 @@ public final class NativeRealtimeVoiceTest {
     }
 
     @Test public void automaticMediaOrLeaseClosureCanConfirmTheServerReason() {
-        NativeRealtimeVoice.Target thread = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "thread"),
-            NativeVoiceJson.object("voiceThreadId", THREAD_ID));
-        NativeRealtimeVoice.Target responses = NativeRealtimeVoice.Target.resolve(NativeVoiceJson.object("target", "responses"), new JSONObject());
         for (String code : new String[] { "realtime_call_ended", "realtime_media_disconnected", "realtime_lease_expired" }) {
-            assertTrue(NativeRealtimeVoice.canConfirmEndReason(thread, "active", code));
-            assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "connecting", code));
-            assertTrue(NativeRealtimeVoice.canConfirmEndReason(responses, "active", code));
-            assertTrue(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason("active", code));
+            assertTrue(NativeRealtimeVoice.canConfirmEndReason("connecting", code));
         }
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(thread, "active", "audio_focus_lost"));
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", "audio_focus_lost"));
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "active", null));
-        assertFalse(NativeRealtimeVoice.canConfirmEndReason(responses, "connecting", null));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("active", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("connecting", "audio_focus_lost"));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("active", null));
+        assertFalse(NativeRealtimeVoice.canConfirmEndReason("connecting", null));
     }
 
     @Test public void endResponseRequiresAKnownReasonOnASuccessfulStrictResponse() {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RealtimeDelegationSpeech } from "../../shared/protocol/application-preferences.js";
 import type { RealtimeVoiceDeliveryMode, RealtimeVoiceTurnOutcome } from "./realtime-voice-thread-port.js";
+import type { RelayRequest, RelayAdmission } from "./realtime-voice-relay.js";
 
 import { boundedRealtimeReply } from "./realtime-voice-result.js";
 import {
@@ -63,7 +64,7 @@ export class RealtimeVoiceConversation {
   #retainedSpeechLength = 0;
   #pending: (Delegation & { claimedEndMs?: number; ambiguousOffsetMs?: number }) | undefined;
   #lastBusyOffset = 0;
-  #working: Delegation | undefined;
+  #working: string | undefined;
   #awaitingThreadReply = false;
   #awaitingReplySpeech = false;
   #settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,7 +74,7 @@ export class RealtimeVoiceConversation {
     readonly signal: AbortSignal;
     readonly cameraCapable?: boolean;
     readonly delegationSpeech: RealtimeDelegationSpeech;
-    readonly submit: (text: string, onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void) => Promise<RealtimeVoiceTurnOutcome>;
+    readonly submit: (text: string, onAdmitted: (mode: RealtimeVoiceDeliveryMode) => void, eligible?: () => boolean) => Promise<RealtimeVoiceTurnOutcome>;
     readonly send: (event: Readonly<Record<string, unknown>>) => void;
     readonly disconnect: () => void;
   }) {}
@@ -87,6 +88,14 @@ export class RealtimeVoiceConversation {
   observeFreshTranscript(): void { this.#awaitingReplySpeech = false; }
 
   enableCameraGuard(): void { this.#cameraGuard.enabled = true; }
+
+  handoff(request: RelayRequest): RelayAdmission {
+    if (this.input.signal.aborted || this.input.delegationSpeech !== "intelligent") return "declined";
+    if (this.#working) return "busy";
+    this.#working = request.id;
+    void this.#handle(request.id, { text: request.message, tooLong: false }, request.eligible);
+    return "pending";
+  }
 
   receive(event: Record<string, unknown>): void {
     if (this.input.signal.aborted) return;
@@ -265,36 +274,42 @@ export class RealtimeVoiceConversation {
       this.#send(pending.id, SILENT_DECLINE, "session.thinking.append");
       return;
     }
-    this.#working = pending;
-    void this.#handle(pending, request);
+    this.#working = pending.id;
+    void this.#handle(pending.id, request);
   }
 
-  async #handle(delegation: Delegation, request: Utterance | undefined): Promise<void> {
+  async #handle(id: string, request: Pick<Utterance, "text" | "tooLong" | "incomplete"> | undefined, eligible?: () => boolean): Promise<void> {
     let admitted = false;
     try {
       if (request?.tooLong) {
-        this.#send(delegation.id, "This request was too long to send. Please repeat it in a shorter message.");
+        this.#send(id, "This request was too long to send. Please repeat it in a shorter message.");
         return;
       }
       if (!request || request.incomplete) {
-        this.#send(delegation.id, "I did not catch the whole request. Could you repeat it?");
+        this.#send(id, "I did not catch the whole request. Could you repeat it?");
         return;
       }
-      const outcome = await this.input.submit(request.text.trim(), mode => {
-        if (admitted || this.input.signal.aborted || this.#working !== delegation) return;
+      const onAdmitted = (mode: RealtimeVoiceDeliveryMode) => {
+        if (admitted || this.input.signal.aborted || this.#working !== id) return;
         admitted = true;
         this.#awaitingThreadReply = true;
-        if (mode === "submit") this.#send(delegation.id, "The default thread received the request.", "session.thinking.append");
-        else this.#send(delegation.id, mode === "queue" ? "Queued in your default thread." : "Your steering request is in the default thread.");
+        if (mode === "submit") this.#send(id, "The default thread received the request.", "session.thinking.append");
+        else this.#send(id, mode === "queue" ? "Queued in your default thread." : "Your steering request is in the default thread.");
         if (this.input.signal.aborted) return;
         this.#progressTimer = setTimeout(() => {
-          this.#send(delegation.id, "I’m still waiting for your thread’s reply. Open the thread to check its status.");
+          this.#send(id, "I’m still waiting for your thread’s reply. Open the thread to check its status.");
         }, PROGRESS_NOTICE_MS);
         this.#progressTimer.unref();
-      });
-      await this.#deliverReply(delegation.id, outcome, admitted);
+      };
+      const text = request.text.trim();
+      const outcome = await (eligible ? this.input.submit(text, onAdmitted, eligible) : this.input.submit(text, onAdmitted));
+      if (!admitted && outcome.status === "not_sent" && eligible?.() === false) {
+        this.#send(id, SILENT_DECLINE, "session.thinking.append");
+        return;
+      }
+      await this.#deliverReply(id, outcome, admitted);
     } catch {
-      await this.#deliverReply(delegation.id, { status: "unconfirmed" }, admitted);
+      await this.#deliverReply(id, { status: "unconfirmed" }, admitted);
     } finally {
       clearTimeout(this.#progressTimer);
       this.#working = undefined;

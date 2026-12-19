@@ -654,7 +654,7 @@ connection. The caret on the voice card opens the **Voice** sheet. Choose
 - **All calls** includes **Speech eagerness**, **Call voice** and a **Standby** switch that shows
   the saved delay when enabled. Open **All voice settings** to change that delay
   or the inactivity timeout.
-- **GPT calls → Model & reasoning** lets you choose the model and reasoning
+- **GPT calls & Intelligent delegation → Model & reasoning** lets you choose the model and reasoning
   effort for delegated work. If the new model does not support your effort
   setting, the selection returns to **Model default**.
 - **Default thread calls** lets you choose **Speech sent to thread** and
@@ -702,8 +702,13 @@ app does not wait for voice.
   **Speech sent to thread** defaults to **Latest utterance**. A pause longer
   than a second starts a new utterance even on **Low**. Select **All speech
   since last delegation** to include words before pauses and other new speech
-  in the handoff. This choice applies to new calls across your Android and
-  Electron devices connected to this server.
+  in the handoff. Both options use your transcribed words.
+  Choose **Intelligent delegation** to have the selected GPT model write
+  a request using the conversation and any shared camera view. For example,
+  “Add a task to sort this” can become “Add a task to sort the cardboard box
+  by the shelves.” The model can ask for clarification and can misinterpret
+  a reference. OpenAI charges separately for that step. This choice applies
+  to new default thread calls across your Android and Electron devices on this server.
   **Standby** keeps the call connected and lets it wake on speech. Set
   **Standby after** to 5–60 seconds, or turn Standby off. The default is
   60 seconds. **Disconnect after inactivity** ends a call after the configured time without
@@ -717,8 +722,8 @@ app does not wait for voice.
   **Stop sharing**, switching apps and call standby stop video. Tap Share
   again to restart. The estimate includes the extra 2¢ per minute while sharing.
   GPT-Live can answer simple questions about the current view even with
-  **Answer casual questions in the call** off. The thread receives only
-  spoken text. From the first Share through hangup, sending a message requires
+  **Answer casual questions in the call** off. The thread receives text only.
+  From the first Share through hangup, sending a message requires
   recent speech without a detected reply. **All speech since last delegation**
   can still include earlier remarks. See [camera and delegation details](../operator/clients/voice.md#gpt-live-calls-on-android-and-electron).
 - **Keep sharing with screen off** starts off. Enable it before your next
