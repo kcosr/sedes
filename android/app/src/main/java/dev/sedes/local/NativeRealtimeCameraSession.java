@@ -8,6 +8,7 @@ interface NativeRealtimeCameraSession {
     /** Main-thread camera foreground service promotion for one explicit Share. */
     interface ScreenOff {
         boolean enable();
+        boolean controlsAvailable();
         void disable();
     }
 

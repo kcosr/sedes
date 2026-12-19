@@ -131,20 +131,26 @@ public final class NativeVoiceRuntimeService extends Service implements NativeRe
         }
         return types;
     }
-    /** Only the visible, opted-in native panel calls this, immediately before asking to share. */
-    @Override public boolean enable() {
-        if (!foreground || sessionStartId == null || !runtime.canPromoteCamera(this)) return false;
-        JSONObject state = runtime.snapshot(), call = realtimeCall(state);
-        if (state.optLong("connectionGeneration", -1) != connectionGeneration || call == null ||
-            !call.optString("phase").equals("active") || !call.optBoolean("videoAvailable") || call.optBoolean("standby")) return false;
+    @Override public boolean controlsAvailable() {
         try {
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ||
+            if (!foreground || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED ||
                 Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 return false;
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager == null || !manager.areNotificationsEnabled()) return false;
             NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
-            if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+            return channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+    /** Only the visible, opted-in native panel calls this, immediately before asking to share. */
+    @Override public boolean enable() {
+        if (sessionStartId == null || !runtime.canPromoteCamera(this) || !controlsAvailable()) return false;
+        JSONObject state = runtime.snapshot(), call = realtimeCall(state);
+        if (state.optLong("connectionGeneration", -1) != connectionGeneration || call == null ||
+            !call.optString("phase").equals("active") || !call.optBoolean("videoAvailable") || call.optBoolean("standby")) return false;
+        try {
             // Android 10 has no distinct microphone or camera foreground service type.
             if (Build.VERSION.SDK_INT < 30) return true;
             startForeground(NOTIFICATION, build(state), foregroundTypes(Build.VERSION.SDK_INT, true));

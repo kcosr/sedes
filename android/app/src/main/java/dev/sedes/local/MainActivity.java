@@ -2,6 +2,7 @@ package dev.sedes.local;
 
 import android.Manifest;
 import android.app.KeyguardManager;
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -34,14 +35,17 @@ public class MainActivity extends BridgeActivity {
     private final NativeCameraPermission cameraPermission = new NativeCameraPermission();
     private final Runnable cameraTimeout = this::closeRealtimeCamera;
     private final Runnable cameraWakeTimeout = () -> {
-        if (camera != null && camera.suspended() && getSystemService(PowerManager.class).isInteractive()
-                && !getSystemService(KeyguardManager.class).isKeyguardLocked() && !cameraVisible()) closeRealtimeCamera();
+        if (camera != null && camera.suspended() && unlocked() && !resumeCameraPreview()) closeRealtimeCamera();
     };
     private ActivityResultLauncher<String> requestCamera;
     private boolean displayReceiverRegistered;
     private final BroadcastReceiver displayReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+            String action = intent.getAction();
+            if (NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED.equals(action) ||
+                    NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED.equals(action)) {
+                checkCameraControls();
+            } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 if (!retainScreenOffCamera()) closeRealtimeCamera();
             } else checkCameraVisibility();
         }
@@ -182,6 +186,10 @@ public class MainActivity extends BridgeActivity {
             IntentFilter display = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             display.addAction(Intent.ACTION_SCREEN_ON);
             display.addAction(Intent.ACTION_USER_PRESENT);
+            if (screenOff != null) {
+                display.addAction(NotificationManager.ACTION_APP_BLOCK_STATE_CHANGED);
+                display.addAction(NotificationManager.ACTION_NOTIFICATION_CHANNEL_BLOCK_STATE_CHANGED);
+            }
             ContextCompat.registerReceiver(this, displayReceiver, display, ContextCompat.RECEIVER_NOT_EXPORTED);
             displayReceiverRegistered = true;
             camera.show();
@@ -216,29 +224,37 @@ public class MainActivity extends BridgeActivity {
         requestCamera = null;
     }
 
+    void checkCameraControls() {
+        if (camera != null && camera.lostScreenOffControls()) closeRealtimeCamera();
+    }
+
     // Focus, pause and SurfaceView teardown can all precede the screen-off
     // broadcast. Only a confirmed, foreground-service-backed share can survive.
     boolean retainScreenOffCamera() {
         if (camera == null || !camera.canShareAsleep() || !cameraGranted() || isFinishing() || isDestroyed()) return false;
         if (!getSystemService(PowerManager.class).isInteractive()) {
+            if (camera.lostScreenOffControls()) return false;
             main.removeCallbacks(cameraWakeTimeout);
             camera.suspendPreview(true);
             return true;
         }
         if (!camera.suspended()) return false;
         if (getSystemService(KeyguardManager.class).isKeyguardLocked()) return true;
-        if (!cameraVisible()) {
-            // Unlock can arrive before Activity resume and window focus. Never
-            // leave a camera running if Android returns to another app instead.
-            if (!main.hasCallbacks(cameraWakeTimeout)) main.postDelayed(cameraWakeTimeout, 2_000);
-            return true;
-        }
-        main.removeCallbacks(cameraWakeTimeout);
-        camera.suspendPreview(false);
-        return false;
+        if (resumeCameraPreview()) return false;
+        // Unlock can precede resume, window focus or the new display surface.
+        // Stop if Android returns to a different app or a blank camera panel.
+        if (!main.hasCallbacks(cameraWakeTimeout)) main.postDelayed(cameraWakeTimeout, 2_000);
+        return true;
     }
 
-    private void checkCameraVisibility() {
+    private boolean resumeCameraPreview() {
+        if (!cameraVisible() || !cameraGranted() || !camera.previewVisible()) return false;
+        main.removeCallbacks(cameraWakeTimeout);
+        camera.suspendPreview(false);
+        return true;
+    }
+
+    void checkCameraVisibility() {
         if (camera == null) {
             if (!resumed || !topResumed || !focused) cameraGeneration++;
             return;

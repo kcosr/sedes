@@ -94,8 +94,10 @@ Locking the screen normally stops video. To keep an existing share running,
 enable **Keep sharing with screen off** below **Video support** before the
 call. It starts off on each Android device. Allow call notifications, share
 the camera and wait for **Sharing camera** before locking. The panel tells
-you to keep the screen on if Android cannot enable this option. Preview and
-startup always require the screen to stay on. Time with the screen off
+you to keep the screen on if Android cannot enable this option. Private
+preview and startup always require the screen to stay on. If Android reports
+that call notifications were blocked during a screen-off share, or if the
+preview cannot return after unlock, sharing stops. Time with the screen off
 counts toward the same video estimate.
 
 On GPT calls, hosted Responses may use

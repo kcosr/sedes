@@ -199,6 +199,12 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
 
     boolean suspended() { return canShareAsleep() && preview.suspended; }
 
+    boolean lostScreenOffControls() { return promoted && !screenOff.controlsAvailable(); }
+
+    boolean previewVisible() {
+        return preview != null && preview.hasSurface && preview.isShown() && preview.getHolder().getSurface().isValid();
+    }
+
     void suspendPreview(boolean suspend) { preview.suspended = suspend; }
 
     private void revoke() {
@@ -320,7 +326,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         // Screen sleep may destroy just the display surface. Keep the existing
         // sender and skip preview rendering until this same panel regains focus.
         volatile boolean active, suspended;
-        private boolean started, destroyed;
+        private boolean started, destroyed, hasSurface;
 
         Preview(boolean front) {
             super(activity);
@@ -336,6 +342,8 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
 
         @Override public void surfaceCreated(SurfaceHolder holder) {
             super.surfaceCreated(holder);
+            hasSurface = true;
+            if (suspended && preview == this) activity.checkCameraVisibility();
             if (started || destroyed || preview != this) return;
             started = true;
             post(() -> {
@@ -347,6 +355,7 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         }
 
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
+            hasSurface = false;
             if (preview == this && activity.retainScreenOffCamera()) {
                 super.surfaceDestroyed(holder);
                 return;

@@ -161,6 +161,19 @@ public final class NativeRealtimeCameraPanelTest {
                 assertFalse(service.active);
                 assertFalse(standby.visible.getAsBoolean());
                 assertEquals(1, standby.shares);
+                activity.closeRealtimeCamera();
+            });
+            Call blocked = open(scenario, true, service);
+            scenario.onActivity(activity -> {
+                blocked.shareFrom(activity);
+                assertTrue(service.active);
+                activity.checkCameraControls();
+                assertTrue(blocked.visible.getAsBoolean());
+                service.available = false;
+                activity.checkCameraControls();
+                assertFalse(service.active);
+                assertFalse(blocked.visible.getAsBoolean());
+                assertTrue(blocked.closed);
             });
         }
     }
@@ -189,12 +202,14 @@ public final class NativeRealtimeCameraPanelTest {
             });
             Call sharing = open(scenario, true, service);
             scenario.onActivity(sharing::shareFrom);
+            NativeRealtimeCameraPanel panel = (NativeRealtimeCameraPanel) sharing.listener;
             sleepAndWake(scenario, () -> {
                 assertTrue(service.active);
+                assertTrue(panel.suspended());
                 sharing.mute(true);
                 assertTrue(sharing.visible.getAsBoolean());
             });
-            await(scenario, activity -> sharing.renderer.getHolder().getSurface().isValid());
+            await(scenario, activity -> !panel.suspended() && sharing.renderer.getHolder().getSurface().isValid());
             scenario.onActivity(activity -> {
                 assertTrue(sharing.visible.getAsBoolean());
                 assertTrue(sharing.muted);
@@ -203,6 +218,16 @@ public final class NativeRealtimeCameraPanelTest {
                 activity.findViewById(R.id.camera_action).performClick();
                 assertFalse(service.active);
                 assertFalse(sharing.visible.getAsBoolean());
+                activity.closeRealtimeCamera();
+            });
+            Call lostPreview = open(scenario, false, service);
+            scenario.onActivity(lostPreview::shareFrom);
+            sleepAndWake(scenario, () -> lostPreview.renderer.setVisibility(View.INVISIBLE));
+            await(scenario, activity -> lostPreview.closed);
+            scenario.onActivity(activity -> {
+                assertFalse(service.active);
+                assertFalse(lostPreview.visible.getAsBoolean());
+                assertEquals(1, lostPreview.shares);
             });
         }
     }
@@ -241,6 +266,7 @@ public final class NativeRealtimeCameraPanelTest {
             active = available;
             return active;
         }
+        public boolean controlsAvailable() { return available; }
         public void disable() {
             assertTrue(active);
             active = false;

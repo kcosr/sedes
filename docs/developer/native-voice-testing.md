@@ -435,7 +435,8 @@ On a disposable emulator without a screen PIN, run
 `NativeRealtimeCameraPanelTest` with `-e sedesScreenOff true` to exercise
 sleep and wake with fake media. Check that locking closes a private preview,
 a pending Share and a default share. With **Keep sharing with screen off**
-enabled, verify that a confirmed share survives without reopening the lens.
+enabled, verify that a confirmed share survives without reopening the lens
+and that a missing preview surface after unlock stops the share.
 
 On a physical device, check the permission prompt on opening Camera, denial
 and a grant returned after hangup. Verify private preview of both lenses
