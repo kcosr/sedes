@@ -458,16 +458,21 @@ already in flight at Stop. Confirm audio can continue and the camera never
 restarts on its own. Compare readability, uplink, battery, heat and audio
 quality with an audio-only call.
 
-On a device with PiP, check that **Pop out** appears only at **Sharing
-camera**. Tap it and verify the previous Sedes screen is immediately
-usable. Move the window, open another thread and switch apps. Confirm the
+Check that **Back** and the top-right **X** dismiss preview and startup.
+With PiP allowed, the **X** changes to a PiP icon at **Sharing camera**.
+Try both the icon and Android **Back**, including a Back gesture after
+expanding. Verify the previous Sedes screen is immediately usable.
+Move the window, open another thread and switch apps. Confirm the
 same share continues at the same rate. Tap the window to test mute, unmute
 and full-screen expansion. Switching apps from full screen should stop video.
 On separate shares, use Android's PiP close control, the window's stop
 action and **Stop camera** in the notification. Each should stop only
 video, leaving the current screen in place without reopening the panel.
-Verify standby and screen lock stop a default
-share in PiP. Check that devices without PiP still support full-screen sharing.
+Verify standby and screen lock stop a default share in PiP. With PiP
+disabled for Sedes, repeat `backAndHeaderRespectThePictureInPictureGrantDuringSharing`.
+Check that both **Back** and the **X** stop a confirmed share, return to
+Sedes and leave audio connected. Check that the crossed-out camera control
+stops video immediately without entering PiP regardless of the PiP grant.
 
 Repeat in full screen and PiP with **Keep sharing with screen off** enabled.
 Wait for **Sharing camera**, lock the screen and verify outgoing frames and

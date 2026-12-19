@@ -60,7 +60,8 @@ public final class NativeRealtimeCameraPanelTest {
                 assertEquals(0, call.shares);
                 if (lenses.rear() && lenses.front()) {
                     BooleanSupplier previous = call.visible;
-                    activity.findViewById(R.id.camera_front).performClick();
+                    assertAction(activity, R.id.camera_flip, R.string.camera_front);
+                    activity.findViewById(R.id.camera_flip).performClick();
                     assertFalse(previous.getAsBoolean());
                 }
             });
@@ -68,16 +69,20 @@ public final class NativeRealtimeCameraPanelTest {
             await(scenario, activity -> call.previews == attempt);
             call.onCamera(activity -> {
                 assertEquals(lenses.front(), call.front);
+                if (lenses.rear() && lenses.front()) assertAction(activity, R.id.camera_flip, R.string.camera_rear);
                 assertEquals(0, call.shares);
                 call.awake = true;
                 call.listener.changed();
                 Button action = activity.findViewById(R.id.camera_action);
                 assertTrue(action.isEnabled());
+                assertTrue(action.getFilterTouchesWhenObscured());
+                assertEquals(activity.getString(R.string.camera_share), action.getText().toString());
                 action.performClick();
                 assertEquals(1, call.shares);
                 assertEquals(activity.getString(R.string.camera_starting), text(activity, R.id.camera_status));
-                assertEquals(activity.getString(R.string.camera_stop), action.getText().toString());
-                action.performClick();
+                assertAction(activity, R.id.camera_stop, R.string.camera_stop);
+                assertFalse(activity.findViewById(R.id.camera_stop).getFilterTouchesWhenObscured());
+                activity.findViewById(R.id.camera_stop).performClick();
                 assertFalse(call.visible.getAsBoolean());
                 call.listener.sharing();
                 assertEquals(activity.getString(R.string.camera_off), text(activity, R.id.camera_status));
@@ -89,8 +94,10 @@ public final class NativeRealtimeCameraPanelTest {
                 activity.findViewById(R.id.camera_action).performClick();
                 call.listener.attached();
                 call.listener.sharing();
+                assertAction(activity, R.id.camera_mute, R.string.camera_mute);
                 activity.findViewById(R.id.camera_mute).performClick();
                 assertTrue(call.muted);
+                assertAction(activity, R.id.camera_mute, R.string.camera_unmute);
                 assertTrue(call.visible.getAsBoolean());
                 assertEquals(activity.getString(R.string.camera_sharing), text(activity, R.id.camera_status));
                 call.listener.failed("realtime_camera_standby");
@@ -99,6 +106,7 @@ public final class NativeRealtimeCameraPanelTest {
                 call.listener.changed();
                 assertEquals(2, call.shares);
                 assertEquals(attempt + 1, call.previews);
+                assertAction(activity, R.id.camera_hang_up, R.string.camera_hang_up);
                 activity.findViewById(R.id.camera_hang_up).performClick();
             });
             awaitReturn(scenario, call);
@@ -106,31 +114,71 @@ public final class NativeRealtimeCameraPanelTest {
         }
     }
 
-    @Test public void systemBackAndCloseReturnToTheAppWithoutEndingTheCall() throws IOException {
+    @Test public void unavailableCameraCanAlwaysBeClosedWithoutEndingAudio() {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            for (boolean share : new boolean[]{false, true}) {
+            Call call = open(scenario, null);
+            call.onCamera(activity -> {
+                call.listener.failed("realtime_camera_unavailable");
+                assertAction(activity, R.id.camera_exit, R.string.camera_close);
+                Button button = activity.findViewById(R.id.camera_action);
+                assertEquals(activity.getString(R.string.camera_close), button.getText().toString());
+                assertFalse(button.getFilterTouchesWhenObscured());
+                assertTrue(button.performClick());
+            });
+            awaitReturn(scenario, call);
+            assertFalse(call.ended);
+            assertEquals(1, call.stops);
+        }
+    }
+
+    @Test public void backAndCloseDismissPrivatePreviewAndUnconfirmedSharing() throws IOException {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            for (boolean starting : new boolean[]{false, true}) {
                 for (boolean back : new boolean[]{false, true}) {
                     Promotion service = new Promotion();
                     Call call = open(scenario, service);
-                    if (share) call.onCamera(activity -> {
-                        call.shareFrom(activity);
+                    if (starting) call.onCamera(activity -> {
+                        call.awake = true;
+                        call.listener.changed();
+                        activity.findViewById(R.id.camera_action).performClick();
+                        call.listener.attached();
                         assertTrue(service.active);
                     });
-                    dismissAndCheck(scenario, call, service, back);
+                    leaveAndCheck(scenario, call, service, back, false);
                 }
             }
         }
     }
 
-    private static void dismissAndCheck(ActivityScenario<MainActivity> scenario, Call call, Promotion service,
-            boolean back) throws IOException {
+    @Test public void backAndHeaderRespectThePictureInPictureGrantDuringSharing() throws IOException {
+        boolean allowed = pictureInPictureAllowed();
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            for (boolean back : new boolean[]{false, true}) {
+                Promotion service = new Promotion();
+                Call call = open(scenario, service);
+                call.onCamera(call::shareFrom);
+                leaveAndCheck(scenario, call, service, back, allowed);
+            }
+        }
+    }
+
+    private static void leaveAndCheck(ActivityScenario<MainActivity> scenario, Call call, Promotion service,
+            boolean back, boolean expectPinned) throws IOException {
+        call.onCamera(activity -> {
+            assertAction(activity, R.id.camera_exit, expectPinned ? R.string.camera_pop_out : R.string.camera_close);
+            assertEquals(expectPinned, activity.findViewById(R.id.camera_exit).getFilterTouchesWhenObscured());
+        });
         if (back) shell("input keyevent KEYCODE_BACK");
-        else call.onCamera(activity -> activity.findViewById(R.id.camera_close).performClick());
+        else call.onCamera(activity -> activity.findViewById(R.id.camera_exit).performClick());
+        if (expectPinned) {
+            awaitPinned(scenario, call);
+            assertTrue(service.active);
+            call.onCamera(Activity::finish);
+        }
         awaitReturn(scenario, call);
         scenario.onActivity(activity -> {
-            assertNull(activity.findViewById(R.id.camera_panel));
-            assertTrue(activity.cameraVisible());
-            assertTrue(activity.getBridge().getWebView().isFocusable());
+            assertWebViewVisible(activity);
+            assertFalse(call.pictureInPicture);
             assertFalse(call.visible.getAsBoolean());
             assertEquals(1, call.stops);
             assertFalse(service.active);
@@ -286,27 +334,36 @@ public final class NativeRealtimeCameraPanelTest {
     private static Call popOut(ActivityScenario<MainActivity> scenario, Promotion service) {
         Call call = open(scenario, service);
         call.onCamera(activity -> {
-            View button = activity.findViewById(R.id.camera_pop_out);
-            assertEquals(View.GONE, button.getVisibility());
+            assertAction(activity, R.id.camera_exit, R.string.camera_close);
             call.awake = true;
             call.listener.changed();
             activity.findViewById(R.id.camera_action).performClick();
             call.listener.attached();
-            assertEquals(View.GONE, button.getVisibility());
+            assertAction(activity, R.id.camera_exit, R.string.camera_close);
             call.listener.sharing();
-            assertEquals(View.VISIBLE, button.getVisibility());
+            assertAction(activity, R.id.camera_exit, R.string.camera_pop_out);
             assertFalse(call.pictureInPicture);
             assertFalse(activity.isInPictureInPictureMode());
         });
-        await(scenario, main -> call.camera.findViewById(R.id.camera_pop_out).isShown());
-        call.onCamera(activity -> assertTrue(activity.findViewById(R.id.camera_pop_out).performClick()));
+        call.onCamera(activity -> assertTrue(activity.findViewById(R.id.camera_exit).performClick()));
+        awaitPinned(scenario, call);
+        return call;
+    }
+
+    private static void awaitPinned(ActivityScenario<MainActivity> scenario, Call call) {
         await(scenario, main -> main.cameraVisible() && call.camera.isInPictureInPictureMode() &&
             call.pictureInPicture && call.renderer.isShown() && call.renderer.getHolder().getSurface().isValid());
         scenario.onActivity(main -> {
             assertWebViewVisible(main);
             call.assertPinned();
         });
-        return call;
+    }
+
+    private static void assertAction(Activity activity, int id, int label) {
+        View button = activity.findViewById(id);
+        assertTrue(button.isShown() && button.isEnabled());
+        assertEquals(activity.getString(label), button.getContentDescription());
+        assertEquals(button.getContentDescription(), button.getTooltipText());
     }
 
     private static void assertWebViewVisible(MainActivity main) {
@@ -395,19 +452,19 @@ public final class NativeRealtimeCameraPanelTest {
                 assertEquals(View.GONE, activity.findViewById(R.id.camera_info).getVisibility());
                 assertEquals(1, sharing.previews);
                 assertEquals(1, sharing.shares);
-                activity.findViewById(R.id.camera_action).performClick();
+                activity.findViewById(R.id.camera_stop).performClick();
                 assertFalse(service.active);
                 assertFalse(sharing.visible.getAsBoolean());
                 activity.closeRealtimeCamera();
             });
             awaitReturn(scenario, sharing);
-            // Back must dismiss the retained camera activity after unlock.
+            // Back still follows the PiP grant after the camera wakes.
             Call restored = open(scenario, service);
             restored.onCamera(restored::shareFrom);
             NativeRealtimeCameraPanel retained = (NativeRealtimeCameraPanel) restored.listener;
             sleepAndWake(scenario, restored, () -> assertTrue(retained.suspended()));
             await(scenario, activity -> !retained.suspended() && retained.previewVisible());
-            dismissAndCheck(scenario, restored, service, true);
+            leaveAndCheck(scenario, restored, service, true, pictureInPictureAllowed());
             Call lostPreview = open(scenario, service);
             lostPreview.onCamera(lostPreview::shareFrom);
             sleepAndWake(scenario, lostPreview, () -> lostPreview.renderer.setVisibility(View.INVISIBLE));

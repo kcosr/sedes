@@ -151,8 +151,9 @@ public final class NativeRealtimeVideoDeviceTest {
             SurfaceViewRenderer renderer = preview.get();
             NativeRealtimeCameraActivity activity = (NativeRealtimeCameraActivity) renderer.getContext();
             instrumentation.runOnMainSync(() -> activity.findViewById(R.id.camera_action).performClick());
-            awaitUi("confirmed share", 15_000, () -> activity.findViewById(R.id.camera_pop_out).isShown());
-            instrumentation.runOnMainSync(() -> activity.findViewById(R.id.camera_pop_out).performClick());
+            awaitUi("confirmed share", 15_000, () -> activity.getString(R.string.camera_pop_out)
+                .contentEquals(activity.findViewById(R.id.camera_exit).getContentDescription()));
+            shell("input keyevent KEYCODE_BACK");
             awaitUi("PiP over Sedes", 15_000, () -> main.cameraVisible() && activity.isInPictureInPictureMode() &&
                 !activity.findViewById(R.id.camera_controls).isShown() && renderer.isShown() &&
                 renderer.getHolder().getSurface().isValid());

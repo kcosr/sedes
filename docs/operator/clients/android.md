@@ -92,8 +92,10 @@ voice. Notification permission controls the normal notification presentation.
 The optional camera permission is requested only when opening a local
 [Realtime preview](voice.md#gpt-live-calls-on-android-and-electron).
 Sharing starts in a native camera activity above Sedes. When Android allows
-picture-in-picture for Sedes, **Pop out** keeps the camera visible and
-sharing over other apps. Switching apps from full screen stops video.
+picture-in-picture for Sedes, **Back** or the top-right picture-in-picture
+icon keeps an active share visible over other apps. Otherwise **Back**
+closes the camera and keeps the call connected. Switching apps directly
+from full screen stops video.
 Picture-in-picture adds no manifest permissions.
 
 **Keep sharing with screen off** applies separately in both views. When

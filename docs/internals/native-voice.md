@@ -53,10 +53,12 @@ selected delegation mode without camera instructions or video signaling.
 
 Android opens a non-exported `NativeRealtimeCameraActivity` above
 `MainActivity`. It owns the preview and never forwards pixels to the WebView.
-Only the camera activity supports picture-in-picture (PiP). An explicit
-**Pop out** on a confirmed share puts that activity in PiP and reveals the
-existing Sedes screen. Only that share can survive thread navigation or
-app switching. Expanding restores the full-screen rules. Closing PiP or
+Only the camera activity supports picture-in-picture (PiP). Android **Back**
+and the header button take the same path. A confirmed share enters PiP
+and reveals the existing Sedes screen. An unconfirmed share, a preview
+or a denied PiP request closes the camera. Only a floating share can
+survive thread navigation or app switching. Expanding restores the
+full-screen rules. Closing PiP or
 using **Stop camera** releases the camera without navigating or ending
 the call. PiP uses the existing permissions, bridge and video clock.
 

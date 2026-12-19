@@ -11,12 +11,10 @@ import android.view.SurfaceHolder;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -34,23 +32,22 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     private final NativeRealtimeCameraActivity activity;
     private final NativeRealtimeCameraSession session;
     private final NativeRealtimeCameraSession.ScreenOff screenOff;
-    private boolean promoted, compact;
+    private boolean promoted, compact, bothLenses;
     private Insets safe = Insets.NONE;
-    private final LinearLayout panel, content;
+    private final LinearLayout panel, content, buttons;
     private final View header;
     private final FrameLayout stage;
-    private final RadioGroup lenses;
-    private final RadioButton rear, front;
+    private final ImageButton flip, exit, mute, stop;
     private final TextView status, info;
     private final ScrollView controls;
-    private final Button action, mute, popOut;
+    private final Button action;
     private State state = State.PERMISSION;
     private boolean dismissed;
     private int message = R.string.camera_permission_info;
     private Preview preview;
     private final Runnable timeout = () -> stop(R.string.camera_timeout);
     private final OnBackPressedCallback back = new OnBackPressedCallback(true) {
-        @Override public void handleOnBackPressed() { closed(); }
+        @Override public void handleOnBackPressed() { activity.leaveFullScreen(); }
     };
 
     NativeRealtimeCameraPanel(NativeRealtimeCameraActivity activity, NativeRealtimeCameraSession session,
@@ -63,24 +60,23 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         header = panel.findViewById(R.id.camera_header);
         content = panel.findViewById(R.id.camera_content);
         stage = panel.findViewById(R.id.camera_stage);
-        lenses = panel.findViewById(R.id.camera_lenses);
-        rear = panel.findViewById(R.id.camera_rear);
-        front = panel.findViewById(R.id.camera_front);
+        flip = panel.findViewById(R.id.camera_flip);
+        exit = panel.findViewById(R.id.camera_exit);
         status = panel.findViewById(R.id.camera_status);
         info = panel.findViewById(R.id.camera_info);
         controls = panel.findViewById(R.id.camera_controls);
+        buttons = panel.findViewById(R.id.camera_buttons);
         action = panel.findViewById(R.id.camera_action);
         mute = panel.findViewById(R.id.camera_mute);
-        popOut = panel.findViewById(R.id.camera_pop_out);
-        popOut.setOnClickListener(view -> {
-            if (!compact && popOut.isShown() && canPopOut() && !suspended() && previewVisible() && current()) activity.popOut();
+        stop = panel.findViewById(R.id.camera_stop);
+        exit.setOnClickListener(view -> activity.leaveFullScreen());
+        flip.setOnClickListener(view -> {
+            if (state == State.PRIVATE && bothLenses && preview != null) open(!preview.front);
         });
-        panel.findViewById(R.id.camera_close).setOnClickListener(view -> closed());
         panel.findViewById(R.id.camera_hang_up).setOnClickListener(view -> { session.end(); closed(); });
         mute.setOnClickListener(view -> session.mute(!session.muted()));
         action.setOnClickListener(view -> perform());
-        rear.setOnClickListener(view -> select(false));
-        front.setOnClickListener(view -> select(true));
+        stop.setOnClickListener(view -> stop(0));
     }
 
     void show() {
@@ -115,16 +111,30 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
     }
 
     private void resize(int width, int height) {
+        if (width <= 0 || height <= 0) return;
         float density = activity.getResources().getDisplayMetrics().density;
         boolean wide = !compact && width > height;
         int direction = wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
         int available = Math.max(0, width - panel.getPaddingLeft() - panel.getPaddingRight());
-        int rail = Math.min(Math.round(212 * density), available / 2);
-        if (content.getOrientation() == direction && (!wide || controls.getLayoutParams().width == rail)) return;
+        boolean iconsOnly = stop.getVisibility() == View.VISIBLE && info.getVisibility() == View.GONE;
+        int rail = Math.min(Math.round((iconsOnly ? 92 : 176) * density), available / 2);
+        int labelWidth = wide ? MATCH_PARENT : Math.min(Math.round(176 * density),
+            Math.max(0, available - Math.round(156 * density)));
+        if (content.getOrientation() == direction && action.getLayoutParams().width == labelWidth &&
+                (!wide || controls.getLayoutParams().width == rail)) return;
         content.setOrientation(direction);
         stage.setLayoutParams(new LinearLayout.LayoutParams(wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : 0, 1));
         controls.setLayoutParams(new LinearLayout.LayoutParams(
             wide ? rail : MATCH_PARENT, wide ? MATCH_PARENT : WRAP_CONTENT));
+        buttons.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams label = new LinearLayout.LayoutParams(labelWidth, WRAP_CONTENT);
+        int gap = Math.round(12 * density);
+        label.setMargins(wide ? 0 : gap, wide ? gap : 0, wide ? 0 : gap, wide ? gap : 0);
+        action.setLayoutParams(label);
+        LinearLayout.LayoutParams icon = (LinearLayout.LayoutParams) stop.getLayoutParams();
+        int space = wide ? gap : Math.min(2 * gap, Math.max(0, (available - Math.round(192 * density)) / 2));
+        icon.setMargins(wide ? 0 : space, wide ? space : 0, wide ? 0 : space, wide ? space : 0);
+        stop.setLayoutParams(icon);
     }
 
     void denied(boolean canRetry) {
@@ -137,13 +147,8 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         if (!current()) return;
         NativeRealtimeCamera.Lenses available = NativeRealtimeCamera.lenses(activity);
         if (!available.rear() && !available.front()) { failed("realtime_camera_unavailable"); return; }
-        rear.setVisibility(available.rear() ? View.VISIBLE : View.GONE);
-        front.setVisibility(available.front() ? View.VISIBLE : View.GONE);
+        bothLenses = available.rear() && available.front();
         open(!available.rear());
-    }
-
-    private void select(boolean useFront) {
-        if (state == State.PRIVATE && preview != null && preview.front != useFront) open(useFront);
     }
 
     private void open(boolean useFront) {
@@ -151,7 +156,6 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         revoke();
         state = State.OPENING;
         message = 0;
-        lenses.check(useFront ? R.id.camera_front : R.id.camera_rear);
         preview = new Preview(useFront);
         panel.setKeepScreenOn(true);
         panel.postDelayed(timeout, PREVIEW_LIMIT_MS);
@@ -187,7 +191,6 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
                 render(); // Make Stop available before asking for server authorization.
                 session.share();
             }
-            case STARTING, SHARING -> stop(0);
             case UNAVAILABLE -> closed();
             default -> { }
         }
@@ -210,10 +213,6 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         Rect bounds = new Rect();
         if (previewVisible() && !preview.getGlobalVisibleRect(bounds)) bounds.setEmpty();
         return bounds;
-    }
-
-    void popOutUnavailable() {
-        if (!dismissed) Toast.makeText(activity, R.string.camera_pop_out_unavailable, Toast.LENGTH_SHORT).show();
     }
 
     boolean canShareAsleep() { return promoted && canPopOut(); }
@@ -288,12 +287,18 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         back.remove();
     }
 
+    private void describe(ImageButton button, int resource) {
+        String description = activity.getString(resource);
+        button.setContentDescription(description);
+        button.setTooltipText(description);
+    }
+
     private void render() {
         boolean muted = session.muted();
         boolean live = state == State.STARTING || state == State.SHARING;
         boolean local = state == State.OPENING || state == State.PRIVATE;
         boolean wake = local && !session.awake();
-        status.setTextColor(activity.getColor(live ? R.color.camera_alert : R.color.camera_accent));
+        status.setCompoundDrawablesRelativeWithIntrinsicBounds(state == State.SHARING ? R.drawable.camera_live_dot : 0, 0, 0, 0);
         int heading = switch (state) {
             case PERMISSION, SETTINGS, DENIED -> R.string.camera_permission;
             case OPENING -> R.string.camera_opening;
@@ -305,10 +310,14 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
         String title = activity.getString(heading);
         if (!title.contentEquals(status.getText())) status.setText(title);
         stage.findViewById(R.id.camera_placeholder).setVisibility(preview == null ? View.VISIBLE : View.GONE);
-        lenses.setVisibility(local ? View.VISIBLE : View.GONE);
-        popOut.setVisibility(canPopOut() && activity.supportsPopOut() ? View.VISIBLE : View.GONE);
-        front.setEnabled(state == State.PRIVATE);
-        rear.setEnabled(state == State.PRIVATE);
+        flip.setVisibility(local && bothLenses ? View.VISIBLE : View.GONE);
+        flip.setEnabled(state == State.PRIVATE);
+        flip.setAlpha(flip.isEnabled() ? 1f : 0.55f);
+        describe(flip, preview != null && preview.front ? R.string.camera_rear : R.string.camera_front);
+        boolean minimize = canPopOut() && activity.supportsPopOut();
+        exit.setFilterTouchesWhenObscured(minimize);
+        exit.setImageResource(minimize ? R.drawable.camera_pop_out : R.drawable.camera_exit_close);
+        describe(exit, minimize ? R.string.camera_pop_out : R.string.camera_close);
         int notice = message;
         if (wake) notice = muted ? R.string.camera_muted_wake : R.string.camera_wake;
         if (live && screenOff != null && !promoted) notice = R.string.camera_screen_off_unavailable;
@@ -318,19 +327,23 @@ final class NativeRealtimeCameraPanel implements NativeRealtimeCameraSession.Lis
             info.setText(body);
             controls.scrollTo(0, 0);
         }
+        stop.setVisibility(live ? View.VISIBLE : View.GONE);
+        action.setVisibility(live ? View.GONE : View.VISIBLE);
         action.setText(switch (state) {
             case DENIED -> R.string.camera_allow;
             case SETTINGS -> R.string.camera_settings;
             case STOPPED -> R.string.camera_again;
             case UNAVAILABLE -> R.string.camera_close;
-            case STARTING, SHARING -> R.string.camera_stop;
             default -> R.string.camera_share;
         });
-        action.setBackgroundTintList(ColorStateList.valueOf(activity.getColor(live ? R.color.camera_alert : R.color.camera_accent)));
-        action.setFilterTouchesWhenObscured(!live);
-        action.setEnabled(state != State.PERMISSION && state != State.OPENING && !wake);
+        action.setEnabled(!live && state != State.PERMISSION && state != State.OPENING && !wake);
+        action.setFilterTouchesWhenObscured(state != State.UNAVAILABLE);
         action.setAlpha(action.isEnabled() ? 1f : 0.55f);
-        mute.setText(muted ? R.string.camera_unmute : R.string.camera_mute);
+        mute.setImageResource(muted ? R.drawable.camera_mic_off : R.drawable.camera_mic);
+        mute.setBackgroundTintList(ColorStateList.valueOf(activity.getColor(muted ? R.color.camera_accent : R.color.camera_control)));
+        mute.setImageTintList(ColorStateList.valueOf(activity.getColor(muted ? R.color.camera_background : R.color.camera_foreground)));
+        describe(mute, muted ? R.string.camera_unmute : R.string.camera_mute);
+        resize(panel.getWidth(), panel.getHeight());
         activity.cameraChanged();
     }
 

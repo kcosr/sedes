@@ -17,12 +17,16 @@ import org.junit.Assume;
 final class CameraDeviceTestSupport {
     private CameraDeviceTestSupport() {}
 
-    static void requirePictureInPicture() {
+    static boolean pictureInPictureAllowed() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        Assume.assumeTrue(context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE));
-        int mode = context.getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(
+        if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false;
+        int mode = context.getSystemService(AppOpsManager.class).checkOpNoThrow(
             AppOpsManager.OPSTR_PICTURE_IN_PICTURE, context.getApplicationInfo().uid, context.getPackageName());
-        Assume.assumeTrue("Allow picture-in-picture for Sedes", mode == AppOpsManager.MODE_ALLOWED);
+        return mode == AppOpsManager.MODE_ALLOWED;
+    }
+
+    static void requirePictureInPicture() {
+        Assume.assumeTrue("Allow picture-in-picture for Sedes", pictureInPictureAllowed());
     }
 
     static String openSettings() {

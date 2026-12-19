@@ -1,6 +1,7 @@
 package dev.sedes.local;
 
 import android.Manifest;
+import android.app.AppOpsManager;
 import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
@@ -163,11 +164,25 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
     @Override protected void onDestroy() { releaseCamera(); super.onDestroy(); }
 
     boolean supportsPopOut() {
-        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        if (!getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false;
+        try {
+            AppOpsManager ops = getSystemService(AppOpsManager.class);
+            return ops != null && ops.checkOpNoThrow(AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                getApplicationInfo().uid, getPackageName()) == AppOpsManager.MODE_ALLOWED;
+        } catch (SecurityException denied) {
+            return false;
+        }
     }
 
-    void popOut() {
-        if (mode != Mode.FULL || camera == null || !cameraVisible() || !camera.canPopOut()) return;
+    // Only Back and the header button minimize a share. All lifecycle, notification
+    // and PiP close paths go straight to teardown.
+    void leaveFullScreen() {
+        if (mode != Mode.FULL || camera == null) return;
+        if (!camera.canPopOut() || camera.suspended() || !camera.previewVisible() ||
+                !cameraVisible() || !cameraGranted() || !supportsPopOut()) {
+            closeRealtimeCamera();
+            return;
+        }
         mode = Mode.ENTERING;
         main.postDelayed(transitionTimeout, 3_000);
         try {
@@ -176,11 +191,7 @@ public final class NativeRealtimeCameraActivity extends AppCompatActivity {
         } catch (RuntimeException unavailable) {
             // Device policy and the user's PiP grant can change while the panel is open.
         }
-        if (camera != null && mode == Mode.ENTERING) {
-            fullScreen();
-            if (cameraVisible()) camera.popOutUnavailable();
-            else closeRealtimeCamera();
-        }
+        if (mode == Mode.ENTERING) closeRealtimeCamera();
     }
 
     @Override public void onPictureInPictureModeChanged(boolean floating, Configuration configuration) {

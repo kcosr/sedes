@@ -16,7 +16,7 @@ export function useRealtimeVideoSettings() {
     support: { label: "Video support", checked: video, onCheckedChange: setVideo },
     screenOff: video && {
       label: "Keep sharing with screen off",
-      description: "On new calls, camera sharing continues when the screen turns off or locks. To switch apps while sharing, use Pop out.",
+      description: "On new calls, camera sharing continues when the screen turns off or locks. With picture-in-picture enabled, press Back before switching apps.",
       checked: keepSharing, onCheckedChange: setKeepSharing,
     },
   };

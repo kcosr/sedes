@@ -82,22 +82,27 @@ It leaves the camera closed. The **Camera** button requires a connected call
 and a compatible H.264 sender. Changing the setting during a call affects
 the next call. Electron continues to use audio only.
 
-1. Tap **Camera** and grant permission to preview the view privately. Choose
-   the front or rear camera. Speak to wake the call if needed.
+1. Tap **Camera** and grant permission for a private preview. Use the camera
+   switch icon to change lenses if both are available. Speak to wake the
+   call if needed.
 2. Tap **Share camera** to send video to GPT-Live. Keep the subject in view
    as you speak. Muting the microphone leaves the video running.
-3. On devices with Android picture-in-picture, **Pop out** appears when
-   the panel says **Sharing camera**. Tap it to return immediately to Sedes
-   with the camera floating above your current screen. You can browse threads,
-   move the window or switch apps while sharing. Tap the window to mute or
-   unmute, stop sharing or expand back to full screen.
-   If you see **Picture-in-picture unavailable**, check whether Android
-   allows it for Sedes.
+3. Once you see **Sharing camera**, press Android **Back** or tap the
+   picture-in-picture icon at the top right. The camera floats above your
+   current Sedes screen. You can browse threads, move the window or switch
+   apps while sharing. Tap the window to mute, unmute, stop sharing or
+   expand. **Back** after expanding returns to the floating window.
+
+The top-right button shows an **X** during preview and startup or when
+Android does not allow picture-in-picture. In those cases **Back** and
+the **X** close the camera and return to Sedes. If Android declines the
+request to float, video stops too. The voice call stays connected.
 
 Closing the floating window, stopping video there or using **Stop camera**
 in the call notification keeps you on your current screen with the call
-connected. In full screen, **Stop sharing** keeps the camera panel open.
-Android **Back** and **Close** stop video and return to Sedes.
+connected. In full screen, tap the crossed-out video camera to stop
+sharing immediately and leave the panel open. The microphone button
+controls mute. The red phone button ends the entire call.
 
 A private preview times out after 90 seconds. Switching apps from full screen
 stops video. Call standby stops sharing in either view on the next heartbeat.
