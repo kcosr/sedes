@@ -92,6 +92,19 @@ public final class NativeRealtimeCameraControlTest {
             panel.share();
             drain();
         }
+
+        void confirm() {
+            replies.get(replies.size() - 1).accept(true);
+            preview.listener.attached();
+            preview.listener.sharing();
+            drain();
+        }
+
+        void enterPictureInPicture() {
+            request();
+            confirm();
+            panel.setPictureInPicture(true);
+        }
     }
 
     @Test public void sharingRequiresNegotiationWakeExplicitShareAndServerConfirmation() {
@@ -130,6 +143,73 @@ public final class NativeRealtimeCameraControlTest {
         call.drain();
         assertTrue(call.events.contains("stop@3000"));
         assertEquals(new NativeRealtimeCameraControl.Change(2, 0, false), call.sent.get(1));
+    }
+
+    @Test public void aConfirmedPictureInPictureShareSurvivesNavigationButNotAnExplicitClose() {
+        Call call = new Call();
+        call.enterPictureInPicture();
+        call.control.closePanelOnNavigation();
+        assertTrue(call.panel.valid());
+        assertTrue(call.preview.visible.getAsBoolean());
+        assertThrows(IllegalStateException.class, call::open);
+        assertEquals(1, call.sent.size());
+
+        call.control.closePanel();
+        assertFalse(call.panel.valid());
+        assertTrue(call.preview.stopped);
+        call.drain();
+        assertTrue(call.events.contains("closed"));
+        assertEquals(new NativeRealtimeCameraControl.Change(2, 1, false), call.sent.get(1));
+    }
+
+    @Test public void markingAnAttachedTrackBeforeConfirmationCannotExemptItFromNavigation() {
+        Call call = new Call();
+        call.request();
+        call.replies.get(0).accept(true);
+        call.preview.listener.attached();
+        call.drain();
+        call.panel.setPictureInPicture(true);
+        call.preview.listener.sharing();
+        call.drain();
+        call.control.closePanelOnNavigation();
+        assertTrue(call.preview.stopped);
+        assertFalse(call.panel.valid());
+    }
+
+    @Test public void leavingPictureInPictureOrReplacingAShareRestoresNavigationCleanup() {
+        for (boolean replace : new boolean[] { false, true }) {
+            Call call = new Call();
+            call.enterPictureInPicture();
+            if (replace) {
+                call.panel.stop();
+                call.preview();
+                call.panel.share();
+                call.drain();
+                call.confirm();
+            } else call.panel.setPictureInPicture(false);
+            assertTrue(call.preview.visible.getAsBoolean());
+            call.control.closePanelOnNavigation();
+            assertTrue(call.preview.stopped);
+            assertFalse(call.panel.valid());
+        }
+    }
+
+    @Test public void pictureInPictureStillEndsOnStandbyLeaseLossOrTeardown() {
+        for (String reason : List.of("standby", "lease", "teardown")) {
+            Call call = new Call();
+            call.enterPictureInPicture();
+            switch (reason) {
+                case "standby" -> call.heartbeat(false, 2);
+                case "lease" -> call.now += 15_000;
+                case "teardown" -> call.control.unavailable();
+            }
+            assertFalse(reason, call.preview.visible.getAsBoolean());
+            call.control.closePanelOnNavigation();
+            assertTrue(reason, call.preview.stopped);
+            assertFalse(reason, call.panel.valid());
+            call.drain();
+            assertTrue(reason, call.events.contains("stop@" + call.now));
+        }
     }
 
     @Test public void stopDuringAuthorizationFencesALateGrantAndRetriesOnlyTheOutstandingStop() {

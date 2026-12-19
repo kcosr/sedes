@@ -1,5 +1,6 @@
 package dev.sedes.local;
 
+import static dev.sedes.local.CameraDeviceTestSupport.*;
 import static org.junit.Assert.*;
 
 import android.Manifest;
@@ -7,16 +8,22 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.os.Handler;
 import android.os.SystemClock;
 import android.view.SurfaceHolder;
 import android.view.ViewGroup;
+import androidx.lifecycle.Lifecycle;
 import androidx.test.platform.app.InstrumentationRegistry;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.junit.Assume;
 import org.junit.Test;
 import org.webrtc.DataChannel;
@@ -30,6 +37,7 @@ import org.webrtc.MediaStreamTrack;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
 import org.webrtc.RtpCapabilities;
+import org.webrtc.RtpSender;
 import org.webrtc.RtpTransceiver;
 import org.webrtc.SdpObserver;
 import org.webrtc.SessionDescription;
@@ -57,11 +65,21 @@ public final class NativeRealtimeVideoDeviceTest {
         assertEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.CAMERA));
     }
 
+    @Test(timeout = 120_000) public void explicitlyAuthorizedCameraOnLocalWebRtcPeers() throws Exception {
+        requireCapture();
+        localCamera(false);
+    }
+
+    @Test(timeout = 180_000) public void explicitlyAuthorizedCameraKeepsSendingInPictureInPicture() throws Exception {
+        requireCapture();
+        requirePictureInPicture();
+        localCamera(true);
+    }
+
     /** Exercise Camera2 and the actual sender on emulators without hardware H.264.
      * Only this local peer pair uses the built-in codec list. The production
      * H.264 negotiation and device qualification above remain separate. */
-    @Test(timeout = 120_000) public void explicitlyAuthorizedCameraOnLocalWebRtcPeers() throws Exception {
-        requireCapture();
+    private static void localCamera(boolean pictureInPicture) throws Exception {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Context context = instrumentation.getTargetContext();
         NativeRealtimeMedia.initialize(context);
@@ -84,9 +102,16 @@ public final class NativeRealtimeVideoDeviceTest {
             outbound.peer.setRemoteDescription(remote, new SessionDescription(SessionDescription.Type.ANSWER, answer));
             remote.await();
             assertEquals(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, transceiver.getCurrentDirection());
-            NativeRealtimeCamera.Lenses lenses = NativeRealtimeCamera.lenses(context);
-            share(instrumentation, activity, camera, !lenses.rear());
-            share(instrumentation, activity, camera, lenses.front());
+            if (pictureInPicture) {
+                RtpSender sender = transceiver.getSender();
+                shareInPictureInPicture(instrumentation, activity, camera, outbound.peer, sender);
+                // The media worker serializes detachment before this check.
+                worker.submit(() -> assertNull(sender.track())).get(10, TimeUnit.SECONDS);
+            } else {
+                NativeRealtimeCamera.Lenses lenses = NativeRealtimeCamera.lenses(context);
+                share(instrumentation, activity, camera, !lenses.rear());
+                share(instrumentation, activity, camera, lenses.front());
+            }
             assertTrue(available.get());
         } finally {
             worker.submit(camera::close).get(10, TimeUnit.SECONDS);
@@ -97,6 +122,96 @@ public final class NativeRealtimeVideoDeviceTest {
             inbound.close();
             instrumentation.runOnMainSync(activity::finish);
         }
+    }
+
+    private static void shareInPictureInPicture(Instrumentation instrumentation, MainActivity main,
+            NativeRealtimeCamera camera, PeerConnection peer, RtpSender sender) throws Exception {
+        // Grant the local session synchronously. All control callbacks use the main looper.
+        Handler handler = new Handler(main.getMainLooper());
+        List<Boolean> transitions = new ArrayList<>();
+        var control = new NativeRealtimeCameraControl(new NativeRealtimeCameraControl.Owner() {
+            @Override public boolean current() { return camera.available(); }
+            @Override public void signal(NativeRealtimeCameraControl.Change change, Consumer<Boolean> result) { result.accept(true); }
+            @Override public void sharing(boolean sharing, long at) { transitions.add(sharing); }
+            @Override public void mute(boolean muted) { fail("Unexpected mute"); }
+            @Override public void end() { fail("PiP dismissal ended the call"); }
+        }, handler::post, handler::post, SystemClock::elapsedRealtime);
+        AtomicReference<SurfaceViewRenderer> preview = new AtomicReference<>();
+        try {
+            awaitUi("Sedes", 90_000, () -> main.cameraVisible() && main.getBridge().getWebView().getProgress() == 100);
+            instrumentation.runOnMainSync(() -> {
+                control.heartbeat(new NativeRealtimeCameraControl.Readiness(true, 0), SystemClock.elapsedRealtime() + 60_000);
+                main.openRealtimeCamera(control.open((renderer, front, visible, listener) -> {
+                    preview.set(renderer);
+                    return camera.preview(renderer, front, visible, listener);
+                }), null);
+            });
+            awaitUi("private preview", 15_000, () -> preview.get() != null && preview.get().isShown() &&
+                preview.get().getRootView().findViewById(R.id.camera_action).isEnabled());
+            SurfaceViewRenderer renderer = preview.get();
+            NativeRealtimeCameraActivity activity = (NativeRealtimeCameraActivity) renderer.getContext();
+            instrumentation.runOnMainSync(() -> activity.findViewById(R.id.camera_action).performClick());
+            awaitUi("confirmed share", 15_000, () -> activity.getString(R.string.camera_pop_out)
+                .contentEquals(activity.findViewById(R.id.camera_exit).getContentDescription()));
+            shell("input keyevent KEYCODE_BACK");
+            awaitUi("PiP over Sedes", 15_000, () -> main.cameraVisible() && activity.isInPictureInPictureMode() &&
+                !activity.findViewById(R.id.camera_controls).isShown() && renderer.isShown() &&
+                renderer.getHolder().getSurface().isValid());
+            instrumentation.runOnMainSync(control::closePanelOnNavigation);
+            assertSending(peer, sender);
+
+            // No camera foreground service. Only the floating camera remains visible
+            // while a different UID owns the foreground application.
+            String settings = openSettings();
+            awaitUi("Sedes stopped", 15_000, () -> main.getLifecycle().getCurrentState() == Lifecycle.State.CREATED);
+            assertSending(peer, sender);
+            awaitForeground(settings);
+            shell("input keyevent KEYCODE_BACK");
+            awaitUi("return from Settings", 15_000, main::cameraVisible);
+            instrumentation.runOnMainSync(() -> {
+                assertTrue(main.cameraVisible());
+                assertTrue(activity.isInPictureInPictureMode());
+                assertSame(renderer, preview.get());
+                assertTrue(renderer.isShown());
+                assertEquals(List.of(true), transitions);
+                activity.finish();
+            });
+            awaitUi("video teardown", 15_000, () -> activity.isDestroyed() && main.cameraVisible() &&
+                transitions.equals(List.of(true, false)));
+        } finally {
+            instrumentation.runOnMainSync(main::closeRealtimeCamera);
+        }
+    }
+
+    private static void assertSending(PeerConnection peer, RtpSender sender) throws Exception {
+        // Start each sample after the foreground transition. Exclude a frame already in flight.
+        var baseline = progress(peer, sender);
+        assertTrue(baseline.advancedSince(NativeRealtimeVideo.Progress.NONE));
+        long deadline = SystemClock.elapsedRealtime() + 10_000;
+        NativeRealtimeVideo.Progress current;
+        do {
+            SystemClock.sleep(250);
+            current = progress(peer, sender);
+            if (current.frames() >= baseline.frames() + 3 && current.advancedSince(baseline)) return;
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("PiP video did not advance from " + baseline + " to three more frames. Last sample " + current);
+    }
+
+    private static NativeRealtimeVideo.Progress progress(PeerConnection peer, RtpSender sender) throws Exception {
+        CompletableFuture<NativeRealtimeVideo.Progress> result = new CompletableFuture<>();
+        peer.getStats(sender, report -> result.complete(NativeRealtimeVideo.Progress.read(report)));
+        return result.get(5, TimeUnit.SECONDS);
+    }
+
+    private static void awaitUi(String stage, long timeout, BooleanSupplier condition) {
+        long deadline = SystemClock.elapsedRealtime() + timeout;
+        AtomicBoolean ready = new AtomicBoolean();
+        while (SystemClock.elapsedRealtime() < deadline) {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> ready.set(condition.getAsBoolean()));
+            if (ready.get()) return;
+            SystemClock.sleep(50);
+        }
+        fail("Timed out waiting for " + stage);
     }
 
     private static void loopback(boolean offerVideo, boolean capture) throws Exception {

@@ -230,10 +230,12 @@ User-facing changes are collected here before release. See the
 - Turn on **Video support** in Android [Voice settings](docs/user/settings.md#voice)
   to preview and share the camera on new GPT and default thread calls. GPT-Live
   can answer questions about the view directly. Thread agents receive text
-  only. **Back** and **Close** stop the camera and keep the call connected.
-  The call estimate includes video time. To lock the screen
-  during a share, enable **Keep sharing with screen off** before calling.
-  ([#256](https://github.com/kcosr/sedes/pull/256))
+  only. During a share, press **Back** or tap the picture-in-picture icon
+  to keep sharing over other apps. If picture-in-picture is unavailable,
+  **Back** closes the camera. Closing the floating window stops video and
+  keeps the call connected. The estimate includes video time. To share
+  while locked, enable **Keep sharing with screen off** before calling.
+  ([#256](https://github.com/kcosr/sedes/pull/256), [#257](https://github.com/kcosr/sedes/pull/257))
 
 - Choose **Intelligent delegation** under **Speech sent to thread** on
   Android or Electron to let the selected GPT model write a request using

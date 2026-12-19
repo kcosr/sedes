@@ -32,6 +32,8 @@ interface NativeRealtimeCameraSession {
     /** Main thread. The media worker also checks the panel grant at frame delivery. */
     void preview(SurfaceViewRenderer renderer, boolean front, BooleanSupplier visible);
     void share();
+    /** Main thread. Only a confirmed share in the native PiP window can survive thread navigation. */
+    void setPictureInPicture(boolean enabled);
     /** Revoke the current preview and share synchronously, including while authorization is pending. */
     void stop();
 }

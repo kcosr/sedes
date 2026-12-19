@@ -341,13 +341,13 @@ final class NativeRealtimeVoice {
         return panel;
     }
 
-    void closeCameraPanel() {
-        if (session != null && session.camera != null) session.camera.closePanel();
+    void closeCameraPanelOnNavigation() {
+        if (session != null && session.camera != null) session.camera.closePanelOnNavigation();
     }
 
     void stopCamera(long expectedGeneration) {
         Session current = requireGeneration(expectedGeneration);
-        if (active() && current.videoSharing) closeCameraPanel();
+        if (active() && current.videoSharing && current.camera != null) current.camera.closePanel();
     }
 
     private void cancelCameraSignal(Session candidate) {

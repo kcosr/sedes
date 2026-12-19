@@ -286,6 +286,10 @@ function assertRequestedPermissions(manifest, merged) {
 }
 
 function assertVoiceNativeContract(manifest) {
+  const activities = [...manifest.matchAll(/<activity\b[^>]*>/giu)].map(match => match[0]);
+  const pip = activities.filter(activity => /android:supportsPictureInPicture=["']true["']/u.test(activity));
+  assert(pip.length === 1 && /android:name=["'](?:dev\.sedes\.local)?\.NativeRealtimeCameraActivity["']/u.test(pip[0]) &&
+    /android:exported=["']false["']/u.test(pip[0]), "camera_pip_activity_invalid");
   const features = [...manifest.matchAll(/<uses-feature\b[^>]*>/giu)].map(match => match[0]);
   for (const name of ["android.hardware.camera", "android.hardware.camera.any", "android.hardware.camera.autofocus"]) {
     const matches = features.filter(feature => feature.match(/android:name=["']([^"']+)["']/u)?.[1] === name);

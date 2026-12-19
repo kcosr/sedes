@@ -14,9 +14,10 @@
     <string name="camera_settings">Open app settings</string>
     <string name="camera_share">Share camera</string>
     <string name="camera_stop">Stop sharing</string>
+    <string name="camera_pop_out">Pop out</string>
     <string name="camera_close">Close</string>
-    <string name="camera_rear">Rear</string>
-    <string name="camera_front">Front</string>
+    <string name="camera_rear">Switch to rear camera</string>
+    <string name="camera_front">Switch to front camera</string>
     <string name="camera_mute">Mute</string>
     <string name="camera_unmute">Unmute</string>
     <string name="camera_hang_up">Hang up</string>
@@ -30,26 +31,23 @@
     <string name="camera_unavailable">Video unavailable for this call.</string>
     <string name="camera_timeout">Preview timed out.</string>
 
-    <color name="camera_control">#2D3947</color>
-    <color name="camera_accent">#A9E6D3</color>
-    <color name="camera_alert">#FFB4AC</color>
-    <color name="camera_background">#111820</color>
-    <style name="CameraButton" parent="Widget.AppCompat.Button">
-        <item name="android:backgroundTint">@color/camera_control</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="android:textColor">#FFFFFF</item>
-        <item name="android:textSize">16sp</item>
-        <item name="android:minHeight">52dp</item>
-        <item name="android:minWidth">72dp</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
+    <color name="camera_control">#292D34</color>
+    <color name="camera_accent">#A4EAD9</color>
+    <color name="camera_alert">#FF706C</color>
+    <color name="camera_background">#090B0E</color>
+    <color name="camera_foreground">#F5F7FA</color>
+    <style name="CameraIcon" parent="Widget.AppCompat.ImageButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:scaleType">fitCenter</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
     </style>
-    <style name="CameraLens" parent="Widget.AppCompat.CompoundButton.RadioButton">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">48dp</item>
-        <item name="android:paddingEnd">6dp</item>
-        <item name="android:buttonTint">@color/camera_accent</item>
-        <item name="android:textColor">#FFFFFF</item>
-        <item name="android:textSize">15sp</item>
+    <style name="CameraIcon.Call">
+        <item name="android:layout_width">56dp</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:padding">15dp</item>
+        <item name="android:background">@drawable/camera_circle</item>
+        <item name="android:foreground">?attr/selectableItemBackgroundBorderless</item>
     </style>
 </resources>

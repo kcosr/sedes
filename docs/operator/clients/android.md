@@ -91,10 +91,16 @@ backend or provider credentials. Microphone permission is requested when enablin
 voice. Notification permission controls the normal notification presentation.
 The optional camera permission is requested only when opening a local
 [Realtime preview](voice.md#gpt-live-calls-on-android-and-electron).
-Sharing starts in the visible activity. When **Keep sharing with screen off**
-is enabled for the call, Android 11 and later add the camera service type
-at Share. This requires call notifications. Switching apps stops video even
-when sharing can continue with the screen locked.
+Sharing starts in a native camera activity above Sedes. When Android allows
+picture-in-picture for Sedes, **Back** or the top-right picture-in-picture
+icon keeps an active share visible over other apps. Otherwise **Back**
+closes the camera and keeps the call connected. Switching apps directly
+from full screen stops video.
+Picture-in-picture adds no manifest permissions.
+
+**Keep sharing with screen off** applies separately in both views. When
+enabled for the call, Android 11 and later add the camera service type at
+Share. This requires call notifications.
 
 ## Saved connections and pairing
 

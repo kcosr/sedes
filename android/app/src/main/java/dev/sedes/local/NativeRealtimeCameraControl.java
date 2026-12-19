@@ -92,6 +92,11 @@ final class NativeRealtimeCameraControl {
         closePanel();
     }
 
+    void closePanelOnNavigation() {
+        if (sharing && requested != null && requested.pictureInPicture && requested.current() && owner.current()) return;
+        closePanel();
+    }
+
     void closePanel() {
         if (panel != null) panel.close();
         if (requested != null) revoke(null);
@@ -242,6 +247,11 @@ final class NativeRealtimeCameraControl {
             handler.execute(() -> begin(current, expected));
         }
 
+        @Override public void setPictureInPicture(boolean enabled) {
+            Attempt current = attempt;
+            if (current != null) current.pictureInPicture = enabled && current.confirmed && current.current();
+        }
+
         @Override public void stop() {
             Attempt current = attempt;
             attempt = null;
@@ -255,7 +265,8 @@ final class NativeRealtimeCameraControl {
         final BooleanSupplier visible;
         final AtomicBoolean stopped = new AtomicBoolean();
         volatile NativeRealtimeCamera.Preview preview;
-        boolean ready, started, authorized;
+        volatile boolean pictureInPicture;
+        boolean ready, started, authorized, confirmed;
 
         Attempt(Panel source, BooleanSupplier visible) {
             this.source = source;
@@ -272,6 +283,7 @@ final class NativeRealtimeCameraControl {
 
         void cancel(String code) {
             if (!stopped.compareAndSet(false, true)) return;
+            pictureInPicture = false;
             long at = clock.getAsLong();
             NativeRealtimeCamera.Preview active = preview;
             if (active != null) active.stop();
@@ -290,7 +302,10 @@ final class NativeRealtimeCameraControl {
         }
         @Override public void sharing() {
             handler.execute(() -> {
-                if (requested == this && sharing) notifyPanel(NativeRealtimeCameraSession.Listener::sharing);
+                if (requested == this && sharing) notifyPanel(listener -> {
+                    confirmed = true;
+                    listener.sharing();
+                });
             });
         }
         @Override public void failed(String code) { cancel(code); }

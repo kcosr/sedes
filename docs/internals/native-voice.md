@@ -51,20 +51,30 @@ section, platform and model before session creation. Only a matching
 receive-only answer enables the camera protocol. Audio-only calls use the
 selected delegation mode without camera instructions or video signaling.
 
-The native panel previews one camera in the visible activity. It never
-forwards preview pixels into the WebView. The first validated transcript or
-provider resume establishes readiness. After a pause only a resume can
-restore it. Each provider pause increments a counter so a wake between
-heartbeats cannot preserve a previous Share. Camera changes also carry a
-per-call revision. A higher Stop supersedes an outstanding Share. Camera
-requests cannot renew a lease.
+Android opens a non-exported `NativeRealtimeCameraActivity` above
+`MainActivity`. It owns the preview and never forwards pixels to the WebView.
+Only the camera activity supports picture-in-picture (PiP). Android **Back**
+and the header button take the same path. A confirmed share enters PiP
+and reveals the existing Sedes screen. An unconfirmed share, a preview
+or a denied PiP request closes the camera. Only a floating share can
+survive thread navigation or app switching. Expanding restores the
+full-screen rules. Closing PiP or
+using **Stop camera** releases the camera without navigating or ending
+the call. PiP uses the existing permissions, bridge and video clock.
+
+The first validated transcript or provider resume establishes readiness.
+After a pause only a resume can restore it. Each provider pause increments
+a counter so a wake between heartbeats cannot preserve a previous Share.
+Camera changes also carry a per-call revision. A higher Stop supersedes an
+outstanding Share. Camera requests cannot renew a lease.
 
 Bridge v33 accepts `keepSharingWithScreenOff: true` only alongside
 `video: true` on a new Android call. The call keeps that choice until hangup.
 On Share the visible panel requests camera foreground service access.
-Only a confirmed share with that access can survive screen sleep. The
-renderer skips preview frames until the same activity is visible again.
-The sender retains its normal permission, lease, standby and Stop checks.
+In full screen or PiP, only a confirmed share with that access can survive
+screen sleep. The renderer skips preview frames until the same activity is
+visible again. The sender retains its normal permission, lease, standby and
+Stop checks.
 The call notification offers a generation-bound Stop camera action.
 Stopping video releases the camera service type and waking never opens a lens.
 

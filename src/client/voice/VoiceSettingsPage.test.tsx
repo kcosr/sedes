@@ -311,7 +311,7 @@ describe("voice settings page", () => {
       expect(video).toBeChecked();
       expect(localStorage.getItem("sedes-device-realtime-video")).toBe("true");
       expect(screenOff()).not.toBeChecked();
-      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks.*Switching apps still stops sharing/u);
+      expect(screenOff()).toHaveAccessibleDescription(/new calls.*camera sharing continues.*screen turns off or locks.*picture-in-picture enabled.*press Back before switching apps/u);
       fireEvent.click(screenOff()!);
       expect(screenOff()).toBeChecked();
       expect(localStorage.getItem("sedes-device-keep-sharing-with-screen-off")).toBe("true");
