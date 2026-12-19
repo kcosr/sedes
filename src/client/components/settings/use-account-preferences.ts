@@ -1,61 +1,79 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 import type {
   ApplicationPreferences,
   UpdateApplicationPreferencesRequest,
 } from "../../../shared/protocol/application-preferences.js";
 
-export interface ApplicationPreferenceControls {
-  read(): Promise<ApplicationPreferences>;
-  update(request: UpdateApplicationPreferencesRequest): Promise<ApplicationPreferences>;
-}
-
 interface PreferenceState {
-  readonly controls: ApplicationPreferenceControls;
   readonly preferences?: ApplicationPreferences;
-  readonly saving?: boolean;
+  readonly pending?: "read" | "write";
   readonly error?: string;
 }
 
-export function useAccountPreferences(controls?: ApplicationPreferenceControls) {
-  const [state, setState] = useState<PreferenceState>();
-  const pending = useRef<symbol | undefined>(undefined);
-  const load = useCallback(async () => {
-    if (!controls || pending.current) return;
-    const request = Symbol();
-    pending.current = request;
-    setState({ controls });
-    try {
-      const preferences = await controls.read();
-      if (pending.current === request) setState({ controls, preferences });
-    } catch {
-      if (pending.current === request) setState({ controls, error: "Could not load account preferences." });
-    } finally {
-      if (pending.current === request) pending.current = undefined;
-    }
-  }, [controls]);
-  useEffect(() => {
-    void load();
-    return () => { pending.current = undefined; };
-  }, [load]);
+const empty: PreferenceState = {};
 
-  const current = state?.controls === controls ? state : undefined;
-  const update = async (change: Partial<Omit<ApplicationPreferences, "revision">>) => {
-    const previous = current?.preferences;
-    if (!controls || !previous || current?.saving || pending.current) return;
-    const request = Symbol();
-    pending.current = request;
+/** One revision per authenticated application shell. The Voice sheet can be
+ * open over either settings page, and a save can outlive the sheet. */
+export function createApplicationPreferenceControls(api: {
+  read(): Promise<ApplicationPreferences>;
+  update(request: UpdateApplicationPreferencesRequest): Promise<ApplicationPreferences>;
+}) {
+  let state = empty;
+  const listeners = new Set<() => void>();
+
+  function publish(next: PreferenceState) {
+    state = listeners.size ? next : empty;
+    listeners.forEach(listener => listener());
+  }
+  async function load() {
+    if (state.pending) return;
+    // Keep any confirmed preferences visible on retry. The snapshot also identifies
+    // this read, which can be superseded if the last editor closes and reopens.
+    const reading: PreferenceState = { preferences: state.preferences, pending: "read" };
+    publish(reading);
+    try {
+      const preferences = await api.read();
+      if (state === reading) publish({ preferences });
+    } catch {
+      if (state === reading) publish({ preferences: reading.preferences, error: "Could not load account preferences." });
+    }
+  }
+  async function update(change: Partial<Omit<ApplicationPreferences, "revision">>) {
+    const previous = state.preferences;
+    if (!previous || state.pending) return;
     const next = { ...previous, ...change };
     const { revision: expectedRevision, ...values } = next;
-    setState({ controls, preferences: next, saving: true });
+    publish({ preferences: next, pending: "write" });
     try {
-      const preferences = await controls.update({ ...values, expectedRevision });
-      if (pending.current === request) setState({ controls, preferences });
+      publish({ preferences: await api.update({ ...values, expectedRevision }) });
     } catch {
-      if (pending.current === request) setState({ controls, preferences: previous, error: "Could not save account preferences." });
-    } finally {
-      if (pending.current === request) pending.current = undefined;
+      publish({ preferences: previous, error: "Could not save account preferences." });
     }
-  };
+  }
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    if (!state.preferences) void load();
+    return () => {
+      listeners.delete(listener);
+      // Abandon reads, but a write may already have committed on the server.
+      if (!listeners.size && state.pending !== "write") state = empty;
+    };
+  }
+  return { subscribe, getSnapshot: () => state, load, update };
+}
 
-  return { preferences: current?.preferences, saving: current?.saving ?? false, error: current?.error, load, update };
+export type ApplicationPreferenceControls = ReturnType<typeof createApplicationPreferenceControls>;
+
+const noSubscription = () => () => {};
+const noSnapshot = () => empty;
+
+export function useAccountPreferences(controls?: ApplicationPreferenceControls) {
+  const current = useSyncExternalStore(controls?.subscribe ?? noSubscription, controls?.getSnapshot ?? noSnapshot);
+  return {
+    preferences: current.preferences,
+    saving: current.pending !== undefined,
+    error: current.error,
+    load: () => controls?.load(),
+    update: async (change: Partial<Omit<ApplicationPreferences, "revision">>) => { await controls?.update(change); },
+  };
 }

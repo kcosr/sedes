@@ -16,6 +16,7 @@ type ThreadChoice = { thread: NormalizedApplicationThreadSummary; isDefault?: bo
 
 type BasicThreadList = {
   threads: readonly NormalizedApplicationThreadSummary[];
+  onClear?: () => void;
   describeThread?: (thread: NormalizedApplicationThreadSummary) => string | undefined;
   /** Listed first under its label when it can be chosen. */
   pinned?: { threadId: string | null; label: string };
@@ -157,6 +158,7 @@ export function ThreadPicker(props: ThreadPickerProps): React.JSX.Element {
       <DialogHeader><DialogTitle>{title}</DialogTitle>
         <DialogDescription>{description ?? "Choose a thread."}</DialogDescription></DialogHeader>
       {choices}
+      {props.onClear && <Button variant="ghost" onClick={() => { props.onClear?.(); onOpenChange(false); }}>Clear default</Button>}
     </DialogContent>
   </Dialog>;
 }

@@ -227,9 +227,11 @@ User-facing changes are collected here before release. See the
   [Search all threads](docs/user/organize-work.md#search-all-threads).
   ([#215](https://github.com/kcosr/sedes/pull/215))
 
-- **Realtime** calls on Android and Electron use GPT-Live-1.2. Choose
-  **Speech eagerness** for new calls. Low allows longer pauses, Medium
-  is the default, and High encourages earlier replies.
+- **Realtime** calls on Android and Electron use GPT-Live-1.2. Open the
+  [Voice sheet](docs/user/settings.md#voice) to change **Speech eagerness**,
+  standby, the GPT model and reasoning effort, or default thread call settings.
+  Low eagerness allows longer pauses, Medium is the default, and High
+  encourages earlier replies.
   Spoken requests use Send, Steer, or Queue in the device's default thread, and replies
   use the Live API's 500-token budget. Calls show **Call active** on connection
   and after waking, and **Call standby** when GPT-Live pauses. Standby can be

@@ -48,6 +48,7 @@ import { CannedPromptClientStore } from "../stores/CannedPromptClientStore.js";
 import type { ApplicationClientState, ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { testThreadPlaybackStore } from "../../../tests/support/thread-playback-store.js";
 import { NativeVoiceStore } from "../voice/NativeVoiceStore.js";
+import { createApplicationPreferenceControls } from "./settings/use-account-preferences.js";
 import * as voiceProvider from "../voice/VoiceProvider.js";
 import { fakeVoicePlugin, VOICE_CONNECTION, voiceSettings, voiceSnapshot } from "../voice/native-voice-test-fixture.js";
 
@@ -928,7 +929,7 @@ describe("SettingsView", () => {
       realtimeStandbyEnabled: true, realtimeStandbySeconds: 60,
       revision: 1,
     }));
-    renderSettings({ applicationPreferences: { read, update } });
+    renderSettings({ applicationPreferences: createApplicationPreferenceControls({ read, update }) });
 
     const toggle = screen.getByTestId("show-openai-composer-skills-toggle");
     await waitFor(() => expect(toggle).not.toBeDisabled());
@@ -993,7 +994,7 @@ describe("SettingsView", () => {
       realtimeStandbySeconds: request.realtimeStandbySeconds,
       revision: request.expectedRevision + 1,
     }));
-    renderSettings({ applicationPreferences: { read, update } });
+    renderSettings({ applicationPreferences: createApplicationPreferenceControls({ read, update }) });
 
     const retryToggle = screen.getByTestId("auto-retry-model-failures-toggle");
     const skillsToggle = screen.getByTestId("show-openai-composer-skills-toggle");
@@ -1050,7 +1051,7 @@ describe("SettingsView", () => {
     const update = vi.fn(() => new Promise<never>((_resolve, reject) => {
       rejectUpdate = reject;
     }));
-    renderSettings({ applicationPreferences: { read, update } });
+    renderSettings({ applicationPreferences: createApplicationPreferenceControls({ read, update }) });
     const retryToggle = screen.getByTestId("auto-retry-model-failures-toggle");
     const skillsToggle = screen.getByTestId("show-openai-composer-skills-toggle");
     expect(retryToggle).toBeDisabled();

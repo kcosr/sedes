@@ -28,7 +28,15 @@ bar** starts a **GPT call**. The handset starts a call with this device's
 While connected, the bar identifies the destination and offers a microphone
 button and a red hangup handset. End the call to choose another destination.
 
-In **Settings → Voice → Voice session**, choose **Speech eagerness** to
+Open the caret on the Voice bar to change **Speech eagerness**, **Standby**,
+GPT **Model & reasoning**, and default thread call settings, including
+**Spoken replies**. These choices apply to new calls on all of your devices
+connected to this server. The **This device** section includes the default
+thread and either Android call tones or the Electron microphone. **All voice
+settings** opens the [full Voice page](../../user/settings.md#voice), including
+the standby delay and inactivity timeout.
+
+Choose **Speech eagerness** in either place to
 control when GPT-Live starts replying during a pause. **Low** gives you more
 time to finish, **Medium** is the default, and **High** encourages earlier
 replies. This account setting applies to new GPT and default-thread calls
@@ -314,7 +322,7 @@ of them.
 | Input | Silent, may listen if this thread is on screen | Silent, no follow-up | Available |
 | Speak | Reads the selected content; may listen afterward | Reads the selected content | Available |
 
-The quick sheet and Voice settings both offer **Off**, **Input**, and **Speak**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
+The quick sheet and Voice settings both offer **Off**, **Input**, **Speak**, and **Realtime**. In Speak, **Announce events** reads the event and thread description. **Read aloud** chooses None, Messages, or Summaries. Select None with announcements on to hear just event announcements. Changes apply to queued and future speech. Switching to Input stops automatic speech.
 
 For background summaries, select **Summaries**, enable voice for **Summary published**, and route **Turn completed** to a thread instructed to publish summaries. With announcements on, the device may announce both events. With announcements off, it reads the text the summarizer selects. If the summarizer explicitly chooses the original, the device reads up to 16 KiB of UTF-8 from the source reply. Replies with many escaped characters can reach the 32 KiB JSON-string limit sooner. A shortened reading ends in an ellipsis. The transcript keeps the original without adding a Summary toggle. A completed source turn never waits for its recipient. An unanswered notification produces no fallback speech. A summary can also play for the latest settled failed turn. Newer activity or an unavailable source prevents automatic playback. When a summary is spoken and the source is still current, **Speak then listen** and **Auto-listen** can open the microphone after playback.
 
@@ -946,7 +954,8 @@ At the limit, capture stops and recognition finishes into **Ready to send**;
 it does not send automatically. There is no on-screen timer or live transcript.
 
 The left status icon, marked with a small caret, opens the **Voice** sheet in
-every state. The sheet has **Audio mode**, **Recognition cues**, **Auto-listen**, **Keep listening by
+every state. In **Realtime**, it shows the [call settings](#gpt-live-calls-on-android-and-electron).
+In other modes the sheet has **Audio mode**, **Recognition cues**, **Auto-listen**, **Keep listening by
 default**, **Follow composer mode**, **Pin default
 thread**, **Only play from default thread**, **Default thread**, and
 **All voice settings**, which opens

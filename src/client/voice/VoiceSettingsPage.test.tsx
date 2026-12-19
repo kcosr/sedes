@@ -5,12 +5,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizedApplicationThreadSummary } from "../../../tests/support/normalized-thread-snapshot.js";
 import type { ApplicationPreferences, UpdateApplicationPreferencesRequest } from "../../shared/protocol/application-preferences.js";
-import type { ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
+import { createApplicationPreferenceControls, type ApplicationPreferenceControls } from "../components/settings/use-account-preferences.js";
 import type { ApplicationClientStore } from "../stores/ApplicationClientStore.js";
 import { NativeVoiceStore } from "./NativeVoiceStore.js";
 import type { NativeVoiceState } from "./native-voice-plugin.js";
 import { fakeVoicePlugin, recordingRecovery, VOICE_CONNECTION, voiceActions, voiceSettings, voiceSnapshot } from "./native-voice-test-fixture.js";
-import { inputDeviceLabels, VoiceSettingsPage } from "./VoiceSettingsPage.js";
+import { inputDeviceLabels } from "./VoiceMicrophone.js";
+import { VoiceSettingsPage } from "./VoiceSettingsPage.js";
 
 const platform = vi.hoisted(() => ({ electron: false }));
 vi.mock("../app/client-platform.js", () => ({ isAndroidClient: () => !platform.electron, isElectronClient: () => platform.electron }));
@@ -343,7 +344,7 @@ describe("voice settings page", () => {
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
       ...preferences, revision: expectedRevision + 1,
     }));
-    const { fake, store } = await renderPage(native, undefined, { read, update });
+    const { fake, store } = await renderPage(native, undefined, createApplicationPreferenceControls({ read, update }));
     const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
     await waitFor(() => expect(select).toBeEnabled());
     expect(select).toHaveValue(saved);
@@ -523,10 +524,10 @@ describe("voice settings page", () => {
     };
     let finishOldSave!: (preferences: ApplicationPreferences) => void;
     const oldSave = new Promise<ApplicationPreferences>(resolve => { finishOldSave = resolve; });
-    const { store, view } = await renderPage(native, undefined, {
+    const { store, view } = await renderPage(native, undefined, createApplicationPreferenceControls({
       read: async () => oldPreferences,
       update: () => oldSave,
-    });
+    }));
     const select = screen.getByRole("combobox", { name: "Speech sent to thread" });
     await waitFor(() => expect(select).toBeEnabled());
     fireEvent.change(select, { target: { value: "all_since_last_delegation" } });
@@ -548,9 +549,9 @@ describe("voice settings page", () => {
     const update = vi.fn(async ({ expectedRevision, ...preferences }: UpdateApplicationPreferencesRequest) => ({
       ...preferences, revision: expectedRevision + 1,
     }));
-    view.rerender(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={{
+    view.rerender(<VoiceSettingsPage store={store} applicationStore={applicationStore} applicationPreferences={createApplicationPreferenceControls({
       read: () => currentRead, update,
-    }} />);
+    })} />);
     expect(select).toBeDisabled();
     expect(select).toHaveValue("");
     await act(async () => finishCurrentRead(currentPreferences));

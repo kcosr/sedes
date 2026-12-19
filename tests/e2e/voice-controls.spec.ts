@@ -694,6 +694,7 @@ test("native dictation keeps its controls reachable on narrow screens and retain
   await page.setViewportSize({ width: 320, height: 780 });
   await publishVoiceState(page, { clientConnectionToken: "a".repeat(43), realtime: { ...base.realtime, availability: "available" } });
   await voiceSheet.getByRole("radio", { name: "Realtime", exact: true }).click();
+  await expect(voiceSheet.getByRole("radiogroup", { name: "Speech eagerness" })).toBeVisible();
   await expect(voiceSheet.getByRole("status")).toHaveText("Choose a default thread for thread calls.");
   await expect(voiceSheet.getByRole("switch", { name: "Auto-listen", exact: true })).toHaveCount(0);
   await expectNoPageOverflow(page);

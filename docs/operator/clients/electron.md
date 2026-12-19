@@ -459,7 +459,10 @@ During a recording, hold **Send** to turn it on or off without sending.
 Switching threads before speech starts changes the current destination. Once
 speech begins, the switch applies to the next recording. Wait for **Listening**
 before speaking again. Tap **Send** to finish the current message.
-The Voice sheet includes **Recognition cues**. With **Speak** and **Read aloud →
+In **Realtime**, the Voice sheet offers [call settings](voice.md#gpt-live-calls-on-android-and-electron)
+and a device-local **Microphone input** picker. Finish the call before changing
+microphones. In the other modes the sheet includes **Recognition cues**.
+With **Speak** and **Read aloud →
 Messages**, enable **Wait for first update** to hear the first spoken reply to
 a new turn before listening again. This requires spoken turn progress.
 A completed turn's speaker action replays that reply.
@@ -506,7 +509,9 @@ and does not restart an interrupted recording or send. Authentication and
 notification-stream errors require the reconnect or Resume voice action.
 Ordinary Sedes messages and composer drafts retain their existing persistence.
 
-Voice preferences are device-owned. Default thread selections are scoped to the
+Realtime call preferences are shared across your devices on this server.
+The audio mode, microphone and default thread are saved on this device.
+Default thread selections are scoped to the
 configured Sedes connection and authenticated identity. Microphone choices use
 the desktop's device IDs and never silently fall back to another input when the
 selected device is unavailable. Speech tokens are bound to the exact normalized
